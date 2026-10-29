@@ -18,9 +18,9 @@ function jsonStringRanges(text) {
     if (start === cursor) throw new Error('invalid JSON value');
   };
   const object = (path) => {
-      cursor += 1; whitespace(); const keys = new Set();
+      cursor += 1; whitespace(); const keys = new Set(); const repairedKeys = new Map();
       while (text[cursor] !== '}') {
-        const key = string(); keys.add(key.value); ranges.push({ ...key, path: [...path, key.value], isKey: true, keys }); whitespace();
+        const key = string(); keys.add(key.value); ranges.push({ ...key, path: [...path, key.value], isKey: true, keys, repairedKeys }); whitespace();
         if (text[cursor++] !== ':') throw new Error('invalid JSON object');
         value([...path, key.value]); whitespace();
         if (text[cursor] !== ',') break;
@@ -103,7 +103,10 @@ function keySpans(range, source, replacements) {
   for (const { raw, token } of replacements) {
     if (!raw) continue;
     for (let at = range.value.indexOf(raw); at !== -1; at = range.value.indexOf(raw, at + raw.length)) {
-      spans.push({ start: offsets[at], end: offsets[at + raw.length], token });
+      if (!keyOccurrence(range.value, raw, at)) continue;
+      const start = splitsSurrogate(range.value, at) ? at - 1 : at;
+      const end = at + raw.length;
+      spans.push({ start: offsets[start], end: offsets[splitsSurrogate(range.value, end) ? end + 1 : end], token });
     }
   }
   const merged = [];
@@ -113,6 +116,15 @@ function keySpans(range, source, replacements) {
     else merged.push({ ...span });
   }
   return merged;
+}
+
+function splitsSurrogate(value, at) {
+  return /[\uD800-\uDBFF]/.test(value[at - 1] ?? '') && /[\uDC00-\uDFFF]/.test(value[at] ?? '');
+}
+
+// Match outbound-tools' short-held-value boundary: an embedded identifier fragment is not a secret occurrence.
+function keyOccurrence(value, raw, at) {
+  return raw.length >= 6 || (!/[A-Za-z0-9]/.test(value[at - 1] ?? '') && !/[A-Za-z0-9]/.test(value[at + raw.length] ?? ''));
 }
 
 function paddedKeySpan(source, span) {
@@ -131,6 +143,8 @@ function replacedKey(source, spans) {
 }
 
 const KEY_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!#$%&()*+,-./:;<=>?@[]^_`{|}~';
+const KEY_FILLERS = '*' + KEY_ALPHABET.replace(/[0-9*]/g, '') + '0123456789';
+const KEY_RECOVERY_LIMIT = 4096;
 function keySuffix(index) {
   let suffix = '';
   do {
@@ -147,41 +161,75 @@ function keyUnavailable(source, keys, replacements) {
 
 function uniqueKey(source, spans, keys, replacements) {
   const base = replacedKey(source, spans);
-  let candidate = base; let index = 0;
-  const first = spans[0];
-  const length = byteLength(source.slice(first.start, first.end));
-  const tail = base.slice(first.start + paddedKeySpan(source, first).length);
-  // Reserve original siblings as well as earlier repairs: each individual write must stay collision-free.
-  while (keyUnavailable(candidate, keys, replacements)) {
-    const suffix = keySuffix(index++);
-    if (suffix.length > length) throw new Error('stored key replacement namespace exhausted');
-    candidate = base.slice(0, first.start) + '*'.repeat(length - suffix.length) + suffix + tail;
+  if (!keyUnavailable(base, keys, replacements)) return reserveKey(base, keys);
+  // One normal candidate plus at most 4096 recovery candidates, independent of span byte length.
+  for (let index = 0; index < KEY_RECOVERY_LIMIT; index += 1) {
+    const candidate = recoveryKey(source, spans, index);
+    if (candidate !== undefined && !keyUnavailable(candidate, keys, replacements)) return reserveKey(candidate, keys);
   }
+  throw new Error('stored key replacement namespace exhausted');
+}
+
+function reserveKey(candidate, keys) {
   keys.add(JSON.parse(`"${candidate}"`));
   return candidate;
 }
 
+function recoveryKey(source, spans, index) {
+  const filler = KEY_FILLERS[index % KEY_FILLERS.length];
+  // Rebuild EVERY span: no unchanged token tail can retain a held value.
+  const masked = spans.map((span) => ({ ...span, token: filler.repeat(byteLength(source.slice(span.start, span.end))) }));
+  const base = replacedKey(source, masked);
+  const first = spans[0];
+  const length = byteLength(source.slice(first.start, first.end));
+  const suffix = keySuffix(Math.floor(index / KEY_FILLERS.length));
+  if (suffix.length > length) return undefined;
+  return base.slice(0, first.start) + filler.repeat(length - suffix.length) + suffix + base.slice(first.start + length);
+}
+
 function locateKeyRange(line, range, replacements, target, lineStart, located) {
-  const source = line.slice(range.start, range.end);
+  // Canonical spelling gives every duplicate decoded key the same repair, even across different escapes.
+  const source = JSON.stringify(range.value).slice(1, -1);
   const spans = keySpans(range, source, replacements);
   if (!spans.length) return;
-  // One atomic range per key lets collision handling alter only masked bytes, without transient duplicate keys.
+  let replacement = range.repairedKeys.get(range.value);
+  if (replacement === undefined) {
+    replacement = uniqueKey(source, spans, range.keys, replacements);
+    range.repairedKeys.set(range.value, replacement);
+  }
+  const expected = line.slice(range.start - 1, range.end + 1);
+  replacement = `"${replacement}"`;
+  // Extra escape bytes become JSON whitespace OUTSIDE the key, preserving both bytes and duplicate semantics.
+  replacement += ' '.repeat(byteLength(expected) - byteLength(replacement));
+  // One atomic quoted-key range preserves valid JSON after each individual write.
   located.push({
-    offset: lineStart + byteLength(line.slice(0, range.start)), expected: source,
-    replacement: uniqueKey(source, spans, range.keys, replacements), length: byteLength(source),
+    offset: lineStart + byteLength(line.slice(0, range.start - 1)), expected,
+    replacement, length: byteLength(expected),
     recordOffset: lineStart, recordLength: byteLength(line), toolUseId: target?.kind === 'tool-use' ? target.toolUseId : '',
   });
+}
+
+function safeValueReplacement(escaped, token, replacements) {
+  const length = byteLength(escaped);
+  const candidate = paddedKeySpan(escaped, { start: 0, end: escaped.length, token });
+  const unsafe = (value) => replacements.some(({ raw }) => raw && value.includes(raw));
+  if (!unsafe(JSON.parse(`"${candidate}"`))) return candidate;
+  for (const filler of KEY_ALPHABET) {
+    const mask = filler.repeat(length);
+    if (!unsafe(mask)) return mask;
+  }
+  throw new Error('stored value replacement namespace exhausted');
 }
 
 function locateInRange(line, range, replacements, target, lineStart, located) {
       const source = line.slice(range.start, range.end);
       for (const { raw, token } of replacements) {
+        if (!raw) continue;
         const escaped = JSON.stringify(raw).slice(1, -1);
         for (let index = source.indexOf(escaped); index !== -1; index = source.indexOf(escaped, index + escaped.length)) {
           const length = byteLength(escaped);
-          const encoded = JSON.stringify(token).slice(1, -1);
-          // Escaped and padded by bytes; a token too long for the span is replaced by asterisks, never skipped.
-          const replacement = byteLength(encoded) <= length ? encoded + '*'.repeat(length - byteLength(encoded)) : '*'.repeat(length);
+          // Pad by bytes; unsafe or oversized tokens fall back to a checked mask.
+          const replacement = safeValueReplacement(escaped, token, replacements);
           located.push({
             offset: lineStart + byteLength(line.slice(0, range.start + index)), expected: escaped, replacement, length,
             recordOffset: lineStart, recordLength: byteLength(line), toolUseId: target?.kind === 'tool-use' ? target.toolUseId : '',
