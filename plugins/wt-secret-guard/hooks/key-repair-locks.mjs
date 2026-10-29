@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { locateReplacements } from './prompt-storage.js';
 import { scrubToolUseStorage } from './prompt-storage-host.js';
 import { runRoundTwoLocks } from './key-repair-round2-locks.mjs';
+import { runRoundThreeLocks } from './key-repair-round3-locks.mjs';
 
 const held = 'fixture-held-key-Q7p9';
 const credential = `ghp_${'Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7cD0fG3hJ6'}`;
@@ -151,6 +152,7 @@ export async function realKeyRepair(dir) {
 export async function runKeyRepairLocks(f) {
   for (const run of [basicLocks, encodingLocks, collisionLocks, scopeLocks]) await run(f);
   await runRoundTwoLocks(f);
+  await runRoundThreeLocks(f);
   await f.test('key repair: real storage adapter and range writer preserve colliding keys', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'guard-key-repair-'));
     try { await realKeyRepair(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
