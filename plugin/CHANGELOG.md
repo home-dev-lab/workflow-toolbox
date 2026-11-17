@@ -9,6 +9,9 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 - `quality:changed` explains when an edited over-limit function forfeits its inherited allowance, including its original base values, while preserving regression verdicts and diagnostics for new functions.
 
+### Fixed
+- Lane-launching tests no longer fail when the machine already runs the maximum number of external lanes: the adopted-launcher consent tests and the skill-fence tests now use the isolated launcher fixture, and a saturated-counter test keeps the real cap refusal covered.
+
 ## [0.203.0] - 2026-11-25
 
 ### Added
