@@ -27,7 +27,7 @@
     `'inherit'` and raw model ids are excluded).
 - **Effort tiering (the second axis — pick it WITH the model, per stage).** Subagents
   inherit the session's reasoning effort unless a stage passes an explicit override
-  (`effort` on `agent()`, or the per-role `<role>Effort` knobs every pattern exposes).
+  (`effort` on `agent()`, or the per-role `<role>Effort` knobs agent-spawning patterns expose).
   Floors by stage class: classify/extract/mechanical → `'low'`; review/implement →
   `'high'`; verify/judge → `'high'` MINIMUM (never below — the cost lever is votes,
   not weaker verification); synthesize → `'medium'`; reserve `'xhigh'` for a genuine
@@ -56,8 +56,8 @@
   code-reviewer or TDD guide whose system prompt carries discipline the generic
   subagent lacks — via the `agentType` option. Launch-time exposure comes in two
   shapes: the STRUCTURED config envelope `args.agentTypes.<role>` (pr-review's
-  `agentTypes.review` AND `agentTypes.verify` — symmetric, both probe-resolved at entry
-  with graceful fallback — plus cross-model-verify's / independent-analysis's own
+  `agentTypes.review` AND `agentTypes.verify` — symmetric, both required-probed at entry
+  with fail-fast refusal if unavailable — plus cross-model-verify's / independent-analysis's own
   `agentTypes.verify`), and the
   dev-workflow family's older bespoke `*Type` knob family: `implementerType`
   (dev-implement's green), `fixerType` (dev-review-fix's fixer), `reviewerType`
@@ -120,7 +120,8 @@
       and keep wide fan-out roles (`taskType`, `attemptType`, reviewer fans) on Claude;
       big plan / token pricing → wide roles become proposable. Existing width knobs
       (`votes`, `votesPerClaim`, `maxItems`, `sizing`) are the throttle — there is
-      deliberately no toolkit-side concurrency limiter (one dated measurement, 2026-07-09,
+      no extra pattern-level concurrency limiter (the thin envelope separately bounds
+      its batch concurrency; one dated measurement, 2026-07-09,
       on one small plan tier: 16 concurrent calls all succeeded, the rate-limit wall
       absorbed by the CLI's own retry at a 5–8× latency cost; your tier's wall and
       latency multiplier WILL differ — re-measure on your plan; the bridge's hard ceiling
@@ -128,7 +129,7 @@
     - **Decorrelate by FAMILY, per role-pair.** The value is a producer and its verifier
       on UNRELATED model families. Fixed families: `codex:codex-rescue` = GPT/OpenAI;
       the standard subagent = Claude/Anthropic. The opencode bridge's family is
-      *configured, not fixed* — it runs whatever `OPENCODE_MODEL:` selects (`openai/gpt-6-luna`
+      *configured, not fixed* — it runs whatever `OPENCODE_MODEL:` selects (`openai/gpt-6-sol`
       when unspecified — the SAME family as `codex:codex-rescue`, so a caller pairing the
       two for decorrelation MUST set `OPENCODE_MODEL` to a non-OpenAI provider, e.g.
       `amazon-bedrock`; discover with `opencode models`) — so state
@@ -157,19 +158,23 @@
       WRAPPER's own Claude model per role, validated against the runtime model aliases.
       **Doctrine — a role routed to an external bridge (`agentTypes.<role>`) is a THIN RELAY,
       so its wrapper DEFAULTS to `haiku` and the run-global `perAgent.model` deliberately does
-      NOT reach it** (the external model does the reasoning; the wrapper only plumbs the CLI
+      NOT reach inventory/extract** (the external model does the reasoning; the wrapper only plumbs the CLI
       call, and a `haiku` wrapper makes a self-answer failure far cheaper to absorb). An
-      explicit `models.<role>` overrides that default; on the verify role `models.verify` wins
-      over the legacy `verifierModel`. The Claude-side judgment stages (dedup, synthesis) keep
+      explicit `models.<role>` overrides that default; on the verify role the precedence is
+      `perAgent.model`, then `models.verify`, then the legacy `verifierModel`, then the pattern
+      default. Thus `perAgent.model` can override the verify wrapper's cheap default.
+      The Claude-side judgment stages (dedup, synthesis) keep
       their own tier — the doctrine touches only the bridge-routed roles. (The verify fan gets
       the same `haiku` default from `adversarialVerification` itself when its `verifierType`
       routes to a registered external CLI, so this default is consistent across all three roles.)
     - **The user can PRE-DECIDE via config — then don't re-ask.** A standing
       `agentTypes.<role>` entry in the user's launch config / project instructions is
       the structured, deterministic pre-decision channel; respect it silently (the
-      entry IS the decision). Availability still resolves at run time: every migrated
-      workflow probes the requested type once (`probeAgentType`) and degrades to the
-      standard subagent with the reason reported in the result's `probe` field.
+      entry IS the decision). Availability still resolves at run time: migrated
+      workflows probe the requested type (`probeAgentType`); explicit routing in
+      `pr-review`, `cross-model-verify`, `independent-analysis`, and the audits uses
+      `required: true` and refuses when unavailable. Optional library routing can
+      degrade to the standard subagent with the reason reported in its probe result.
       - **`required: true` turns the graceful probe fallback into a launch fence.** By DEFAULT
         `probeAgentType` degrades an unavailable type to the standard (Claude) subagent —
         correct for library default-routing / an optional optimisation. Passing
@@ -177,7 +182,7 @@
         actionable error instead: when an author-set `agentTypes.<role>` makes the cross-family
         semantics the step's meaning, silently degrading to the same family betrays that intent
         and burns the run's tokens on verdicts a downstream gate then voids. Config errors
-        (blank `agentType` / `expectedToken`) still throw synchronously regardless of `required`.
+        (blank `agentType` / `expectedToken`) still reject at entry regardless of `required`.
     - **The probe validates AVAILABILITY, not per-call COMPLIANCE.** A bridge whose
       no-self-answer discipline lives only in prompt/skill text can be overridden by the
       routed task's own instructions — a verification prompt that says "READ these files
@@ -193,8 +198,7 @@
       `MANIFEST: <path>` line and the manifest's tasks point at the per-task answer files the
       script wrote; an envelope that answered itself has NEITHER, whatever `toolCalls` says, and a
       wrapper-side `git diff` still counts as a tool call but NOT as evidence the external model
-      ran (`plugin/bin/wt-opencode-envelope.mjs:10-16`, `plugin/bin/wt-opencode-envelope.mjs:114-122`,
-      `plugin/bin/wt-opencode-envelope.mjs:659-675`, `plugin/CHANGELOG.md:11-12`). The toolbox runs
+      ran (`plugin/bin/wt-opencode-envelope.mjs:10-16`, `plugin/bin/wt-opencode-envelope.mjs:120-126`). The toolbox runs
       this check automatically: the audit report (`wt:report`, and the plugin's Stop hook) carries
       an `## External delegation` section that scans each routed agent's transcript for real
       external-CLI `tool_use` and flags agents that show none, and the observe-ui agent panel shows
@@ -203,9 +207,10 @@
         prompt/skill discipline.** A matcher-narrowed `PreToolUse` hook
         (`wt-verifier-cli-guard-hook.mjs`), registered in the plugin MANIFEST — deliberately NOT
         in the agent's own frontmatter, because a plugin-installed agent's `hooks:` frontmatter
-        is ignored — DENIES the verifier's `StructuredOutput` verdict until a real external-CLI
-        invocation is present in its transcript, so a self-answer literally cannot emit a verdict
-        (fail-fast enforcement of the same three-sources rule). Copying the agent OUT of the
+        is ignored — DENIES the verifier's `StructuredOutput` verdict when neither a completed
+        external-CLI marker nor a transcript invocation is found. This guard fails open on
+        missing agent identity/transcript metadata or internal errors; it is not an unconditional
+        guarantee against self-answering. Copying the agent OUT of the
         plugin into a standalone `~/.claude/agents/` file loses the manifest hook — such a copy
         must carry its own `hooks:` frontmatter block to keep the guard.
     - **Check plugin-agent availability on headless launches.** A raw headless-SDK
@@ -214,8 +219,8 @@
       Claude. `wt-observe launch` closes this for its delegated runs: the launcher
       hands the server an agents-only plugin bundle (`plugin/launch-agents/`) to load
       into each delegated session, so plugin agentTypes resolve there — this needs a
-      current launcher AND server; on an older pair the fences degrade gracefully to
-      the Claude fallback. The probe makes either outcome safe and visible; when the
+      current launcher AND server; on an older pair optional probes degrade gracefully,
+      while required probes refuse. The probe makes either outcome visible; when the
       user WANTS the external verdict, verify the launch path provides it (an
       in-session Workflow tool launch always does).
     - **Brief the bridge like any other agent — it gets NO ambient context by
@@ -269,7 +274,7 @@
         `OPENCODE_WORKDIR` exists.
       - **`OPENCODE_DIRECT_READS: yes` (secondary, config-dependent).** Only for files
         not covered by one working directory AND when the user's `opencode` config grants
-        `permission.external_directory` for them — a per-project
+        `permission.external_directory` for them — a global
         `~/.config/opencode/opencode.jsonc` with e.g.
         `permission: { external_directory: { "*": "ask", "/abs/repo/**": "allow" } }`
         (⚠ the LAST matching rule wins, so the `"*"` catch-all must come FIRST or it
@@ -278,26 +283,29 @@
       All three are safe by construction: if opencode is refused a listed read (an
       `external_directory … auto-rejecting` line in its output), the wrapper falls back
       ONCE to full inlining for that call, so a machine without the setup simply runs the
-      portable default. Nothing beyond the sub-`$PWD` AUTO case is ever automatic — pass
-      the line to opt in.
+      portable default. Compositions using `opencodeWorkdirLine` automatically inject
+      `OPENCODE_WORKDIR` from `repoRoot` for recognized bridge routes; other callers pass
+      the line to opt in. `OPENCODE_DIRECT_READS` remains explicit.
 - **`agentType` is ALSO a capability FENCE — and capability denial beats instruction.** A
-  leaf `agent()` receives the FULL ambient context as injected TEXT (every rule + the memory
+  default-type leaf `agent()` receives the FULL ambient context as injected TEXT (every rule + the memory
   index + the skill listing — verified), so a leaf that HAS `Write`/`Edit`/`Bash`/an MCP can
   act on a rule it merely *read* ("save memory after every task", "auto-commit when green")
   and mutate your memory, the board, or the repo when you wanted a read-only pass. Guard by
   REMOVING the capability, not by instructing it away:
   - **Capability first.** Define a registered agentType `.md` whose frontmatter withholds
     exactly what the leaf must not do — `tools` (allowlist) / `disallowedTools` (denylist) /
-    `skills`: no `Write`/`Edit` → can't touch memory files; no `Bash` → can't `git commit`;
-    no board MCP → can't move cards; omit the save-memory skill → can't run it. A tool the
-    leaf lacks cannot be misused — a mechanical guarantee an instruction is not.
+    `skills`. Use an exact read-only allowlist such as `Read, Grep, Glob` to exclude writes,
+    execution, messaging, and mutating MCP tools: withholding `Write`/`Edit`/`Bash` alone
+    does not exclude an MCP with equivalent powers. Skill omission is not a tool fence.
+    A tool the leaf lacks cannot be misused — a mechanical guarantee an instruction is not.
   - **Instruction is only the backstop, for what you can't cleanly deny.** `Bash` is the
     escape hatch (an agent that needs it can still commit / write / curl, and you can't drop
     git without dropping Bash) — THERE, add an explicit non-goals line to the agentType's own
     prompt ("do NOT commit, push, write memory, or modify the board"). Instruction ALONE, on
     a capable leaf that also has "auto-commit" in its injected context, is the unreliable case.
   - **Harness vs SDK.** On the Workflow-tool (`agent()`) path this frontmatter fence is the
-    ONLY capability lever — no per-call `tools`, and the ambient text can't be shed. On the SDK
+    capability lever — no per-call `tools`; the shipped `lean` and `leaf-readonly` definitions
+    also set `omitClaudeMd: true` to omit CLAUDE.md injection. On the SDK
     path we own `query()`, so `settingSources: []` sheds the ambient rules text too and
     `@workflow-toolbox/smoke`'s `leastPrivilegeOptions()` bakes the safe defaults (no
     tools/skills/mcp/ambient, `strictMcpConfig` on) — proven by `pnpm canary:agents`.
@@ -353,12 +361,13 @@
     Pass `{ disabled: true }` only when a workflow genuinely needs its leaves to coordinate —
     thread it from a launch-time `messaging: true` arg via the shared `parseConfig` (a
     recognized top-level slice, parsed to `WorkflowConfig.messaging`) so a LAUNCHER, not just
-    the author, can opt out per run. `workflow-toolbox scaffold` wires this in by default for
-    every new workflow; `pr-review` and `independent-analysis` are retrofitted as the
-    reference examples — the remaining bundled `toolkit/examples/*.workflow.ts` compositions
-    have not been retrofitted yet (adopt the same one-line wrap when you touch them).
+    the author, can opt out per run. `workflow-toolbox scaffold` wires in the fence by default
+    for every new workflow, but the generated skeleton does not yet parse/thread `messaging`;
+    add that launch-time wiring when needed. `pr-review` and `independent-analysis` are
+    reference examples; other compositions, including `docs-audit` and `dev-ground`, also
+    use the fence. Check each composition's `run()` before adding it.
   - **Ambient-context cost is a SEPARATE axis from capability — `lean` addresses it, `leaf`
-    doesn't.** Every agent a toolkit workflow spawns is injected with the FULL ambient
+    doesn't.** Default-type agents a toolkit workflow spawns are injected with the FULL ambient
     context of the launching session (every rule, the memory index, the whole skill/MCP
     tool listing) as text on every single spawn, paid as a cache-write per agent — even a
     `leaf`-fenced agent still pays this, since `disallowedTools` only removes SendMessage,
@@ -430,8 +439,10 @@ Both opencode bridges support caller-owned admission modules in their inherited 
 `WT_OPENCODE_ENVELOPE_ADMISSION` and `WT_OPENCODE_VERIFY_ADMISSION`, each with a matching
 `_TIMEOUT_MS` override (positive integer up to 2147483647; default 10000 ms). The absolute ES
 module's default `admit({ repo, request, env })` returns `null` or a non-empty refusal string.
-`repo` is the absolute workdir. The envelope's absolute `request` directory holds all rendered
-fan-out/generated/reduce prompts; the verifier supplies its absolute cwd-local task copy.
+When admission is configured, `repo` is a private repository snapshot used as the absolute
+execution workdir, with repository paths rewritten and `.git` metadata excluded. The
+envelope's absolute `request` directory holds all rendered fan-out/generated/reduce prompts;
+the verifier supplies its absolute task copy in the snapshot.
 Content-free availability/skill preflights precede admission; content-bearing tasks and retries
 follow it. Import, policy execution and clean worker exit share the deadline, including
 synchronous loops. Policies are trusted code, not sandboxed. Hook failures refuse closed with
@@ -447,17 +458,17 @@ instead of reasoning itself (`plugin/agents/opencode-envelope.md:3-7`,
 
 - **Route it through `agentTypes.<role>`, same as any other registered type.** The workflow's
   structured launch config already carries per-role routing in `args.agentTypes.<role>` and the
-  runtime wrapper detects the route by checking whether `opts.agentType` ends in
-  `opencode-envelope` before replacing the ordinary `agent()` call with the envelope protocol
+  runtime wrapper detects the route by checking whether the final colon-separated component
+  of `opts.agentType` equals `opencode-envelope` before replacing the ordinary `agent()` call with the envelope protocol
   (`plugin/skills/workflow-composer/SKILL.md:233-245`,
   `toolkit/packages/patterns/src/envelope-contract.ts:15-18`,
   `toolkit/packages/patterns/src/envelope-contract.ts:105-113`).
 - **Model and variant travel on directive lines to the envelope, not through the wrapper model.**
   The envelope accepts `OPENCODE_MODEL: <provider/model>` as the default external `--model`,
   `OPENCODE_VARIANT: <name>` as the external `--variant`, and per-task overrides in the tasks JSON;
-  when `OPENCODE_MODEL` is absent the script defaults to `openai/gpt-5.4`
-  (`plugin/agents/opencode-envelope.md:12-19`, `plugin/agents/opencode-envelope.md:55-69`,
-  `plugin/bin/wt-opencode-envelope.mjs:26-28`, `plugin/bin/wt-opencode-envelope.mjs:107-110`).
+  when `OPENCODE_MODEL` is absent the script defaults to `openai/gpt-6-luna`
+  (`plugin/agents/opencode-envelope.md:12-18`, `plugin/bin/wt-opencode-envelope.mjs:33-35`,
+  `plugin/bin/wt-opencode-envelope.mjs:112-117`).
 - **Do NOT spend `perAgent.model` on this wrapper.** The shipped envelope agent is already pinned
   to `haiku` / `low`, and the point of the route is that the EXTERNAL model does the reasoning;
   keep the wrapper cheap and let `OPENCODE_MODEL` choose the external family instead
@@ -469,9 +480,9 @@ instead of reasoning itself (`plugin/agents/opencode-envelope.md:3-7`,
   `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json`. That third fallback is what
   fixed Path A generally, but the agent docs also record the measured failure mode when a
   `--plugin-dir` checkout lets the registry resolve the marketplace cache instead of the active
-  checkout (`plugin/agents/opencode-envelope.md:19`, `plugin/agents/opencode-envelope.md:57-62`,
-  `plugin/launch-agents/agents/opencode-envelope.md:19`,
-  `plugin/launch-agents/agents/opencode-envelope.md:57-62`, `plugin/CHANGELOG.md:110-126`).
+  checkout (`plugin/agents/opencode-envelope.md:20`, `plugin/agents/opencode-envelope.md:109-115`,
+  `plugin/launch-agents/agents/opencode-envelope.md:20`,
+  `plugin/launch-agents/agents/opencode-envelope.md:109-115`).
 - **Patterns route it by wrapping the runtime with `withEnvelopeContract(rt)`.** The helper is
   documented as routing every `opencode-envelope` call through the single-task protocol, and the
   pattern implementations install it before they fan out, classify, verify, loop, or execute
