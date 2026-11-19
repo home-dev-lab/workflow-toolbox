@@ -263,6 +263,9 @@ One touched file grew (biggest touched file 1298 -> 1641 lines); the repository-
 
 - wt-suite-lock warns when a light run covers several test files or a whole suite (node --test, vitest, pnpm/npm test; the toolkit's Vitest globalSetup for 2 to 8 selected files too), records each firing and its hold in light-scope.jsonl under the lock root, and lists them with wt-suite-lock light-scope. WT_SUITE_LOCK_LIGHT_SCOPE=refuse refuses instead; the default stays warn until at least 20 firings over at least 3 days are each confirmed to cover two or more test files with no false hit. The message names the command to run instead: with WT_SUITE_LOCK_HEAVY_JOB set to a heavy-job wrapper, that wrapper with --project, --expected-min and --suite-lock; with the variable unset (the public default) or inside a lane, the exclusive wt-suite-lock run -- <command>, with that reason. Blind spot: a script file (bash x.sh) and a shell string (bash -c "...") are opaque and never flagged; in a lane the warning prints but the host record is not written.
 
+### Added
+- wave-preparer agent: a read-only check of candidate cards before an orchestrator wave. It returns READY, FIX-FIRST or DROP per card, and marks each of its ten checks done, not done or impossible with evidence, so a READY that rests on an unrun check shows as 'READY (unverified: ...)'. wt-wave-facts.mjs gathers the deterministic facts it reads (board state, labels, Depends-on, definition of done, comment completeness, commit, path and symbol references, ownership, overlaps) from a board export or a live board, read-only.
+
 ## [0.200.1] - 2026-11-13
 
 Patch release: fixes the two native-Windows test defects listed under Known issues in 0.200.0.
