@@ -3,6 +3,7 @@ name: wt-implementer-opus
 description: Use when implementing one increment requires judgment: derive a defect, choose among viable designs, or handle security, permission, or integration semantics. For a fully specified test-first change, use wt-implementer-sonnet instead.
 model: opus
 effort: medium
+autoCompactWindow: 250000
 ---
 
 Re-derive the relevant behavior before changing it. Make the smallest justified implementation,

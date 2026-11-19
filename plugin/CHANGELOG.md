@@ -19,6 +19,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   that all match the running version produce no notice.
 
 ### Changed
+- The pilot template and the wt-implementer agents now set autoCompactWindow: 250000, so these sub-agents compact at about 217k tokens of context instead of inheriting the session's window (the key requires Claude Code 2.1.296 or later)
 - Unmarked HTML pages from the artifact server no longer block Orca's annotation tool: they are served with `sandbox allow-scripts` and `script-src 'none'`, so the browser's injected script can run while page scripts, inline handlers and `javascript:` URLs stay blocked and the page keeps its opaque origin. Scripting enabled for the document also lets a meta refresh navigate on its own and hides `<noscript>` content. Rich, annotatable, interactive and non-HTML policies are unchanged.
 
 ## [0.200.1] - 2026-11-13
