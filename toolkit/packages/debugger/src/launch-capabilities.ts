@@ -171,13 +171,15 @@ function mergeCapabilitiesSpecs(
   return merged
 }
 
-/** Warning lines for the v0 boundary (card I3 scope extension): a `{ definitionFile }`
- *  observer entry's abstract `requires` are NOT resolved launcher-side (they live in a
- *  file the server resolves under the workflows roots). Emitted ONLY when a registry is
- *  present — on a harness-only machine nothing would resolve anyway, so the warning would
- *  be noise. The author sees it at launch, not by digging the run record. Kept internal-
- *  ref-free (the message ships in the CLI bin): it states the limitation self-containedly,
- *  no tracking id. `observers` is the raw args.observers array. */
+/** Warning lines for non-local `{ definitionFile }` entries: the launcher loads and
+ *  validates files found under its local workflow roots, resolving their abstract
+ *  `requires` against the machine registry. A file absent from every root (including
+ *  remote sources without local roots) passes through for the server to resolve; a path
+ *  escaping a root, or a present file that is unreadable or invalid, refuses the launch
+ *  before any warning (readObserverDefinitionFileRequires).
+ *  Emitted ONLY when a registry is present and the file is absent from `locallyResolved`;
+ *  a locally loaded file needs no warning. `observers` is the raw args.observers array.
+ *  The author sees this self-contained limitation at launch, not in the run record. */
 export function observerDefinitionFileWarnings(observers: readonly unknown[], registryPresent: boolean, locallyResolved = new Set<string>()): string[] {
   if (!registryPresent) return []
   const out: string[] = []
@@ -278,10 +280,11 @@ export function resolveObserverRequires(
   })
 }
 
-/** An observers entry's INLINE definition `requires` (card I3 scope extension), or null.
- *  v0 resolves requires for inline `{ definition }` entries only — a `{ definitionFile }`
- *  entry's requires live in a file the SERVER resolves under the workflows roots, which the
- *  launcher does not load (a documented boundary; those pass through unresolved). */
+/** An observers entry's INLINE definition `requires`, or null. This helper reads only
+ *  `{ definition }`; ownObserverResolutions also uses the launcher's definitionFileRequires
+ *  callback to load and validate files under local workflow roots and resolve their needs.
+ *  A file absent from every local root passes through without launcher resolution; an
+ *  escaping path or an invalid present file refuses the launch. */
 export function inlineObserverRequires(entry: unknown): CapabilityNeed[] | null {
   if (!isRecord(entry) || !isRecord(entry['definition'])) return null
   const req = (entry['definition'] as Record<string, unknown>)['requires']
