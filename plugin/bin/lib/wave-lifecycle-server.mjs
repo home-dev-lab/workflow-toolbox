@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { resolveAgentSdkRequire } from './sdk-resolution.mjs'
@@ -69,10 +70,21 @@ export function createWaveServer({ waveDir, cards, receipts = {}, sdk = null, sd
     const needed = dos(card).length
     const covered = sentenceCount(args.assessment ?? '')
     if (covered < needed) return refuse(`assessment covers ${covered} of ${needed} bullets`)
-    states[card.id] = args.decision === 'accept' ? 'accepted' : args.decision === 'escalate' ? 'escalated' : 'rejected'
     const decisionPath = path.join(root, 'cards', String(card.id), 'decision.json')
-    fs.mkdirSync(path.dirname(decisionPath), { recursive: true })
-    fs.writeFileSync(decisionPath, `${JSON.stringify({ decision: args.decision, reason: args.reason, assessment: args.assessment }, null, 2)}\n`)
+    const tempPath = `${decisionPath}.${process.pid}.${randomUUID()}.tmp`
+    let fd
+    try {
+      fs.mkdirSync(path.dirname(decisionPath), { recursive: true })
+      fd = fs.openSync(tempPath, 'wx')
+      try { fs.writeFileSync(fd, `${JSON.stringify({ decision: args.decision, reason: args.reason, assessment: args.assessment }, null, 2)}\n`) } finally { fs.closeSync(fd) }
+      fs.renameSync(tempPath, decisionPath)
+    } catch (error) {
+      if (fd !== undefined) {
+        try { fs.unlinkSync(tempPath) } catch (cleanup) { return refuse(`cannot write ${decisionPath}: ${error.message}; cannot clean ${tempPath}: ${cleanup.message}`) }
+      }
+      return refuse(`cannot write ${decisionPath}: ${error.message}`)
+    }
+    states[card.id] = args.decision === 'accept' ? 'accepted' : args.decision === 'escalate' ? 'escalated' : 'rejected'
     const result = `decided ${args.decision} card=${card.id}`
     handled.set(args.tool_use_id, { shape, result })
     return result
