@@ -106,7 +106,12 @@ export const spawningTestFiles = [
   'packages/build/test/lane-sandbox.test.ts',
   'packages/build/test/lane-saturation-hook.test.ts',
   'packages/build/test/lane-supervisor-core.test.ts',
+  'packages/build/test/launcher-delivery.node.test.mjs',
   'packages/build/test/launcher-emitters.node.test.mjs',
+  'packages/build/test/launcher-journal.node.test.mjs',
+  'packages/build/test/launcher-maildir.node.test.mjs',
+  'packages/build/test/launcher-review.node.test.mjs',
+  'packages/build/test/launcher-routing.node.test.mjs',
   'packages/build/test/launcher-routing.test.ts',
   'packages/build/test/launcher-wait.node.test.mjs',
   'packages/build/test/lesson-harvest-hook.test.ts',
@@ -442,7 +447,8 @@ function spawnsProcess(path) {
 
 export function scanSpawningTestFiles(root = ROOT) {
   return TEST_ROOTS.flatMap((directory) => testFilesUnder(resolve(root, directory)))
-    .filter(spawnsProcess)
+    // Standalone Node tests run through wrappers, including those spawning through shared helpers.
+    .filter((path) => path.endsWith('.node.test.mjs') || spawnsProcess(path))
     .map((path) => relative(root, path).replaceAll('\\', '/'))
     .sort()
 }

@@ -16,9 +16,6 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - The artifact server, its session holder and the Observatory server set distinct runtime process titles
   (`wt-artifact-srv`, `wt-artifact-hol` and `wt-observe-srv`), allowing Linux memory-pressure tools to
   distinguish them from other Node processes without renaming their children.
-
-### Fixed
-
 - Delegate-launched lanes now retain an explicit `--launcher-agent` identity (or
   `WT_LAUNCHER_AGENT`) and route lane exits to that launcher's private event files. The extended
   `wt-lane-wait --launcher-agent <id>` wakes a delegate's own background command

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { checkSpawningTestFiles, scanNativeHookTestImports, scanSpawningTestFiles, spawningTestFiles } from '../spawning-test-files.mjs'
@@ -61,6 +61,12 @@ describe('process-spawning test scheduling', () => {
     expect(standalone.length).toBeGreaterThan(0)
     expect(spawning.filter((file) => file.endsWith('.node.test.mjs'))).toEqual([])
     expect(spawning).toContain('packages/build/test/launcher-routing.test.ts')
+    const wrapper = readFileSync(resolve(root, 'packages/build/test/launcher-routing.test.ts'), 'utf8')
+    const names = wrapper.match(/it\.each\(\[([\s\S]*?)\]\)/)?.[1]
+    expect(names, 'wrapper must declare its standalone Node test names').toBeDefined()
+    const wrapped = [...names!.matchAll(/'([^']+)'/g)]
+      .map(([, name]) => `packages/build/test/${name}.node.test.mjs`)
+    expect(new Set(wrapped), 'wrapper must run exactly the standalone spawning inventory').toEqual(new Set(standalone))
   })
 
   it('does not exempt a nonexistent entry absent from the committed scheduling list', (ctx) => {

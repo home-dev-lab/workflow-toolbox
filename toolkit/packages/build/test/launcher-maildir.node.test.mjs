@@ -1,8 +1,38 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, renameSync, writeFileSync, writeSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 import { events, fixture, fresh, held, live, moduleUrl, scanner } from './helpers/launcher-fixtures.mjs'
+
+const journalModule = await import(moduleUrl('lib/host/launcher-journal.mjs'))
+const journalWrite = (...args) => writeSync(...args)
+
+test('Windows append after compaction retains completed frames through the write callback', (t) => {
+  const f = fixture(t), options = { ...f.options, platform: 'win32', journalWrite }
+  mkdirSync(f.box, { recursive: true })
+  const journal = journalModule.openLauncherJournal({ box: f.box }, options)
+  let retained
+  try {
+    for (let index = 0; journal.bytes < 65_536; index++) {
+      retained = ['claim', 'printed', 'done'].map((type) => ({ v: 1, type,
+        name: `1-${index}-retained.json`, token: '11111111-1111-4111-8111-111111111111', at: options.now }))
+      for (const record of retained) journalModule.appendJournalRecord(journal, record, options)
+      if (journal.bytes < 65_536) journal.transactions.at(-1).projected = true
+    }
+    journalModule.compactLauncherJournal(journal, options)
+    assert.equal(journal.transactions.length, 1, 'compaction must retain one completed transaction')
+    const prefix = readFileSync(journal.file)
+    const claim = { ...retained[0], name: '2-1-next.json' }
+    journalModule.appendJournalRecord(journal, claim, options)
+    const bytes = readFileSync(journal.file)
+    assert.deepEqual(bytes.subarray(0, prefix.length), prefix, 'append must preserve every retained frame')
+    assert.equal(bytes.length, journal.bytes, 'append must extend the compacted file at journal.bytes')
+    journalModule.closeLauncherJournal(journal)
+    const reopened = journalModule.openLauncherJournal({ box: f.box }, options)
+    try { assert.deepEqual(reopened.transactions.flatMap((item) => item.records), [...retained, claim]) }
+    finally { journalModule.closeLauncherJournal(reopened) }
+  } finally { journalModule.closeLauncherJournal(journal) }
+})
 
 test('A: a slow reader never blocks a one-shot publisher', async (t) => {
   const f = fixture(t)
@@ -94,6 +124,11 @@ test('F: Windows sharing retries are bounded and named without escaping', (t) =>
     assert.equal(result.ok,false,'exhausted publication must return a named failure');
     assert.match(reasons.join('\n'),/windows-sharing-retry-exhausted.*EPERM/);`)
   assert.equal(result.status, 0)
+})
+
+test('Windows partial-write rollback preserves earlier frames at a nonzero offset', (t) => {
+  const f = fixture(t)
+  mkdirSync(f.box, { recursive: true })
   fresh(f, String.raw`const open=fs.openSync,truncate=fs.ftruncateSync,flags=new Map();
     fs.openSync=(file,value,...args)=>{const fd=open(file,value,...args);flags.set(fd,value);return fd};
     fs.ftruncateSync=(fd,size)=>{
@@ -102,8 +137,14 @@ test('F: Windows sharing retries are bounded and named without escaping', (t) =>
     syncBuiltinESMExports();
     const m=await import(${JSON.stringify(moduleUrl('lib/host/launcher-journal.mjs'))});
     const optionsWin={...options,platform:'win32',reportReason:()=>{}};
-    const paths={box:${JSON.stringify(f.box)}},journal=m.openLauncherJournal(paths,optionsWin);
+    const paths={box:${JSON.stringify(f.box)}},seed=m.openLauncherJournal(paths,{...optionsWin,platform:'linux'});
     const claimRecord={v:1,type:'claim',name:'1-1-simulated.json',token:'11111111-1111-4111-8111-111111111111',at:options.now};
+    const earlier=['claim','printed','done'].map(type=>({...claimRecord,type,name:'1-0-earlier.json'}));
+    try {for(const record of earlier)m.appendJournalRecord(seed,record,optionsWin)} finally {m.closeLauncherJournal(seed)}
+    const journal=m.openLauncherJournal(paths,optionsWin);
+    assert.deepEqual(journal.transactions[0].records,earlier,'earlier frames must be valid before the failing write');
+    const prefix=fs.readFileSync(journal.file);
+    assert.ok(prefix.length>0,'rollback must start after earlier frames');
     let calls=0;
     try {
       assert.doesNotThrow(()=>m.appendJournalRecord(journal,claimRecord,{...optionsWin,
@@ -115,8 +156,10 @@ test('F: Windows sharing retries are bounded and named without escaping', (t) =>
         'simulated Windows claim must survive rollback and retry');
       assert.equal(calls,3,'a transient Windows claim must retry twice');
     } finally {m.closeLauncherJournal(journal)}
+    assert.deepEqual(fs.readFileSync(journal.file).subarray(0,prefix.length),prefix,'rollback must preserve earlier frames');
     const reopened=m.openLauncherJournal(paths,optionsWin);
-    try {assert.equal(reopened.transactions.length,1,'retry must leave one valid claim')}
+    assert.ok(reopened,'retry must leave a complete journal');
+    try {assert.deepEqual(reopened.transactions.flatMap(item=>item.records),[...earlier,claimRecord],'retry must retain earlier frames and one valid claim')}
     finally {m.closeLauncherJournal(reopened)}`)
 })
 
@@ -190,9 +233,9 @@ for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
           if (phase === 'acknowledge' && to.includes(`${path.sep}done${path.sep}`)) failure()
           renameSync(from, to)
         }
-        options.journalWrite = (fd, bytes, offset, length) => {
-          if (phase === 'claim' && bytes.includes(Buffer.from('"type":"claim"'))) failure()
-          return writeSync(fd, bytes, offset, length)
+        options.journalWrite = (...args) => {
+          if (phase === 'claim' && args[1].includes(Buffer.from('"type":"claim"'))) failure()
+          return journalWrite(...args)
         }
         const lines = []
         const event = events.takeLauncherEvent('delegate', { ...options, deliver: (item) => { lines.push(item.line) } })
