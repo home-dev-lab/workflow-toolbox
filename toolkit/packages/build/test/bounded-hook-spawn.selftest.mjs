@@ -39,6 +39,65 @@ test('the audited import lock recognizes aliases and emitted fixture imports wit
   ]) assert.deepEqual(nativeSynchronousImportLines(source), [], source)
 })
 
+test('native audit detects require and dynamic-import sync bindings without matching mocks', () => {
+  for (const module of ['child_process', 'node:child_process']) {
+    for (const method of ['spawnSync', 'execFileSync', 'execSync']) {
+      for (const load of [`require('${module}')`, `await import('${module}')`]) {
+        for (const binding of [method, `${method}: run`]) {
+          const source = `const { ${binding} } = ${load}`
+          assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+        }
+        const source = `const cp = ${load}; cp.${method}('node')`
+        assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+      }
+      const source = `require('${module}').${method}('node')`
+      assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+    }
+  }
+  const generated = "const { spawnSync } = require('node:child_process'); spawnSync('node')"
+  for (const source of [`const s = \`${generated}\``, `const s = ${JSON.stringify(generated)}`]) {
+    assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+  }
+  assert.deepEqual(nativeSynchronousImportLines("// binding follows\nconst cp = require('child_process');\ncp.execFileSync('node')"), [2])
+  assert.deepEqual(nativeSynchronousImportLines("// binding follows\nconst { execSync } = await import('node:child_process')"), [2])
+  for (const source of [
+    "const { spawn } = require('node:child_process')",
+    "const cp = require('node:child_process'); cp.spawnSync = () => ({status: 0})",
+    "const { spawnSync } = require('../../test-support/bounded-hook-spawn.mjs')",
+    "const { spawnSync } = await import('../../test-support/bounded-hook-spawn.mjs')",
+    "// const { spawnSync } = require('node:child_process')",
+    "const cp = require('node:child_process'); const raw = cp.spawnSync; cp.spawnSync = function (...a) { return raw.apply(this, a) }",
+  ]) assert.deepEqual(nativeSynchronousImportLines(source), [], source)
+})
+
+test('native audit detects sync destructuring from child-process namespace bindings', () => {
+  for (const binding of [
+    "import * as cp from 'node:child_process'",
+    "import cp from 'child_process'",
+    "const cp = require('node:child_process')",
+    "const cp = await import('node:child_process')",
+  ]) {
+    for (const method of ['spawnSync', 'execFileSync', 'execSync']) {
+      for (const name of [method, `${method}: run`]) {
+        const source = `${binding}; const { ${name} } = cp`
+        assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+        assert.deepEqual(nativeSynchronousImportLines(`${binding};\n\nconst { ${name} } = cp`), [3], source)
+      }
+    }
+  }
+  const generated = "import * as cp from 'node:child_process'; const { spawnSync } = cp; spawnSync('node')"
+  for (const source of [`const s = \`${generated}\``, `const s = ${JSON.stringify(generated)}`]) {
+    assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+  }
+  for (const source of [
+    "import * as bounded from '../../test-support/bounded-hook-spawn.mjs'; const { spawnSync } = bounded",
+    "import * as cp from 'node:child_process'; const { spawn } = cp",
+    "import type * as cp from 'node:child_process'; const { spawnSync } = cp",
+    "import type cp from 'node:child_process'; cp.spawnSync('node')",
+    "import { type spawnSync } from 'node:child_process'",
+  ]) assert.deepEqual(nativeSynchronousImportLines(source), [], source)
+})
+
 test('both bounded import depths retain spawning, ambient-state and fixed-wait census coverage', () => {
   const root = mkdtempSync(join(tmpdir(), 'bounded-census-parity-'))
   try {

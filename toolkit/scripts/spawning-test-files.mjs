@@ -294,35 +294,69 @@ export const boundedHookTestFiles = [
   'scripts/test/host-entry-guard.test.ts',
 ]
 
-function callsNamespaceSync(source, name) {
-  let found = false
+const NATIVE_SYNC_FUNCTIONS = new Set(['spawnSync', 'execFileSync', 'execSync'])
+
+function isNativeModule(name) {
+  // The census also accepts relative bounded-helper paths; the native audit does not.
+  return CHILD_PROCESS_MODULES.has(name) && !name.includes('/')
+}
+
+function loadsNativeModule(node) {
+  if (!node) return false
+  if (ts.isAwaitExpression(node)) node = node.expression
+  let name = moduleName(node)
+  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
+    && node.arguments.length === 1 && ts.isStringLiteral(node.arguments[0])) name = node.arguments[0].text
+  return isNativeModule(name)
+}
+
+function isNativeImport(node) {
+  if (!ts.isImportDeclaration(node)) return false
+  if (!ts.isStringLiteral(node.moduleSpecifier)) return false
+  return isNativeModule(node.moduleSpecifier.text) && !!node.importClause && !node.importClause.isTypeOnly
+}
+
+function nativeNamespaceBindings(source) {
+  const namespaces = new Map()
   const visit = (node) => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      const callee = node.expression
-      if (ts.isIdentifier(callee.expression) && callee.expression.text === name
-        && ['spawnSync', 'execFileSync', 'execSync'].includes(callee.name.text)) found = true
+    if (isNativeImport(node)) {
+      const clause = node.importClause
+      if (clause.name) namespaces.set(clause.name.text, node)
+      if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) namespaces.set(clause.namedBindings.name.text, node)
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && loadsNativeModule(node.initializer)) {
+      namespaces.set(node.name.text, node)
     }
     ts.forEachChild(node, visit)
   }
   visit(source)
-  return found
+  return namespaces
 }
 
-function nativeClauseUsesSync(clause, source) {
-  if (!clause || clause.isTypeOnly) return false
-  if (clause.name && callsNamespaceSync(source, clause.name.text)) return true
-  const bindings = clause.namedBindings
-  if (!bindings) return false
-  if (ts.isNamespaceImport(bindings)) return callsNamespaceSync(source, bindings.name.text)
-  return bindings.elements.some(element => !element.isTypeOnly
-    && ['spawnSync', 'execFileSync', 'execSync'].includes(element.propertyName?.text ?? element.name.text))
+function destructuresNativeSync(node, namespaces) {
+  if (!ts.isVariableDeclaration(node) || !ts.isObjectBindingPattern(node.name) || !node.initializer) return false
+  const fromNamespace = ts.isIdentifier(node.initializer) && namespaces.has(node.initializer.text)
+  if (!fromNamespace && !loadsNativeModule(node.initializer)) return false
+  return node.name.elements.some(element => !element.dotDotDotToken
+    && NATIVE_SYNC_FUNCTIONS.has(element.propertyName?.text ?? element.name.text))
 }
 
-function importsNativeSync(node, source) {
-  if (!ts.isImportDeclaration(node)) return false
-  if (!ts.isStringLiteral(node.moduleSpecifier)) return false
-  if (!['child_process', 'node:child_process'].includes(node.moduleSpecifier.text)) return false
-  return nativeClauseUsesSync(node.importClause, source)
+function importsNamedNativeSync(node) {
+  if (!isNativeImport(node)) return false
+  const bindings = node.importClause.namedBindings
+  return bindings && ts.isNamedImports(bindings) && bindings.elements.some(element => !element.isTypeOnly
+    && NATIVE_SYNC_FUNCTIONS.has(element.propertyName?.text ?? element.name.text))
+}
+
+function nativeSyncSite(node, namespaces) {
+  if (importsNamedNativeSync(node)) return node
+  if (destructuresNativeSync(node, namespaces)) return node
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return undefined
+  const callee = node.expression
+  if (!NATIVE_SYNC_FUNCTIONS.has(callee.name.text)) return undefined
+  if (ts.isIdentifier(callee.expression)) return namespaces.get(callee.expression.text)
+  if (loadsNativeModule(callee.expression)) return callee.expression
+  return undefined
 }
 
 function embeddedSource(node) {
@@ -334,10 +368,12 @@ function embeddedSource(node) {
 export function nativeSynchronousImportLines(source, depth = 0) {
   if (depth > 8) return []
   const parsed = ts.createSourceFile('fixture.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const namespaces = nativeNamespaceBindings(parsed)
   const lines = []
   const visit = (node) => {
     const line = parsed.getLineAndCharacterOfPosition(node.getStart(parsed)).line + 1
-    if (importsNativeSync(node, parsed)) lines.push(line)
+    const site = nativeSyncSite(node, namespaces)
+    if (site) lines.push(parsed.getLineAndCharacterOfPosition(site.getStart(parsed)).line + 1)
     const embedded = embeddedSource(node)
     if (embedded.includes('child_process') && nativeSynchronousImportLines(embedded, depth + 1).length) lines.push(line)
     ts.forEachChild(node, visit)
