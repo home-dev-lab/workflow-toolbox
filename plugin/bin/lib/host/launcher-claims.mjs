@@ -5,6 +5,7 @@ import { eventNames, eventOperation, eventReason, readEvent } from './launcher-m
 import { appendJournalRecord, syncJournalDirectory } from './launcher-journal.mjs'
 import { readerDead } from './launcher-reader.mjs'
 
+/** @knipTestSeam Computed import in launcher-review.node.test.mjs. */
 export { readerDead } from './launcher-reader.mjs'
 
 export function recoverLegacyClaims(paths, options) {

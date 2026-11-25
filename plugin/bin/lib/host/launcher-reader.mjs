@@ -5,7 +5,7 @@ import { hostAdapter } from './adapter.mjs'
 import { refuseEventSymlink } from './launcher-event-io.mjs'
 import { eventReason } from './launcher-maildir.mjs'
 
-export function readerIdentity(pid) {
+function readerIdentity(pid) {
   const exact = hostAdapter.readProcessIdentity(pid)
   if (exact.status === 'known') return exact.startIdentity
   if (hostAdapter.platform === 'linux') return null
@@ -20,7 +20,7 @@ function identityKind(value) {
   return match && Number.isFinite(Number(match[2])) ? `snapshot:${match[1]}` : null
 }
 
-export function readerOwnerDead(owner, options) {
+function readerOwnerDead(owner, options) {
   if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0) { eventReason(options, 'reader-owner-unknown'); return false }
   const execution = hostAdapter.readProcessExecutionState(owner.pid)
   const live = execution.status === 'unknown' ? hostAdapter.readProcessLiveness(owner.pid) : execution

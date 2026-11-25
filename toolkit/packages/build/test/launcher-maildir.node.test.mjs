@@ -94,6 +94,30 @@ test('F: Windows sharing retries are bounded and named without escaping', (t) =>
     assert.equal(result.ok,false,'exhausted publication must return a named failure');
     assert.match(reasons.join('\n'),/windows-sharing-retry-exhausted.*EPERM/);`)
   assert.equal(result.status, 0)
+  fresh(f, String.raw`const open=fs.openSync,truncate=fs.ftruncateSync,flags=new Map();
+    fs.openSync=(file,value,...args)=>{const fd=open(file,value,...args);flags.set(fd,value);return fd};
+    fs.ftruncateSync=(fd,size)=>{
+      if(flags.get(fd)&fs.constants.O_APPEND)throw Object.assign(new Error('Windows append handle cannot truncate'),{code:'EPERM'});
+      return truncate(fd,size)};
+    syncBuiltinESMExports();
+    const m=await import(${JSON.stringify(moduleUrl('lib/host/launcher-journal.mjs'))});
+    const optionsWin={...options,platform:'win32',reportReason:()=>{}};
+    const paths={box:${JSON.stringify(f.box)}},journal=m.openLauncherJournal(paths,optionsWin);
+    const claimRecord={v:1,type:'claim',name:'1-1-simulated.json',token:'11111111-1111-4111-8111-111111111111',at:options.now};
+    let calls=0;
+    try {
+      assert.doesNotThrow(()=>m.appendJournalRecord(journal,claimRecord,{...optionsWin,
+        journalWrite:(...args)=>{
+          if(++calls<3){
+            if(calls===1)fs.writeSync(args[0],args[1],args[2],5,args[4]);
+            throw Object.assign(new Error('sharing failure'),{code:'EPERM'})}
+          return fs.writeSync(...args)}}),
+        'simulated Windows claim must survive rollback and retry');
+      assert.equal(calls,3,'a transient Windows claim must retry twice');
+    } finally {m.closeLauncherJournal(journal)}
+    const reopened=m.openLauncherJournal(paths,optionsWin);
+    try {assert.equal(reopened.transactions.length,1,'retry must leave one valid claim')}
+    finally {m.closeLauncherJournal(reopened)}`)
 })
 
 test('G: forced pending-name collision never overwrites either event', (t) => {

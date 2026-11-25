@@ -3,8 +3,8 @@ import { completeLauncherWrite } from './host/launcher-event-io.mjs'
 import { eventReason } from './host/launcher-maildir.mjs'
 export { launcherId } from './host/launcher-events.mjs'
 
-export const LAUNCHER_MISSING_GRACE_MS = 120_000
-export const LAUNCHER_UNCONSUMED_GRACE_MS = 3_420_000
+const LAUNCHER_MISSING_GRACE_MS = 120_000
+const LAUNCHER_UNCONSUMED_GRACE_MS = 3_420_000
 const singleLine = (value) => String(value).replace(/[\r\n\u2028\u2029]/g, ' ')
 export const launcherEnvIdentity = (env = process.env) => env.WT_LAUNCHER_AGENT ?? null
 export const launcherRestartFlag = (record, quote) => record.launcherAgentId ? ` --launcher-agent ${quote(record.launcherAgentId)}` : ''

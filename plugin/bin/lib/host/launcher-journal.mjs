@@ -4,12 +4,12 @@ import path from 'node:path'
 import { refuseEventSymlink } from './launcher-event-io.mjs'
 import { eventOperation, eventReason, removeEventFile } from './launcher-maildir.mjs'
 
-export const JOURNAL_LIMIT = 65_536
-export const JOURNAL_FRAME_MAX = 1_099
+const JOURNAL_LIMIT = 65_536
+const JOURNAL_FRAME_MAX = 1_099
 const PAYLOAD_MAX = 1_024
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
-export function journalFrame(record) {
+function journalFrame(record) {
   const bytes = Buffer.from(JSON.stringify(record))
   if (bytes.length > PAYLOAD_MAX) throw new Error('launcher-journal-record-too-large')
   return Buffer.concat([Buffer.from(`${bytes.length.toString(16).padStart(8, '0')}:${digest(bytes)}:`), bytes, Buffer.from('\n')])
@@ -63,9 +63,15 @@ export function syncJournalDirectory(directory, options) {
   try { fsyncSync(fd) } finally { closeSync(fd) }
 }
 
+function journalOpenFlags(options) {
+  // Windows append-only handles cannot truncate a failed or torn frame.
+  const append = (options.platform ?? process.platform) === 'win32' ? 0 : constants.O_APPEND
+  return constants.O_RDWR | append | (constants.O_NOFOLLOW ?? 0)
+}
+
 export function openLauncherJournal(paths, options) {
   const file = path.join(paths.box, 'delivery.journal'); refuseEventSymlink(file)
-  const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600)
+  const fd = openSync(file, journalOpenFlags(options) | constants.O_CREAT, 0o600)
   try {
     const info = fstatSync(fd)
     if (!info.isFile() || info.nlink !== 1) throw new Error('launcher-journal-not-private-file')
@@ -82,10 +88,10 @@ export function openLauncherJournal(paths, options) {
   } catch (error) { closeSync(fd); throw error }
 }
 
-function writeFrame(fd, bytes, write = writeSync) {
+function writeFrame(fd, bytes, write = writeSync, position = 0) {
   let offset = 0
   while (offset < bytes.length) {
-    const count = write(fd, bytes, offset, bytes.length - offset)
+    const count = write(fd, bytes, offset, bytes.length - offset, position + offset)
     if (count <= 0) throw new Error('launcher-journal-write-no-progress')
     offset += count
   }
@@ -105,7 +111,7 @@ export function appendJournalRecord(journal, record, options) {
   const frame = journalFrame(record)
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      writeFrame(journal.fd, frame, options.journalWrite); fsyncSync(journal.fd)
+      writeFrame(journal.fd, frame, options.journalWrite, journal.bytes); fsyncSync(journal.fd)
       applyRecord(journal.transactions, record); journal.bytes += frame.length
       return
     } catch (error) {
@@ -128,7 +134,7 @@ export function compactLauncherJournal(journal, options) {
     closeSync(journal.fd); journal.fd = undefined
     eventOperation('rename', next, journal.file, options)
     syncJournalDirectory(path.dirname(journal.file), options)
-    journal.fd = openSync(journal.file, constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0))
+    journal.fd = openSync(journal.file, journalOpenFlags(options))
     journal.bytes = bytes.length; journal.transactions = retained
   } finally { removeEventFile(next, options) }
 }

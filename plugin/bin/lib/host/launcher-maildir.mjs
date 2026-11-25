@@ -6,7 +6,7 @@ import { refuseEventSymlink } from './launcher-event-io.mjs'
 
 const pause = new Int32Array(new SharedArrayBuffer(4))
 const SHARING_ERRORS = new Set(['EPERM', 'EBUSY', 'EACCES'])
-export const eventName = () => `${process.pid}-${Date.now()}-${randomBytes(12).toString('hex')}`
+const eventName = () => `${process.pid}-${Date.now()}-${randomBytes(12).toString('hex')}`
 
 export function eventReason(options, reason, error) {
   const prefix = `${reason}`
@@ -27,7 +27,7 @@ export function eventOperation(kind, from, to, options) {
   }
 }
 
-export function privateEventDirectory(directory) {
+function privateEventDirectory(directory) {
   refuseEventSymlink(directory)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const info = lstatSync(directory)
