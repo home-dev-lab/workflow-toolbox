@@ -98,6 +98,63 @@ test('native audit detects sync destructuring from child-process namespace bindi
   ]) assert.deepEqual(nativeSynchronousImportLines(source), [], source)
 })
 
+test('native audit unwraps parenthesized initializers and call targets', () => {
+  for (const source of [
+    "const { spawnSync } = (require('node:child_process')); spawnSync('node')",
+    "import * as cp from 'node:child_process'; const { spawnSync } = (cp); spawnSync('node')",
+    "(await import('node:child_process')).spawnSync('node')",
+    "const cp = ((require('node:child_process'))); (cp.spawnSync)('node')",
+    "const cp = ((await import('node:child_process'))); ((cp)).execSync('x')",
+    "((require)('node:child_process').execSync)('x')",
+  ]) assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+  for (const source of [
+    "const cp = (require('node:child_process')); (cp.spawnSync) = () => ({status: 0})",
+    "const { spawnSync } = (require('../../test-support/bounded-hook-spawn.mjs'))",
+    "// (await import('node:child_process')).spawnSync('node')",
+  ]) assert.deepEqual(nativeSynchronousImportLines(source), [], source)
+})
+
+test('native audit detects computed string-literal destructuring keys', () => {
+  for (const load of ["require('node:child_process')", "await import('child_process')", 'cp']) {
+    for (const method of ['spawnSync', 'execFileSync', 'execSync']) {
+      const source = `import * as cp from 'node:child_process'; const { ['${method}']: run } = ${load}; run('node')`
+      assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+    }
+  }
+  for (const source of [
+    "const { [name]: run } = require('node:child_process')",
+    "const { ['spawn']: run } = require('node:child_process')",
+    "const { ['spawnSync']: run } = require('../../test-support/bounded-hook-spawn.mjs')",
+  ]) assert.deepEqual(nativeSynchronousImportLines(source), [], source)
+})
+
+test('native audit detects string-literal element-access calls', () => {
+  for (const source of [
+    "import * as cp from 'node:child_process'; cp['spawnSync']('node')",
+    "require('node:child_process')['execSync']('x')",
+    "(await import('child_process'))['execFileSync']('node')",
+    "const cp = require('child_process'); ((cp)['spawnSync'])('node')",
+  ]) assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+  for (const source of [
+    "import * as cp from 'node:child_process'; cp[name]('node')",
+    "import * as cp from 'node:child_process'; cp['spawn']('node')",
+    "import * as cp from 'node:child_process'; cp['spawnSync'] = () => ({status: 0})",
+    "require('../../test-support/bounded-hook-spawn.mjs')['execSync']('x')",
+  ]) assert.deepEqual(nativeSynchronousImportLines(source), [], source)
+})
+
+test('native audit preserves the first namespace binding for line attribution', () => {
+  for (const binding of [
+    "import * as cp from 'node:child_process'",
+    "import cp from 'node:child_process'",
+    "const cp = require('node:child_process')",
+    "const cp = await import('node:child_process')",
+  ]) {
+    const source = `${binding};\ncp.spawnSync('node');\nfunction f() { const cp = require('node:child_process'); }`
+    assert.deepEqual(nativeSynchronousImportLines(source), [1], source)
+  }
+})
+
 test('both bounded import depths retain spawning, ambient-state and fixed-wait census coverage', () => {
   const root = mkdtempSync(join(tmpdir(), 'bounded-census-parity-'))
   try {

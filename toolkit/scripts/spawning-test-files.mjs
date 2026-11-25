@@ -301,13 +301,19 @@ function isNativeModule(name) {
   return CHILD_PROCESS_MODULES.has(name) && !name.includes('/')
 }
 
+function unparenthesized(node) {
+  while (node && ts.isParenthesizedExpression(node)) node = node.expression
+  return node
+}
+
 function loadsNativeModule(node) {
+  node = unparenthesized(node)
   if (!node) return false
-  if (ts.isAwaitExpression(node)) node = node.expression
-  let name = moduleName(node)
-  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
-    && node.arguments.length === 1 && ts.isStringLiteral(node.arguments[0])) name = node.arguments[0].text
-  return isNativeModule(name)
+  if (ts.isAwaitExpression(node)) node = unparenthesized(node.expression)
+  if (!ts.isCallExpression(node) || node.arguments.length !== 1 || !ts.isStringLiteral(node.arguments[0])) return false
+  const target = unparenthesized(node.expression)
+  const loads = target.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(target) && target.text === 'require')
+  return loads && isNativeModule(node.arguments[0].text)
 }
 
 function isNativeImport(node) {
@@ -316,16 +322,20 @@ function isNativeImport(node) {
   return isNativeModule(node.moduleSpecifier.text) && !!node.importClause && !node.importClause.isTypeOnly
 }
 
+function rememberFirstBinding(namespaces, name, node) {
+  if (!namespaces.has(name)) namespaces.set(name, node)
+}
+
 function nativeNamespaceBindings(source) {
   const namespaces = new Map()
   const visit = (node) => {
     if (isNativeImport(node)) {
       const clause = node.importClause
-      if (clause.name) namespaces.set(clause.name.text, node)
-      if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) namespaces.set(clause.namedBindings.name.text, node)
+      if (clause.name) rememberFirstBinding(namespaces, clause.name.text, node)
+      if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) rememberFirstBinding(namespaces, clause.namedBindings.name.text, node)
     }
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && loadsNativeModule(node.initializer)) {
-      namespaces.set(node.name.text, node)
+      rememberFirstBinding(namespaces, node.name.text, node)
     }
     ts.forEachChild(node, visit)
   }
@@ -333,12 +343,19 @@ function nativeNamespaceBindings(source) {
   return namespaces
 }
 
+function nativeBindingKey(element) {
+  const key = element.propertyName ?? element.name
+  if (!ts.isComputedPropertyName(key)) return key.text
+  return ts.isStringLiteral(key.expression) ? key.expression.text : undefined
+}
+
 function destructuresNativeSync(node, namespaces) {
   if (!ts.isVariableDeclaration(node) || !ts.isObjectBindingPattern(node.name) || !node.initializer) return false
-  const fromNamespace = ts.isIdentifier(node.initializer) && namespaces.has(node.initializer.text)
-  if (!fromNamespace && !loadsNativeModule(node.initializer)) return false
+  const initializer = unparenthesized(node.initializer)
+  const fromNamespace = ts.isIdentifier(initializer) && namespaces.has(initializer.text)
+  if (!fromNamespace && !loadsNativeModule(initializer)) return false
   return node.name.elements.some(element => !element.dotDotDotToken
-    && NATIVE_SYNC_FUNCTIONS.has(element.propertyName?.text ?? element.name.text))
+    && NATIVE_SYNC_FUNCTIONS.has(nativeBindingKey(element)))
 }
 
 function importsNamedNativeSync(node) {
@@ -348,14 +365,21 @@ function importsNamedNativeSync(node) {
     && NATIVE_SYNC_FUNCTIONS.has(element.propertyName?.text ?? element.name.text))
 }
 
+function nativeCallKey(callee) {
+  if (ts.isPropertyAccessExpression(callee)) return callee.name.text
+  if (ts.isElementAccessExpression(callee) && ts.isStringLiteral(callee.argumentExpression)) return callee.argumentExpression.text
+  return undefined
+}
+
 function nativeSyncSite(node, namespaces) {
   if (importsNamedNativeSync(node)) return node
   if (destructuresNativeSync(node, namespaces)) return node
-  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return undefined
-  const callee = node.expression
-  if (!NATIVE_SYNC_FUNCTIONS.has(callee.name.text)) return undefined
-  if (ts.isIdentifier(callee.expression)) return namespaces.get(callee.expression.text)
-  if (loadsNativeModule(callee.expression)) return callee.expression
+  if (!ts.isCallExpression(node)) return undefined
+  const callee = unparenthesized(node.expression)
+  if (!NATIVE_SYNC_FUNCTIONS.has(nativeCallKey(callee))) return undefined
+  const receiver = unparenthesized(callee.expression)
+  if (ts.isIdentifier(receiver)) return namespaces.get(receiver.text)
+  if (loadsNativeModule(receiver)) return receiver
   return undefined
 }
 
