@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
+import * as ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
 // Node's --import / --loader take a module SPECIFIER, i.e. a URL. A bare OS path works on POSIX
@@ -18,32 +19,74 @@ const INLINE_FORM = new RegExp(`${FLAG}=(\\$\\{[^}]*\\}|[^\\s'"\`,]+)`, 'g')
 
 const URL_LITERAL = /^['"`](?:file|data):/
 
-function quotedEnd(source: string, start: number) {
-  for (let index = start + 1; index < source.length; index++) {
-    if (source[index] === '\\') index++
-    else if (source[index] === source[start]) return index
-  }
-  return source.length
+const OPEN = new Set([ts.SyntaxKind.OpenParenToken, ts.SyntaxKind.OpenBracketToken, ts.SyntaxKind.OpenBraceToken])
+const CLOSE = new Set([ts.SyntaxKind.CloseParenToken, ts.SyntaxKind.CloseBracketToken, ts.SyntaxKind.CloseBraceToken])
+const ENDS_OPERAND = new Set([
+  ts.SyntaxKind.Identifier, ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.BigIntLiteral,
+  ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NoSubstitutionTemplateLiteral, ts.SyntaxKind.TemplateTail,
+  ts.SyntaxKind.RegularExpressionLiteral, ts.SyntaxKind.CloseParenToken, ts.SyntaxKind.CloseBracketToken,
+  ts.SyntaxKind.CloseBraceToken, ts.SyntaxKind.ThisKeyword, ts.SyntaxKind.SuperKeyword,
+  ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword,
+])
+
+function rescanSlash(scanner: ts.Scanner, kind: ts.SyntaxKind, previous: ts.SyntaxKind) {
+  const slash = kind === ts.SyntaxKind.SlashToken || kind === ts.SyntaxKind.SlashEqualsToken
+  return slash && !ENDS_OPERAND.has(previous) ? scanner.reScanSlashToken() : kind
 }
 
-function expressionEnd(source: string, start: number) {
-  let depth = 0
-  for (let index = start; index < source.length; index++) {
-    const char = source[index]!
-    if ('\'"`'.includes(char)) index = quotedEnd(source, index)
-    else if ('([{'.includes(char)) depth++
-    else if (')]}'.includes(char)) {
-      if (depth === 0) return index
+function tokenDepth(scanner: ts.Scanner, kind: ts.SyntaxKind, depth: number, templates: number[]) {
+  if (kind === ts.SyntaxKind.CloseBraceToken && templates.at(-1) === depth) {
+    kind = scanner.reScanTemplateToken(false)
+    if (kind === ts.SyntaxKind.TemplateTail) {
+      templates.pop()
       depth--
     }
-    else if (depth === 0 && ',;\n'.includes(char)) return index
   }
-  return source.length
+  else if (kind === ts.SyntaxKind.TemplateHead) {
+    depth++
+    templates.push(depth)
+  }
+  else if (OPEN.has(kind)) depth++
+  else if (CLOSE.has(kind)) depth--
+  return { kind, depth }
+}
+
+function* tokens(source: string, start: number) {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, source)
+  scanner.resetTokenState(start)
+  const templates: number[] = []
+  let depth = 0
+  let previous = ts.SyntaxKind.Unknown
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    kind = rescanSlash(scanner, kind, previous)
+    const state = tokenDepth(scanner, kind, depth, templates)
+    kind = state.kind
+    depth = state.depth
+    yield { kind, depth, end: scanner.getTokenEnd(), text: scanner.getTokenText() }
+    previous = kind
+  }
+}
+
+function valueEnd(source: string, start: number) {
+  let end = start
+  for (const token of tokens(source, start)) {
+    if (token.depth < 0 || (token.depth === 0 && (token.kind === ts.SyntaxKind.CommaToken || token.kind === ts.SyntaxKind.SemicolonToken))) break
+    end = token.end
+  }
+  return end
+}
+
+function isIdentifier(token: { kind: ts.SyntaxKind, text: string } | undefined, text: string) {
+  return token?.kind === ts.SyntaxKind.Identifier && token.text === text
 }
 
 function isUrlExpression(text: string) {
-  const prefix = 'pathToFileURL('
-  return text.startsWith(prefix) && text.slice(expressionEnd(text, prefix.length)) === ').href'
+  const list = [...tokens(text, 0)]
+  if (!isIdentifier(list[0], 'pathToFileURL') || list[1]?.kind !== ts.SyntaxKind.OpenParenToken) return false
+  const close = list.findIndex((token, index) => index > 1 && token.kind === ts.SyntaxKind.CloseParenToken && token.depth === 0)
+  return close > 0 && list.length === close + 3
+    && list[close + 1]?.kind === ts.SyntaxKind.DotToken
+    && isIdentifier(list[close + 2], 'href')
 }
 
 function isUrlTemplate(text: string) {
@@ -59,7 +102,7 @@ function importFlagViolations(source: string) {
   const found: Array<{ value: string, ok: boolean }> = []
   for (const match of source.matchAll(ARRAY_FORM)) {
     const start = match.index + match[0].length
-    const value = source.slice(start, expressionEnd(source, start)).trim()
+    const value = source.slice(start, valueEnd(source, start)).trim()
     const resolved = /^[A-Za-z_$][\w$]*$/.test(value) ? declaredValue(source, value) ?? value : value
     found.push({ value, ok: isUrlExpression(resolved) || URL_LITERAL.test(resolved) })
   }
@@ -133,6 +176,34 @@ describe('node --import / --loader arguments are URLs', () => {
       'BAD join(b, c)',
       "BAD ${pathToFileURL(a).href ? 'C:' : pathToFileURL(b).href}",
       'ok ${pathToFileURL(preload).href}',
+    ])
+  })
+
+  it('reads values the way the JavaScript lexer does', () => {
+    const sample = [
+      'const env6 = `--import=${pathToFileURL(\n  preload\n).href}`',
+      'const env7 = `--import=${pathToFileURL(preload, undefined).href}`',
+      "args.push('--import', pathToFileURL(x /* ) */).href, cli)",
+      "args.push('--import', pathToFileURL(/x)/.source).href, cli)",
+      "spawn(node, [\n  '--import',\n  pathToFileURL(x).href // the hook\n])",
+      String.raw`args.push('--import', pathToFileURL(join(a, 'it\'s,)')).href)`,
+      'args.push(\'--import\', `data:text/javascript,${`a,${b}`}`, cli)',
+      String.raw`args.push('--import', pathToFileURL(join(a,b)).href` + "\n  "
+      + String.raw`? 'C:\\probe.mjs' : pathToFileURL(x).href, cli)`,
+      "args.push('--import', join(a, b) // x\n)",
+      "spawnSync(node, ['--import', pathToFileURL(x).href\n  + '/../C:/probe.mjs', cli])",
+    ].join('\n')
+    expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
+      'ok pathToFileURL(x /* ) */).href',
+      'ok pathToFileURL(/x)/.source).href',
+      'ok pathToFileURL(x).href',
+      String.raw`ok pathToFileURL(join(a, 'it\'s,)')).href`,
+      'ok `data:text/javascript,${`a,${b}`}`',
+      'BAD pathToFileURL(join(a,b)).href\n  ' + String.raw`? 'C:\\probe.mjs' : pathToFileURL(x).href`,
+      'BAD join(a, b)',
+      "BAD pathToFileURL(x).href\n  + '/../C:/probe.mjs'",
+      'ok ${pathToFileURL(\n  preload\n).href}',
+      'ok ${pathToFileURL(preload, undefined).href}',
     ])
   })
 
