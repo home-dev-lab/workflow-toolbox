@@ -17,19 +17,6 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   (`wt-artifact-srv`, `wt-artifact-hol` and `wt-observe-srv`), allowing Linux memory-pressure tools to
   distinguish them from other Node processes without renaming their children.
 
-## [0.202.0] - 2026-11-24
-
-### Added
-
-- Suite-lock journals record sampled process-tree CPU and resident-memory peaks, wall time and exits; status reports history-based job classes without changing admission.
-
-- `wt-suite-lock run --replace <ticket-number> -- <command> [args...]` can replace a
-  queued exclusive CLI command without losing its rank. The original waiter executes
-  the latest command with its existing working directory, environment and output
-  streams. Started, stale, legacy, parked, light and broker tickets are refused.
-  On storage without hard links, queued tickets still start their original command
-  and `--replace` refuses with a filesystem limitation message.
-
 ### Fixed
 
 - Delegate-launched lanes now retain an explicit `--launcher-agent` identity (or
