@@ -52,7 +52,9 @@ describe('process-spawning test scheduling', () => {
       expect([scanSpawningTestFiles(fixture), scanAmbientState(fixture), scanFixedWaits(fixture)]).toEqual(before)
     } finally { rmSync(fixture, { recursive: true, force: true }) }
   })
+})
 
+describe('standalone Node test scheduling', () => {
   it('schedules standalone Node tests through their Vitest wrapper only', async () => {
     const config = (await import('../../vitest.config.mts')).default
     const projects = config.test?.projects as Array<{ test: { name: string; include: string[] } }>
@@ -68,7 +70,9 @@ describe('process-spawning test scheduling', () => {
       .map(([, name]) => `packages/build/test/${name}.node.test.mjs`)
     expect(new Set(wrapped), 'wrapper must run exactly the standalone spawning inventory').toEqual(new Set(standalone))
   })
+})
 
+describe('process-spawning scheduling inventory', () => {
   it('does not exempt a nonexistent entry absent from the committed scheduling list', (ctx) => {
     const file = 'packages/build/test/nonexistent-scheduling-entry.test.ts'
     expect(existsSync(resolve(root, file))).toBe(false)
