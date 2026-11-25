@@ -12,13 +12,44 @@ const REPO = resolve(__dirname, '../../../..')
 const SELF = basename(__filename)
 const FLAG = '--(?:import|loader|experimental-loader)'
 // `'--import', <expr>` in an argv array.
-const ARRAY_FORM = new RegExp(`['"\`]${FLAG}['"\`]\\s*,\\s*([^,\\]\\n]+)`, 'g')
+const ARRAY_FORM = new RegExp(`['"\`]${FLAG}['"\`]\\s*,\\s*`, 'g')
 // `--import=<value>` inside a string or template (NODE_OPTIONS, a single argv entry).
 const INLINE_FORM = new RegExp(`${FLAG}=(\\$\\{[^}]*\\}|[^\\s'"\`,]+)`, 'g')
 
-const URL_EXPRESSION = /^pathToFileURL\(.*\)\.href$/s
 const URL_LITERAL = /^['"`](?:file|data):/
-const URL_TEMPLATE = /^(?:\$\{pathToFileURL\(.*\)\.href\}|file:|data:)/s
+
+function quotedEnd(source: string, start: number) {
+  for (let index = start + 1; index < source.length; index++) {
+    if (source[index] === '\\') index++
+    else if (source[index] === source[start]) return index
+  }
+  return source.length
+}
+
+function expressionEnd(source: string, start: number) {
+  let depth = 0
+  for (let index = start; index < source.length; index++) {
+    const char = source[index]!
+    if ('\'"`'.includes(char)) index = quotedEnd(source, index)
+    else if ('([{'.includes(char)) depth++
+    else if (')]}'.includes(char)) {
+      if (depth === 0) return index
+      depth--
+    }
+    else if (depth === 0 && ',;\n'.includes(char)) return index
+  }
+  return source.length
+}
+
+function isUrlExpression(text: string) {
+  const prefix = 'pathToFileURL('
+  return text.startsWith(prefix) && text.slice(expressionEnd(text, prefix.length)) === ').href'
+}
+
+function isUrlTemplate(text: string) {
+  if (/^(?:file|data):/.test(text)) return true
+  return text.startsWith('${') && text.endsWith('}') && isUrlExpression(text.slice(2, -1).trim())
+}
 
 function declaredValue(source: string, identifier: string) {
   return new RegExp(`\\b(?:const|let|var)\\s+${identifier}\\s*=\\s*([^\\n]+)`).exec(source)?.[1]?.trim() ?? null
@@ -27,13 +58,14 @@ function declaredValue(source: string, identifier: string) {
 function importFlagViolations(source: string) {
   const found: Array<{ value: string, ok: boolean }> = []
   for (const match of source.matchAll(ARRAY_FORM)) {
-    const value = (match[1] ?? '').trim()
+    const start = match.index + match[0].length
+    const value = source.slice(start, expressionEnd(source, start)).trim()
     const resolved = /^[A-Za-z_$][\w$]*$/.test(value) ? declaredValue(source, value) ?? value : value
-    found.push({ value, ok: URL_EXPRESSION.test(resolved) || URL_LITERAL.test(resolved) })
+    found.push({ value, ok: isUrlExpression(resolved) || URL_LITERAL.test(resolved) })
   }
   for (const match of source.matchAll(INLINE_FORM)) {
     const value = match[1] ?? ''
-    found.push({ value, ok: URL_TEMPLATE.test(value) })
+    found.push({ value, ok: isUrlTemplate(value) })
   }
   return found
 }
@@ -65,6 +97,42 @@ describe('node --import / --loader arguments are URLs', () => {
       'BAD ${preload}',
       'ok ${pathToFileURL(preload).href}',
       'ok data:text/javascript',
+    ])
+  })
+
+  it('extracts complete nested values and rejects compound URL expressions', () => {
+    const sample = [
+      "const argv = ['--import', pathToFileURL(join(fixture.directory, 'probe.mjs')).href, cli]",
+      "spawnSync(node, ['--import', pathToFileURL(join(a, b)).href, cli])",
+      "args.push('--import', pathToFileURL(x).href)",
+      "spawnSync(node, ['--loader', pathToFileURL(paths[index]).href])",
+      "spawnSync(node, ['--experimental-loader', pathToFileURL(pick({ a, b })).href])",
+      "spawnSync(node, ['--import', pathToFileURL(join(a, ',)]')).href, cli])",
+      'spawnSync(node, [\'--import\', `data:text/javascript,${encodeURIComponent(s)}`, cli])',
+      "spawnSync(node, ['--import', join(a, b), cli])",
+      "args.push('--import', join(a, b))",
+      String.raw`spawnSync(node, ['--import', pathToFileURL(join(a, b)).href ? 'C:\\probe.mjs' : pathToFileURL(x).href, cli])`,
+      "spawnSync(node, ['--import', pathToFileURL(join(a, b)).href.slice(7), cli])",
+      "spawnSync(node, ['--import', pathToFileURL(a).href, '--import', join(b, c)])",
+      'const env4 = { NODE_OPTIONS: `--import=${pathToFileURL(a).href ? \'C:\' : pathToFileURL(b).href}` }',
+      'const env5 = { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }',
+    ].join('\n')
+    expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
+      "ok pathToFileURL(join(fixture.directory, 'probe.mjs')).href",
+      'ok pathToFileURL(join(a, b)).href',
+      'ok pathToFileURL(x).href',
+      'ok pathToFileURL(paths[index]).href',
+      'ok pathToFileURL(pick({ a, b })).href',
+      "ok pathToFileURL(join(a, ',)]')).href",
+      'ok `data:text/javascript,${encodeURIComponent(s)}`',
+      'BAD join(a, b)',
+      'BAD join(a, b)',
+      String.raw`BAD pathToFileURL(join(a, b)).href ? 'C:\\probe.mjs' : pathToFileURL(x).href`,
+      'BAD pathToFileURL(join(a, b)).href.slice(7)',
+      'ok pathToFileURL(a).href',
+      'BAD join(b, c)',
+      "BAD ${pathToFileURL(a).href ? 'C:' : pathToFileURL(b).href}",
+      'ok ${pathToFileURL(preload).href}',
     ])
   })
 
