@@ -364,7 +364,8 @@ function moduleName(node) {
   if (!ts.isCallExpression(node) || node.arguments.length !== 1) return undefined
   const argument = node.arguments[0]
   if (!ts.isStringLiteral(argument) || !CHILD_PROCESS_MODULES.has(argument.text)) return undefined
-  if (ts.isIdentifier(node.expression) && (node.expression.text === 'require' || node.expression.text === 'import')) return argument.text
+  if (node.expression.kind === ts.SyntaxKind.ImportKeyword) return argument.text
+  if (ts.isIdentifier(node.expression) && node.expression.text === 'require') return argument.text
   return undefined
 }
 
@@ -375,6 +376,7 @@ function collectNamedImportBindings(bindings, direct) {
 }
 
 function collectClauseBindings(clause, direct, namespaces) {
+  if (clause?.name && !clause.isTypeOnly) namespaces.add(clause.name.text)
   if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
     collectNamedImportBindings(clause.namedBindings, direct)
   } else if (clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings)) {
@@ -387,6 +389,17 @@ function collectImportedBindings(node, direct, namespaces) {
     const clause = node.importClause
     collectClauseBindings(clause, direct, namespaces)
   }
+}
+
+function resolveNamespaceDestructurings(sourceFile, namespaces, collectNamedBindings) {
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && node.initializer
+      && ts.isIdentifier(node.initializer) && namespaces.has(node.initializer.text)) {
+      collectNamedBindings(node.name)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
 }
 
 function collectBindings(sourceFile) {
@@ -414,6 +427,7 @@ function collectBindings(sourceFile) {
     ts.forEachChild(node, visit)
   }
   visit(sourceFile)
+  resolveNamespaceDestructurings(sourceFile, namespaces, collectNamedBindings)
   return { direct, namespaces }
 }
 

@@ -68,3 +68,36 @@ describe('process-spawning test scheduling', () => {
     expect(scanSpawningTestFiles()).toEqual(spawningTestFiles.filter((file) => !omitted.includes(file)))
   }, WHOLE_TREE_SCAN_TIMEOUT_MS)
 })
+
+const bindingCensusCases = [
+  ['namespace sync destructure', "import * as cp from 'node:child_process'; const { spawnSync } = cp; spawnSync('node')", true],
+  ['default async destructure', "import cp from 'child_process'; const { spawn } = cp; spawn('node')", true],
+  ['default sync member', "import cp from 'node:child_process'; cp.execFileSync('node')", true],
+  ['require async destructure', "const cp = require('node:child_process'); const { execFile } = cp; execFile('node')", true],
+  ['awaited import sync destructure', "const cp = await import('node:child_process'); const { execSync } = cp; execSync('node')", true],
+  ['renamed namespace destructure', "import * as cp from 'node:child_process'; const { spawnSync: run } = cp; run('node')", true],
+  ['destructure before namespace declaration', "function run() { const { spawnSync } = cp; spawnSync('node') } const cp = require('node:child_process'); run()", true],
+  ['direct require control', "const { spawnSync } = require('node:child_process'); spawnSync('node')", true],
+  ['non-process module', "const cp = require('node:fs'); const { spawnSync } = cp; spawnSync('node')", false],
+  ['local object', "const cp = { spawn() {} }; const { spawn } = cp; spawn('node')", false],
+  ['non-process export', "import * as cp from 'node:child_process'; const { ChildProcess } = cp; new ChildProcess()", false],
+  ['unused default destructure', "import cp from 'node:child_process'; const { spawnSync } = cp", false],
+  ['type-only default import', "import type cp from 'node:child_process'; const { spawnSync } = cp; spawnSync('node')", false],
+  ['type-only default member', "import type cp from 'node:child_process'; cp.spawnSync('node')", false],
+  ['property access initializer', "import * as cp from 'node:child_process'; const { spawnSync } = cp.promises; spawnSync('node')", false],
+] as const
+
+function scanBindingFixture(source: string): string[] {
+  const fixture = mkdtempSync(resolve(tmpdir(), 'binding-spawn-census-'))
+  try {
+    for (const dir of ['packages', 'examples/test', 'scripts/test']) mkdirSync(resolve(fixture, dir), { recursive: true })
+    writeFileSync(resolve(fixture, 'scripts/test/binding.test.ts'), source)
+    return scanSpawningTestFiles(fixture)
+  } finally { rmSync(fixture, { recursive: true, force: true }) }
+}
+
+describe('process functions destructured from module bindings', () => {
+  it.each(bindingCensusCases)('%s', (_name, source, found) => {
+    expect(scanBindingFixture(source)).toEqual(found ? ['scripts/test/binding.test.ts'] : [])
+  })
+})
