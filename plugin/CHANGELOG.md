@@ -13,6 +13,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - Suite lock journal: the per-job CPU and memory figures changed meaning. CPU of a child that exited is no longer counted a second time when its parent reaps it, and memory is now the sum of each live process's resident high-water mark, so it can read higher than before. Rows written before and after this release are not directly comparable.
 ### Fixed
 
+- Suite-lock resource reader: when a host's signal table has no SIGCHLD (Windows), parsing a Linux `SigIgn` line now uses Linux's generic SIGCHLD number instead of failing, so the Linux census tests also pass there. Sampling on a Linux host is unchanged, and a Windows host still reports resources as unsupported.
 - The artifact server, its session holder and the Observatory server set distinct runtime process titles
   (`wt-artifact-srv`, `wt-artifact-hol` and `wt-observe-srv`), allowing Linux memory-pressure tools to
   distinguish them from other Node processes without renaming their children.

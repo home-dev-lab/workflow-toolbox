@@ -119,13 +119,21 @@ function linuxMemory(status) {
   return Math.max(...sizes) / 1024
 }
 
+/** @knipTestSeam Signal tables injected by suite-lock-resources.selftest.mjs. */
+export function childSignalBit(signals = constants.signals) {
+  // Procfs uses Linux signal numbers; an absent host entry means this reader is
+  // being exercised off Linux, where the generic Linux SIGCHLD number is needed.
+  const signal = Number.isInteger(signals.SIGCHLD) ? signals.SIGCHLD : 17
+  return 1n << BigInt(signal - 1)
+}
+
 function ignoresChildCpu(status) {
   const ignored = /^SigIgn:\s+([\da-f]+)\s*$/im.exec(status)
   if (!ignored) {
     if (/^SigIgn:/m.test(status)) throw new Error('invalid ignored signals')
     return false
   }
-  return (BigInt(`0x${ignored[1]}`) & (1n << BigInt(constants.signals.SIGCHLD - 1))) !== 0n
+  return (BigInt(`0x${ignored[1]}`) & childSignalBit()) !== 0n
 }
 
 async function linuxFamilyRow(procfs, ticks, before, signal) {

@@ -638,6 +638,15 @@ async function exitingProcessWithoutAddressSpace() {
   assert.equal((await garbled(1)).unknown, 'source-unavailable', 'a present but unreadable resident size must stay a named unknown')
 }
 
+async function childSignalNumbering() {
+  const { childSignalBit } = await hostModule()
+  assert.equal(childSignalBit({}), 1n << 16n, 'an absent host SIGCHLD must use the Linux generic signal bit')
+  assert.equal(childSignalBit({ SIGCHLD: 20 }), 1n << 19n, 'an available host SIGCHLD must retain its architecture-specific bit')
+  if (Number.isInteger(constants.signals.SIGCHLD)) {
+    assert.equal(childSignalBit(), 1n << BigInt(constants.signals.SIGCHLD - 1))
+  }
+}
+
 async function ignoredChildCpuStaysCarried() {
   if (!Number.isInteger(constants.signals.SIGCHLD)) { console.log('SKIP ignored-child fixture requires a SIGCHLD constant'); return }
   const { createSuiteResourceReader } = await hostModule()
@@ -790,6 +799,7 @@ async function telemetrySerializationFailure() {
 }
 
 export const resourceCases = [
+  ['SIGCHLD bit uses Linux numbering when the host signal table lacks it', childSignalNumbering],
   ['fake process tree peak reaches the release journal', knownPeakJournal],
   ['missing source is named unknown', missingSource],
   ['classifier threshold edges and insufficient history', classifierEdges],
