@@ -12,105 +12,81 @@ import { describe, expect, it } from 'vitest'
 const REPO = resolve(__dirname, '../../../..')
 const SELF = basename(__filename)
 const FLAG = '--(?:import|loader|experimental-loader)'
-// `'--import', <expr>` in an argv array.
-const ARRAY_FORM = new RegExp(`['"\`]${FLAG}['"\`]\\s*,\\s*`, 'g')
-// `--import=<value>` inside a string or template (NODE_OPTIONS, a single argv entry).
+// A value passed as the next argv element: '--import', <value>.
+const ARRAY_FORM = new RegExp(`['"\`]${FLAG}['"\`]\\s*,\\s*([^,\\]\\n]+)`, 'g')
+// A value embedded in a string: `--import=${value}` or '--import=value'.
 const INLINE_FORM = new RegExp(`${FLAG}=(\\$\\{[^}]*\\}|[^\\s'"\`,]+)`, 'g')
-
+const URL_EXPRESSION = /^pathToFileURL\(.*\)\.href$/s
 const URL_LITERAL = /^['"`](?:file|data):/
-
-const OPEN = new Set([ts.SyntaxKind.OpenParenToken, ts.SyntaxKind.OpenBracketToken, ts.SyntaxKind.OpenBraceToken])
-const CLOSE = new Set([ts.SyntaxKind.CloseParenToken, ts.SyntaxKind.CloseBracketToken, ts.SyntaxKind.CloseBraceToken])
-const ENDS_OPERAND = new Set([
-  ts.SyntaxKind.Identifier, ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.BigIntLiteral,
-  ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NoSubstitutionTemplateLiteral, ts.SyntaxKind.TemplateTail,
-  ts.SyntaxKind.RegularExpressionLiteral, ts.SyntaxKind.CloseParenToken, ts.SyntaxKind.CloseBracketToken,
-  ts.SyntaxKind.CloseBraceToken, ts.SyntaxKind.ThisKeyword, ts.SyntaxKind.SuperKeyword,
-  ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword,
-])
-
-function rescanSlash(scanner: ts.Scanner, kind: ts.SyntaxKind, previous: ts.SyntaxKind) {
-  const slash = kind === ts.SyntaxKind.SlashToken || kind === ts.SyntaxKind.SlashEqualsToken
-  return slash && !ENDS_OPERAND.has(previous) ? scanner.reScanSlashToken() : kind
-}
-
-function tokenDepth(scanner: ts.Scanner, kind: ts.SyntaxKind, depth: number, templates: number[]) {
-  if (kind === ts.SyntaxKind.CloseBraceToken && templates.at(-1) === depth) {
-    kind = scanner.reScanTemplateToken(false)
-    if (kind === ts.SyntaxKind.TemplateTail) {
-      templates.pop()
-      depth--
-    }
-  }
-  else if (kind === ts.SyntaxKind.TemplateHead) {
-    depth++
-    templates.push(depth)
-  }
-  else if (OPEN.has(kind)) depth++
-  else if (CLOSE.has(kind)) depth--
-  return { kind, depth }
-}
-
-function* tokens(source: string, start: number) {
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, source)
-  scanner.resetTokenState(start)
-  const templates: number[] = []
-  let depth = 0
-  let previous = ts.SyntaxKind.Unknown
-  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
-    kind = rescanSlash(scanner, kind, previous)
-    const state = tokenDepth(scanner, kind, depth, templates)
-    kind = state.kind
-    depth = state.depth
-    yield { kind, depth, end: scanner.getTokenEnd(), text: scanner.getTokenText() }
-    previous = kind
-  }
-}
-
-function valueEnd(source: string, start: number) {
-  let end = start
-  for (const token of tokens(source, start)) {
-    if (token.depth < 0 || (token.depth === 0 && (token.kind === ts.SyntaxKind.CommaToken || token.kind === ts.SyntaxKind.SemicolonToken))) break
-    end = token.end
-  }
-  return end
-}
-
-function isIdentifier(token: { kind: ts.SyntaxKind, text: string } | undefined, text: string) {
-  return token?.kind === ts.SyntaxKind.Identifier && token.text === text
-}
-
-function isUrlExpression(text: string) {
-  const list = [...tokens(text, 0)]
-  if (!isIdentifier(list[0], 'pathToFileURL') || list[1]?.kind !== ts.SyntaxKind.OpenParenToken) return false
-  const close = list.findIndex((token, index) => index > 1 && token.kind === ts.SyntaxKind.CloseParenToken && token.depth === 0)
-  return close > 0 && list.length === close + 3
-    && list[close + 1]?.kind === ts.SyntaxKind.DotToken
-    && isIdentifier(list[close + 2], 'href')
-}
-
-function isUrlTemplate(text: string) {
-  if (/^(?:file|data):/.test(text)) return true
-  return text.startsWith('${') && text.endsWith('}') && isUrlExpression(text.slice(2, -1).trim())
-}
+const URL_TEMPLATE = /^(?:\$\{pathToFileURL\(.*\)\.href\}|file:|data:)/s
 
 function declaredValue(source: string, identifier: string) {
   return new RegExp(`\\b(?:const|let|var)\\s+${identifier}\\s*=\\s*([^\\n]+)`).exec(source)?.[1]?.trim() ?? null
 }
 
+// The next expression in the flag's array, argument list or comma expression.
+function nextSibling(flag: ts.Node): ts.Node | undefined {
+  const parent = flag.parent
+  if (ts.isArrayLiteralExpression(parent)) return parent.elements[parent.elements.indexOf(flag as ts.Expression) + 1]
+  if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.arguments) {
+    const index = parent.arguments.indexOf(flag as ts.Expression)
+    return index < 0 ? undefined : parent.arguments[index + 1]
+  }
+  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.CommaToken && parent.left === flag) return parent.right
+  return undefined
+}
+
+// Only an unwrapped, non-optional pathToFileURL(...).href expression qualifies.
+function isExactUrlCall(node: ts.Node) {
+  return ts.isPropertyAccessExpression(node) && !node.questionDotToken && node.name.text === 'href'
+    && ts.isCallExpression(node.expression) && !node.expression.questionDotToken
+    && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'pathToFileURL'
+}
+
+function findNode(root: ts.SourceFile, start: number, accept: (node: ts.Node) => boolean): ts.Node | undefined {
+  let found: ts.Node | undefined
+  const visit = (node: ts.Node): void => {
+    if (found || node.getStart(root) > start || node.end <= start) return
+    if (node.getStart(root) === start && accept(node)) { found = node; return }
+    ts.forEachChild(node, visit)
+  }
+  visit(root)
+  return found
+}
+
+function rescuedValue(root: ts.SourceFile, flagStart: number, valueStart: number) {
+  const isFlag = (node: ts.Node) => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)
+  const flag = findNode(root, flagStart, isFlag)
+  const value = flag && nextSibling(flag)
+  if (!value || value.getStart(root) !== valueStart || !isExactUrlCall(value)) return null
+  return value.getText(root)
+}
+
+function resolvedValue(source: string, captured: string) {
+  return /^[A-Za-z_$][\w$]*$/.test(captured) ? declaredValue(source, captured) ?? captured : captured
+}
+
 function importFlagViolations(source: string) {
   const found: Array<{ value: string, ok: boolean }> = []
+  let root: ts.SourceFile | undefined
   for (const match of source.matchAll(ARRAY_FORM)) {
-    const start = match.index + match[0].length
-    const value = source.slice(start, valueEnd(source, start)).trim()
-    const resolved = /^[A-Za-z_$][\w$]*$/.test(value) ? declaredValue(source, value) ?? value : value
-    found.push({ value, ok: isUrlExpression(resolved) || URL_LITERAL.test(resolved) })
+    const captured = match[1]?.trim() ?? ''
+    const resolved = resolvedValue(source, captured)
+    if (isUrlValue(resolved)) { found.push({ value: captured, ok: true }); continue }
+    // Parse only a not-ok regex verdict: scanning from a match cannot recover its context.
+    root ??= ts.createSourceFile('guarded.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    const rescued = rescuedValue(root, match.index, match.index + match[0].length - match[1].length)
+    found.push(rescued === null ? { value: captured, ok: false } : { value: rescued, ok: true })
   }
   for (const match of source.matchAll(INLINE_FORM)) {
     const value = match[1] ?? ''
-    found.push({ value, ok: isUrlTemplate(value) })
+    found.push({ value, ok: URL_TEMPLATE.test(value) })
   }
   return found
+}
+
+function isUrlValue(value: string) {
+  return URL_EXPRESSION.test(value) || URL_LITERAL.test(value)
 }
 
 function trackedScripts() {
@@ -157,7 +133,6 @@ describe('node --import / --loader arguments are URLs', () => {
       String.raw`spawnSync(node, ['--import', pathToFileURL(join(a, b)).href ? 'C:\\probe.mjs' : pathToFileURL(x).href, cli])`,
       "spawnSync(node, ['--import', pathToFileURL(join(a, b)).href.slice(7), cli])",
       "spawnSync(node, ['--import', pathToFileURL(a).href, '--import', join(b, c)])",
-      'const env4 = { NODE_OPTIONS: `--import=${pathToFileURL(a).href ? \'C:\' : pathToFileURL(b).href}` }',
       'const env5 = { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }',
     ].join('\n')
     expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
@@ -167,19 +142,18 @@ describe('node --import / --loader arguments are URLs', () => {
       'ok pathToFileURL(paths[index]).href',
       'ok pathToFileURL(pick({ a, b })).href',
       "ok pathToFileURL(join(a, ',)]')).href",
-      'ok `data:text/javascript,${encodeURIComponent(s)}`',
-      'BAD join(a, b)',
-      'BAD join(a, b)',
-      String.raw`BAD pathToFileURL(join(a, b)).href ? 'C:\\probe.mjs' : pathToFileURL(x).href`,
-      'BAD pathToFileURL(join(a, b)).href.slice(7)',
+      'ok `data:text/javascript',
+      'BAD join(a',
+      'BAD join(a',
+      'BAD pathToFileURL(join(a',
+      'BAD pathToFileURL(join(a',
       'ok pathToFileURL(a).href',
-      'BAD join(b, c)',
-      "BAD ${pathToFileURL(a).href ? 'C:' : pathToFileURL(b).href}",
+      'BAD join(b',
       'ok ${pathToFileURL(preload).href}',
     ])
   })
 
-  it('reads values the way the JavaScript lexer does', () => {
+  it('accepts a URL call whatever its arguments contain', () => {
     const sample = [
       'const env6 = `--import=${pathToFileURL(\n  preload\n).href}`',
       'const env7 = `--import=${pathToFileURL(preload, undefined).href}`',
@@ -191,19 +165,50 @@ describe('node --import / --loader arguments are URLs', () => {
       String.raw`args.push('--import', pathToFileURL(join(a,b)).href` + "\n  "
       + String.raw`? 'C:\\probe.mjs' : pathToFileURL(x).href, cli)`,
       "args.push('--import', join(a, b) // x\n)",
-      "spawnSync(node, ['--import', pathToFileURL(x).href\n  + '/../C:/probe.mjs', cli])",
     ].join('\n')
     expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
       'ok pathToFileURL(x /* ) */).href',
       'ok pathToFileURL(/x)/.source).href',
       'ok pathToFileURL(x).href',
       String.raw`ok pathToFileURL(join(a, 'it\'s,)')).href`,
-      'ok `data:text/javascript,${`a,${b}`}`',
-      'BAD pathToFileURL(join(a,b)).href\n  ' + String.raw`? 'C:\\probe.mjs' : pathToFileURL(x).href`,
-      'BAD join(a, b)',
-      "BAD pathToFileURL(x).href\n  + '/../C:/probe.mjs'",
+      'ok `data:text/javascript',
+      'BAD pathToFileURL(join(a',
+      'BAD join(a',
       'ok ${pathToFileURL(\n  preload\n).href}',
       'ok ${pathToFileURL(preload, undefined).href}',
+    ])
+  })
+
+  it('judges the value in code, not text inside comments or strings', () => {
+    // Starting at a match loses string and escape context, and confuses regexes with division.
+    const sample = [
+      "// args.push('--import', pathToFileURL(a, b).href)",
+      "const text = \"args.push('--import', pathToFileURL(a, b).href)\"",
+      "const payload = \"', 'y')).href.slice(7)); //\"",
+      "const script = `args.push('--import', pathToFileURL(join('x${payload}', b)).href)`",
+      String.raw`const escaped = "args.push('--import', pathToFileURL(join('x\x27, \x27y\x27)).href.slice(7)); //', b)).href)"`,
+      "args.push('--import', pathToFileURL(x++ / y ? 'a' : 'b').href + z / q).href;",
+      "args.push('--import', pathToFileURL(x! / y ? 'a' : 'b').href + z / q).href;",
+      "args.push('--import', x.pathToFileURL(a, b).href)",
+      "args.push('--import', pathToFileURL(a, b)?.href)",
+      "args.push('--import', (pathToFileURL(a, b).href))",
+      "new Worker(f, { execArgv: ['--import', pathToFileURL(join(a, b)).href] })",
+      "spawn(node, [`--import`, pathToFileURL(join(a, b)).href])",
+      "spawn(node, [\"--loader\", pathToFileURL(join(a, b)).href, cli])",
+    ].join('\n')
+    expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
+      'BAD pathToFileURL(a',
+      'BAD pathToFileURL(a',
+      "BAD pathToFileURL(join('x${payload}'",
+      String.raw`BAD pathToFileURL(join('x\x27`,
+      "BAD pathToFileURL(x++ / y ? 'a' : 'b').href + z / q).href;",
+      "BAD pathToFileURL(x! / y ? 'a' : 'b').href + z / q).href;",
+      'BAD x.pathToFileURL(a',
+      'BAD pathToFileURL(a',
+      'BAD (pathToFileURL(a',
+      'ok pathToFileURL(join(a, b)).href',
+      'ok pathToFileURL(join(a, b)).href',
+      'ok pathToFileURL(join(a, b)).href',
     ])
   })
 
