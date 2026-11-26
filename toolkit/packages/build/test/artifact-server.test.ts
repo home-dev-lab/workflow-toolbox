@@ -96,7 +96,12 @@ function trackDetached(pid: number, state: Discovery | null = null) {
 }
 
 function detachedIdentityMatches(expected: ProcessIdentity, inspect = detachedIdentity) {
-  return sameIdentity(expected, inspect(expected.pid))
+  const actual = inspect(expected.pid)
+  // The server sets process.title after spawn-receipt polling can capture its original Linux argv.
+  const serverTitleChanged = expected.argv.length === 3 && expected.argv[0] === process.execPath &&
+    expected.argv[1] === SERVER && expected.argv[2] === 'serve' &&
+    actual?.argv.length === 1 && actual.argv[0] === 'wt-artifact-srv'
+  return sameIdentity(expected, serverTitleChanged ? { ...actual, argv: expected.argv } : actual)
 }
 
 function killWindowsTree(pid: number, run = spawnSync, includeTree = true) {
@@ -1020,6 +1025,36 @@ function waitForMonitorExit(monitor: ChildProcess): Promise<void> {
     monitor.once('error', reject)
   })
 }
+
+describe('detached server title identity', () => {
+  const expected: ProcessIdentity = { pid: 123, argv: [process.execPath, SERVER, 'serve'], startTime: 10 }
+
+  it('matches a detached server captured before its title change', () => {
+    expect(detachedIdentityMatches(expected, () => ({ ...expected, argv: ['wt-artifact-srv'] }))).toBe(true)
+  })
+
+  it('refuses a recycled detached PID even after the server title change', () => {
+    expect(detachedIdentityMatches(expected, () => ({ ...expected, argv: ['wt-artifact-srv'], startTime: 11 }))).toBe(false)
+  })
+
+  it('preserves identity checks outside the exact server title transition', () => {
+    const titled = { ...expected, argv: ['wt-artifact-srv'] }
+    const cases: Array<[ProcessIdentity, ProcessIdentity | null]> = [
+      [expected, { ...titled, pid: 124 }],
+      [expected, null],
+      [expected, { ...titled, argv: ['unrelated-server'] }],
+      [expected, { ...titled, argv: ['wt-artifact-srv', 'extra'] }],
+      [{ ...expected, argv: [process.execPath, ENSURE, 'serve'] }, titled],
+      [{ ...expected, argv: [process.execPath, SERVER, 'stop'] }, titled],
+      [{ ...expected, argv: [...expected.argv, 'extra'] }, titled],
+      [{ ...expected, image: { name: 'node', path: null } }, titled],
+      [{ ...expected, cwd: '/expected-cwd' }, { ...titled, cwd: '/different-cwd' }],
+    ]
+    for (const [captured, actual] of cases) expect(detachedIdentityMatches(captured, () => actual)).toBe(false)
+    expect(detachedIdentityMatches(titled, () => titled)).toBe(true)
+    expect(detachedIdentityMatches(expected, () => expected)).toBe(true)
+  })
+})
 
 describe('review test infrastructure', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-01] retries awaited async predicates', async () => {
