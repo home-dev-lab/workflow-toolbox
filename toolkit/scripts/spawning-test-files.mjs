@@ -375,11 +375,15 @@ function collectNamedImportBindings(bindings, direct) {
   }
 }
 
+function isValueNamespaceImport(clause) {
+  return clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings) && !clause.isTypeOnly
+}
+
 function collectClauseBindings(clause, direct, namespaces) {
   if (clause?.name && !clause.isTypeOnly) namespaces.add(clause.name.text)
   if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
     collectNamedImportBindings(clause.namedBindings, direct)
-  } else if (clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings)) {
+  } else if (isValueNamespaceImport(clause)) {
     namespaces.add(clause.namedBindings.name.text)
   }
 }
@@ -391,11 +395,25 @@ function collectImportedBindings(node, direct, namespaces) {
   }
 }
 
+function unwrapInitializer(node) {
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)
+    || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)
+    || ts.isTypeAssertionExpression(node)) node = node.expression
+  return node
+}
+
+function bindingPropertyName(node) {
+  if (ts.isComputedPropertyName(node)) {
+    return ts.isStringLiteralLike(node.expression) ? node.expression.text : undefined
+  }
+  return ts.isIdentifier(node) || ts.isStringLiteral(node) ? node.text : undefined
+}
+
 function resolveNamespaceDestructurings(sourceFile, namespaces, collectNamedBindings) {
   const visit = (node) => {
-    if (ts.isVariableDeclaration(node) && node.initializer
-      && ts.isIdentifier(node.initializer) && namespaces.has(node.initializer.text)) {
-      collectNamedBindings(node.name)
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      const initializer = unwrapInitializer(node.initializer)
+      if (ts.isIdentifier(initializer) && namespaces.has(initializer.text)) collectNamedBindings(node.name)
     }
     ts.forEachChild(node, visit)
   }
@@ -409,7 +427,8 @@ function collectBindings(sourceFile) {
   const collectNamedBindings = (bindings) => {
     if (!ts.isObjectBindingPattern(bindings)) return
     for (const element of bindings.elements) {
-      const imported = element.propertyName?.getText(sourceFile) ?? element.name.getText(sourceFile)
+      if (element.dotDotDotToken) continue
+      const imported = bindingPropertyName(element.propertyName ?? element.name)
       if (PROCESS_FUNCTIONS.has(imported) && ts.isIdentifier(element.name)) direct.add(element.name.text)
     }
   }
@@ -417,8 +436,8 @@ function collectBindings(sourceFile) {
   const visit = (node) => {
     collectImportedBindings(node, direct, namespaces)
     if (ts.isVariableDeclaration(node) && node.initializer) {
-      let initializer = node.initializer
-      if (ts.isAwaitExpression(initializer)) initializer = initializer.expression
+      let initializer = unwrapInitializer(node.initializer)
+      if (ts.isAwaitExpression(initializer)) initializer = unwrapInitializer(initializer.expression)
       if (moduleName(initializer)) {
         if (ts.isIdentifier(node.name)) namespaces.add(node.name.text)
         else collectNamedBindings(node.name)
