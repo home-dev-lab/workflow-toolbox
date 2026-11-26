@@ -12,6 +12,26 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 ### Fixed
 - Lane-launching tests no longer fail when the machine already runs the maximum number of external lanes: the adopted-launcher consent tests and the skill-fence tests now use the isolated launcher fixture, and a saturated-counter test keeps the real cap refusal covered.
 
+- Delegate-launched lanes now retain an explicit `--launcher-agent` identity (or
+  `WT_LAUNCHER_AGENT`) and route lane exits to that launcher's private event files. The extended
+  `wt-lane-wait --launcher-agent <id>` wakes a delegate's own background command
+  on the first unconsumed event. Main-owned work keeps its session notices;
+  unconsumed events fall back to main with an orphan attribution when their
+  launcher completes, goes missing or stops consuming. Publication reserves each
+  logical key with an exclusive hard link, then consumes a complete staging source
+  by rename; interrupted publication can be finished by a later sweep. Incomplete
+  deduplication scans fail closed. One writer per launcher records claims, completed
+  output and acknowledgements in a length/checksum-framed, fsync'd journal. Unreadable
+  or torn evidence retains the event for retry; only a complete printed record can
+  authorize acknowledgement. Failed done-renames do not replay completed output.
+  Writer takeover requires positive death or comparable birth-identity evidence,
+  never age. Journal compaction is bounded at 64 KiB plus three capped frames.
+  A crash or failed commit between stdout and its durable printed record permits
+  one additional delivery per interruption; exhausted evidence writes report
+  delivery unknown (exit 1). Acknowledgement timestamps precede the done-rename
+  so retention cannot immediately prune newly acknowledged old events. Gate and queue output,
+  supervision notices and recovery WAKEs keep their existing main-owned channels.
+
 ## [0.203.0] - 2026-11-25
 
 ### Added
