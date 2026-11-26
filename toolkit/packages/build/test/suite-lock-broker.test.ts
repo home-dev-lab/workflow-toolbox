@@ -15,6 +15,14 @@ import { createSuiteLockBroker, DEFAULT_LANE_SUITE_LOCK_MAX_HOLD_S, DEFAULT_LANE
 
 // Broker startup and up to five queue witnesses, plus teardown.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + 5000
+// Six sequential reply/connection witnesses, a one-second grace input, then cleanup.
+const BROKER_REPLY_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + 1000 + 5000
+const RELEASE_HANDOVER_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + 3600 + 5000
+// Broker publication, grandchild receipt, competing exit, five ticks, wrapper exit, cleanup.
+const COMMAND_TREE_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS + 20_000 + 25_000 + 500 + 10_000 + 5000
+// Ten reply/publication bounds cover the two invalid inputs, concurrent held group and final retry;
+// the retry's local window may consume 15 s before its last bounded iteration begins.
+const BROKER_RECOVERY_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 10 + 15_000 + 5000
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BROKER = join(ROOT, 'plugin/bin/lib/host/lane-suite-lock-broker.mjs')
@@ -401,7 +409,7 @@ function registerReleaseWatchdog() {
     } finally {
       releaseSuiteLock(holder); await first.stop(); await middle?.stop(); await second.stop(); server.close(); restore()
     }
-  }, CONTAINMENT_TEST_BUDGET_MS)
+  }, RELEASE_HANDOVER_TEST_BUDGET_MS)
 
 }
 
@@ -680,7 +688,7 @@ function registerRejectedAdmission() {
       expect(await next.waitForReply(granted)).toContain('granted ')
       next.socket.end()
     } finally { for (const client of rejected) client.socket.destroy(); server.close(); restore() }
-  }, 20_000)
+  }, BROKER_REPLY_TEST_BUDGET_MS)
 
 }
 
@@ -734,7 +742,7 @@ function registerAdmissionCloseRace() {
       for (const client of rejected) client.socket.destroy()
       server.close(); restore()
     }
-  }, 20_000)
+  }, BROKER_REPLY_TEST_BUDGET_MS)
 
 }
 
@@ -753,7 +761,7 @@ function registerRejectionAccounting() {
       expect(await connectionCount(server)).toBe(17)
       expect(reply).toMatch(/^granted /)
     } finally { vi.useRealTimers(); next?.socket.destroy(); for (const client of rejected) client.socket.destroy(); server.close(); restore() }
-  }, 20_000)
+  }, BROKER_REPLY_TEST_BUDGET_MS)
 
 }
 
@@ -775,7 +783,7 @@ function registerSocketBound() {
       expect(dropped).toBe(8)
       expect(clients.filter((client) => errorReply(client.text()))).toHaveLength(32)
     } finally { vi.useRealTimers(); for (const client of clients) client.socket.destroy(); server.close(); restore() }
-  }, 20_000)
+  }, BROKER_REPLY_TEST_BUDGET_MS)
 
 }
 
@@ -796,7 +804,7 @@ function registerBusyRequestCleanup() {
       await next.waitForReply(granted)
       next.socket.end()
     } finally { rejected.socket.destroy(); for (const client of held) client.socket.destroy(); server.close(); restore() }
-  }, 20_000)
+  }, BROKER_REPLY_TEST_BUDGET_MS)
 
 }
 
@@ -834,7 +842,7 @@ function registerLateRequest() {
       expect(closed).toBe(true)
       expect(client.text()).not.toContain('granted ')
     } finally { watcher.close(); client.socket.destroy(); releaseSuiteLock(blocker); server.close(); restore() }
-  }, 20_000)
+  }, BROKER_REPLY_TEST_BUDGET_MS)
 
 }
 
@@ -959,11 +967,11 @@ async function overlapAfterHoldBound(grandchildIgnoresTerm: boolean) {
 function registerCommandTreeStop() {
   it('after a hold bound, the next suite starts only once the lane command\'s whole tree has stopped (wrapper + grandchild)', async () => {
     await overlapAfterHoldBound(false)
-  }, 45_000)
+  }, COMMAND_TREE_TEST_BUDGET_MS)
 
   it('after a hold bound, a grandchild that ignores SIGTERM is killed with its group even though the wrapper exits first', async () => {
     await overlapAfterHoldBound(true)
-  }, 45_000)
+  }, COMMAND_TREE_TEST_BUDGET_MS)
 
 }
 
@@ -988,7 +996,7 @@ function registerStopGrace() {
     } finally {
       server.close(); restore()
     }
-  }, 20_000)
+  }, BROKER_REPLY_TEST_BUDGET_MS)
 
 }
 
@@ -1044,7 +1052,7 @@ function registerMalformedClients() {
     }
     expect(reply).toMatch(/^granted /)
     next.socket.end()
-  }, CONTAINMENT_TEST_BUDGET_MS)
+  }, BROKER_RECOVERY_TEST_BUDGET_MS)
 
 }
 

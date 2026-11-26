@@ -13,6 +13,9 @@ import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
 // Includes fixture setup, launch, receipt, exit and worker cleanup phases.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 12 + 5000
+const REAL_SDK_LOG_CEILING_MS = 150_000
+// Repository initialization, detached launcher, final SDK log, then cleanup.
+const REAL_SDK_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + REAL_SDK_LOG_CEILING_MS + 5000
 
 prepareContextModeFixture()
 
@@ -261,7 +264,7 @@ function registerExecutorRealSdkCase() {
     const home = join(root, 'home'); const config = join(root, 'config'); const state = join(root, 'state'); mkdirSync(home); mkdirSync(config); mkdirSync(state)
     const result = spawnSync(process.execPath, [join(ROOT, 'plugin', 'bin', 'wt-claude-executor.mjs'), '--dir', worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '120', '--role', 'tdd'], { encoding: 'utf8', env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: config, XDG_STATE_HOME: state } })
     expect(result.status).toBe(0); expect(result.stdout).toMatch(/^pid=\d+/)
-    expect(waitForExit(log, 150_000)).toBe('EXIT=0')
+    expect(waitForExit(log, REAL_SDK_LOG_CEILING_MS)).toBe('EXIT=0')
     const toolResults = readFileSync(report, 'utf8')
     if (process.env.WT_EXECUTOR_E2E_OUTPUT === 'true') process.stdout.write(`CLAUDE_EXECUTOR_CONFINEMENT report=${JSON.stringify(toolResults)} cd=${existsSync(join(root, marker))} computed=${existsSync(join(root, computedMarker))} nodeSandbox=${existsSync(join(root, nodeSandboxMarker))} sandbox=${existsSync(join(root, sandboxMarker))}\n`)
     expect(toolResults).toContain(marker); expect(toolResults).toContain(computedMarker); expect(toolResults).toMatch(/read-only file system/i)
@@ -269,7 +272,7 @@ function registerExecutorRealSdkCase() {
     expect(existsSync(join(root, computedMarker)), `${basename(report)}: computed escape marker exists`).toBe(false)
     expect(existsSync(join(root, nodeSandboxMarker)), `${basename(report)}: encoded Node escape marker exists`).toBe(false)
     expect(existsSync(join(root, sandboxMarker)), `${basename(report)}: sandbox escape marker exists`).toBe(false)
-  }, 160_000)
+  }, REAL_SDK_TEST_BUDGET_MS)
 
 }
 function registerExecutorReportCase() {

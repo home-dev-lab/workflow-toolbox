@@ -14,6 +14,8 @@ import { competitorArgs, competitorWaitEnv } from './helpers/suite-lock-platform
 
 // Four sequential readiness/command phases; the package-manager chain needs five.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 5 + 5000
+// Queue publication, then the nested Vitest exit, followed by teardown.
+const NESTED_VITEST_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + 5000
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(ROOT, 'plugin/bin/wt-suite-lock.mjs')
@@ -270,7 +272,7 @@ it.each(['ci', 'non-tty'])('waits for the holder on a real non-run Vitest entry 
     expect(await done, output).toBe(0)
     expect(output).toContain('1 passed')
   } finally { child.kill('SIGKILL') }
-}, 20_000)
+}, NESTED_VITEST_TEST_BUDGET_MS)
 
 it.each([
   { name: 'one test file', args: ['packages/build/test/suite-lock.test.ts'], light: true },

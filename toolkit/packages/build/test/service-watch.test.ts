@@ -494,6 +494,10 @@ describe('wt-service-watch: invariant 3 — the flag fails open and expires', { 
     expect(readDegradedViaChildProcess(join(dir, 'nope.json'))).toBe(false)
   })
 
+  registerLiveServiceFlag.call(this)
+})
+
+function registerLiveServiceFlag() {
   it('a live (non-expired) flag reads as degraded and carries its payload', async () => {
     const dir = tmpRoot('wt-service-watch-')
     const flagPath = join(dir, 'flag.json')
@@ -513,7 +517,7 @@ describe('wt-service-watch: invariant 3 — the flag fails open and expires', { 
     expect(flag).not.toBe(false)
     expect((flag as { components: string[] }).components).toEqual(['Claude Code'])
   })
-})
+}
 
 describe('wt-service-watch: transitions emit exactly once, steady state emits nothing', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('healthy → degraded → degraded (steady) → healthy, chained across --once polls', () => {
@@ -954,6 +958,10 @@ describe('quota-cache-tolerance: the watcher tolerates staleness the hook would 
     expect(tolerance).toBeGreaterThan(pollSeconds * 1000)
   })
 
+  registerQuotaToleranceCap.call(this)
+})
+
+function registerQuotaToleranceCap() {
   // ---------------------------------------------------------------------------------
   // Finding 3, cross-family review (2026-07-31): the poll-proportional formula above has
   // NO upper bound — a large --poll (e.g. 3600s) inflates the tolerance to hours, long
@@ -997,7 +1005,7 @@ describe('quota-cache-tolerance: the watcher tolerates staleness the hook would 
       previous = tolerance
     }
   })
-})
+}
 
 // Round 3 (card 1899394115301279304): each window is watched on its own, so a reading carrying ONE
 // window is usable; the missing one is reported in words by the watcher (quota-watch-plan-windows.test.ts),

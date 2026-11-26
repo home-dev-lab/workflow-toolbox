@@ -9,6 +9,8 @@ import { runSplitChild } from '../../../../plugin/bin/lib/rule-narrative-split.m
 
 // Up to four sequential hook invocations, followed by teardown.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
+// Record publication, split completion (already running), disappearance, then group cleanup.
+const GRANDCHILD_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 3 + 5000
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = process.env.WT_RULE_NARRATIVE_TEST_HOOK ?? join(REPO_ROOT, 'plugin/bin/wt-rule-convention-guard-hook.mjs')
@@ -237,6 +239,10 @@ function registerRuleAfterCleanupCases() {
   registerRuleJournalAndRegistrationCases()
 }
 
+function killRecordedGroup(record: { pid: number } | undefined) {
+  if (record?.pid) { try { process.kill(-record.pid, 'SIGKILL') } catch { /* gone */ } }
+}
+
 describe.skipIf(process.platform === 'win32')('rule narrative hook', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerRuleBeforeCleanupCases()
   it('kills a process-group grandchild positively observed alive before the kill', async (context) => {
@@ -270,9 +276,9 @@ describe.skipIf(process.platform === 'win32')('rule narrative hook', { timeout: 
     } finally {
       controller.abort()
       await result
-      if (record?.pid) { try { process.kill(-record.pid, 'SIGKILL') } catch { /* gone */ } }
+      killRecordedGroup(record)
     }
-  }, HOOK_SPAWN_TIMEOUT_MS + 5000)
+  }, GRANDCHILD_TEST_BUDGET_MS)
   registerRuleAfterCleanupCases()
 })
 
