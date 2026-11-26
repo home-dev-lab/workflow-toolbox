@@ -27,7 +27,8 @@ const MAX_DESCENDANTS = 64
 const TICKET_FRESH_MS = 30_000
 const RUN_ID = /^[A-Za-z0-9._-]+$/
 const LANE_NAMES = new Set(['opencode', 'codex'])
-const POLLING_COMMANDS = new Set(['sh', 'bash', 'zsh', 'dash', 'sleep', 'tail'])
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash'])
+const POLLING_COMMANDS = new Set([...SHELLS, 'sleep', 'tail'])
 const ACTIVE_STATES = new Set(['running', 'decision-needed'])
 
 class Unproved extends Error {}
@@ -61,7 +62,7 @@ export function readLaneQueueProcess(pid) {
   if (!text.startsWith(`${pid} (`) || !stat || !safeInteger(ppid) || !safeInteger(startTime)) throw new Error('malformed process identity')
   const argv = procfs.readCommandLine(pid, 'utf8').split('\0')
   if (argv.at(-1) === '') argv.pop()
-  return { pid, ppid, startTime, comm: stat.comm, argv, namespace: procfs.readPidNamespace(pid), children: readChildren(pid) }
+  return { pid, ppid, startTime, comm: stat.comm, state: stat.state, argv, namespace: procfs.readPidNamespace(pid), children: readChildren(pid) }
 }
 
 function readRecordFile(file) {
@@ -161,6 +162,14 @@ function checkQueued(record, runId) {
   if (record.queueWait?.status !== 'queued' || record.queueWait.runId !== runId) throw unproved('supervision record not queued')
 }
 
+// Names alone do not prove idleness: a shell can loop on builtins with a backgrounded sleep beside
+// it. A polling descendant must be asleep, and a shell must be asleep waiting on a child.
+function checkPollingRow(row) {
+  if (!POLLING_COMMANDS.has(row.comm)) throw unproved('lane has non-polling descendants')
+  if (row.state !== 'S') throw unproved(`lane descendant ${row.comm} is not asleep`)
+  if (SHELLS.has(row.comm) && row.children.length === 0) throw unproved(`lane shell ${row.comm} is not waiting on a child`)
+}
+
 function checkPollingOnly(lane, deps) {
   const seen = new Set([lane.pid])
   const pending = [...lane.children]
@@ -173,7 +182,7 @@ function checkPollingOnly(lane, deps) {
     if (seen.size > MAX_DESCENDANTS) throw unproved('lane has too many descendants to inspect')
     const row = readIfPresent(pid, deps)
     if (row === null) continue
-    if (!POLLING_COMMANDS.has(row.comm)) throw unproved('lane has non-polling descendants')
+    checkPollingRow(row)
     sleeping ||= row.comm === 'sleep'
     pending.push(...row.children)
   }
@@ -198,6 +207,8 @@ function readRootState(root, broker, deps) {
   const lock = deps.readLock({ env: deps.env, root, now: () => now })
   const tickets = deps.readQueue(path.join(root, 'queue.d'), now)
     .filter((entry) => entry.ageMs >= 0 && entry.ageMs < TICKET_FRESH_MS && sameLiveIdentity(entry.holder, broker))
+  // A held root whose holder cannot be read might be held by this broker: nothing is proved.
+  if (lock.held && (!lock.holder || typeof lock.holder !== 'object')) throw unproved('suite lock holder unreadable')
   const holder = lock.held ? lock.holder : null
   const holderRow = holder && safeInteger(holder.pid) ? readIfPresent(holder.pid, deps) : null
   return {

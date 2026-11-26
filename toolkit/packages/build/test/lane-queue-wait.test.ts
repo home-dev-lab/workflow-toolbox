@@ -12,11 +12,11 @@ const { inspectLaneQueueWait } = await import(pathToFileURL(join(LIB, 'host/lane
 const NS = 'pid:[4026531836]'
 const LOCK_ROOT = '/lock'
 const STATIC_ROOT = '/lock/static-lane'
-type Row = { pid: number; ppid: number; startTime: number; comm: string; argv: string[]; namespace: string; children: number[] }
+type Row = { pid: number; ppid: number; startTime: number; comm: string; state: string; argv: string[]; namespace: string; children: number[] }
 type Ticket = { number: number; held: boolean; holder: { pid: number; startTime: number; pidNamespace: string }; ageMs: number }
 
 const row = (pid: number, ppid: number, comm: string, argv: string[], children: number[] = []): Row =>
-  ({ pid, ppid, startTime: pid * 10, comm, argv, namespace: NS, children })
+  ({ pid, ppid, startTime: pid * 10, comm, state: 'S', argv, namespace: NS, children })
 
 function processTable(): Map<number, Row> {
   const rows = [
@@ -129,10 +129,34 @@ describe('inspectLaneQueueWait with injected readers', () => {
     expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'another lane sits between this lane and the record child' })
   })
 
-  it('counts a lane whose only descendant is a shell without a sleep', () => {
+  it('counts a lane whose shell waits on a tail rather than a sleep', () => {
+    const fixture = makeDeps()
+    fixture.table.set(101, { ...fixture.table.get(101)!, children: [103] })
+    fixture.table.set(103, row(103, 101, 'tail', ['tail', '-f', 'gate.log']))
+    expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'lane has no sleeping descendant' })
+  })
+
+  // A shell running a builtin loop (`while :; do printf x > out; done` beside `sleep 600 &`) has
+  // only accepted names; its run state is what tells it from a shell waiting on its sleep.
+  it('counts a lane whose polling shell is running rather than waiting', () => {
+    const fixture = makeDeps()
+    fixture.table.set(101, { ...fixture.table.get(101)!, state: 'R' })
+    expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'lane descendant zsh is not asleep' })
+  })
+
+  it('counts a lane whose shell sleeps without waiting on a child', () => {
     const fixture = makeDeps()
     fixture.table.set(101, { ...fixture.table.get(101)!, children: [] })
-    expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'lane has no sleeping descendant' })
+    fixture.table.get(100)!.children.push(102)
+    expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'lane shell zsh is not waiting on a child' })
+  })
+
+  it('counts a lane when a held root names no readable holder', () => {
+    const fixture = makeDeps()
+    fixture.holders[STATIC_ROOT] = null
+    const readLock = ({ root = LOCK_ROOT }: { root?: string }) =>
+      ({ root, held: root in fixture.holders, holder: fixture.holders[root] ?? null })
+    expect(inspect({ ...fixture.deps, readLock })).toEqual({ state: 'unknown', reason: 'suite lock holder unreadable' })
   })
 
   it('counts a lane whose process cannot be read', () => {
