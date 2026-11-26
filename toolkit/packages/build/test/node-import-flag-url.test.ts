@@ -149,7 +149,9 @@ describe('node --import / --loader arguments are URLs', () => {
       'ok data:text/javascript',
     ])
   })
+})
 
+describe('node --import / --loader arguments are URLs', () => {
   it('extracts complete nested values and rejects compound URL expressions', () => {
     const sample = [
       "'--import', pathToFileURL(join(a, b)).href",
@@ -185,7 +187,9 @@ describe('node --import / --loader arguments are URLs', () => {
       'ok ${pathToFileURL(preload).href}',
     ])
   })
+})
 
+describe('node --import / --loader arguments are URLs', () => {
   it('accepts a URL call whatever its arguments contain', () => {
     const sample = [
       'const env6 = `--import=${pathToFileURL(\n  preload\n).href}`',
@@ -211,33 +215,39 @@ describe('node --import / --loader arguments are URLs', () => {
       'ok ${pathToFileURL(preload, undefined).href}',
     ])
   })
+})
 
+function codeContextSample() {
+  return [
+    "// args.push('--import', pathToFileURL(a, b).href)",
+    "const text = \"args.push('--import', pathToFileURL(a, b).href)\"",
+    "const payload = \"', 'y')).href.slice(7)); //\"",
+    "const script = `args.push('--import', pathToFileURL(join('x${payload}', b)).href)`",
+    String.raw`const escaped = "args.push('--import', pathToFileURL(join('x\x27, \x27y\x27)).href.slice(7)); //', b)).href)"`,
+    "args.push('--import', pathToFileURL(x++ / y ? 'a' : 'b').href + z / q).href;",
+    "args.push('--import', pathToFileURL(x! / y ? 'a' : 'b').href + z / q).href;",
+    "args.push('--import', x.pathToFileURL(a, b).href)",
+    "args.push('--import', pathToFileURL(a, b)?.href)",
+    "args.push('--import', (pathToFileURL(a, b).href))",
+    "args.push('--import', toURL(join(a, b)).href)",
+    "new Worker(f, { execArgv: ['--import', pathToFileURL(join(a, b)).href] })",
+    "spawn(node, [`--import`, pathToFileURL(join(a, b)).href])",
+    "spawn(node, [\"--loader\", pathToFileURL(join(a, b)).href, cli])",
+    "args.push('--import', /* the hook */ pathToFileURL(join(a, b)).href)",
+    "args.push('--import', pathToFileURL?.(a, b).href)",
+    "args.push('--import', pathToFileURL(a, b).pathname)",
+    "args.push('--import', pathToFileURL<0, 1>(a, b).href)",
+    "new Args('--import', pathToFileURL(a, b).href)",
+    "args.push(`--import', x`, pathToFileURL(a, b).href)",
+    "const s = `prefix${('--import', pathToFileURL(join(a, b)).href)}`",
+    "'--loader', pathToFileURL(join(a, b)).href, cli",
+  ].join('\n')
+}
+
+describe('node --import / --loader arguments are URLs', () => {
   it('judges the value in code, not text inside comments or strings', () => {
     // Starting at a match loses string and escape context, and confuses regexes with division.
-    const sample = [
-      "// args.push('--import', pathToFileURL(a, b).href)",
-      "const text = \"args.push('--import', pathToFileURL(a, b).href)\"",
-      "const payload = \"', 'y')).href.slice(7)); //\"",
-      "const script = `args.push('--import', pathToFileURL(join('x${payload}', b)).href)`",
-      String.raw`const escaped = "args.push('--import', pathToFileURL(join('x\x27, \x27y\x27)).href.slice(7)); //', b)).href)"`,
-      "args.push('--import', pathToFileURL(x++ / y ? 'a' : 'b').href + z / q).href;",
-      "args.push('--import', pathToFileURL(x! / y ? 'a' : 'b').href + z / q).href;",
-      "args.push('--import', x.pathToFileURL(a, b).href)",
-      "args.push('--import', pathToFileURL(a, b)?.href)",
-      "args.push('--import', (pathToFileURL(a, b).href))",
-      "args.push('--import', toURL(join(a, b)).href)",
-      "new Worker(f, { execArgv: ['--import', pathToFileURL(join(a, b)).href] })",
-      "spawn(node, [`--import`, pathToFileURL(join(a, b)).href])",
-      "spawn(node, [\"--loader\", pathToFileURL(join(a, b)).href, cli])",
-      "args.push('--import', /* the hook */ pathToFileURL(join(a, b)).href)",
-      "args.push('--import', pathToFileURL?.(a, b).href)",
-      "args.push('--import', pathToFileURL(a, b).pathname)",
-      "args.push('--import', pathToFileURL<0, 1>(a, b).href)",
-      "new Args('--import', pathToFileURL(a, b).href)",
-      "args.push(`--import', x`, pathToFileURL(a, b).href)",
-      "const s = `prefix${('--import', pathToFileURL(join(a, b)).href)}`",
-      "'--loader', pathToFileURL(join(a, b)).href, cli",
-    ].join('\n')
+    const sample = codeContextSample()
     expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
       'BAD pathToFileURL(a',
       'BAD pathToFileURL(a',
@@ -262,7 +272,9 @@ describe('node --import / --loader arguments are URLs', () => {
       'ok pathToFileURL(join(a, b)).href',
     ])
   })
+})
 
+describe('node --import / --loader arguments are URLs', () => {
   it('keeps the regex verdict where the file does not parse cleanly', () => {
     const verdicts = (source: string) => importFlagViolations(source).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)
     // JSX text and an HTML comment line are not code.
@@ -273,7 +285,9 @@ describe('node --import / --loader arguments are URLs', () => {
     // Parsed, but too deep for the walk over the tree: the same.
     expect(verdicts(`${'x,'.repeat(100000)}'--import', pathToFileURL(a, b).href`)).toEqual(['BAD pathToFileURL(a'])
   })
+})
 
+describe('node --import / --loader arguments are URLs', () => {
   it('every tracked test and plugin script passes a URL', () => {
     const files = trackedScripts()
     const seen: string[] = []
