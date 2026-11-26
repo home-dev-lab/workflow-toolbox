@@ -566,9 +566,9 @@ export function supervisionPaths(root, runId = null, requestedSlot = undefined) 
   }
 }
 
-export function supervisionSlots(root) {
+export function supervisionSlots(root, options = {}) {
   let names
-  try { names = directoryEntries(laneHostDir(root)) } catch { return [] }
+  try { names = directoryEntries(laneHostDir(root, options)) } catch { return [] }
   if (names === null) return []
   return names
     .filter((entry) => entry.isDirectory() && /^supervision(?:-[A-Za-z0-9._-]+)?$/.test(entry.name))
