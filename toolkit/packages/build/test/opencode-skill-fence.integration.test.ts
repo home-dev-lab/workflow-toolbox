@@ -47,9 +47,10 @@ it.skipIf(process.platform === 'win32')('isolates the skill refusal from a satur
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-describe('installed OpenCode Claude-skill fence', () => {
-  const run = installed ? it : it.skip
-  const realRun = installed && process.env.WT_REAL_OPENCODE_E2E === '1' ? it : it.skip
+const run = installed ? it : it.skip
+const realRun = installed && process.env.WT_REAL_OPENCODE_E2E === '1' ? it : it.skip
+
+function registerListingTest() {
   run('lists the Claude control, omits it fenced, and preserves a legitimate OpenCode skill', () => {
     const binary = installed || 'opencode'
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-installed-skill-fence-'))
@@ -72,7 +73,28 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function writeAllowedLaneFixture({ home, lane, config, allowed }: { home: string; lane: string; config: string; allowed: string }) {
+  mkdirSync(path.join(home, '.claude', 'skills', allowed), { recursive: true })
+  mkdirSync(path.join(home, '.claude', 'skills', 'save-memory'), { recursive: true })
+  mkdirSync(config, { recursive: true }); mkdirSync(lane, { recursive: true })
+  writeFileSync(path.join(home, '.claude', 'skills', allowed, 'SKILL.md'), `---\nname: ${allowed}\ndescription: allowed control\n---\n`)
+  writeFileSync(path.join(home, '.claude', 'skills', 'save-memory', 'SKILL.md'), '---\nname: save-memory\ndescription: refused control\n---\n')
+  writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
+}
+
+function expectSingleWriterRefusal({ lane, env, allowed }: { lane: string; env: NodeJS.ProcessEnv; allowed: string }) {
+  const launcher = LANE_LAUNCHER
+  expect(existsSync(launcher), `the launcher is not at ${launcher}`).toBe(true)
+  writeFileSync(path.join(lane, 'brief.md'), '# brief\n## Gates\npnpm test\n')
+  const refused = spawnSync(process.execPath, [launcher, '--dir', lane, '--model', 'openai/gpt-5.6-luna', '--brief', path.join(lane, 'brief.md'), '--allow-no-git'], {
+    encoding: 'utf8', env: { ...env, WT_LANE_SKILLS: `${allowed},save-memory` },
+  })
+  expect(refused.status).toBe(1); expect(refused.stderr).toContain('save-memory is a single-writer')
+}
+
+function registerAllowTest() {
   run('materialises an allowed lane skill while refusing the single-writer control', () => {
     const binary = installed || 'opencode'
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-installed-lane-allow-'))
@@ -84,19 +106,8 @@ describe('installed OpenCode Claude-skill fence', () => {
       XDG_CACHE_HOME: path.join(root, 'cache'), XDG_STATE_HOME: path.join(root, 'state'),
     }
     try {
-      mkdirSync(path.join(home, '.claude', 'skills', allowed), { recursive: true })
-      mkdirSync(path.join(home, '.claude', 'skills', 'save-memory'), { recursive: true })
-      mkdirSync(config, { recursive: true }); mkdirSync(lane, { recursive: true })
-      writeFileSync(path.join(home, '.claude', 'skills', allowed, 'SKILL.md'), `---\nname: ${allowed}\ndescription: allowed control\n---\n`)
-      writeFileSync(path.join(home, '.claude', 'skills', 'save-memory', 'SKILL.md'), '---\nname: save-memory\ndescription: refused control\n---\n')
-      writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
-      const launcher = LANE_LAUNCHER
-      expect(existsSync(launcher), `the launcher is not at ${launcher}`).toBe(true)
-      writeFileSync(path.join(lane, 'brief.md'), '# brief\n## Gates\npnpm test\n')
-      const refused = spawnSync(process.execPath, [launcher, '--dir', lane, '--model', 'openai/gpt-5.6-luna', '--brief', path.join(lane, 'brief.md'), '--allow-no-git'], {
-        encoding: 'utf8', env: { ...env, WT_LANE_SKILLS: `${allowed},save-memory` },
-      })
-      expect(refused.status).toBe(1); expect(refused.stderr).toContain('save-memory is a single-writer')
+      writeAllowedLaneFixture({ home, lane, config, allowed })
+      expectSingleWriterRefusal({ lane, env, allowed })
 
       const control = spawnSync(binary, ['--pure', 'debug', 'skill'], { cwd: lane, encoding: 'utf8', env })
       expect(control.status).toBe(0)
@@ -115,7 +126,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerProjectRouteTests() {
   run.each([
     ['project .opencode/skills', '.opencode/skills/innocent', null],
     ['project .agents/skills', '.agents/skills/innocent', null],
@@ -138,7 +151,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerConfigRouteTests() {
   run.each([
     ['configured Claude root', true],
     ['user skills.paths', false],
@@ -166,7 +181,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerNameVariantTests() {
   run.each(['Save-Memory', 'save_memory', 'SAVE-MEMORY'])('refuses installed OpenCode discovery of %s', (name) => {
     const binary = installed || 'opencode'
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-effective-name-variant-'))
@@ -184,7 +201,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerRealLaneRefusalTest() {
   run.each(['save-memory', 'Save_Memory'])('real wt-lane refuses project-native %s before detaching', (name) => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-real-lane-refusal-'))
     const home = path.join(root, 'home'); const lane = path.join(root, 'lane'); const config = path.join(home, '.claude')
@@ -203,7 +222,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerRealAllowedLaneTest() {
   realRun('launches an allowed skill through real wt-lane and loads it in opencode run', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-real-lane-allowed-'))
     const home = path.join(root, 'home'); const lane = path.join(root, 'lane'); const config = path.join(home, '.claude')
@@ -225,4 +246,14 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   }, 180_000)
+}
+
+describe('installed OpenCode Claude-skill fence', () => {
+  registerListingTest()
+  registerAllowTest()
+  registerProjectRouteTests()
+  registerConfigRouteTests()
+  registerNameVariantTests()
+  registerRealLaneRefusalTest()
+  registerRealAllowedLaneTest()
 })
