@@ -31,6 +31,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   delivery unknown (exit 1). Acknowledgement timestamps precede the done-rename
   so retention cannot immediately prune newly acknowledged old events. Gate and queue output,
   supervision notices and recovery WAKEs keep their existing main-owned channels.
+- The GPT-lane bound of 16 now counts only lanes that are working: a lane whose run is queued on the suite lock (its supervision record says queued, its broker holds a fresh ticket behind another live holder, and the lane itself only polls) is no longer counted by the saturation hook or by wt-lane launch admission, and the admission refusal names how many queued lanes it left out. Any lane not proved to be waiting stays counted.
 
 ## [0.203.0] - 2026-11-25
 
