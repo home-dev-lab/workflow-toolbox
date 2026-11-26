@@ -59,6 +59,11 @@ const PAUSED_HOLDER_TEST_BOUND_MS = HOOK_SPAWN_TIMEOUT_MS + OLD_CLAIM_STALE_BOUN
 const SIX_MONITOR_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS + MONITORED_SERVER_STARTUP_CAP_MS + 5000
 // Claim publication, the four-second observation input, server discovery, then two-session attachment.
 const HEARTBEATING_CLAIM_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + 4000 + PAUSED_HOLDER_COMPLETION_BOUND_MS + 5000
+// Canonical-root runner budget: two sequential 30 s containment waits plus 5 s, so 65 s. Measured history: the
+// Windows worst case was 19422 ms on cross-os runs 36967768077/36971793287/36974201587; the earlier fixed budget
+// was 49000 ms (about 2.5x that worst case; 20000 ms before it), too short for two full containment waits.
+const CANONICAL_ROOT_SETUP_ASSERTION_CLEANUP_ALLOWANCE_MS = 5_000
+const CANONICAL_ROOT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + CANONICAL_ROOT_SETUP_ASSERTION_CLEANUP_ALLOWANCE_MS
 // Hosted Windows completed the six-monitor race but retained a process handle beyond the old 2 s removal window.
 const WINDOWS_TEMP_REMOVE_RETRIES = { maxRetries: 100, retryDelay: 100 }
 // Linux can exercise all adapter branches with real processes; other hosts exercise their native refusal.
@@ -66,6 +71,11 @@ const CONTROL_PLATFORMS = process.platform === 'linux' ? ['linux', 'darwin', 'wi
 
 describe('HTML CSP opt-ins', () => {
   registerArtifactCspTests({ before: beforeAll, after: afterAll, test: it })
+})
+
+it('keeps the canonical-root runner alive through both sequential containment waits', () => {
+  const remainingAfterDiscovery = CANONICAL_ROOT_TEST_BUDGET_MS - HOOK_SPAWN_TIMEOUT_MS
+  expect(remainingAfterDiscovery, 'HTTP policy containment must finish before the runner deadline').toBeGreaterThan(HOOK_SPAWN_TIMEOUT_MS)
 })
 
 function temporaryDir(tag: string) {
@@ -2364,10 +2374,12 @@ describe('owner decision 3: session lifetime and operator controls', { timeout: 
     expect(state.pid).toBe(server.pid)
 
     const displacedState = `${statePath(stateHome)}.displaced`
-    renameSync(statePath(stateHome), displacedState)
-    try { await waitFor(() => existsSync(witness.missed) ? true : null) }
-    finally { renameSync(displacedState, statePath(stateHome)) }
-    await waitFor(() => existsSync(witness.recovered) ? true : null)
+    // Remove at the ownership read itself: an in-flight sweep could otherwise republish
+    // discovery between a parent-side rename and the next ownership read.
+    writeFileSync(witness.arm, '')
+    try { await waitForDiscoveryWitness(server, witness.missed) }
+    finally { if (existsSync(displacedState)) renameSync(displacedState, statePath(stateHome)) }
+    await waitForDiscoveryWitness(server, witness.recovered)
     expect((await health(state)).pid).toBe(server.pid)
 
     rmSync(stateHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
@@ -2377,14 +2389,31 @@ describe('owner decision 3: session lifetime and operator controls', { timeout: 
   }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
+async function waitForDiscoveryWitness(server: ChildProcess, file: string) {
+  try {
+    await waitFor(() => {
+      if (existsSync(file)) return true
+      if (server.exitCode !== null || server.signalCode !== null) throw new Error('server exited before witness')
+      return null
+    })
+  } catch (error) {
+    const alive = server.pid !== undefined && pidAlive(server.pid)
+    throw new Error(`${String(error)}; witness=${basename(file)} server alive=${alive} exitCode=${server.exitCode} signalCode=${server.signalCode}`)
+  }
+}
+
 function discoveryMissPreload(stateHome: string) {
   const preload = join(stateHome, 'discovery-miss.cjs')
   const missed = join(stateHome, 'discovery-missed')
   const recovered = join(stateHome, 'discovery-recovered')
+  const arm = join(stateHome, 'discovery-arm')
   writeFileSync(preload, `
 const fs = require('node:fs'); const stat = fs.statSync;
 const state = ${JSON.stringify(statePath(stateHome))}; let missing = false;
 fs.statSync = function(file, ...args) {
+  if (String(file) === state && fs.existsSync(${JSON.stringify(arm)})) {
+    fs.rmSync(${JSON.stringify(arm)}); fs.renameSync(state, state + '.displaced');
+  }
   try {
     const value = stat.call(this, file, ...args);
     if (String(file) === state && missing) { fs.writeFileSync(${JSON.stringify(recovered)}, ''); missing = false }
@@ -2402,7 +2431,7 @@ fs.statSync = function(file, ...args) {
   }
 }; require('node:module').syncBuiltinESMExports();
 `)
-  return { preload, missed, recovered }
+  return { preload, missed, recovered, arm }
 }
 
 describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
@@ -3779,8 +3808,7 @@ function registerCanonicalRootTest() {
     renameSync(rootA, moved)
     symlinkSync(rootB, rootA)
     expect((await rawRequest(port, '/a/blocked-b', `localhost:${port}`)).status).toBe(403)
-    // Windows worst 19422 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 20000 ms).
-  }, 49_000)
+  }, CANONICAL_ROOT_TEST_BUDGET_MS)
 }
 
 function registerDeniedRootTests() {

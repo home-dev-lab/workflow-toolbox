@@ -383,7 +383,7 @@ const onWait = (line) => {
   headObservedAt ??= performance.now()
   if (!elapsedReported && performance.now() - headObservedAt > cfg.waitS * 1000) {
     elapsedReported = true
-    process.stdout.write('HEAD WAIT BUDGET ELAPSED\\n')
+    process.stdout.write('HEAD WAIT BUDGET ELAPSED=' + (performance.now() - headObservedAt) + '\\n')
   }
 }
 let lease
@@ -469,13 +469,16 @@ function registerHeadWait() {
     const release = join(root, 'release-holder')
     const holder = startWaiter(root, order, 'H', 30, 0, 30, { releaseFile: release })
     let target: Waiter | undefined
+    const waitS = 1
     try {
       await waitFor(() => readOrder(order).includes('H'), HEAD_READINESS_CEILING_MS)
       // Keep the watchdog beyond the entire outer budget, including delayed parent scheduling.
       // POSIX_STALENESS also keeps Windows from reclaiming the live holder by age.
-      target = startWaiter(root, order, 'T', 30, 0, 1, { staleS: (HEAD_TEST_BUDGET_MS + HOOK_SPAWN_TIMEOUT_MS) / 1000, observeHeadWait: true, ...POSIX_STALENESS })
+      target = startWaiter(root, order, 'T', 30, 0, waitS, { staleS: (HEAD_TEST_BUDGET_MS + HOOK_SPAWN_TIMEOUT_MS) / 1000, observeHeadWait: true, ...POSIX_STALENESS })
       await waitFor(() => target!.stdout().includes('position 1 of 1') && queueRecords(root).length === 1, HEAD_READINESS_CEILING_MS)
-      await waitFor(() => target!.stdout().includes('HEAD WAIT BUDGET ELAPSED'), HEAD_OBSERVATION_CEILING_MS)
+      await waitFor(() => /HEAD WAIT BUDGET ELAPSED=([\d.]+)\n/.test(target!.stdout()), HEAD_OBSERVATION_CEILING_MS)
+      const elapsedMs = Number(target.stdout().match(/HEAD WAIT BUDGET ELAPSED=([\d.]+)\n/)?.[1])
+      expect(elapsedMs, 'head witness must measure more than the configured waitS').toBeGreaterThan(waitS * 1000)
       expect(queueRecords(root), 'head ticket remains present after waitS').toHaveLength(1)
       expect(target.child.exitCode, 'head still waits at position 1').toBeNull()
       writeFileSync(release, 'go')
