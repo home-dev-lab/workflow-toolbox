@@ -33,34 +33,64 @@ function nextSibling(flag: ts.Node): ts.Node | undefined {
     const index = parent.arguments.indexOf(flag as ts.Expression)
     return index < 0 ? undefined : parent.arguments[index + 1]
   }
-  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.CommaToken && parent.left === flag) return parent.right
-  return undefined
+  return isStatementComma(parent) && parent.left === flag ? parent.right : undefined
+}
+
+// A comma expression written as a whole statement, an argv excerpt; one nested in another
+// expression (a template, a call, parentheses) is not.
+function isStatementComma(node: ts.Node): node is ts.BinaryExpression {
+  if (!isComma(node)) return false
+  let top: ts.Node = node
+  while (isComma(top.parent) && top.parent.left === top) top = top.parent
+  return ts.isExpressionStatement(top.parent)
+}
+
+function isComma(node: ts.Node): node is ts.BinaryExpression {
+  return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.CommaToken
 }
 
 // Only an unwrapped, non-optional pathToFileURL(...).href expression qualifies.
 function isExactUrlCall(node: ts.Node) {
   return ts.isPropertyAccessExpression(node) && !node.questionDotToken && node.name.text === 'href'
-    && ts.isCallExpression(node.expression) && !node.expression.questionDotToken
-    && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'pathToFileURL'
+    && isPathToFileUrlCall(node.expression)
 }
 
-function findNode(root: ts.SourceFile, start: number, accept: (node: ts.Node) => boolean): ts.Node | undefined {
-  let found: ts.Node | undefined
+function isPathToFileUrlCall(node: ts.Node) {
+  return ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments
+    && ts.isIdentifier(node.expression) && node.expression.text === 'pathToFileURL'
+}
+
+const FLAG_TEXT = new RegExp(`^${FLAG}$`)
+
+// Every string literal whose whole text is one of the flags, by start offset; one walk per file.
+function flagNodes(root: ts.SourceFile) {
+  const flags = new Map<number, ts.Node>()
   const visit = (node: ts.Node): void => {
-    if (found || node.getStart(root) > start || node.end <= start) return
-    if (node.getStart(root) === start && accept(node)) { found = node; return }
+    if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && FLAG_TEXT.test(node.text)) flags.set(node.getStart(root), node)
     ts.forEachChild(node, visit)
   }
   visit(root)
-  return found
+  return flags
 }
 
-function rescuedValue(root: ts.SourceFile, flagStart: number) {
-  const isFlag = (node: ts.Node) => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)
-  const flag = findNode(root, flagStart, isFlag)
+// The flags of a file that parses without a syntax error, or null: the rescue judges code only.
+function parsedFlags(source: string) {
+  try {
+    const root = ts.createSourceFile('guarded.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    // parseDiagnostics is not in the public typings: should it ever go, nothing is rescued.
+    const diagnostics = (root as unknown as { parseDiagnostics?: readonly unknown[] }).parseDiagnostics
+    return Array.isArray(diagnostics) && diagnostics.length === 0 ? { root, flags: flagNodes(root) } : null
+  } catch {
+    // A nesting deeper than the parser's stack keeps the regex verdict.
+    return null
+  }
+}
+
+function rescuedValue(parsed: ReturnType<typeof parsedFlags>, flagStart: number) {
+  const flag = parsed?.flags.get(flagStart)
   const value = flag && nextSibling(flag)
-  if (!value || !isExactUrlCall(value)) return null
-  return value.getText(root)
+  if (!parsed || !value || !isExactUrlCall(value)) return null
+  return value.getText(parsed.root)
 }
 
 function resolvedValue(source: string, captured: string) {
@@ -69,14 +99,14 @@ function resolvedValue(source: string, captured: string) {
 
 function importFlagViolations(source: string) {
   const found: Array<{ value: string, ok: boolean }> = []
-  let root: ts.SourceFile | undefined
+  let parsed: ReturnType<typeof parsedFlags> | undefined
   for (const match of source.matchAll(ARRAY_FORM)) {
     const captured = match[1]?.trim() ?? ''
     const resolved = resolvedValue(source, captured)
     if (isUrlValue(resolved)) { found.push({ value: captured, ok: true }); continue }
     // Parse only a not-ok regex verdict: scanning from a match cannot recover its context.
-    root ??= ts.createSourceFile('guarded.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-    const rescued = rescuedValue(root, match.index)
+    if (parsed === undefined) parsed = parsedFlags(source)
+    const rescued = rescuedValue(parsed, match.index)
     found.push(rescued === null ? { value: captured, ok: false } : { value: rescued, ok: true })
   }
   for (const match of source.matchAll(INLINE_FORM)) {
@@ -200,6 +230,13 @@ describe('node --import / --loader arguments are URLs', () => {
       "spawn(node, [`--import`, pathToFileURL(join(a, b)).href])",
       "spawn(node, [\"--loader\", pathToFileURL(join(a, b)).href, cli])",
       "args.push('--import', /* the hook */ pathToFileURL(join(a, b)).href)",
+      "args.push('--import', pathToFileURL?.(a, b).href)",
+      "args.push('--import', pathToFileURL(a, b).pathname)",
+      "args.push('--import', pathToFileURL<0, 1>(a, b).href)",
+      "new Args('--import', pathToFileURL(a, b).href)",
+      "args.push(`--import', x`, pathToFileURL(a, b).href)",
+      "const s = `prefix${('--import', pathToFileURL(join(a, b)).href)}`",
+      "'--loader', pathToFileURL(join(a, b)).href, cli",
     ].join('\n')
     expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
       'BAD pathToFileURL(a',
@@ -216,7 +253,23 @@ describe('node --import / --loader arguments are URLs', () => {
       'ok pathToFileURL(join(a, b)).href',
       'ok pathToFileURL(join(a, b)).href',
       'ok pathToFileURL(join(a, b)).href',
+      'BAD pathToFileURL?.(a',
+      'BAD pathToFileURL(a',
+      'BAD pathToFileURL<0',
+      'ok pathToFileURL(a, b).href',
+      'BAD x`',
+      'BAD pathToFileURL(join(a',
+      'ok pathToFileURL(join(a, b)).href',
     ])
+  })
+
+  it('keeps the regex verdict where the file does not parse cleanly', () => {
+    const verdicts = (source: string) => importFlagViolations(source).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)
+    // JSX text and an HTML comment line are not code.
+    expect(verdicts("const script = <div>args.push('--import', pathToFileURL(a, b).href)</div>")).toEqual(['BAD pathToFileURL(a'])
+    expect(verdicts("<!-- args.push('--import', pathToFileURL(a, b).href)")).toEqual(['BAD pathToFileURL(a'])
+    // Too deep for the parser: the verdict stays the regex one, without an exception.
+    expect(verdicts(`${'('.repeat(100000)}0${')'.repeat(100000)}\nargs.push('--import', join(a, b))`)).toEqual(['BAD join(a'])
   })
 
   it('every tracked test and plugin script passes a URL', () => {
