@@ -219,6 +219,7 @@ export const spawningTestFiles = [
   'packages/build/test/stale-date-guard.test.ts',
   'packages/build/test/standing-authorizations.test.ts',
   'packages/build/test/stray-tool-markup-guard-hook.test.ts',
+  'packages/build/test/suite-lease-bypass.test.ts',
   // Also registers the standalone admission-recovery selftests through this wrapper.
   'packages/build/test/suite-lock-admission.test.ts',
   'packages/build/test/suite-lock-broker.test.ts',
