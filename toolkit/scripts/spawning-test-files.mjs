@@ -105,7 +105,6 @@ export const spawningTestFiles = [
   'packages/build/test/lane-sandbox-git-history.test.ts',
   'packages/build/test/lane-sandbox.test.ts',
   'packages/build/test/lane-saturation-hook.test.ts',
-  'packages/build/test/lane-supervisor-core.test.ts',
   'packages/build/test/launcher-delivery.node.test.mjs',
   'packages/build/test/launcher-emitters.node.test.mjs',
   'packages/build/test/launcher-journal.node.test.mjs',

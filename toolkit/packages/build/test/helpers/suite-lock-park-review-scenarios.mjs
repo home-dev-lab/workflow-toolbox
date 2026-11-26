@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { spawn, spawnSync } from '../../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -18,7 +18,7 @@ async function fixture(cli, action) {
   for (const name of Object.keys(env)) if (/^WT_SUITE_(?:LOCK(?:_|$)|LEASE(?:_|$))/i.test(name)) delete env[name]
   env.WT_SUITE_LOCK_DIR = root
   const flags = ['--park-dir', directory, '--park-s', '60', '--park-owner-pid', String(process.pid)]
-  const run = (args = flags, script = '') => spawnSync(process.execPath, [cli, 'run', ...args, '--', process.execPath, '-e', script], { env, encoding: 'utf8', timeout: 3000 })
+  const run = (args = flags, script = '') => spawnSync(process.execPath, [cli, 'run', ...args, '--', process.execPath, '-e', script], { env, encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
   const load = (name) => import(pathToFileURL(join(dirname(cli), 'lib', name)).href)
   const { acquireSuiteLock, releaseSuiteLock, readSuiteLockStatus } = await load('suite-lock.mjs')
   const { parseParkOptions } = await load('suite-lock-park.mjs')
@@ -39,7 +39,7 @@ function waitingChild(cli, f, signal) {
   const exit = new Promise((resolve, reject) => { child.once('exit', (code, signal) => resolve({ code, signal })); child.once('error', reject) })
   const ready = new Promise((resolve, reject) => {
     let text = ''
-    const timer = setTimeout(() => reject(new Error('waiter never queued')), 3000)
+    const timer = setTimeout(() => reject(new Error('waiter never queued')), HOOK_SPAWN_TIMEOUT_MS)
     child.stderr.on('data', (chunk) => {
       text += chunk
       if (!text.includes('waiting for suite lock:')) return
@@ -59,7 +59,7 @@ export const parkReviewScenarios = {
         return original.call(this,file,content,options)};syncBuiltinESMExports();
       const {runSuiteLockCliEntrypoint}=await import(${JSON.stringify(pathToFileURL(cli).href)});
       process.exitCode=await runSuiteLockCliEntrypoint(${JSON.stringify(['run', ...f.flags, '--', process.execPath, '-e', ''])})`
-    const first = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: f.env, encoding: 'utf8', timeout: 3000 })
+    const first = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: f.env, encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     assert.equal(first.error, undefined)
     assert.equal(f.run().status, 0, 'an interrupted attempt publication must not poison subsequent attempts')
   }),

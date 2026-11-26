@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -18,6 +18,15 @@ import { ensureLightCounter, putLockBack, readLightCounter, recordLightGrant, re
 import { currentPidNamespace } from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
 // @ts-expect-error runtime JavaScript under toolkit/test-support/
 import { suiteLeaseArgvForProject, suiteLeaseClassFor, suiteLeaseClassForProject } from '../../../test-support/suite-lease.global-setup.mjs'
+
+// Two sequential status commands, plus cleanup after containment.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + 5000
+const MIXED_CROWD_WAIT_S = 60
+const MIXED_CROWD_TEST_BUDGET_MS = MIXED_CROWD_WAIT_S * 1000 + 5000
+// Each queue publication may consume a full witness ceiling; allow one more for draining waiters.
+function priorityFixtureBudget(witnesses: number) {
+  return HOOK_SPAWN_TIMEOUT_MS * (witnesses + 1) + 5000
+}
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 it('rejects invalid declared size and project before queueing', async () => {
@@ -85,7 +94,7 @@ function registerLightOrderingBasics() {
     releaseSuiteLock(holder)
     await Promise.all(all)
     expect(order).toEqual(['L', 'E1', 'E2'])
-  }, 20_000)
+  }, priorityFixtureBudget(3))
 
   it('T2 serves an exclusive waiter once it has been passed by the bound of light leases, before the next light', async () => {
     const root = tempRoot()
@@ -102,7 +111,7 @@ function registerLightOrderingBasics() {
     expect(order).toEqual([...lights, 'E1', `L${LIGHT_BYPASS_MAX_GRANTS + 1}`])
     const onDisk = readFileSync(join(root, 'light-grants'), 'utf8').trim()
     expect(onDisk.startsWith('{') ? (JSON.parse(onDisk) as { grants: number }).grants : Number(onDisk), 'every light grant is counted').toBe(LIGHT_BYPASS_MAX_GRANTS + 1)
-  }, 30_000)
+  }, priorityFixtureBudget(LIGHT_BYPASS_MAX_GRANTS + 2))
 
   // Fence, not a lock: it pins the constant's value, it does not exercise the bound (T2 does).
 }
@@ -137,7 +146,7 @@ function registerMixedCrowdAndTickets() {
     let peak = 0
     const finished: string[] = []
     const run = async (name: string, light: boolean) => {
-      const lease = await acquireSuiteLock({ root, pollMs: 20, waitS: 60, argv: [name], ...(light ? { light: true } : {}) })
+      const lease = await acquireSuiteLock({ root, pollMs: 20, waitS: MIXED_CROWD_WAIT_S, argv: [name], ...(light ? { light: true } : {}) })
       inside += 1; peak = Math.max(peak, inside)
       expect(readSuiteLock({ root }).holder.leaseId, `${name} must be the recorded holder while inside`).toBe(lease.holder.leaseId)
       for (let turn = 0; turn < 5; turn += 1) await yieldTurn()
@@ -149,7 +158,7 @@ function registerMixedCrowdAndTickets() {
     await Promise.all(names.map((name) => run(name, name.startsWith('L'))))
     expect(peak).toBe(1)
     expect([...finished].sort()).toEqual([...names].sort())
-  }, 60_000)
+  }, MIXED_CROWD_TEST_BUDGET_MS)
 
   it('T4 records light in the queue ticket of `run --light`, and not of a plain run', async () => {
     const root = tempRoot()
@@ -165,7 +174,7 @@ function registerMixedCrowdAndTickets() {
     expect(readRecord(root, lightName).light).toBe(true)
     releaseSuiteLock(holder)
     expect(await Promise.all([plain, light])).toEqual([0, 0])
-  }, 20_000)
+  }, priorityFixtureBudget(2))
 
   // A lane `vitest run <file>` is exclusive on purpose: Vitest filters by substring (a.test.ts selects pkg1/a.test.ts ... pkgN/a.test.ts)
   // and the resolved config can enable coverage, so argv cannot bound the selection.
@@ -195,7 +204,7 @@ function registerLightClassification() {
     expect(readRecord(root, lightName).light).toBe(true)
     releaseSuiteLock(holder)
     expect(await Promise.all([plain, light])).toEqual([0, 0])
-  }, 20_000)
+  }, priorityFixtureBudget(2))
 
   it('T6 classifies a Vitest run as light only for one to eight selected files without coverage', () => {
     expect(suiteLeaseClassFor({ paths: ['a.test.ts'], coverageEnabled: false })).toBe('light')
@@ -254,7 +263,7 @@ function registerBrokerLightTicket() {
         if (value === undefined) delete process.env[key]; else process.env[key] = value
       }
     }
-  }, 20_000)
+  }, priorityFixtureBudget(2))
 }
 
 function registerBrokerOlderRefusal() {
@@ -316,7 +325,7 @@ function registerBrokerOtherRefusal() {
 }
 
 
-describe('release priority', () => {
+describe('release priority', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerMixedReleaseTickets()
   registerReleaseOrdering()
   registerReleaseTicketFields()
@@ -331,7 +340,7 @@ describe('release priority', () => {
 })
 
 function registerMixedReleaseTickets() {
-  it.for(['before', 'after'])('A6a claims a free lock with a base-version ticket queued %s the remaining release', { timeout: 30_000 }, async (placement, { skip }) => {
+  it.for(['before', 'after'])('A6a claims a free lock with a base-version ticket queued %s the remaining release', { timeout: HOOK_SPAWN_TIMEOUT_MS }, async (placement, { skip }) => {
     const root = tempRoot(); const base = await baseSuiteLock(root, 'preRelease')
     if (!base.client) { skip(base.unavailable); return }
     const old = base.client; const lock = join(root, 'shared')
@@ -383,7 +392,7 @@ function registerReleaseOrdering() {
     expect(order, 'release priority has no per-waiter bypass bound').toEqual(['R1', 'R2', 'R3', 'R4', 'R5', 'L', 'E'])
     expect(readdirSync(root).sort(), 'release admissions add no release-specific state; ordinary tickets record counters and completed exclusive project turns').toEqual(['admissions', 'journal.jsonl', 'light-grants', 'p0-grants', 'project-turns', 'queue.d', 'turn-seq'])
     expect(readLightCounter(root).grants).toBe(1)
-  }, 20_000)
+  }, priorityFixtureBudget(6))
 
   it('R1 serves a later release before light and exclusive tickets without counting a light grant', async () => {
     const root = tempRoot(); const holder = await acquireSuiteLock({ root })
@@ -395,7 +404,7 @@ function registerReleaseOrdering() {
     releaseSuiteLock(holder); await Promise.all(all)
     expect(order).toEqual(['R', 'L1', 'E1', 'E2'])
     expect(readLightCounter(root).grants).toBe(1)
-  }, 20_000)
+  }, priorityFixtureBudget(4))
 
   it('R2 orders releases by ticket number before an earlier exclusive', async () => {
     const root = tempRoot(); const holder = await acquireSuiteLock({ root })
@@ -405,7 +414,7 @@ function registerReleaseOrdering() {
     all.push(waiter(root, 'R2', order, { priority: 'release' })); await waitFor(() => records(root).length === 3)
     releaseSuiteLock(holder); await Promise.all(all)
     expect(order).toEqual(['R1', 'R2', 'E'])
-  }, 20_000)
+  }, priorityFixtureBudget(3))
 
 }
 
@@ -424,7 +433,7 @@ function registerReleaseTicketFields() {
     releaseSuiteLock(holder)
     await expect(release).rejects.toThrow(/timed out waiting/)
     rmSync(`${base}.json`)
-  }, 10_000)
+  }, priorityFixtureBudget(1))
 
 }
 
@@ -439,7 +448,7 @@ function registerReleaseAcquisitionSeam() {
     }, afterHandBack: () => { handedBack += 1; order.push('R'); removeTicket(join(root, 'queue.d'), releaseTicket!) } })
     expect(handedBack).toBe(1)
     expect(order).toEqual(['R', 'L'])
-  }, 20_000)
+  }, priorityFixtureBudget(0))
 
 }
 
@@ -471,7 +480,7 @@ function registerReleaseHeadProgress() {
     releaseSuiteLock(result.lease)
     expect(progress[0]).toMatchObject({ ahead: 1, aheadExcludingRelease: 1 })
     expect(progress.some((place) => place.aheadExcludingRelease === 0 && place.ahead > 0)).toBe(true)
-  }, 20_000)
+  }, priorityFixtureBudget(4))
 
 }
 
@@ -496,7 +505,7 @@ function registerReleaseHolderHandover() {
     if ('error' in outcome) throw outcome.error
     releaseSuiteLock(outcome.lease)
     expect(progress.filter((place) => place.aheadExcludingRelease === 1).length, 'holder handover reports progress at the same non-release place').toBeGreaterThan(1)
-  }, 15_000)
+  }, priorityFixtureBudget(3))
 
 }
 
@@ -504,25 +513,35 @@ function registerReleaseArrivalBudget() {
   it('R5c a release merely arriving does not renew the non-release waiter window', async () => {
     const root = tempRoot(); const holder = await acquireSuiteLock({ root })
     const firstAbort = new AbortController(); const releaseAbort = new AbortController()
-    const first = acquireSuiteLock({ root, signal: firstAbort.signal, waitS: 3, pollMs: 10 })
-    await waitFor(() => records(root).length === 1)
-    const started = performance.now()
-    const second = acquireSuiteLock({ root, waitS: 1.5, pollMs: 10 })
-    const secondResult = second.then((lease: { holder: unknown }) => ({ lease }), (error: { code?: string }) => ({ error }))
-    await waitFor(() => records(root).length === 2)
-    await new Promise((resolve) => setTimeout(resolve, 800))
-    const release = acquireSuiteLock({ root, env: isolatedEnv(root), priority: 'release', signal: releaseAbort.signal, waitS: 3, pollMs: 10 })
-    const releaseResult = release.catch(() => {})
-    await waitFor(() => records(root).length === 3)
+    const pending: Promise<unknown>[] = []
+    vi.useFakeTimers()
     try {
+      const first = acquireSuiteLock({ root, signal: firstAbort.signal, waitS: 3, pollMs: 10 })
+      pending.push(first.catch(() => {}))
+      await vi.advanceTimersByTimeAsync(0)
+      const second = acquireSuiteLock({ root, signal: firstAbort.signal, waitS: 1.5, pollMs: 10 })
+      let settled = false
+      const secondResult = second.then((lease: { holder: unknown }) => { settled = true; return { lease } }, (error: { code?: string }) => { settled = true; return { error } })
+      pending.push(secondResult)
+      await vi.advanceTimersByTimeAsync(800)
+      expect(records(root)).toHaveLength(2)
+      const release = acquireSuiteLock({ root, env: isolatedEnv(root), priority: 'release', signal: releaseAbort.signal, waitS: 3, pollMs: 10 })
+      const releaseResult = release.catch(() => {})
+      pending.push(releaseResult)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(records(root)).toHaveLength(3)
+      await vi.advanceTimersByTimeAsync(700)
+      expect(settled, 'release arrival must not move the original deadline').toBe(true)
       expect(await secondResult).toMatchObject({ error: { code: 'WT_SUITE_LOCK_TIMEOUT' } })
-      expect(performance.now() - started, 'release arrival must not restart the ordinary deadline').toBeLessThan(2_000)
+      expect(records(root).map((name) => JSON.parse(readFileSync(join(root, 'queue.d', name), 'utf8')).priority), 'the overtaking release is still queued at the original deadline').toContain('release')
     }
     finally {
-      releaseAbort.abort(); firstAbort.abort(); releaseSuiteLock(holder)
-      await Promise.allSettled([first, releaseResult])
+      try {
+        releaseAbort.abort(); firstAbort.abort(); releaseSuiteLock(holder)
+        await Promise.allSettled(pending)
+      } finally { vi.useRealTimers() }
     }
-  }, 10_000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
 }
 
@@ -571,7 +590,7 @@ function registerReleaseCliOrdering() {
       const result = spawnSync(process.execPath, [CLI, 'run', ...flags, '--', process.execPath, '-e', ''], { env: isolatedEnv(root), encoding: 'utf8' })
       expect(result.status, result.stderr).toBe(2)
     }
-  }, 20_000)
+  }, priorityFixtureBudget(6))
 
 }
 
@@ -602,7 +621,7 @@ function registerMixedReleaseClients() {
     await Promise.all(all)
     expect(peak).toBe(1)
     expect(done.sort()).toEqual(['E1', 'E2', 'L', 'R1', 'R2'])
-  }, 30_000)
+  }, priorityFixtureBudget(6))
 
 }
 
@@ -657,7 +676,7 @@ describe('direct release-holder watchdog renewal', () => {
 
 })
 
-describe('wt-suite-lock status judges the holder like release does', () => {
+describe('wt-suite-lock status judges the holder like release does', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   const status = (root: string, ...flags: string[]) => spawnSync(process.execPath, [CLI, 'status', ...flags], { env: isolatedEnv(root), encoding: 'utf8' })
   function deadHolder(root: string) {
         mkdirSync(join(root, 'lock.d'), { recursive: true })
@@ -757,7 +776,7 @@ function registerMixedClientCycles({ seedOldClientTicket, outcome }: ReviewRegre
     seedOldClientTicket(root)
     releaseSuiteLock(holder)
     expect(await e1, 'a waiter that waits for a ticket that waits for it never acquires').toBe('acquired')
-  }, 20_000)
+  }, priorityFixtureBudget(1))
 
   it('F1b breaks the three-ticket cycle: new exclusive, older client, new light', async () => {
     const root = tempRoot()
@@ -770,7 +789,7 @@ function registerMixedClientCycles({ seedOldClientTicket, outcome }: ReviewRegre
     releaseSuiteLock(holder)
     expect(await e1).toBe('acquired')
     expect(await light, 'while an older-client ticket is queued the light run keeps its number order behind it').toBe('WT_SUITE_LOCK_TIMEOUT')
-  }, 20_000)
+  }, priorityFixtureBudget(2))
 
 }
 
@@ -788,7 +807,7 @@ function registerRestoredPriority({ seedOldClientTicket }: ReviewRegressionHelpe
     releaseSuiteLock(holder)
     await Promise.all(all)
     expect(order).toEqual(['L', 'E1'])
-  }, 20_000)
+  }, priorityFixtureBudget(2))
 
 }
 
@@ -837,25 +856,25 @@ function registerHandBackDeadline({ outcome, seedLightTicket }: ReviewRegression
     const root = tempRoot()
     let flips = 0
     let ticket = ''
-    // The seam keeps flipping for ten times the wait, so only the deadline can end the loop in time: the
-    // count of flips before it does not depend on how fast this machine runs (a small CPU slice per flip,
-    // a one-second wait). Past that bound the seam stops, so a missing deadline check fails this test
-    // (the lock is acquired) instead of looping forever and holding the real suite lock.
-    const started = performance.now()
+    // Each hand-back advances the subject clock, not the host. A broken deadline
+    // gets ten opportunities before the fixture admits, producing the wrong result.
+    let now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
     const beforeAcquire = () => {
-      if (performance.now() - started > 10_000) return
+      if (flips === 10) return
       flips += 1
       ticket = seedLightTicket(root)
     }
     const afterHandBack = () => {
       if (ticket) { rmSync(ticket, { force: true }); rmSync(ticket.replace(/\.json$/, '.ticket'), { force: true }) }
       ticket = ''
-      for (let spin = 0; spin < 200_000; spin += 1) Math.sqrt(spin) // CPU work, not a wait
+      now += 600
     }
-    expect(await outcome(root, { argv: ['E'], waitS: 1, beforeAcquire, afterHandBack })).toBe('WT_SUITE_LOCK_TIMEOUT')
-    expect(flips, 'the seam flipped the order at least twice').toBeGreaterThan(1)
-    expect(performance.now() - started).toBeLessThan(5_000)
-  }, 20_000)
+    try {
+      expect(await outcome(root, { argv: ['E'], waitS: 1, staleS: 1, beforeAcquire, afterHandBack })).toBe('WT_SUITE_LOCK_TIMEOUT')
+      expect(flips, 'the deadline must be checked after each immediate hand-back').toBe(3)
+    } finally { clock.mockRestore() }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
 }
 
@@ -869,7 +888,7 @@ function registerOperatorReclaim({ deadHolderIn }: ReviewRegressionHelpers) {
     const result = operatorReleaseSuiteLock({ root, afterLockAside: () => { during = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: isolatedEnv(root), encoding: 'utf8', timeout: 20_000 }).stdout } })
     expect(result.released).toBe(true)
     expect(during, 'an acquirer was granted the lock while the release held lock.d aside').toBe('WT_SUITE_LOCK_TIMEOUT')
-  }, 30_000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
   it('F6b an operator release reports busy, and removes nothing, while another reclaim holds reclaim.d', () => {
     const root = tempRoot()
@@ -945,7 +964,7 @@ function registerMovedCounter() {
     await Promise.all(all)
     expect(bumped, 'the seam ran between placement and acquisition').toBe(true)
     expect(order).toEqual(['E', 'L9'])
-  }, 20_000)
+  }, priorityFixtureBudget(2))
 
 }
 
@@ -964,7 +983,7 @@ function registerLostCounter() {
     releaseSuiteLock(holder)
     await Promise.all(all)
     expect(order, 'E was already passed by the bound before the counter was lost').toEqual(['E', 'L'])
-  }, 20_000)
+  }, priorityFixtureBudget(2))
 
   it('F4b starts a new generation when the counter is missing, corrupt or a plain integer, and keeps counting within one', () => {
     const root = tempRoot()
