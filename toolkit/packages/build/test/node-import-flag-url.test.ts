@@ -270,6 +270,8 @@ describe('node --import / --loader arguments are URLs', () => {
     expect(verdicts("<!-- args.push('--import', pathToFileURL(a, b).href)")).toEqual(['BAD pathToFileURL(a'])
     // Too deep for the parser: the verdict stays the regex one, without an exception.
     expect(verdicts(`${'('.repeat(100000)}0${')'.repeat(100000)}\nargs.push('--import', join(a, b))`)).toEqual(['BAD join(a'])
+    // Parsed, but too deep for the walk over the tree: the same.
+    expect(verdicts(`${'x,'.repeat(100000)}'--import', pathToFileURL(a, b).href`)).toEqual(['BAD pathToFileURL(a'])
   })
 
   it('every tracked test and plugin script passes a URL', () => {
