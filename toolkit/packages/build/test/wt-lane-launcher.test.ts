@@ -533,7 +533,7 @@ describe.skipIf(process.platform === 'win32')('wt-lane deadline visibility and i
 describe('wt-lane post-spawn fixture identity', () => {
   it('retries missing and empty-argv reads while retaining the real start time', () => {
     const real = { pid: 4242, argv: [process.execPath, '-e', 'fixture'], startTime: 77, groupId: 4242, cwd: null }
-    const reads = [null, { ...real, argv: [] }, real]
+    const reads = [null, { ...real, argv: [], startTime: 76 }, real]
     const identity = settledIdentity(real.pid, 5_000, () => reads.shift())
     expect(identity?.argv).toEqual(real.argv)
     expect(identity?.startTime).toBe(real.startTime)
@@ -1419,6 +1419,7 @@ function registerEpisodeDedupCases() {
       env: { ...f.env, CLAUDE_CODE_SESSION_ID: 'watching-session', WT_LANE_STALL_MINUTES: '1', WT_LANE_WATCH_TEST_SWEEP_LOG: sweepLog },
     })
     const watcherIdentity = settledIdentity(watcher.pid!)
+    if (!watcherIdentity) throw new Error('watcher identity did not become readable')
     waitForContent(journal, new RegExp(`"event":"${event}"`))
     waitForLines(sweepLog, 2)
     killIdentity(watcherIdentity, 'SIGTERM')

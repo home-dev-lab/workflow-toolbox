@@ -121,8 +121,8 @@ function linuxMemory(status) {
 
 /** @knipTestSeam Signal tables injected by suite-lock-resources.selftest.mjs. */
 export function childSignalBit(signals = constants.signals) {
-  // Procfs uses Linux signal numbers; an absent host entry means this reader is
-  // being exercised off Linux, where the generic Linux SIGCHLD number is needed.
+  // Procfs masks use Linux numbering. The host number is right on every Linux
+  // architecture; a host without SIGCHLD (Windows) gets Linux's generic 17.
   const signal = Number.isInteger(signals.SIGCHLD) ? signals.SIGCHLD : 17
   return 1n << BigInt(signal - 1)
 }
