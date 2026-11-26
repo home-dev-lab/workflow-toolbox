@@ -84,6 +84,11 @@ default; launch the EXPERIMENTAL SDK pilot only on an explicit request for an SD
 | An `idle_notification` | carries only `{type, from, timestamp, idleReason}` | tells you WHO went idle, never WHY or WHAT it produced — treat repeated empty idle pings as "go read the real state", never as content |
 | A file appearing on disk | wakes nobody by itself | it is legible only to something already polling for it; and its appearance is not the delegate's finish signal (Section 2) |
 
+Never run a foreground tool call longer than 5 minutes.
+Run anything longer in the background (a background Bash command or a Monitor on its end line),
+end your turn, and resume on the completion notification. Background waits stay bounded at
+55 minutes for prompt-cache reuse; respect any shorter Monitor expiry and re-arm on expiry.
+
 ### What wakes NOTHING — named explicitly, because each looks like it should
 
 - **A delegate waiting on children IT spawned itself.** Nobody above it has a signal to arm,
@@ -94,9 +99,10 @@ default; launch the EXPERIMENTAL SDK pilot only on an explicit request for an SD
   delegate's CHILD by the harness at all.** "I'll be resumed when my lane call finishes" is not
   merely unreliable — it is false: the harness can report the delegate as having no live
   background children of its own while the lane process is demonstrably still running under it.
-  The correct pattern is to block IN-TURN on the lane call (a foreground call, or a bounded poll
-  loop the delegate stays awake through, under an explicit hard cap) — never to background it and
-  wait to be re-invoked.
+  Run the lane call or its waiter as a tracked background Bash command, or arm a Monitor on its
+  end line, then end the turn and resume on its completion notification. Declare the wait and
+  arrange the spawner's SendMessage relay for a missed wake: a bare detached process or file
+  appearing on disk is still not a wake mechanism. Any foreground poll is capped at five minutes.
 - **Polling a display name for task completion.** A lookup keyed on an agent's display name (as
   opposed to addressing it with `SendMessage`) returns "not found" and proves nothing either way
   — it is not a wake mechanism and not a liveness check.

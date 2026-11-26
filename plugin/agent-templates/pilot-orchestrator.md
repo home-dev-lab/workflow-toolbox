@@ -193,10 +193,11 @@ back silently.
    when your own brief carries them, the file-report contract (below), "address
    escalations to <your agent name> via SendMessage", and the one-line brief-vs-deliverable
    footer (see Brief vs deliverable below). If the brief authorizes lane calls or any other
-   backgrounded work, it ALSO states the async-wait discipline explicitly (block in-turn with
-   a hard cap, except for the bounded background launcher waiter for lane exits described
-   below) — a pilot brief that authorizes a lane without this is the exact incomplete-brief
-   shape that has already produced a silently
+   backgrounded work, it ALSO states the async-wait discipline explicitly (foreground calls
+   capped at five minutes; lane exits through the bounded background launcher waiter described
+   below, any other longer work in background Bash or a Monitor on its end line, then end the
+   turn and resume on completion) — a pilot brief that authorizes a
+   lane without this is the exact incomplete-brief shape that has already produced a silently
    dormant delegate. On resumption, read the pilot's latest Discovery block first: its `Phase:`
    and `Next:` state identifies the phase to continue and the next concrete action.
 
@@ -532,8 +533,10 @@ background wait.
 
 ## Wake-up contract (harness limitation — non-negotiable)
 
-Use a bounded foreground poll first, staying in your turn. If you must end your turn
-awaiting a tracked background command, spawn anonymously or named with
+Never run a foreground tool call longer than 5 minutes.
+Run anything longer in the background (a background Bash command or a Monitor on its end line),
+end your turn, and resume on the completion notification. For a delegate that will await
+a tracked background command, spawn anonymously or named with
 `isolation: "worktree"` where a repository exists. A named non-isolated teammate loses
 its observer and is not reliably woken by its own background tasks. Permitted-shape
 delegates self-woke in the measured majority (606/628 and 168/173), not invariably.
@@ -557,12 +560,12 @@ happened, and the cost only grows as the wave lengthens. Do not take one: after 
 one-line status SendMessage above, sleep on it — the main session's watch is what wakes
 you, not a self-scheduled re-check (subject to the launcher-waiter exception above).
 
-**Every wait you arm, foreground or background, is bounded at 55 minutes; on its expiry,
+**Every background wait you arm is bounded at 55 minutes; on its expiry,
 re-arm it.** The prompt cache lives one hour: a wake after more than an hour rewrites your
 whole context at double price, while a wake inside the hour re-reads it at a tenth.
 
 **Lane-wait filet — a specific case of the contract above.** When a pilot tells you it is
-running a bounded, in-turn blocking wait on an external lane with its own stated hard cap,
+running a bounded background wait on an external lane with its own stated hard cap,
 arm your watcher (or ask the main session to) calibrated to fire ONLY *after* that stated
 cap — arming it below the pilot's own cap fires the filet while the pilot's bounded wait is
 still legitimately running, which is noise, not a catch. If your filet fires, ping the pilot
@@ -676,8 +679,10 @@ background Bash call (`run_in_background:true`) before yielding. Handle each eve
 waiter until your owned work has finished. Set `WT_LAUNCHER_AGENT=<id>` per command when starting
 direct gate or suite-lock wrappers. Mark liveness complete only after handling the final events;
 unconsumed events then fall back to main if you finish or your liveness file stays absent.
-Bound each wait, foreground or background, to 55 minutes or less; re-arm it on expiry.
-For any other external CLI wait, block IN YOUR TURN with a HARD CAP of at most 55 minutes.
+Bound each background wait to 55 minutes or less and re-arm it on expiry; a foreground call
+never exceeds five minutes.
+For any other external CLI wait, use a tracked background Bash command or a Monitor on its end
+line, capped at 55 minutes, then end your turn.
 
 For other work this file is optional coverage; an ordinary run with no autonomous/overnight
 stretch can skip it. Under an autonomous mandate it is what lets

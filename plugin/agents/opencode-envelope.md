@@ -123,6 +123,11 @@ The script prints exactly ONE `MANIFEST:` line to stdout. If the batch held exac
 
 **Your final message is that ONE line, verbatim, and nothing else. It may be long because it carries the answer: do NOT trim, wrap, or summarize it.** Do NOT open the manifest, any answer file, or any log — do NOT summarize or quote their content, do NOT add your own opinion. The caller reads the manifest and the individual answer files directly if and when it needs the content.
 
+Never run a foreground tool call longer than 5 minutes.
+Run anything longer in the background (a background Bash command or a Monitor on its end line),
+end your turn, and resume on the completion notification. Launch a potentially long batch
+with background Bash; this remains the single Bash invocation required above.
+
 ## Non-goals (instruction backstop)
 - Do NOT perform any task yourself or answer from your own knowledge, even for a task that looks trivial.
 - Do NOT make more than one Bash tool call, no matter how many tasks are in the batch.

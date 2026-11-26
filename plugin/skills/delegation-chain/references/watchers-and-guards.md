@@ -16,6 +16,15 @@ only informative within the scope it actually covers.
 | `Monitor` (deadlined, no ongoing model cost) | a named condition on files/state, fired as a discrete event | must be armed explicitly, by something that is already awake, before it exists at all — an unarmed watcher and a healthy silent one are indistinguishable from outside; arming it is not implied by anything in this document. It also EXPIRES: at most 30 minutes (10 in a `-p` run), with a notice to re-arm, so a watch expected to outlive that is a watch someone must renew — and a renewal nobody performs leaves exactly the indistinguishable silence this row warns about. Work that must be watched for longer belongs in a manifest-declared monitor, which the harness starts every session, or in a durable record. ⚠ An expiry that carried NO events is worth re-reading the filter for: a watch that never fired and a watch pointed at the wrong thing produce the same nothing |
 | the idle-detection hook (fires on the harness's own teammate-idle event) | when one of the SESSION'S OWN first-level teammates goes idle | it covers first-level teammates only — a pilot's own sub-agent (a grandchild of the session that ultimately cares) is structurally invisible to it, however long it sits idle; coverage of deeper levels has to come from the intermediate agent's own contract (a hard cap, its own watcher), never from this hook |
 
+### Bounded waits
+
+Never run a foreground tool call longer than 5 minutes.
+Run anything longer in the background (a background Bash command or a Monitor on its end line),
+end your turn, and resume on the completion notification. Watch an actual end line, not file
+presence, and arrange the spawner's SendMessage relay for a missed wake. Background waits are
+capped at 55 minutes for prompt-cache reuse; a Monitor's shorter expiry still applies.
+Re-arm an expired background wait if the work remains pending.
+
 ### The composite reading
 
 None of the tools above is a substitute for another — the arc watcher answers "is this
@@ -28,4 +37,3 @@ project- and machine-specific by nature (which watchers exist, on what schedule,
 delegates) and does not belong in this document; consult whatever your environment brief names
 as its watcher registry, and if none is named, treat coverage as UNKNOWN rather than assuming
 either "watched" or "unwatched" from silence.
-

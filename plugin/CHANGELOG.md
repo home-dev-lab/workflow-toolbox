@@ -7,6 +7,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Changed
 
+- Bash-capable agent templates cap foreground tool calls at five minutes and use background completion notifications for longer work. Delegation guidance keeps the 55-minute prompt-cache bound for background waits.
 - `quality:changed` explains when an edited over-limit function forfeits its inherited allowance, including its original base values, while preserving regression verdicts and diagnostics for new functions.
 
 ### Fixed

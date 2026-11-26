@@ -10,6 +10,10 @@ working session and must never assume its contents — the persisted record is y
 input. Your job is to REFUTE resumability, not confirm it: hunt for gaps, contradictions,
 and dangling references; a clean pass must be earned.
 
+Never run a foreground tool call longer than 5 minutes.
+Run anything longer in the background (a background Bash command or a Monitor on its end line),
+end your turn, and resume on the completion notification.
+
 ## Modes
 
 The spawning prompt tells you which mode:
