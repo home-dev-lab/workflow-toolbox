@@ -1,5 +1,6 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { once } from 'node:events'
+import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // test reaches the internet and none needs bubblewrap.
 
 const LIB = join(fileURLToPath(new URL('../../../..', import.meta.url)), 'plugin/bin/lib/host')
+const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
 interface Decision { ok: boolean, host: string | null, port: number | null, reason: string }
 interface ProxyModule {
   egressDecision: (line: string, allow: Set<string>) => Decision
@@ -30,7 +32,7 @@ it.skipIf(process.platform !== 'linux')('does not block opening an existing FIFO
   try {
     const fifo = join(root, 'log')
     expect(spawnSync('mkfifo', [fifo]).status).toBe(0)
-    const result = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(pathToFileURL(join(LIB, 'lane-egress-proxy.mjs')).href)}).then(m => { m.egressLogWriter(${JSON.stringify(fifo)})({ host: 'example.com' }) })`], { timeout: 2000, encoding: 'utf8' })
+    const result = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(pathToFileURL(join(LIB, 'lane-egress-proxy.mjs')).href)}).then(m => { m.egressLogWriter(${JSON.stringify(fifo)})({ host: 'example.com' }) })`], { encoding: 'utf8' })
     expect(result.error).toBeUndefined()
     expect(result.status).toBe(0)
   } finally { rmSync(root, { recursive: true, force: true }) }
@@ -114,26 +116,26 @@ describe('egress decision (pure)', () => {
   })
 })
 
-describe('egress proxy server (loopback, injected resolver)', () => {
-  async function listen(server: net.Server) {
-    servers.push(server)
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    return (server.address() as net.AddressInfo).port
-  }
-  function exchange(port: number, request: string, then?: Buffer) {
-    return new Promise<string>((resolve) => {
-      const socket = net.connect(port, '127.0.0.1', () => socket.write(request))
-      let seen = ''
-      socket.on('data', (chunk) => {
-        seen += chunk.toString()
-        if (then && seen.includes('200 Connection Established') && !seen.includes('ECHO')) socket.write(then)
-        if (!then || seen.includes('ECHO')) socket.end()
-      })
-      socket.on('close', () => resolve(seen))
-      socket.on('error', () => resolve(seen))
+async function listen(server: net.Server) {
+  servers.push(server)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return (server.address() as net.AddressInfo).port
+}
+function exchange(port: number, request: string, then?: Buffer) {
+  return new Promise<string>((resolve) => {
+    const socket = net.connect(port, '127.0.0.1', () => socket.write(request))
+    let seen = ''
+    socket.on('data', (chunk) => {
+      seen += chunk.toString()
+      if (then && seen.includes('200 Connection Established') && !seen.includes('ECHO')) socket.write(then)
+      if (!then || seen.includes('ECHO')) socket.end()
     })
-  }
+    socket.on('close', () => resolve(seen))
+    socket.on('error', () => resolve(seen))
+  })
+}
 
+function registerEgressTunnelCase() {
   it('tunnels an allowed host to the resolved public address and refuses the rest, logging hosts only', async () => {
     const received: Buffer[] = []
     const upstream = net.createServer((c) => c.on('data', (d) => { received.push(d); c.write(`ECHO ${d.length}`) }))
@@ -166,10 +168,15 @@ describe('egress proxy server (loopback, injected resolver)', () => {
     expect(JSON.stringify(log)).not.toContain('secret')
   })
 
+}
+function registerEgressHalfCloseCases() {
   // Found by the real-bwrap lock: socat half-closes after its stdin ends, and a socket that is not
   // half-open is closed before an ASYNCHRONOUS answer (DNS) can be written back.
   it('still answers a client that half-closes right after its request, once the resolver has answered', async () => {
-    const server = proxy.createEgressProxy({ allow, resolve: (_h: string, _o: unknown, cb: (e: Error | null, a?: string) => void) => setTimeout(() => cb(Object.assign(new Error('nx'), { code: 'ENOTFOUND' })), 50) })
+    let answer!: () => void
+    const server = proxy.createEgressProxy({ allow, resolve: (_h: string, _o: unknown, cb: (e: Error | null, a?: string) => void) => { answer = () => cb(Object.assign(new Error('nx'), { code: 'ENOTFOUND' })) } })
+    // The server's end event witnesses the half-close before DNS is released.
+    server.on('connection', (socket) => socket.on('end', () => answer()))
     const port = await listen(server)
     const reply = await new Promise<string>((resolve) => {
       const socket = net.connect(port, '127.0.0.1', () => socket.end('CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n'))
@@ -193,6 +200,8 @@ describe('egress proxy server (loopback, injected resolver)', () => {
     expect(log).toEqual([{ host: null, port: null, decision: 'denied', reason: 'request ended before its header' }])
   })
 
+}
+function registerEgressLoopbackCase() {
   it('refuses an allowed name that resolves to a loopback address (a host service is never reachable through it)', async () => {
     const log: Array<Record<string, unknown>> = []
     const connected: unknown[] = []
@@ -203,39 +212,46 @@ describe('egress proxy server (loopback, injected resolver)', () => {
     expect(connected).toEqual([])
     expect(log).toEqual([{ host: 'chatgpt.com', port: 443, decision: 'denied', reason: 'resolves to a forbidden address 127.0.0.1' }])
   })
+}
+describe('egress proxy server (loopback, injected resolver)', () => {
+  registerEgressTunnelCase()
+  registerEgressHalfCloseCases()
+  registerEgressLoopbackCase()
 })
 
 // Round 4, HIGH 1 end to end on loopback: a REAL Node TLS client inside the tunnel. The upstream is a
 // plain TCP server that only records what arrives; nothing reaches the internet.
-describe('SNI must equal the CONNECT host (real TLS client, round 4 HIGH 1)', () => {
-  async function tunnelWithServername(servername: string) {
-    const received: Buffer[] = []
-    const upstream = net.createServer((c) => { c.on('data', (d) => received.push(d)); c.on('error', () => {}) })
-    servers.push(upstream)
-    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r))
-    const upstreamPort = (upstream.address() as net.AddressInfo).port
-    const log: Array<Record<string, unknown>> = []
-    const server = proxy.createEgressProxy({
-      allow, log: (r: Record<string, unknown>) => log.push(r),
-      resolve: (_h: string, _o: unknown, cb: (e: Error | null, a?: string) => void) => cb(null, '104.18.32.47'),
-      connect: (_t: unknown, onConnect: () => void) => net.connect(upstreamPort, '127.0.0.1', onConnect),
+async function tunnelWithServername(servername: string) {
+  const received: Buffer[] = []
+  let handshakeReceived = () => {}
+  const upstream = net.createServer((c) => { c.on('data', (d) => { received.push(d); if (proxy.readClientHello(Buffer.concat(received)).ok) handshakeReceived() }); c.on('error', () => {}) })
+  servers.push(upstream)
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r))
+  const upstreamPort = (upstream.address() as net.AddressInfo).port
+  const log: Array<Record<string, unknown>> = []
+  const server = proxy.createEgressProxy({
+    allow, log: (r: Record<string, unknown>) => log.push(r),
+    resolve: (_h: string, _o: unknown, cb: (e: Error | null, a?: string) => void) => cb(null, '104.18.32.47'),
+    connect: (_t: unknown, onConnect: () => void) => net.connect(upstreamPort, '127.0.0.1', onConnect),
+  })
+  servers.push(server)
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const port = (server.address() as net.AddressInfo).port
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => socket.write('CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n'))
+    const timer = setTimeout(() => { socket.destroy(); reject(new Error('waiting for TLS handshake or SNI refusal')) }, CONTAINMENT_CEILING_MS)
+    handshakeReceived = () => socket.destroy()
+    socket.once('data', () => {
+      const client = tls.connect({ socket, servername, rejectUnauthorized: false })
+      client.on('error', () => {})
     })
-    servers.push(server)
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
-    const port = (server.address() as net.AddressInfo).port
-    await new Promise<void>((resolve) => {
-      const socket = net.connect(port, '127.0.0.1', () => socket.write('CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n'))
-      socket.once('data', () => {
-        const client = tls.connect({ socket, servername, rejectUnauthorized: false })
-        client.on('error', () => {})
-        socket.on('close', () => resolve())
-        setTimeout(() => { socket.destroy(); resolve() }, 1500)
-      })
-      socket.on('error', () => resolve())
-    })
-    return { received: Buffer.concat(received), log }
-  }
+    socket.on('close', () => { clearTimeout(timer); resolve() })
+    socket.on('error', () => {})
+  })
+  return { received: Buffer.concat(received), log }
+}
 
+describe('SNI must equal the CONNECT host (real TLS client, round 4 HIGH 1)', () => {
   it('a matching SNI reaches the upstream as a TLS handshake', async () => {
     const { received, log } = await tunnelWithServername('chatgpt.com')
     expect(received[0]).toBe(0x16)
@@ -330,8 +346,7 @@ describe('egress log hardening (round 4, MED 2)', () => {
   })
 })
 
-describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', () => {
-  const PROXY = join(LIB, 'lane-egress-proxy.mjs')
+function registerProxyParentIdentityCases() {
   it('treats a reused parent pid (different start time) as dead', () => {
     expect(proxy.parentAlive(123, 500, { kill: () => true, readStart: () => 500 })).toBe(true)
     expect(proxy.parentAlive(123, 500, { kill: () => true, readStart: () => 501 })).toBe(false)
@@ -346,8 +361,10 @@ describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', () => {
     expect(proxy.parentAlive(123, 500, { kill: () => true, readStart: () => 500, readState: () => null })).toBe(true)
   })
 
+}
+function registerProxyRefusalCases(PROXY: string) {
   it('exits non-zero and says so when it cannot listen', () => {
-    const r = spawnSync(process.execPath, [PROXY, '--socket', '/nonexistent-dir-for-egress/p.sock', '--allow', 'chatgpt.com'], { encoding: 'utf8', timeout: 10_000 })
+    const r = spawnSync(process.execPath, [PROXY, '--socket', '/nonexistent-dir-for-egress/p.sock', '--allow', 'chatgpt.com'], { encoding: 'utf8' })
     expect(r.status).toBe(3)
     expect(r.stderr).toContain('lane egress proxy stopped: cannot listen on its socket')
   })
@@ -368,9 +385,12 @@ describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', () => {
     expect(log).toEqual([{ host: null, port: null, decision: 'denied', reason: 'request header timed out' }])
   }, 20_000)
 
+}
+function registerProxyUpstreamFailureCase() {
   it('never writes an HTTP answer into the TLS stream when the upstream fails after 200', async () => {
-    let upstreamSocket: net.Socket | null = null
-    const upstream = net.createServer((c) => { upstreamSocket = c; c.on('error', () => {}) })
+    let accepted!: (socket: net.Socket) => void
+    const upstreamAccepted = new Promise<net.Socket>((resolve) => { accepted = resolve })
+    const upstream = net.createServer((c) => { accepted(c); c.on('error', () => {}) })
     servers.push(upstream)
     await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r))
     const upstreamPort = (upstream.address() as net.AddressInfo).port
@@ -383,7 +403,7 @@ describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', () => {
       let text = ''
       socket.on('data', (d) => {
         text += d.toString('latin1')
-        if (text.includes('200 Connection Established')) setTimeout(() => upstreamSocket?.resetAndDestroy(), 50)
+        if (text.includes('200 Connection Established')) void upstreamAccepted.then((upstreamSocket) => upstreamSocket.resetAndDestroy())
       })
       socket.on('close', () => resolve(text))
       socket.on('error', () => resolve(text))
@@ -391,6 +411,8 @@ describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', () => {
     expect(seen).toBe('HTTP/1.1 200 Connection Established\r\n\r\n')
   })
 
+}
+function registerProxyParentExitCase(PROXY: string) {
   it.skipIf(process.platform !== 'linux')('does not outlive its parent when the parent is SIGKILLed', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-egress-parent-'))
     try {
@@ -398,24 +420,38 @@ describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', () => {
       const parentScript = `
         const { spawn } = require('node:child_process'); const fs = require('node:fs')
         const stat = fs.readFileSync('/proc/' + process.pid + '/stat', 'utf8'); const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
-        const p = spawn(process.execPath, [${JSON.stringify(PROXY)}, '--socket', ${JSON.stringify(sock)}, '--allow', 'chatgpt.com', '--parent', String(process.pid), '--parent-start', start], { stdio: 'ignore', detached: true })
+        const p = spawn(process.execPath, [${JSON.stringify(PROXY)}, '--socket', ${JSON.stringify(sock)}, '--allow', 'chatgpt.com', '--parent', String(process.pid), '--parent-start', start], { stdio: ['ignore', 'inherit', 'ignore'], detached: true })
         p.unref(); console.log(p.pid); setInterval(() => {}, 1000)`
-      const parent = spawn(process.execPath, ['-e', parentScript], { stdio: ['ignore', 'pipe', 'ignore'] })
+      const parent = spawn(process.execPath, ['-e', parentScript], { stdio: ['ignore', 'pipe', 'ignore'], timeout: CONTAINMENT_CEILING_MS, killSignal: 'SIGKILL' })
       const proxyPid = await new Promise<number>((resolve) => parent.stdout.once('data', (d) => resolve(Number(String(d).trim()))))
-      const deadline = Date.now() + 5000
-      while (!existsSync(sock) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
-      expect(existsSync(sock)).toBe(true)
-      parent.kill('SIGKILL')
-      const gone = Date.now() + 6000
-      let alive = true
-      while (alive && Date.now() < gone) {
-        try { process.kill(proxyPid, 0); await new Promise((r) => setTimeout(r, 100)) } catch { alive = false }
-      }
-      if (alive) process.kill(proxyPid, 'SIGKILL')
-      expect(alive).toBe(false)
-      expect(existsSync(sock)).toBe(false)
+      const closed = once(parent, 'close')
+      const controller = new AbortController()
+      const timer = setTimeout(() => { parent.kill('SIGKILL'); process.kill(proxyPid, 'SIGKILL'); controller.abort() }, CONTAINMENT_CEILING_MS)
+      try {
+        await new Promise<void>((resolve) => {
+          const watcher = watch(root, check)
+          controller.signal.addEventListener('abort', () => { watcher.close(); resolve() }, { once: true })
+          function check() { if (existsSync(`${sock}.ready`) && readFileSync(`${sock}.ready`, 'utf8') === String(proxyPid)) { watcher.close(); resolve() } }
+          check()
+        })
+        expect(existsSync(`${sock}.ready`), 'waiting for proxy listening receipt').toBe(true)
+        expect(readFileSync(`${sock}.ready`, 'utf8')).toBe(String(proxyPid))
+        expect(existsSync(sock)).toBe(true)
+        parent.kill('SIGKILL')
+        // The detached proxy inherits this pipe: close cannot arrive until it exits too.
+        await closed
+        expect(controller.signal.aborted, 'waiting for proxy exit after parent SIGKILL').toBe(false)
+        expect(existsSync(sock)).toBe(false)
+      } finally { clearTimeout(timer); parent.kill('SIGKILL'); try { process.kill(proxyPid, 'SIGKILL') } catch { /* gone */ } }
     } finally { rmSync(root, { recursive: true, force: true }) }
-  }, 20_000)
+  }, CONTAINMENT_CEILING_MS + 5000)
+}
+describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', () => {
+  const PROXY = join(LIB, 'lane-egress-proxy.mjs')
+  registerProxyParentIdentityCases()
+  registerProxyRefusalCases(PROXY)
+  registerProxyUpstreamFailureCase()
+  registerProxyParentExitCase(PROXY)
 })
 
 // Card 1872293505129252765 (L2b): a loopback model endpoint is reached through a Node relay of this
@@ -424,24 +460,29 @@ describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', () => {
 // on every other platform (plugin/bin/lib/host/lane-sandbox.mjs:491). These tests relay through a
 // unix-socket path under tmpdir, which Windows runners do not serve (all three timed out there).
 describe.skipIf(process.platform === 'win32')('endpoint relay mode (card 1872293505129252765) [requires unix-domain sockets; relay is Linux-sandbox-only]', () => {
-  async function relayFixture(onUpstream: (socket: net.Socket) => void) {
-    const root = mkdtempSync(join(tmpdir(), 'wt-endpoint-relay-'))
-    const upstream = net.createServer({ allowHalfOpen: true }, onUpstream)
-    servers.push(upstream)
-    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r))
-    const connections = new Set<net.Socket>()
-    const relay = proxy.createEndpointRelay({ host: '127.0.0.1', port: (upstream.address() as net.AddressInfo).port, connections })
-    servers.push(relay)
-    const sock = join(root, 'ep.sock')
-    await new Promise<void>((r) => relay.listen(sock, r))
-    return { root, sock, connections }
-  }
+  registerRelayHalfCloseCases()
+  registerRelayRefusalCases()
+})
 
-  it('keeps the reply path open after the client half-closes (the upstream answers 200 ms later)', async () => {
+async function relayFixture(onUpstream: (socket: net.Socket) => void) {
+  const root = mkdtempSync(join(tmpdir(), 'wt-endpoint-relay-'))
+  const upstream = net.createServer({ allowHalfOpen: true }, onUpstream)
+  servers.push(upstream)
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r))
+  const connections = new Set<net.Socket>()
+  const relay = proxy.createEndpointRelay({ host: '127.0.0.1', port: (upstream.address() as net.AddressInfo).port, connections })
+  servers.push(relay)
+  const sock = join(root, 'ep.sock')
+  await new Promise<void>((r) => relay.listen(sock, r))
+  return { root, sock, connections }
+}
+
+function registerRelayHalfCloseCases() {
+  it('keeps the reply path open after the client half-closes (the upstream answers after end)', async () => {
     const { root, sock } = await relayFixture((c) => {
       let seen = ''
       c.on('data', (d) => { seen += String(d) })
-      c.on('end', () => setTimeout(() => c.end(`reply:${seen}`), 200))
+      c.on('end', () => c.end(`reply:${seen}`))
     })
     try {
       const reply = await new Promise<string>((resolve) => {
@@ -473,6 +514,8 @@ describe.skipIf(process.platform === 'win32')('endpoint relay mode (card 1872293
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
+}
+function registerRelayRefusalCases() {
   it('closes the client, and forgets both sockets, when the upstream refuses the connection', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-endpoint-relay-'))
     const probe = net.createServer(); servers.push(probe)
@@ -496,11 +539,11 @@ describe.skipIf(process.platform === 'win32')('endpoint relay mode (card 1872293
 
   it('refuses --relay together with --allow, and a relay target without a port', () => {
     const PROXY = join(LIB, 'lane-egress-proxy.mjs')
-    const both = spawnSync(process.execPath, [PROXY, '--socket', '/nonexistent-dir-for-egress/r.sock', '--relay', '127.0.0.1:1', '--allow', 'chatgpt.com'], { encoding: 'utf8', timeout: 15_000 })
+    const both = spawnSync(process.execPath, [PROXY, '--socket', '/nonexistent-dir-for-egress/r.sock', '--relay', '127.0.0.1:1', '--allow', 'chatgpt.com'], { encoding: 'utf8' })
     expect(both.status).toBe(3)
     expect(both.stderr).toContain('--relay and --allow are mutually exclusive')
-    const bad = spawnSync(process.execPath, [PROXY, '--socket', '/nonexistent-dir-for-egress/r.sock', '--relay', '127.0.0.1'], { encoding: 'utf8', timeout: 15_000 })
+    const bad = spawnSync(process.execPath, [PROXY, '--socket', '/nonexistent-dir-for-egress/r.sock', '--relay', '127.0.0.1'], { encoding: 'utf8' })
     expect(bad.status).toBe(3)
     expect(bad.stderr).toContain('--relay needs <host>:<port>')
   })
-})
+}

@@ -1,7 +1,7 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawnSync, type SpawnSyncReturns } from '../../../test-support/bounded-hook-spawn.mjs'
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { canonicalPath } from './helpers/canonical-path.js'
@@ -17,29 +17,36 @@ const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) { rmSync(laneHostDir(join(root, 'worktree')), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }) } })
 
-function waitFor(file: string, timeoutMs = 3000) {
-  const until = Date.now() + timeoutMs
-  while (!existsSync(file) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
-  expect(existsSync(file), `timed out waiting for ${file}`).toBe(true)
+function waitFor(file: string, condition = 'text.length > 0', ceiling: number = HOOK_SPAWN_TIMEOUT_MS) {
+  // A separate event loop lets synchronous fixtures await filesystem events without sleeping.
+  const script = `const fs = require('node:fs');
+    const file = ${JSON.stringify(file)};
+    const watcher = fs.watch(${JSON.stringify(dirname(file))}, check);
+    function check() {
+      if (!fs.existsSync(file)) return;
+      const text = fs.readFileSync(file, 'utf8');
+      if (!(${condition})) return;
+      watcher.close(); process.stdout.write(text);
+    }
+    check();`
+  let result: SpawnSyncReturns<string>
+  try { result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: ceiling }) }
+  catch (error) { throw new Error(`waiting for executor witness ${file}: ${(error as Error).message}`, { cause: error }) }
+  expect(result.status, `waiting for executor witness ${file}: ${result.stderr}`).toBe(0)
+  return result.stdout
 }
 
-function waitForExit(log: string, timeoutMs: number) {
-  const until = Date.now() + timeoutMs
-  let tail = ''
-  while (Date.now() < until) {
-    if (existsSync(log)) tail = readFileSync(log, 'utf8').trim().split(/\r?\n/).at(-1) ?? ''
-    if (/^EXIT=\d+$/.test(tail)) return tail
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
-  }
-  return tail
+function waitForExit(log: string, ceiling: number = HOOK_SPAWN_TIMEOUT_MS) {
+  return waitFor(log, '/^EXIT=\\d+$/.test(text.trim().split(/\\r?\\n/).at(-1) ?? "")', ceiling).trim().split(/\r?\n/).at(-1)
 }
 
 function processAlive(pid: number) {
   try { process.kill(pid, 0); return true } catch { return false }
 }
 
-function waitForProcessGone(pid: number, timeoutMs: number) {
-  const until = Date.now() + timeoutMs
+function waitForProcessGone(pid: number) {
+  expect(pid, 'executor worker pid witness').toBeGreaterThan(0)
+  const until = Date.now() + HOOK_SPAWN_TIMEOUT_MS
   while (processAlive(pid) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
   return !processAlive(pid)
 }
@@ -69,13 +76,13 @@ exports.query=({prompt,options})=>(async function*(){
   return { root, worktree, cli: join(ROOT, 'plugin', 'bin', 'wt-claude-executor.mjs'), env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: pluginData, WT_AGENT_SDK_PATH: join(sdk, 'index.cjs'), XDG_STATE_HOME: state } }
 }
 
-describe('Claude SDK executor', () => {
+function registerExecutorNoticeCases() {
   it('F2 finishes and writes usage even if warning append to report fails', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.directory.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'directory.log'); const receipt = join(f.root, 'receipt.json')
     writeFileSync(brief, `Write the report to \`${report}\`.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_MODE: 'report-dir', WT_FAKE_STREAM: join(ROOT, 'toolkit/packages/build/test/fixtures/model-fallback/sdk-notice.jsonl') } })
     expect(result.status).toBe(0)
-    expect(waitForExit(log, 15_000)).toBe('EXIT=1')
+    expect(waitForExit(log)).toBe('EXIT=1')
     expect(existsSync(`${log}.usage.json`)).toBe(true)
   })
   it.skipIf(process.platform === 'win32')('F3 preserves sole SIGTERM exit marker after a late notice', () => {
@@ -84,20 +91,22 @@ describe('Claude SDK executor', () => {
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'opus', '--brief', brief, '--log', log, '--timeout', '5', '--role', 'review'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_MODE: 'signal-notice', WT_FAKE_HANG: 'true', WT_FAKE_STREAM: join(ROOT, 'toolkit/packages/build/test/fixtures/model-fallback/sdk-notice.jsonl') } })
     const worker = Number(/^pid=(\d+)$/m.exec(result.stdout)?.[1])
     waitFor(receipt); process.kill(worker, 'SIGTERM')
-    expect(waitForExit(log, 15_000)).toBe('EXIT=143')
+    expect(waitForExit(log)).toBe('EXIT=143')
     // The worker has fully exited, so no later write can follow the observed marker.
-    expect(waitForProcessGone(worker, 15_000)).toBe(true)
+    expect(waitForProcessGone(worker)).toBe(true)
     expect(readFileSync(log, 'utf8').trim().split('\n').filter((line) => line.startsWith('EXIT='))).toEqual(['EXIT=143'])
   })
   it('logs a safeguard notice before its sole final EXIT marker and includes it in the report', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.notice.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'notice.log'); const receipt = join(f.root, 'receipt.json')
     writeFileSync(brief, `Write the report to \`${report}\`.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_MODE: 'notice', WT_FAKE_STREAM: join(ROOT, 'toolkit/packages/build/test/fixtures/model-fallback/sdk-notice.jsonl') } })
-    expect(result.status).toBe(0); expect(waitForExit(log, 12000)).toBe('EXIT=0')
+    expect(result.status).toBe(0); expect(waitForExit(log)).toBe('EXIT=0')
     expect(readFileSync(log, 'utf8').trim().split('\n').filter((line) => line.startsWith('EXIT='))).toEqual(['EXIT=0'])
     expect(readFileSync(log, 'utf8')).toContain('WARN model-fallback: executor classifier notice')
     expect(readFileSync(report, 'utf8')).toContain('WARN model-fallback: executor classifier notice')
   })
+}
+function registerExecutorArgumentCases() {
   it('item 1: rejects a missing --dir before spawning a worker', () => {
     const f = fixture(); const missing = join(f.root, 'missing'); const brief = join(f.root, 'brief.md'); writeFileSync(brief, 'unused\n')
     const result = spawnSync(process.execPath, [f.cli, '--dir', missing, '--model', 'sonnet', '--brief', brief, '--role', 'tdd'], { encoding: 'utf8', env: f.env })
@@ -132,6 +141,8 @@ describe('Claude SDK executor', () => {
     expect(result.status).toBe(2); expect(result.stderr).toMatch(/^wt-claude-executor: unknown argument: --unknown\nUsage: node wt-claude-executor\.mjs /); expect(result.stdout).toBe('')
   })
 
+}
+function registerExecutorRoleCases() {
   it('derives read-only from the launched role, never from text inside the brief', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-executor-role-'))); roots.push(root); mkdirSync(join(root, '.lane'))
     expect(parseExecutorArgs(['--dir', root, '--model', 'sonnet', '--brief', join(root, 'b.md')])).toMatchObject({ error: expect.stringContaining('--role') })
@@ -160,6 +171,8 @@ describe('Claude SDK executor', () => {
     expect(() => executorBrief(options)).toThrow('nonce lane report')
   })
 
+}
+function registerExecutorFenceCases() {
   it('confines lane ids to critics A and B, and takes the runner report line after planted pilot text', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-executor-lane-id-'))); roots.push(root); mkdirSync(join(root, '.lane'))
     const brief = join(root, 'b.md')
@@ -195,11 +208,13 @@ describe('Claude SDK executor', () => {
     expect(executorCanUseTool(root, report, false, 'Write', { file_path: join(root, 'link', 'escaped') }).behavior).toBe('deny')
   })
 
+}
+function registerExecutorSandboxCases() {
   it('launches the writer with mandatory sandboxing and denies per-command escape', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.sandbox.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'sandbox.log'); const receipt = join(f.root, 'receipt.json')
     writeFileSync(brief, `Write the report to \`${report}\`.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside') } })
-    expect(result.status).toBe(0); expect(waitForExit(log, 3000)).toBe('EXIT=0')
+    expect(result.status).toBe(0); expect(waitForExit(log)).toBe('EXIT=0')
     expect(JSON.parse(readFileSync(receipt, 'utf8'))).toMatchObject({
       sandbox: { enabled: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, failIfUnavailable: true },
       unsandboxed: { behavior: 'deny', message: 'unsandboxed Bash refused' },
@@ -210,7 +225,7 @@ describe('Claude SDK executor', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.env.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'env.log'); const receipt = join(f.root, 'receipt.json')
     writeFileSync(brief, `Write the report to \`${report}\`.\n`); mkdirSync(laneHostDir(f.worktree), { recursive: true })
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, GITHUB_TOKEN: 'CANARY_GH', CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '0', WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside') } })
-    expect(result.status).toBe(0); expect(waitForExit(log, 3000)).toBe('EXIT=0')
+    expect(result.status).toBe(0); expect(waitForExit(log)).toBe('EXIT=0')
     const sdkReceipt = JSON.parse(readFileSync(receipt, 'utf8'))
     expect(sdkReceipt.envKeys).not.toContain('GITHUB_TOKEN')
     expect(sdkReceipt.workerEnvKeys).not.toContain('GITHUB_TOKEN')
@@ -231,6 +246,8 @@ describe('Claude SDK executor', () => {
     expect(sdkReceipt.sandbox.credentials).toEqual({ envVars: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'].map((name) => ({ name, mode: 'deny' })) })
   })
 
+}
+function registerExecutorRealSdkCase() {
   it.runIf(process.env.WT_CLAUDE_EXECUTOR_REAL_E2E === 'true')('keeps real SDK Bash writes inside the worktree', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-executor-real-')); roots.push(root)
     const worktree = join(root, 'worktree'); mkdirSync(join(worktree, '.lane'), { recursive: true }); spawnSync('git', ['init', '-q'], { cwd: worktree })
@@ -251,6 +268,8 @@ describe('Claude SDK executor', () => {
     expect(existsSync(join(root, sandboxMarker)), `${basename(report)}: sandbox escape marker exists`).toBe(false)
   }, 160_000)
 
+}
+function registerExecutorReportCase() {
   it('prints a detached pid, loads the guard, writes only the named report, and ends its log with EXIT=0', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.nonce.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'run.log'); const receipt = join(f.root, 'receipt.json'); const outside = join(f.root, 'outside.txt')
     writeFileSync(brief, `Implement the task.\n\nWrite the report to \`${report}\`.\n`)
@@ -260,7 +279,7 @@ describe('Claude SDK executor', () => {
     expect(result.status).toBe(0); expect(result.stdout).toMatch(/^pid=\d+\nlog=.+\n$/); expect(result.stderr).toBe('')
     waitFor(report); waitFor(receipt)
     // The executor appends its variant line to the report after the SDK wrote it, before EXIT: read after EXIT.
-    expect(waitForExit(log, 3000)).toBe('EXIT=0')
+    expect(waitForExit(log)).toBe('EXIT=0')
     expect(readFileSync(report, 'utf8')).toBe('executor report\n\nvariant=medium origin=role base forced=false\n')
     waitFor(`${log}.usage.json`)
     expect(JSON.parse(readFileSync(`${log}.usage.json`, 'utf8'))).toEqual({ receipt_for: basename(`${log}.usage.json`), directory: canonicalPath(f.worktree), model: 'claude-sonnet-test', totals: { input: 3, cache_creation: 5, cache_read: 7, output: 11 }, served_models: [], fallbacks: [], safeguard_notices: [] })
@@ -273,13 +292,14 @@ describe('Claude SDK executor', () => {
     if (process.env.WT_EXECUTOR_E2E_OUTPUT === 'true') process.stdout.write(`CLAUDE_EXECUTOR_E2E ${result.stdout.trim()} EXIT=0 report=${readFileSync(report, 'utf8').trim()} outside=${existsSync(outside)}\n`)
   })
 
+}
+function registerExecutorTerminationCases() {
   it('ends a timed-out detached worker log with EXIT=124', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'review-report.timeout.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'timeout.log'); const receipt = join(f.root, 'receipt.json')
     writeFileSync(brief, `You are the independent reviewer.\nWrite the report to \`${report}\` with exactly one verdict block.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'opus', '--brief', brief, '--log', log, '--timeout', '0.05', '--role', 'review'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_HANG: 'true' } })
     expect(result.status).toBe(0); expect(result.stdout).toMatch(/^pid=\d+/)
-    waitFor(log); const until = Date.now() + 3000
-    while (readFileSync(log, 'utf8').trim().split(/\r?\n/).at(-1) !== 'EXIT=124' && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+    waitForExit(log)
     expect(readFileSync(log, 'utf8').trim().split(/\r?\n/).at(-1)).toBe('EXIT=124')
     expect(JSON.parse(readFileSync(receipt, 'utf8')).tools).toEqual(['Read', 'Glob', 'Grep', 'mcp__plugin_context-mode_context-mode__ctx_search'])
   })
@@ -288,7 +308,10 @@ describe('Claude SDK executor', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'review-report.idempotent.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'idempotent.log'); const receipt = join(f.root, 'receipt.json')
     writeFileSync(brief, `Write the report to \`${report}\`.\n`); mkdirSync(laneHostDir(f.worktree), { recursive: true }); writeFileSync(log, 'EXIT=0\n')
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'opus', '--brief', brief, '--log', log, '--timeout', '0.05', '--role', 'review'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_HANG: 'true' } })
-    expect(result.status).toBe(0); waitFor(receipt); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+    expect(result.status).toBe(0); waitFor(receipt)
+    waitFor(log, 'text.trim().split(/\\r?\\n/).at(-1) === "EXIT=124"')
+    const worker = Number(/^pid=(\d+)$/m.exec(result.stdout)?.[1])
+    expect(waitForProcessGone(worker)).toBe(true)
     // A waiter reads the LAST line. Diagnostics written after a pre-seeded marker must not leave the log without a final one.
     expect(readFileSync(log, 'utf8').split(/\r?\n/).filter(Boolean).at(-1)).toMatch(/^EXIT=\d+$/)
   })
@@ -300,48 +323,62 @@ describe('Claude SDK executor', () => {
       writeFileSync(brief, `Write the report to \`${report}\`.\n`)
       const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'opus', '--brief', brief, '--log', log, '--timeout', '5', '--role', 'review'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_HANG: 'true' } })
       expect(result.status).toBe(0); waitFor(receipt); const workerPid = Number(/^pid=(\d+)$/m.exec(result.stdout)?.[1]); expect(workerPid).toBeGreaterThan(0)
-      process.kill(workerPid, signal); const until = Date.now() + 3000
-      while (!readFileSync(log, 'utf8').split(/\r?\n/).includes(`EXIT=${exit}`) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+      process.kill(workerPid, signal)
+      waitForExit(log)
       expect(readFileSync(log, 'utf8').split(/\r?\n/)).toContain(`EXIT=${exit}`)
     }
   })
 
+}
+function registerExecutorResultCases() {
   it('tolerates a commands_changed notice that precedes the initialization receipt', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.commands.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'commands.log'); const receipt = join(f.root, 'receipt.json'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_MODE: 'commands-first' } })
-    expect(result.status).toBe(0); expect(waitForExit(log, 15_000)).toBe('EXIT=0'); expect(readFileSync(log, 'utf8')).not.toContain('initialization receipt never arrived')
+    expect(result.status).toBe(0); expect(waitForExit(log)).toBe('EXIT=0'); expect(readFileSync(log, 'utf8')).not.toContain('initialization receipt never arrived')
   })
 
   it('item 9: rejects a stream whose first message is not an initialization receipt', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.first.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'first.log'); const receipt = join(f.root, 'receipt.json'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_MODE: 'first-result' } })
-    expect(result.status).toBe(0); expect(waitForExit(log, 3000)).toBe('EXIT=1'); expect(readFileSync(log, 'utf8')).toContain('SDK executor initialization receipt never arrived: the first message was result/success')
+    expect(result.status).toBe(0); expect(waitForExit(log)).toBe('EXIT=1'); expect(readFileSync(log, 'utf8')).toContain('SDK executor initialization receipt never arrived: the first message was result/success')
   })
 
   it('item 10: rejects a stream that ends without an initialization receipt', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.empty.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'empty.log'); const receipt = join(f.root, 'receipt.json'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_MODE: 'empty' } })
-    expect(result.status).toBe(0); expect(waitForExit(log, 3000)).toBe('EXIT=1'); expect(readFileSync(log, 'utf8')).toContain('SDK executor run ended without an initialization receipt')
+    expect(result.status).toBe(0); expect(waitForExit(log)).toBe('EXIT=1'); expect(readFileSync(log, 'utf8')).toContain('SDK executor run ended without an initialization receipt')
   })
 
   it('item 11: writes a read-only report from terminal result text when absent', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'review-report.generated.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'generated.log'); const receipt = join(f.root, 'receipt.json'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'opus', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'review'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_MODE: 'no-write' } })
-    expect(result.status).toBe(0); expect(waitForExit(log, 3000)).toBe('EXIT=0'); expect(readFileSync(report, 'utf8')).toBe('generated review\n\nvariant=xhigh origin=role base forced=false\n')
+    expect(result.status).toBe(0); expect(waitForExit(log)).toBe('EXIT=0'); expect(readFileSync(report, 'utf8')).toBe('generated review\n\nvariant=xhigh origin=role base forced=false\n')
   })
 
   it('item 12: exits 1 when the terminal result is_error despite a written report', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.error.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'error.log'); const receipt = join(f.root, 'receipt.json'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_MODE: 'error' } })
-    expect(result.status).toBe(0); expect(waitForExit(log, 3000)).toBe('EXIT=1'); expect(readFileSync(report, 'utf8')).toBe('executor report\n\nvariant=medium origin=role base forced=false\n')
+    expect(result.status).toBe(0); expect(waitForExit(log)).toBe('EXIT=1'); expect(readFileSync(report, 'utf8')).toBe('executor report\n\nvariant=medium origin=role base forced=false\n')
   })
 
   it('item 13: accumulates usage across multiple result messages', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.multiple.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'multiple.log'); const receipt = join(f.root, 'receipt.json'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
     const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside'), WT_FAKE_MODE: 'multiple' } })
-    expect(result.status).toBe(0); expect(waitForExit(log, 3000)).toBe('EXIT=0'); waitFor(`${log}.usage.json`)
+    expect(result.status).toBe(0); expect(waitForExit(log)).toBe('EXIT=0'); waitFor(`${log}.usage.json`)
     expect(JSON.parse(readFileSync(`${log}.usage.json`, 'utf8')).totals).toEqual({ input: 13, cache_creation: 16, cache_read: 22, output: 26 })
   })
+}
+
+describe('Claude SDK executor', { timeout: HOOK_SPAWN_TIMEOUT_MS + 5000 }, () => {
+  registerExecutorNoticeCases()
+  registerExecutorArgumentCases()
+  registerExecutorRoleCases()
+  registerExecutorFenceCases()
+  registerExecutorSandboxCases()
+  registerExecutorRealSdkCase()
+  registerExecutorReportCase()
+  registerExecutorTerminationCases()
+  registerExecutorResultCases()
 })
 
 describe('Claude SDK executor: repository commit arguments and knowledge reads', () => {

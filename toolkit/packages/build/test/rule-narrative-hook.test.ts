@@ -1,4 +1,4 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,8 +9,6 @@ import { runSplitChild } from '../../../../plugin/bin/lib/rule-narrative-split.m
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = process.env.WT_RULE_NARRATIVE_TEST_HOOK ?? join(REPO_ROOT, 'plugin/bin/wt-rule-convention-guard-hook.mjs')
-// Startup may be slow; the refusal and natural exit, not elapsed time, are the contract.
-const CONTAINMENT_CEILING_MS = 30_000
 const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 const roots: string[] = []
 const fileSeal = sealRuleNarrativeFile()
@@ -37,8 +35,7 @@ function runHook(payload: unknown, env: NodeJS.ProcessEnv) {
   const root = mkdtempSync(join(tmpdir(), 'wt-rule-narrative-seal-'))
   roots.push(root)
   const run = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8',
-    env: sealRuleNarrative(root, env), timeout: CONTAINMENT_CEILING_MS, killSignal: 'SIGKILL' })
-  expect(run.error, 'hook must return before the containment ceiling').toBeUndefined()
+    env: sealRuleNarrative(root, env) })
   const stdout = run.stdout.trim()
   const output = stdout ? JSON.parse(stdout).hookSpecificOutput : {}
   if (stdout) expect(output.hookEventName).toBe('PreToolUse')
@@ -138,7 +135,7 @@ function registerHostileChildCases() {
     expect(run.decision).toBe('deny')
     expect(run.reason).toContain('no proposal available')
     if (mode !== 'exit-descendant') expect(run.reason).toContain('split deadline exceeded')
-  }, CONTAINMENT_CEILING_MS + 5000)
+  }, HOOK_SPAWN_TIMEOUT_MS + 5000)
 
 }
 
@@ -153,16 +150,15 @@ function registerRuleWatchdogAndControlCases() {
         [{lineNumber:1,text:'2026-10-01'}], () => new Promise(() => {}));
       clearInterval(keepAlive);`
     const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8', timeout: CONTAINMENT_CEILING_MS, killSignal: 'SIGKILL',
+      encoding: 'utf8',
       env: { ...f.env, WT_RULE_NARRATIVE_SPLIT_TIMEOUT_MS: '1000' },
     })
-    expect(run.error, 'watchdog must emit its refusal and exit before the containment ceiling').toBeUndefined()
     expect(run.status).toBe(0)
     const output = JSON.parse(run.stdout).hookSpecificOutput
     expect(output.permissionDecision).toBe('deny')
     expect(output.permissionDecisionReason).toContain('split deadline exceeded')
     expect(existsSync(f.env.TEST_RULE_STUB_RECORD!)).toBe(false)
-  }, CONTAINMENT_CEILING_MS + 5000)
+  }, HOOK_SPAWN_TIMEOUT_MS + 5000)
 
   it('escapes HISTORY controls in the decoded hook output', () => {
     const f = fixture('controls')
@@ -273,7 +269,7 @@ describe.skipIf(process.platform === 'win32')('rule narrative hook', () => {
       await result
       if (record?.pid) { try { process.kill(-record.pid, 'SIGKILL') } catch { /* gone */ } }
     }
-  }, 30000)
+  }, HOOK_SPAWN_TIMEOUT_MS + 5000)
   registerRuleAfterCleanupCases()
 })
 

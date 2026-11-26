@@ -19,10 +19,10 @@
 // invocations against the same `--flag` path, exactly the way the real
 // process would see them across successive polls.
 
-import { spawn, spawnSync } from 'node:child_process'
-import { spawnSync as boundedSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { spawn } from 'node:child_process'
+import { HOOK_SPAWN_TIMEOUT_MS, spawnSync as boundedSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync, existsSync, utimesSync, watch } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync, existsSync, realpathSync, utimesSync, watch } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -38,6 +38,54 @@ const QUOTA_CACHE_LIB = join(REPO_ROOT, 'plugin/bin/lib/quota-cache.mjs')
 const QUOTA_BACKOFF_LIB = join(REPO_ROOT, 'plugin/bin/lib/quota-backoff.mjs')
 const QUOTA_CACHE_TOLERANCE_LIB = join(REPO_ROOT, 'plugin/bin/lib/quota-cache-tolerance.mjs')
 const QUOTA_WINDOW_COMPLETENESS_LIB = join(REPO_ROOT, 'plugin/bin/lib/quota-window-completeness.mjs')
+const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+
+// Exit at the real watcher's sleep boundary, after all output for that poll.
+// A delegation fixture creates its transcript only after the gate's first check.
+function runArcPoll(project: string, env: NodeJS.ProcessEnv, delegationFile?: string) {
+  const preload = join(tmpRoot('wt-arc-poll-'), 'poll.mjs')
+  writeFileSync(preload, `import fs from 'node:fs';
+    const original = globalThis.setTimeout;
+    const waitFrame = ${JSON.stringify(`at wait (${pathToFileURL(realpathSync(ARC_WATCH)).href}:`)};
+    let delegated = false;
+    let polls = 0;
+    globalThis.setTimeout = function(callback, ms, ...args) {
+      if (ms !== 5000 || !(new Error().stack ?? '').includes(waitFrame)) return original(callback, ms, ...args);
+      if (${JSON.stringify(delegationFile ?? '')} && !delegated) {
+        delegated = true;
+        fs.writeFileSync(${JSON.stringify(delegationFile ?? '')}, '{}');
+        process.stderr.write('DELEGATION GATE WITNESS\\n');
+        return setImmediate(callback, ...args);
+      }
+      if (++polls < 2) return setImmediate(callback, ...args);
+      process.stderr.write('ARC POLL WITNESS\\n'); process.exit(0);
+    };`)
+  const res = boundedSpawnSync(process.execPath, ['--import', pathToFileURL(preload).href, ARC_WATCH, '--project', project, '--poll', '5', '--stale', '1'], { encoding: 'utf8', env })
+  expect(res.status, res.stderr).toBe(0)
+  expect(res.stderr).toContain('ARC POLL WITNESS')
+  if (delegationFile) expect(res.stderr).toContain('DELEGATION GATE WITNESS')
+  return res
+}
+
+function runQuotaUntilArmed(cfg: string) {
+  const preload = join(tmpRoot('wt-quota-armed-'), 'armed.mjs')
+  writeFileSync(preload, `import { writeSync } from 'node:fs';
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = function(chunk, ...args) {
+      const result = write(chunk, ...args);
+      if (String(chunk).includes('QUOTA WATCH ARMED')) {
+        writeSync(2, 'QUOTA ARMED WITNESS\\n');
+        setImmediate(() => process.exit(0));
+      }
+      return result;
+    };`)
+  const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: cfg }
+  for (const key of Object.keys(env)) if (key.startsWith('WT_QUOTA_WATCH_TEST_')) delete env[key]
+  const res = boundedSpawnSync(process.execPath, ['--import', pathToFileURL(preload).href, QUOTA_WATCH, '--poll', '5', '--timeout', '1'], { encoding: 'utf8', env })
+  expect(res.status, res.stderr).toBe(0)
+  expect(res.stderr).toContain('QUOTA ARMED WITNESS')
+  return res
+}
 
 // Vite's own module resolution intercepts a direct dynamic `import()` of a
 // path outside the toolkit project root (it tries to resolve it as a
@@ -212,6 +260,22 @@ function writeQuotaCacheAsync(cachePath: string, data: unknown, expectedConfigDi
   })
 }
 
+function sampleCachePublications(dir: string, cachePath: string) {
+  const samples: string[] = []
+  let published!: () => void
+  let failed!: (error: unknown) => void
+  const first = new Promise<void>((resolve, reject) => { published = resolve; failed = reject })
+  const watcher = watch(dir, () => {
+    try { samples.push(readFileSync(cachePath, 'utf8')); published() }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failed(error) }
+  })
+  const signal = AbortSignal.timeout(CONTAINMENT_CEILING_MS)
+  const onTimeout = () => failed(new Error('waiting for cache publication witness'))
+  signal.addEventListener('abort', onTimeout, { once: true })
+  const close = () => { watcher.close(); signal.removeEventListener('abort', onTimeout) }
+  return { samples, first, close }
+}
+
 const roots: string[] = []
 afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
@@ -285,7 +349,6 @@ function runOnce(args: string[], env: Record<string, string | undefined> = {}) {
   const res = boundedSpawnSync(process.execPath, [SERVICE_WATCH, '--once', ...args], {
     encoding: 'utf8',
     env: { ...process.env, ...env },
-    timeout: 15_000,
   })
   return { stdout: res.stdout, stderr: res.stderr, status: res.status }
 }
@@ -551,10 +614,9 @@ function registerRelayArcCase() {
     const configDir = join(root, 'config')
     mkdirSync(project, { recursive: true })
     mkdirSync(configDir, { recursive: true })
-    const res = spawnSync(process.execPath, [ARC_WATCH, '--project', project], {
+    const res = boundedSpawnSync(process.execPath, [ARC_WATCH, '--project', project], {
       encoding: 'utf8',
       env: { ...process.env, CLAUDE_CONFIG_DIR: configDir, WT_SESSION_ROLE: 'RELAY' },
-      timeout: 5_000, killSignal: 'SIGKILL',
     })
     expect(res.status).toBe(0)
     expect(res.stdout).toBe("ARC WATCH NOT ARMED: relay session (WT_SESSION_ROLE=relay) — this session only relays; it cannot act on this watcher's events\n")
@@ -588,12 +650,7 @@ describe('wt-arc-watch: suppresses emission while the service flag is live, resu
     const configDir = configDirWithFlag(project, true)
     makeStaleTranscript(configDir, project, 'sess-1', 'agent-a.jsonl')
 
-    const res = spawnSync(process.execPath, [ARC_WATCH, '--project', project, '--poll', '5', '--stale', '1'], {
-      encoding: 'utf8',
-      env: envWithoutSessionId(configDir),
-      timeout: 8_000, killSignal: 'SIGKILL', // the watcher loops forever; we only sample its early output
-    })
-    // spawnSync with a timeout kills the process; stdout collected up to the kill is what we check.
+    const res = runArcPoll(project, envWithoutSessionId(configDir))
     expect(res.stdout).toBe('')
   })
 
@@ -603,12 +660,7 @@ describe('wt-arc-watch: suppresses emission while the service flag is live, resu
     const agentFile = makeStaleTranscript(configDir, project, 'sess-1', 'agent-a.jsonl')
     void agentFile
 
-    // No flag at all: normal operation, ARMED line must appear promptly.
-    const res = spawnSync(process.execPath, [ARC_WATCH, '--project', project, '--poll', '5', '--stale', '1'], {
-      encoding: 'utf8',
-      env: envWithoutSessionId(configDir),
-      timeout: 3_000, killSignal: 'SIGKILL',
-    })
+    const res = runArcPoll(project, envWithoutSessionId(configDir))
     expect(res.stdout).toContain('ARC WATCH ARMED')
     // The already-stale transcript is baseline (arc-watch's own rule, not
     // service-flag-related) so it should NOT be individually reported as a
@@ -630,11 +682,7 @@ function registerSilentDelegationCase(projectDir: () => string) {
     const project = projectDir()
     const configDir = freshConfigDir(project)
 
-    const res = spawnSync(process.execPath, [ARC_WATCH, '--project', project, '--poll', '5', '--stale', '1'], {
-      encoding: 'utf8',
-      env: { ...process.env, CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_SESSION_ID: 'relay-session-under-test' },
-      timeout: 3_000, killSignal: 'SIGKILL', // the watcher loops forever; sampling confirms silence, not exit
-    })
+    const res = runArcPoll(project, { ...process.env, CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_SESSION_ID: 'relay-session-under-test' })
     expect(res.stdout).toBe('')
   })
 }
@@ -658,54 +706,21 @@ describe('wt-arc-watch: gated on THIS session\'s own first delegation, not on pr
   registerSilentDelegationCase(projectDir)
 
   it('the SAME session delegating mid-run opens the gate and arms live — coverage is never lost', () => {
-    // Real wall-clock time: the gate polls at 5s (the script's own poll-second
-    // minimum), and this test waits out two such polls plus slack.
     const project = projectDir()
     const configDir = freshConfigDir(project)
     const sessionId = 'main-session-under-test'
     const subagentsDir = join(configDir, 'projects', projectSlug(project), sessionId, 'subagents')
 
-    // Start silent — the session has not delegated yet.
-    // Then, while the SAME watcher process is still running its gate-poll
-    // loop, create the session's own first transcript. `--poll 5` bounds the
-    // gate's own check interval (min(pollSeconds, 30s) per the script), so a
-    // watcher started now must observe the delegation and arm within a few
-    // polls — not require a restart.
     mkdirSync(subagentsDir, { recursive: true })
-    const res = spawnSync(
-      process.execPath,
-      ['-e', `
-        const { spawn } = require('node:child_process')
-        const child = spawn(process.execPath, [${JSON.stringify(ARC_WATCH)}, '--project', ${JSON.stringify(project)}, '--poll', '5', '--stale', '1'], {
-          env: { ...process.env, CLAUDE_CONFIG_DIR: ${JSON.stringify(configDir)}, CLAUDE_CODE_SESSION_ID: ${JSON.stringify(sessionId)} },
-        })
-        let out = ''
-        child.stdout.on('data', (d) => { out += d })
-        setTimeout(() => {
-          require('node:fs').writeFileSync(${JSON.stringify(join(subagentsDir, 'agent-live.jsonl'))}, '{}')
-        }, 500)
-        setTimeout(() => {
-          child.kill()
-          process.stdout.write(out)
-          process.exit(0)
-        }, 11_000)
-      `],
-      { encoding: 'utf8', timeout: 14_000, killSignal: 'SIGKILL' },
-    )
+    const res = runArcPoll(project, { ...process.env, CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_SESSION_ID: sessionId }, join(subagentsDir, 'agent-live.jsonl'))
     expect(res.stdout).toContain('ARC WATCH ARMED')
-    // Windows worst 11087 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 18000 ms).
-  }, 28_000)
+  }, CONTAINMENT_CEILING_MS + 5000)
 })
 
 function registerQuotaProbePreferenceCases() {
   it('falls back to the bundled probe when the config dir has none', () => {
     const emptyConfig = tmpRoot('wt-quota-empty-config-')
-    const res = spawnSync(process.execPath, [join(REPO_ROOT, 'plugin/bin/wt-quota-watch.mjs'), '--poll', '5', '--timeout', '1'], {
-      encoding: 'utf8',
-      timeout: 8_000,
-      env: { ...process.env, CLAUDE_CONFIG_DIR: emptyConfig },
-      killSignal: 'SIGKILL',
-    })
+    const res = runQuotaUntilArmed(emptyConfig)
     // It must ARM on the bundled probe — never exit 1 "probe not found", which is what the
     // old `<configDir>/scripts/quota-usage.mjs`-only default did for every adopter.
     expect(res.stdout).toContain('QUOTA WATCH ARMED')
@@ -717,12 +732,7 @@ function registerQuotaProbePreferenceCases() {
     const cfg = tmpRoot('wt-quota-user-probe-')
     mkdirSync(join(cfg, 'scripts'), { recursive: true })
     writeFileSync(join(cfg, 'scripts', 'quota-usage.mjs'), 'process.exit(2)\n')
-    const res = spawnSync(process.execPath, [join(REPO_ROOT, 'plugin/bin/wt-quota-watch.mjs'), '--poll', '5', '--timeout', '1'], {
-      encoding: 'utf8',
-      timeout: 8_000,
-      env: { ...process.env, CLAUDE_CONFIG_DIR: cfg },
-      killSignal: 'SIGKILL',
-    })
+    const res = runQuotaUntilArmed(cfg)
     expect(res.stdout).toContain('source=user config probe')
   })
 }
@@ -749,9 +759,8 @@ describe('monitors.json registers the new monitor', () => {
 
   it('wt-quota-watch.mjs fails loud, not silently, when an explicit --probe is missing', () => {
     const QUOTA_WATCH = join(REPO_ROOT, 'plugin/bin/wt-quota-watch.mjs')
-    const res = spawnSync(process.execPath, [QUOTA_WATCH, '--probe', join(tmpRoot('wt-quota-watch-'), 'does-not-exist.mjs')], {
+    const res = boundedSpawnSync(process.execPath, [QUOTA_WATCH, '--probe', join(tmpRoot('wt-quota-watch-'), 'does-not-exist.mjs')], {
       encoding: 'utf8',
-      timeout: 3_000, killSignal: 'SIGKILL',
     })
     expect(res.status).toBe(1)
     expect(res.stdout).toContain('QUOTA WATCH FAILED')
@@ -785,7 +794,7 @@ describe('monitors.json registers the new monitor', () => {
 // end-to-end against fake probes, never the live network.
 // -----------------------------------------------------------------------------------
 
-describe('quota-cache: fail-open on anything but a fresh, structurally valid reading', () => {
+function registerQuotaCacheMissCases() {
   it('a missing file is a cache miss, not a crash', () => {
     const dir = tmpRoot('wt-quota-cache-')
     expect(readQuotaCacheViaChildProcess(join(dir, 'nope.json'))).toBeNull()
@@ -812,6 +821,8 @@ describe('quota-cache: fail-open on anything but a fresh, structurally valid rea
     expect(readQuotaCacheViaChildProcess(cachePath)).toBeNull()
   })
 
+}
+function registerQuotaCacheReadWriteCases() {
   it('a fresh, valid write is readable back with the same data — the hook/watcher share format', () => {
     const dir = tmpRoot('wt-quota-cache-')
     const cachePath = join(dir, '.quota-cache.json')
@@ -842,6 +853,8 @@ describe('quota-cache: fail-open on anything but a fresh, structurally valid rea
     expect(leftovers).toEqual([])
   })
 
+}
+function registerQuotaCacheConcurrentCase() {
   it('concurrent writers never leave a torn/partial file readable', async () => {
     const dir = tmpRoot('wt-quota-cache-')
     const cachePath = join(dir, '.quota-cache.json')
@@ -849,43 +862,33 @@ describe('quota-cache: fail-open on anything but a fresh, structurally valid rea
     // Distinct, sizeable payloads (padding varies per writer) so a naive non-atomic
     // implementation (write-in-place instead of tmp+rename) would have a real chance of
     // interleaving two writers' bytes into one unparseable file.
-    const writes = Array.from({ length: WRITERS }, (_, i) =>
-      writeQuotaCacheAsync(cachePath, { configDir: TEST_OWN_CONFIG_DIR, writer: i, pad: 'x'.repeat(200 + i * 37), five_hour: { pct: i } }),
-    )
-
-    // Sample the file WHILE writers are racing: every non-empty read must parse and must
-    // be a WHOLE writer's payload, never a mix of two.
-    let sawAny = false
-    const sampler = (async () => {
-      for (let i = 0; i < 150; i += 1) {
-        if (existsSync(cachePath)) {
-          let raw: string
-          try {
-            raw = readFileSync(cachePath, 'utf8')
-          } catch {
-            continue // ENOENT mid-rename race is fine — the file simply isn't there yet
-          }
-          if (raw.length > 0) {
-            sawAny = true
-            const parsed = JSON.parse(raw) // throws (test failure) on a torn read
-            expect(typeof parsed.at).toBe('number')
-            expect(typeof parsed.data.writer).toBe('number')
-            expect(parsed.data.pad.length).toBe(200 + parsed.data.writer * 37)
-          }
-        }
-        await new Promise((r) => setTimeout(r, 5))
-      }
-    })()
-
-    await Promise.all([...writes, sampler])
+    const sampler = sampleCachePublications(dir, cachePath)
+    try {
+      await Promise.all([sampler.first, ...Array.from({ length: WRITERS }, (_, i) =>
+        writeQuotaCacheAsync(cachePath, { configDir: TEST_OWN_CONFIG_DIR, writer: i, pad: 'x'.repeat(200 + i * 37), five_hour: { pct: i } }),
+      )])
+    } finally { sampler.close() }
+    expect(sampler.samples.length, 'cache publication events while writers run').toBeGreaterThan(0)
+    for (const raw of sampler.samples) {
+      const parsed = JSON.parse(raw)
+      expect(typeof parsed.at).toBe('number')
+      expect(typeof parsed.data.writer).toBe('number')
+      expect(parsed.data.pad.length).toBe(200 + parsed.data.writer * 37)
+      expect(parsed.data.pad).toBe('x'.repeat(200 + parsed.data.writer * 37))
+    }
 
     // Final state: still a single, whole, valid reading from exactly one writer.
     const final = JSON.parse(readFileSync(cachePath, 'utf8'))
     expect(typeof final.data.writer).toBe('number')
     expect(final.data.writer).toBeGreaterThanOrEqual(0)
     expect(final.data.writer).toBeLessThan(WRITERS)
-    expect(sawAny).toBe(true)
-  })
+  }, CONTAINMENT_CEILING_MS + 5000)
+}
+
+describe('quota-cache: fail-open on anything but a fresh, structurally valid reading', () => {
+  registerQuotaCacheMissCases()
+  registerQuotaCacheReadWriteCases()
+  registerQuotaCacheConcurrentCase()
 })
 
 describe('quota-backoff: grows on failure, capped, immediate at zero failures', () => {
@@ -1083,7 +1086,7 @@ function readCounter(counterPath: string): number {
 function runWatcher(
   cfg: string,
   opts: { maxCycles?: number; sleepLogPath?: string; extraEnv?: Record<string, string> },
-  safetyTimeoutMs = 10_000,
+  safetyTimeoutMs = CONTAINMENT_CEILING_MS,
 ): Promise<{ stdout: string }> {
   writeFileSync(join(cfg, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'quota-fixture-account' } }))
   return new Promise((resolve, reject) => {
@@ -1206,7 +1209,7 @@ syncBuiltinESMExports()
 
 /** Runs a watcher whose sleeps are hooked by `preloadPath`. */
 function runWatcherWithPreload(cfg: string, maxCycles: number, sleepLogPath: string, preloadPath: string) {
-  return runWatcher(cfg, { maxCycles, sleepLogPath, extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preloadPath).href}` } }, 15_000)
+  return runWatcher(cfg, { maxCycles, sleepLogPath, extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preloadPath).href}` } })
 }
 
 describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
@@ -1402,7 +1405,7 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
     const failingCfg = tmpRoot('wt-quota-watch-visible-degraded-')
     writeCounterProbe(failingCfg, join(failingCfg, 'counter.txt'), 'always-fail')
 
-    const failingRun = await runWatcher(failingCfg, { maxCycles: 26, sleepLogPath: join(failingCfg, 'sleeps.log') }, 15_000)
+    const failingRun = await runWatcher(failingCfg, { maxCycles: 26, sleepLogPath: join(failingCfg, 'sleeps.log') })
     const failingDegradedLines = degradedLines(failingRun.stdout)
     const failingReminderLines = failingDegradedLines.filter((line) => !line.includes('(reported once)'))
 
@@ -1525,22 +1528,8 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
     const counterPath = join(cfg, 'counter.txt')
     writeCounterProbe(cfg, counterPath, 'always-succeed')
 
-    // No maxCycles/sleepLogPath here — this watcher loops forever like a real deployment,
-    // so this one real-time-bounded sample (long enough to see the ARMED line and the
-    // first cycle's output, short enough to keep the test fast) is the honest way to
-    // check the ABSENCE of a marker during normal operation — there is no deterministic
-    // signal to await for "nothing happened, and never will".
-    const res = await new Promise<{ stdout: string }>((resolve) => {
-      const child = spawn(process.execPath, [QUOTA_WATCH, '--poll', '5', '--timeout', '1'], {
-        env: { ...process.env, CLAUDE_CONFIG_DIR: cfg },
-      })
-      let stdout = ''
-      child.stdout.on('data', (d) => {
-        stdout += d
-      })
-      setTimeout(() => child.kill('SIGKILL'), 1_500)
-      child.on('close', () => resolve({ stdout }))
-    })
+    // Arming is the positive witness after the startup banner decision.
+    const res = runQuotaUntilArmed(cfg)
 
     expect(res.stdout).toContain('QUOTA WATCH ARMED')
     expect(res.stdout).not.toContain('TEST MODE')

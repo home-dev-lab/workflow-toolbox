@@ -1,4 +1,4 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -7,8 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = process.env.WT_STRAY_MARKUP_TEST_HOOK ?? join(ROOT, 'plugin/bin/wt-stray-tool-markup-guard-hook.mjs')
-// This only contains a hang: warnings and journal counts establish completion.
-const CONTAINMENT_CEILING_MS = 30_000
 const A = '| D11 | some row |\n</content>\n</invoke>\n'
 const B = '## Section\nbody\n</content>\n</invoke>\n<parameter name="file_path">/tmp/x-section.md'
 const roots: string[] = []
@@ -25,9 +23,7 @@ function run(payload: unknown, mode = 'enforce', extraEnv: Record<string, string
   const result = spawnSync(process.execPath, [HOOK], {
     encoding: 'utf8', input: typeof payload === 'string' ? payload : JSON.stringify(payload), maxBuffer: 1 << 28,
     env: { ...process.env, WT_GUARD_MODE: mode, WT_GUARD_JOURNAL_DIR: journal, WT_GUARD_JOURNAL_TEST_ORIGIN: '1', ...extraEnv },
-    timeout: CONTAINMENT_CEILING_MS, killSignal: 'SIGKILL',
   })
-  expect(result.error, 'hook must complete before the containment ceiling').toBeUndefined()
   expect(result.status, result.stderr).toBe(0)
   const entries = (() => {
     try { return readdirSync(journal).flatMap((f) => readFileSync(join(journal, f), 'utf8').trim().split('\n').map((s) => JSON.parse(s))) }
@@ -95,7 +91,7 @@ function registerRemedyAndScaleCases() {
     expect(context(r.stdout)).toContain('line 50000 (content-close)')
     expect(r.entries).toHaveLength(1)
     expect(r.entries[0].evidence).toMatchObject({ lines: '50000', tail: 'no' })
-  }, CONTAINMENT_CEILING_MS + 5000)
+  }, HOOK_SPAWN_TIMEOUT_MS + 5000)
   it('observe mode is silent but journals the detection', () => {
     const r = run(write(A), 'observe')
     expect(r.stdout).toBe('')
