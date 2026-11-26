@@ -30,12 +30,23 @@ export function measure(results, file, text) {
   return { rules, fatal, functions }
 }
 export const dominated = (subject, base) => subject.length <= base.length && subject.every((value, i) => value <= base[i])
+function forfeitedAllowance(identity, labels, correspondence) {
+  const [scope, label, line, ordinal] = JSON.parse(identity)
+  const id = JSON.stringify([scope, ordinal])
+  const original = correspondence.pairs.get(id)
+  if (!original || correspondence.unchanged.has(id)) return ''
+  const [oldScope, oldOrdinal] = JSON.parse(original)
+  const values = labels?.[JSON.stringify([oldScope, label, line, oldOrdinal])]
+  if (!values?.length) return ''
+  return ` (edited over-limit function: allowance forfeited; base values ${JSON.stringify(values)}; bring it to the limit)`
+}
 export function regressions(file, subject, base, currentFunctions, baseFunctions) {
   const problems = []
   const correspondence = functionCorrespondence(currentFunctions, baseFunctions)
   for (const [rule, labels] of Object.entries(subject)) for (const [identity, values] of Object.entries(labels)) {
     const allowed = base[rule]?.[allowanceIdentity(identity, correspondence)] ?? []
-    if (!dominated(values, allowed)) problems.push(`${file}: ${rule} ${identity} values=${JSON.stringify(values)} base=${JSON.stringify(allowed)}`)
+    if (!dominated(values, allowed)) problems.push(`${file}: ${rule} ${identity} values=${JSON.stringify(values)} base=${JSON.stringify(allowed)}`
+      + forfeitedAllowance(identity, base[rule], correspondence))
   }
   return problems
 }

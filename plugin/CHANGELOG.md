@@ -5,6 +5,58 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Changed
+
+- `quality:changed` explains when an edited over-limit function forfeits its inherited allowance, including its original base values, while preserving regression verdicts and diagnostics for new functions.
+
+### Fixed
+
+- Quota-watcher account-cache test fixtures now pin `USERPROFILE` alongside `HOME` so Windows resolves the fixture's home directory, with regression cases covering competing home variables and `os.homedir()`.
+
+## [0.203.0] - 2026-11-25
+
+### Added
+
+- Suite lock: resource-reservation admission ships switched off. When the marker file admission-reservation.enabled exists in the lock root, jobs that carry a --job-class (or WT_SUITE_LOCK_JOB_CLASS) reserve the cores and memory their past runs measurably used, and several run at once while the sum fits; without the marker the queue keeps its exclusive behaviour unchanged. See docs/public/suite-lock-admission.md.
+
+### Changed
+
+- Suite lock journal: the per-job CPU and memory figures changed meaning. CPU of a child that exited is no longer counted a second time when its parent reaps it, and memory is now the sum of each live process's resident high-water mark, so it can read higher than before. A process caught while it exits, after it has released its memory, counts as zero and no longer turns the whole measurement into an unknown. Rows written before and after this release are not directly comparable.
+
+### Fixed
+
+- The artifact server, its session holder and the Observatory server set distinct runtime process titles
+  (`wt-artifact-srv`, `wt-artifact-hol` and `wt-observe-srv`), allowing Linux memory-pressure tools to
+  distinguish them from other Node processes without renaming their children.
+
+### Known issues
+
+- Windows: the three `quota-watch-account-cache` cases listed in 0.202.0 still fail on native Windows, and the new `suite-lock-resources` case "a process past its address space release counts zero resident memory" fails there too. Linux is unaffected.
+- macOS (GitHub-hosted runner only): the two `lifecycle-owned-lanes` "pending stop permits extend/abandon of the lifecycle own lane" cases listed in 0.202.0 still fail on the `macos-latest` runner. The full suite passes on a real Mac for the release candidate (0 failures in 19323 tests).
+
+### Quality
+
+Measured on the release tree against the committed baseline (`pnpm quality:delta`). No judge total regressed against that baseline: typecheck, lint, `pnpm quality` and `pnpm quality:delta` exited 0. Against 0.202.0's figures, coverage moved down: lines 84.91 % -> 84.27 %, branches 77.06 % -> 76.28 %, functions 88.42 % -> 87.34 %, statements 83.18 % -> 82.47 %.
+
+| Judge | Total before -> after | Delta | Touched files before -> after | Resorbed files |
+|---|---:|---:|---:|---|
+| Cyclomatic complexity | 126 -> 112 | -14 | - -> - | - |
+| Cognitive complexity | 268 -> 129 | -139 | 84 -> 84 | - |
+| Biggest file (lines) | 2719 -> 2655 | -64 | 2719 -> 2655 | plugin/bin/wt-observe.mjs, toolkit/packages/debugger/src/observe-cli.ts |
+| Longest function (lines) | 700 -> 480 | -220 | 238 -> - | - |
+| Max depth | 7 -> 7 | 0 | 7 -> 7 | - |
+| Max params | 7 -> 7 | 0 | 7 -> 7 | - |
+| ESLint warnings | 684 -> 646 | -38 | 36 -> 35 | plugin/bin/wt-observe.mjs, plugin/bin/wt-artifact-server.mjs |
+| Duplication % | 2.432415513803064 -> 1.8115942028985508 | -0.62 | - -> - | - |
+| Knip issues | 196 -> 183 | -13 | - -> - | - |
+| Dependency cycles | 2 -> 2 | 0 | - -> - | - |
+| Coverage lines % | 78.61 -> 84.27 | +5.66 | 0 -> 0 | plugin/bin/wt-observe.mjs |
+| Coverage branches % | 69.76 -> 76.28 | +6.52 | 0 -> 0 | plugin/bin/wt-observe.mjs |
+| Coverage functions % | 80.86 -> 87.34 | +6.48 | 0 -> 0 | plugin/bin/wt-observe.mjs |
+| Coverage statements % | 76.5 -> 82.47 | +5.97 | 0 -> 0 | plugin/bin/wt-observe.mjs |
+
+## [0.202.0] - 2026-11-24
+
 ### Added
 
 - Suite-lock journals record sampled process-tree CPU and resident-memory peaks, wall time and exits; status reports history-based job classes without changing admission.
@@ -31,6 +83,34 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - Eligible plain single-file Node tests (one existing test file, built-in test options only) requested with `run --light` now run immediately without a queue ticket, with a warning after 60 seconds; exclusive, static and park requests keep admission.
 - The `pilot` and `pilot-orchestrator` agent templates now bound every wait at 55 minutes and re-arm it on expiry, so a wake lands inside the one-hour prompt-cache lifetime instead of rewriting the whole context at a higher price.
 - A general-purpose Agent spawn that pins model and effort now also needs a `general-purpose because:` reason line outside code fences; pinning no longer exempts the call from the right-sized spawn guard.
+
+### Known issues
+
+- macOS (GitHub-hosted runner only): three tests fail on the `macos-latest` runner of the cross-OS workflow: two `lifecycle-owned-lanes` "pending stop permits extend/abandon of the lifecycle own lane" cases and the `liveness` "refreshes the cached local transcript ids" case. The same tests pass on a real Mac for the same commit (full run of 764e26ebb: 0 failures in 19243 tests). Under investigation as a runner condition.
+- Windows: three `quota-watch-account-cache` cases and the `shipped-rules-on-demand` "runs dependency-free Node tests" case fail on native Windows. The quota-watch fixture fix (pin `USERPROFILE` beside `HOME`) ships in a later release; the rules-on-demand failure is not yet diagnosed. Linux is unaffected.
+
+### Quality
+
+Measured on the release tree against the committed baseline (`pnpm quality:delta`). No judge regressed: typecheck, lint, the full test suite, coverage and `pnpm quality` all exited 0.
+
+| Judge | Total before -> after | Delta | Touched files before -> after | Resorbed files |
+|---|---:|---:|---:|---|
+| Cyclomatic complexity | 126 -> 112 | -14 | 125 -> - | - |
+| Cognitive complexity | 268 -> 129 | -139 | 194 -> - | - |
+| Biggest file (lines) | 2719 -> 2719 | 0 | 1298 -> 1641 | - |
+| Longest function (lines) | 700 -> 480 | -220 | 700 -> - | - |
+| Max depth | 7 -> 7 | 0 | 6 -> 6 | - |
+| Max params | 7 -> 7 | 0 | 7 -> 7 | - |
+| ESLint warnings | 684 -> 642 | -42 | 38 -> 36 | plugin/bin/lib/lifecycle-state-machine.mjs |
+| Duplication % | 2.432415513803064 -> 1.8254034735019826 | -0.61 | - -> - | - |
+| Knip issues | 196 -> 186 | -10 | 3 -> 3 | - |
+| Dependency cycles | 2 -> 2 | 0 | - -> - | - |
+| Coverage lines % | 78.61 -> 84.91 | +6.3 | 11.52 -> - | - |
+| Coverage branches % | 69.76 -> 77.06 | +7.3 | 5.57 -> - | - |
+| Coverage functions % | 80.86 -> 88.42 | +7.56 | 9.09 -> - | - |
+| Coverage statements % | 76.5 -> 83.18 | +6.68 | 10.02 -> - | - |
+
+One touched file grew (biggest touched file 1298 -> 1641 lines); the repository-wide biggest file is unchanged.
 
 ## [0.201.0] - 2026-11-20
 

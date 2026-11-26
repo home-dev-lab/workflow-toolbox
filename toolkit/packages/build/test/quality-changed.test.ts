@@ -314,6 +314,19 @@ it('ignores unrelated untracked unborn nested repositories', () => {
 })
 
 const oversized = (name = 'long', statements = 39) => `function ${name}() {\n${'console.log(1)\n'.repeat(statements)}}\n`
+it.each([39, 43])('explains the forfeited allowance of an edited 41-line function (base statements=%s)', (statements) => {
+  const root = fixture({ 'plugin/old.mjs': oversized('long', statements) })
+  write(root, 'plugin/old.mjs', oversized().replace('console.log(1)', 'console.log(2)'))
+  const result = run(root)
+  expect(result.status).toBe(1)
+  expect(result.stdout).toContain(`values=[41] base=[] (edited over-limit function: allowance forfeited; base values [${statements + 2}]; bring it to the limit)`)
+})
+it('keeps the exact diagnostic for a new 41-line function', () => {
+  const root = fixture(); write(root, 'plugin/new.mjs', oversized())
+  const result = run(root)
+  expect(result.status).toBe(1)
+  expect(result.stdout.split('\n')).toContain('plugin/new.mjs: max-lines-per-function [["FunctionDeclaration:long"],"","",0] values=[41] base=[]')
+})
 it.each(['plugin/new.jsx', 'toolkit/new.tsx', 'plugin/new.MJS', 'plugin/new.CJS', 'toolkit/new.TSX'])('rejects an added 41-line function in %s', (file) => {
   const root = fixture(); write(root, file, oversized())
   const result = run(root)
