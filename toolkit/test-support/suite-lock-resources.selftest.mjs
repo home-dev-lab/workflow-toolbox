@@ -641,17 +641,16 @@ async function exitingProcessWithoutAddressSpace() {
 async function childSignalNumbering() {
   const { childSignalBit } = await hostModule()
   assert.equal(childSignalBit({}), 1n << 16n, 'an absent host SIGCHLD must use the Linux generic signal bit')
-  assert.equal(childSignalBit({ SIGCHLD: 20 }), 1n << 19n, 'an available host SIGCHLD must retain its architecture-specific bit')
+  assert.equal(childSignalBit({ SIGCHLD: 20 }), 1n << 19n, 'an available host SIGCHLD must keep the host number')
   if (Number.isInteger(constants.signals.SIGCHLD)) {
     assert.equal(childSignalBit(), 1n << BigInt(constants.signals.SIGCHLD - 1))
   }
 }
 
 async function ignoredChildCpuStaysCarried() {
-  if (!Number.isInteger(constants.signals.SIGCHLD)) { console.log('SKIP ignored-child fixture requires a SIGCHLD constant'); return }
-  const { createSuiteResourceReader } = await hostModule()
+  const { createSuiteResourceReader, childSignalBit } = await hostModule()
   let census = 0
-  const ignored = (1n << BigInt(constants.signals.SIGCHLD - 1)).toString(16)
+  const ignored = childSignalBit().toString(16)
   const reader = createSuiteResourceReader({ platform: 'linux', run: async () => '100',
     list: async () => census ? ['1'] : ['1', '2'],
     read: async (file) => file.endsWith('/status') ? `VmRSS: 2048 kB\nSigIgn: ${census < 2 ? ignored : '0'}\n`
