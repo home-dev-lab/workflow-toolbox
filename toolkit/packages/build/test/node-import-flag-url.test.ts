@@ -12,10 +12,11 @@ import { describe, expect, it } from 'vitest'
 const REPO = resolve(__dirname, '../../../..')
 const SELF = basename(__filename)
 const FLAG = '--(?:import|loader|experimental-loader)'
-// A value passed as the next argv element: '--import', <value>.
+// `'--import', <expr>` in an argv array.
 const ARRAY_FORM = new RegExp(`['"\`]${FLAG}['"\`]\\s*,\\s*([^,\\]\\n]+)`, 'g')
-// A value embedded in a string: `--import=${value}` or '--import=value'.
+// `--import=<value>` inside a string or template (NODE_OPTIONS, a single argv entry).
 const INLINE_FORM = new RegExp(`${FLAG}=(\\$\\{[^}]*\\}|[^\\s'"\`,]+)`, 'g')
+
 const URL_EXPRESSION = /^pathToFileURL\(.*\)\.href$/s
 const URL_LITERAL = /^['"`](?:file|data):/
 const URL_TEMPLATE = /^(?:\$\{pathToFileURL\(.*\)\.href\}|file:|data:)/s
@@ -54,11 +55,11 @@ function findNode(root: ts.SourceFile, start: number, accept: (node: ts.Node) =>
   return found
 }
 
-function rescuedValue(root: ts.SourceFile, flagStart: number, valueStart: number) {
+function rescuedValue(root: ts.SourceFile, flagStart: number) {
   const isFlag = (node: ts.Node) => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)
   const flag = findNode(root, flagStart, isFlag)
   const value = flag && nextSibling(flag)
-  if (!value || value.getStart(root) !== valueStart || !isExactUrlCall(value)) return null
+  if (!value || !isExactUrlCall(value)) return null
   return value.getText(root)
 }
 
@@ -75,7 +76,7 @@ function importFlagViolations(source: string) {
     if (isUrlValue(resolved)) { found.push({ value: captured, ok: true }); continue }
     // Parse only a not-ok regex verdict: scanning from a match cannot recover its context.
     root ??= ts.createSourceFile('guarded.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-    const rescued = rescuedValue(root, match.index, match.index + match[0].length - match[1].length)
+    const rescued = rescuedValue(root, match.index)
     found.push(rescued === null ? { value: captured, ok: false } : { value: rescued, ok: true })
   }
   for (const match of source.matchAll(INLINE_FORM)) {
@@ -121,6 +122,7 @@ describe('node --import / --loader arguments are URLs', () => {
 
   it('extracts complete nested values and rejects compound URL expressions', () => {
     const sample = [
+      "'--import', pathToFileURL(join(a, b)).href",
       "const argv = ['--import', pathToFileURL(join(fixture.directory, 'probe.mjs')).href, cli]",
       "spawnSync(node, ['--import', pathToFileURL(join(a, b)).href, cli])",
       "args.push('--import', pathToFileURL(x).href)",
@@ -136,6 +138,7 @@ describe('node --import / --loader arguments are URLs', () => {
       'const env5 = { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }',
     ].join('\n')
     expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
+      'ok pathToFileURL(join(a, b)).href',
       "ok pathToFileURL(join(fixture.directory, 'probe.mjs')).href",
       'ok pathToFileURL(join(a, b)).href',
       'ok pathToFileURL(x).href',
@@ -192,9 +195,11 @@ describe('node --import / --loader arguments are URLs', () => {
       "args.push('--import', x.pathToFileURL(a, b).href)",
       "args.push('--import', pathToFileURL(a, b)?.href)",
       "args.push('--import', (pathToFileURL(a, b).href))",
+      "args.push('--import', toURL(join(a, b)).href)",
       "new Worker(f, { execArgv: ['--import', pathToFileURL(join(a, b)).href] })",
       "spawn(node, [`--import`, pathToFileURL(join(a, b)).href])",
       "spawn(node, [\"--loader\", pathToFileURL(join(a, b)).href, cli])",
+      "args.push('--import', /* the hook */ pathToFileURL(join(a, b)).href)",
     ].join('\n')
     expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
       'BAD pathToFileURL(a',
@@ -206,6 +211,8 @@ describe('node --import / --loader arguments are URLs', () => {
       'BAD x.pathToFileURL(a',
       'BAD pathToFileURL(a',
       'BAD (pathToFileURL(a',
+      'BAD toURL(join(a',
+      'ok pathToFileURL(join(a, b)).href',
       'ok pathToFileURL(join(a, b)).href',
       'ok pathToFileURL(join(a, b)).href',
       'ok pathToFileURL(join(a, b)).href',
