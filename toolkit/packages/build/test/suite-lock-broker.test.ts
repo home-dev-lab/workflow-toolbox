@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -47,10 +47,10 @@ function processGone(pid: number) {
   try { process.kill(pid, 0); return false } catch { return true }
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 15_000) {
+async function waitFor(predicate: () => boolean, timeoutMs: number = HOOK_SPAWN_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs
   while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error('timed out waiting for fixture state')
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for fixture state: ${predicate}`)
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
 }
@@ -270,44 +270,52 @@ function registerInvalidProgress() {
   // A faulty broker repeating the same (or a worse, or an impossible) place renews nothing: the client's
   // own watchdog still ends the wait about waitS + 2 s after the last real improvement.
   it('does not renew the client deadline for repeated, worse or impossible progress lines', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-lock-dup-progress-')); roots.push(root)
-    const address = suiteBrokerAddress(root)
+    const clock = await brokerClientClock()
     const lines = ['progress 2 4', 'progress 3 4', 'progress 1 1', 'progress -1 4', 'progress 1.5 4', 'progress 9999999999 99999999999']
-    const server = net.createServer((socket) => socket.once('data', () => {
-      writeBrokerFixtureLine(socket, 'progress 2 4\n')
-      let index = 0
-      const interval = setInterval(() => { writeBrokerFixtureLine(socket, `${lines[index % lines.length]}\n`); index += 1 }, 200)
-      stopBrokerFixtureTimers(socket, interval)
-    }))
-    const fixture = suiteBrokerFixture(server)
     try {
-      await fixture.listen(address)
-      const start = performance.now()
-      await expect(acquireSuiteLock({ env: { WT_SUITE_LOCK_BROKER: address }, waitS: 1 })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
-      expect(performance.now() - start).toBeLessThan(5000)
-    } finally { await fixture.close() }
-  }, 8000)
+      clock.send('progress 2 4')
+      await vi.advanceTimersByTimeAsync(2000)
+      for (const line of lines) clock.send(line)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(clock.settled(), 'the original watchdog must remain live until its deadline').toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(clock.settled(), 'invalid progress must leave the original deadline unchanged').toBe(true)
+      expect(await clock.result, 'invalid progress must not replace the original watchdog').toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
+      expect(clock.socket.destroy).toHaveBeenCalledOnce()
+    } finally { clock.restore() }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
+}
+
+async function brokerClientClock() {
+  vi.useFakeTimers()
+  const socket = new net.Socket()
+  vi.spyOn(socket, 'write').mockReturnValue(true)
+  vi.spyOn(socket, 'destroy').mockReturnValue(socket)
+  const connect = vi.spyOn(net, 'connect').mockReturnValue(socket)
+  let settled = false
+  const result = acquireSuiteLock({ env: { WT_SUITE_LOCK_BROKER: 'fixture-broker' }, waitS: 1 })
+    .then((lease: unknown) => { settled = true; return lease }, (error: unknown) => { settled = true; return error })
+  await vi.advanceTimersByTimeAsync(0)
+  socket.emit('connect')
+  return { socket, result, settled: () => settled, send: (line: string) => socket.emit('data', Buffer.from(line + '\n')),
+    restore: () => { connect.mockRestore(); vi.restoreAllMocks(); vi.useRealTimers(); socket.destroy() } }
 }
 
 function registerWaitOnlyNotices() {
   it('does not renew the client deadline for wait-only notices', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-lock-wait-only-')); roots.push(root)
-    const address = suiteBrokerAddress(root)
-    const server = net.createServer((socket) => socket.once('data', () => {
-      writeBrokerFixtureLine(socket, 'wait still queued\n')
-      const interval = setInterval(() => writeBrokerFixtureLine(socket, 'wait still queued\n'), 400)
-      stopBrokerFixtureTimers(socket, interval)
-    }))
-    const fixture = suiteBrokerFixture(server)
+    const clock = await brokerClientClock()
     try {
-      await fixture.listen(address)
-      const start = performance.now()
-      await expect(acquireSuiteLock({ env: { WT_SUITE_LOCK_BROKER: address }, waitS: 1 })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
-      expect(performance.now() - start).toBeGreaterThanOrEqual(2900)
-      expect(performance.now() - start).toBeLessThan(5000)
-    } finally { await fixture.close() }
-  }, 8000)
+      await vi.advanceTimersByTimeAsync(2000)
+      clock.send('wait still queued')
+      await vi.advanceTimersByTimeAsync(999)
+      expect(clock.settled(), 'wait-only notices must not expire the watchdog early').toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(clock.settled(), 'wait-only notices must leave the original deadline unchanged').toBe(true)
+      expect(await clock.result, 'wait-only notices must not renew the watchdog').toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
+      expect(clock.socket.destroy).toHaveBeenCalledOnce()
+    } finally { clock.restore() }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
 }
 
@@ -427,13 +435,13 @@ function registerProjectSetupReuse() {
     let stdout = ''; child.stdout!.on('data', (data) => { stdout += String(data) })
     await waitFor(() => stdout.includes('teardown done'))
     expect(readFileSync(broker.lock, 'utf8')).toContain('vitest')
-    const competitor = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '0.15', '--stale-s', '0.15', '--', process.execPath, '-e', ''], { env: sealedPluginCliEnv(broker.root, { WT_SUITE_LOCK_DIR: join(broker.root, 'locks'), WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' }), encoding: 'utf8', timeout: 2000 })
+    const competitor = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '0.15', '--stale-s', '0.15', '--', process.execPath, '-e', ''], { env: sealedPluginCliEnv(broker.root, { WT_SUITE_LOCK_DIR: join(broker.root, 'locks'), WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' }), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(competitor.status, competitor.stderr).toBe(75)
     expect(child.exitCode).toBeNull()
     child.stdin!.end('exit')
     expect(await new Promise<number | null>((resolve) => child.once('exit', resolve))).toBe(0)
     await waitFor(() => !existsSync(broker.lock))
-  })
+  }, HOOK_SPAWN_TIMEOUT_MS * 2)
 
 }
 

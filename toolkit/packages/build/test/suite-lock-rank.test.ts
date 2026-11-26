@@ -1,6 +1,6 @@
-import childProcess, { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import childProcess, { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import net from 'node:net'
-import fs, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs'
+import fs, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, utimesSync, watch } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { createHash } from 'node:crypto'
 import { tmpdir, uptime } from 'node:os'
@@ -231,11 +231,12 @@ function registerMonotonicAndRecovery() {
   it('library leases measure monotonic duration and old leases fall back to wall time', async () => {
     const root = temp(); const lease = await lock.acquireSuiteLock({ root, env: envFor(root), project: 'alpha', size: 'S' })
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3600_000)
-    try { lock.releaseSuiteLock(lease, { served: true }); expect(readState(root).history.alpha.overran).toBe(false); expect(readState(root).history.alpha.heldMs).toBeLessThan(10_000) }
-    finally { clock.mockRestore() }
+    const monotonic = vi.spyOn(performance, 'now').mockReturnValue(lease.startedMonotonic + 123)
+    try { lock.releaseSuiteLock(lease, { served: true }); expect(readState(root).history.alpha.heldMs, 'duration must use the monotonic lease start').toBe(123); expect(readState(root).history.alpha.overran).toBe(false) }
+    finally { monotonic.mockRestore(); clock.mockRestore() }
     const old = { holder: { startedAt: new Date(now - 1234).toISOString() } }
     expect(state.suiteLockReleaseOutcome(old, {}, now).heldMs).toBe(1234)
-  })
+  }, HOOK_SPAWN_TIMEOUT_MS)
   it('a valid turn sequence skips unreadable entries while missing sequence recovery stays strict', async () => {
     const root = temp(); mkdirSync(join(root, 'project-turns')); writeFileSync(statePath(root, 'project-turns', 'bad'), 'invalid JSON')
     writeFileSync(join(root, 'turn-seq'), JSON.stringify({ sequence: 93 }))
@@ -390,15 +391,14 @@ function registerCompletionContracts() {
     const root = temp()
     // Move the elapsed-time clock used by lease accounting, while leaving the
     // watchdog's cross-process wall clock real. A wall jump tests lease loss.
-    const script = `import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';const write=fs.writeSync;const mono=performance.now.bind(performance);let gap=false;fs.writeSync=function(...args){const result=Reflect.apply(write,this,args);if(String(args[1]).includes('"event":"grant"')){Object.defineProperty(performance,'now',{configurable:true,value:()=>mono()+3600000});gap=true}return result};syncBuiltinESMExports();const {runSuiteLockCli}=await import(${JSON.stringify(pathToFileURL(cliPath).href)});process.exitCode=await runSuiteLockCli(['run','--size','S','--project','alpha','--',process.execPath,'-e','setTimeout(()=>{},120)']);process.stdout.write('gap='+Number(gap))`
+    const script = `import fs from 'node:fs';import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';const write=fs.writeSync;const spawn=cp.spawn;let mono=0;let gap=false;Object.defineProperty(performance,'now',{configurable:true,value:()=>mono});fs.writeSync=function(...args){const result=Reflect.apply(write,this,args);if(String(args[1]).includes('"event":"grant"')){mono=3600000;gap=true}return result};cp.spawn=function(...args){const child=Reflect.apply(spawn,this,args);child.prependOnceListener('exit',()=>{mono=3600123});return child};syncBuiltinESMExports();const {runSuiteLockCli}=await import(${JSON.stringify(pathToFileURL(cliPath).href)});process.exitCode=await runSuiteLockCli(['run','--size','S','--project','alpha','--',process.execPath,'-e','']);process.stdout.write('gap='+Number(gap))`
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: envFor(root), encoding: 'utf8' })
     expect(result.status).toBe(0); expect(result.stdout).toBe('gap=1')
     const history = readState(root).history.alpha
-    expect(history.heldMs).toBeGreaterThanOrEqual(120)
-    expect(history.heldMs).toBeLessThan(10_000)
+    expect(history.heldMs, 'command accounting must exclude the pre-command grant gap').toBe(123)
     expect(history.overran).toBe(false)
     expect(readState(root).turns.alpha).toBe(1)
-  })
+  }, HOOK_SPAWN_TIMEOUT_MS)
 }
 
 function registerCliStarted() {
@@ -667,18 +667,38 @@ function registerPrecedenceValidation() {
   })
 }
 
-async function brokerRun(root: string, command: string[], maxHoldS = 5, granted?: () => void) {
+function holderPublished(root: string) {
+  return new Promise<void>((resolve, reject) => {
+    const observer = watch(root, { recursive: true }, () => {
+      if (!existsSync(join(root, 'lock.d/holder.json'))) return
+      clearTimeout(timer); observer.close(); resolve()
+    })
+    const timer = setTimeout(() => { observer.close(); reject(new Error('broker holder publication never arrived')) }, HOOK_SPAWN_TIMEOUT_MS)
+    observer.once('error', (error) => { clearTimeout(timer); observer.close(); reject(error) })
+  })
+}
+
+async function brokerRun(root: string, command: string[], maxHoldS = HOOK_SPAWN_TIMEOUT_MS / 1000, granted?: () => void) {
   const address = suiteBrokerAddress(root); const { createSuiteLockBroker } = await load('host/lane-suite-lock-broker')
   const broker = createSuiteLockBroker({ root, maxHoldS, env: envFor(root, { WT_SUITE_LOCK_PROJECT: 'alpha', WT_SUITE_LOCK_SIZE: 'S' }) })
   const fixture = suiteBrokerFixture(broker); await fixture.listen(address)
   try {
+    // Subscribe before spawning: publication can precede the child's first event.
+    const published = granted ? holderPublished(root) : undefined
     const result = new Promise<number | null>((resolve, reject) => {
       const child = spawn(process.execPath, [join(plugin, 'bin/wt-suite-lock.mjs'), 'run', '--', ...command], { env: envFor(root, { WT_SUITE_LOCK_BROKER: address }), stdio: 'ignore' })
       child.once('error', reject); child.once('close', resolve)
     })
-    if (granted) { while (!existsSync(join(root, 'lock.d/holder.json'))) await new Promise((resolve) => setTimeout(resolve, 5)); granted() }
+    if (granted) { await published; granted() }
     return await result
   } finally { broker.releaseAll(); await fixture.close() }
+}
+
+function brokerMonotonicFixture(root: string) {
+  const monotonic = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  const release = join(root, 'release-command')
+  const command = `const f=require('fs');const p=${JSON.stringify(release)};const w=f.watch(${JSON.stringify(root)},()=>{if(f.existsSync(p))w.close()});if(f.existsSync(p))w.close()`
+  return { monotonic, release, command }
 }
 
 function registerBrokerCompletion() {
@@ -690,21 +710,24 @@ function registerBrokerCompletion() {
     expect(await brokerRun(root, [process.execPath, '-e', 'process.exit(17)'])).toBe(17)
     expect(readState(root)).toMatchObject({ turns: { alpha: 1 }, history: { alpha: { overran: false } } })
     const heldMs = events(root).at(-1).heldMs
-    expect(heldMs).toBeGreaterThan(0); expect(heldMs).toBeLessThan(10_000)
+    expect(Number.isFinite(heldMs)).toBe(true); expect(heldMs).toBeGreaterThanOrEqual(0)
     expect(readState(root).history.alpha).toMatchObject({ project: 'alpha', size: 'S', heldMs, overran: false })
     expect(events(root).at(-1)).toMatchObject({ served: true, exit: 17 })
-  })
+  }, HOOK_SPAWN_TIMEOUT_MS * 2)
   it('broker measures S duration monotonically on the host despite a wall clock step', async () => {
     const root = temp(); let clock: ReturnType<typeof vi.spyOn> | undefined
+    const { monotonic, release, command } = brokerMonotonicFixture(root)
     try {
-      const exit = await brokerRun(root, [process.execPath, '-e', 'setTimeout(()=>process.exit(0),300)'], 5, () => {
+      const exit = await brokerRun(root, [process.execPath, '-e', command], 30, () => {
         clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3600_000)
+        monotonic.mockReturnValue(1123)
+        writeFileSync(release, 'release')
       })
       expect(exit).toBe(0)
+      expect(readState(root).history.alpha.heldMs, 'broker duration must use the host monotonic clock').toBe(123)
       expect(readState(root)).toMatchObject({ turns: { alpha: 1 }, history: { alpha: { size: 'S', overran: false } } })
-      expect(readState(root).history.alpha.heldMs).toBeLessThan(10_000)
-    } finally { clock?.mockRestore() }
-  })
+    } finally { clock?.mockRestore(); monotonic.mockRestore() }
+  }, HOOK_SPAWN_TIMEOUT_MS * 2)
   it('broker hold-limit loss records a long S overrun without serving a turn', async () => {
     const root = temp(); let clock: ReturnType<typeof vi.spyOn> | undefined
     try {

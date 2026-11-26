@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync, type ChildProcess } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -45,7 +45,7 @@ const hasExited = (child: ChildProcess) => child.exitCode !== null || child.sign
 // chain end by itself, the lock CLI exits only after its child chain has; SIGKILL is the fallback for a chain that did not.
 async function stopChain(release: string, holder: ChildProcess, holderDone: Promise<number | null>) {
   writeFileSync(release, '1')
-  try { await waitFor(() => hasExited(holder), 15_000) } catch { holder.kill('SIGKILL') }
+  try { await waitFor(() => hasExited(holder)) } catch { holder.kill('SIGKILL') }
   await holderDone
 }
 // Runs the body, then the cleanup. A cleanup failure is reported only when the body succeeded, so it never replaces the body's own error.
@@ -55,19 +55,19 @@ async function withChainCleanup(release: string, holder: ChildProcess, holderDon
     try { await stopChain(release, holder, holderDone) } catch (cleanupError) { if (!bodyFailed) throw cleanupError }
   }
 }
-async function waitFor(check: () => boolean, timeout = 12_000) {
+async function waitFor(check: () => boolean, timeout: number = HOOK_SPAWN_TIMEOUT_MS) {
   const deadline = Date.now() + timeout
   while (!check()) {
-    if (Date.now() > deadline) throw new Error('fixture state timed out')
+    if (Date.now() > deadline) throw new Error(`fixture state timed out: ${check}`)
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
 }
 
 it('refuses legacy mode flags rather than silently changing the lease', () => {
-  const result = spawnSync(process.execPath, [CLI, 'run', '--shared', '--', process.execPath, '-e', ''], { env: envFor(root()), encoding: 'utf8', timeout: 12_000 })
+  const result = spawnSync(process.execPath, [CLI, 'run', '--shared', '--', process.execPath, '-e', ''], { env: envFor(root()), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
   expect(result.status, result.stderr).toBe(2)
   expect(result.stderr).toContain('unknown argument: --shared')
-}, 4000)
+}, HOOK_SPAWN_TIMEOUT_MS)
 
 it('forwards the exact held marker to every certification gate', async () => {
   const directory = root()
@@ -104,7 +104,7 @@ it('settles a certification gate after its direct child fails to spawn', async (
     }
     expect(await runGate('test', ROOT, lease, spawnFailure)).toBe(2)
   } finally { releaseSuiteLock(lease) }
-}, 4000)
+}, HOOK_SPAWN_TIMEOUT_MS)
 
 it('never creates a reader record when an obsolete library mode is requested', async () => {
   const directory = root()
@@ -115,24 +115,24 @@ it('never creates a reader record when an obsolete library mode is requested', a
 it('covers nested CLI, package wrapper, Vitest setup and library on a simulated Windows path, without waiting', () => {
   const directory = root()
   const inner = `import {acquireSuiteLock,releaseSuiteLock,hasSuiteLeaseAsync} from ${JSON.stringify(new URL('../../../../plugin/bin/lib/suite-lock.mjs', import.meta.url).href)};import setup from ${JSON.stringify(new URL('../../../test-support/suite-lease.global-setup.mjs', import.meta.url).href)};if(!await hasSuiteLeaseAsync(process.env,{platform:'win32'}))throw Error('not covered');const lease=await acquireSuiteLock({waitS:0.1,platform:'win32'});releaseSuiteLock(lease);await setup({watch:false});process.stdout.write('covered')`
-  const result = spawnSync(process.execPath, [CLI, 'run', '--', process.execPath, CLI, 'run', '--wait-s', '0.1', '--', process.execPath, 'scripts/with-suite-lease.mjs', '--', process.execPath, '--input-type=module', '-e', inner], { cwd: join(ROOT, 'toolkit'), env: envFor(directory), encoding: 'utf8', timeout: 4500 })
+  const result = spawnSync(process.execPath, [CLI, 'run', '--', process.execPath, CLI, 'run', '--wait-s', '0.1', '--', process.execPath, 'scripts/with-suite-lease.mjs', '--', process.execPath, '--input-type=module', '-e', inner], { cwd: join(ROOT, 'toolkit'), env: envFor(directory), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout).toBe('covered')
   expect(existsSync(join(directory, ['shared', 'd'].join('.')))).toBe(false)
-}, 6000)
+}, HOOK_SPAWN_TIMEOUT_MS)
 
 it('refuses a stale inherited marker immediately with its lease id and status remedy', async () => {
   const directory = root()
   const lease = await acquireSuiteLock({ root: directory, env: envFor(directory) })
   const marker = `${directory}|${lease.holder.leaseId}`
   releaseSuiteLock(lease)
-  const started = performance.now()
-  const result = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '10', '--', process.execPath, '-e', ''], { env: { ...envFor(directory), WT_SUITE_LEASE: marker }, encoding: 'utf8', timeout: 2500 })
+  const result = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '10', '--', process.execPath, '-e', 'process.stdout.write("dispatched")'], { env: { ...envFor(directory), WT_SUITE_LEASE: marker }, encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
   expect(result.status, result.stderr).toBe(75)
-  expect(performance.now() - started).toBeLessThan(2500)
+  expect(result.stdout, 'a stale inherited lease must refuse before dispatch').toBe('')
+  expect(readdirSync(join(directory, 'queue.d')).filter((name) => name.endsWith('.json')), 'a stale inherited lease must refuse before queueing').toEqual([])
   expect(result.stderr).toContain(`suite lease ${lease.holder.leaseId} from WT_SUITE_LEASE is no longer held`)
   expect(result.stderr).toContain('wt-suite-lock status')
-}, 4000)
+}, HOOK_SPAWN_TIMEOUT_MS)
 
 it('a different domain marker cannot bypass an independent lease', async () => {
   const first = root(); const second = root()
@@ -148,11 +148,11 @@ it('an old holder without a marker makes a nested client wait and name the holde
   const directory = root()
   const lease = await acquireSuiteLock({ root: directory, env: envFor(directory), argv: ['older holder'] })
   try {
-    const result = spawnSync(process.execPath, [CLI, 'run', ...competitorArgs({ waitS: 0.15, staleS: 0.15 }), '--', process.execPath, '-e', ''], { env: envFor(directory), encoding: 'utf8', timeout: 3000 })
+    const result = spawnSync(process.execPath, [CLI, 'run', ...competitorArgs({ waitS: 0.15, staleS: 0.15 }), '--', process.execPath, '-e', ''], { env: envFor(directory), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(result.status, result.stderr).toBe(75)
     expect(result.stderr).toMatch(/older holder.*wt-suite-lock status/)
   } finally { releaseSuiteLock(lease) }
-}, 4000)
+}, HOOK_SPAWN_TIMEOUT_MS)
 
 it('certification writes a receipt while holding its one lease, even with no gates', async () => {
   const directory = root(); const toolkit = join(directory, 'toolkit')
@@ -212,7 +212,7 @@ it.each(['linux', 'darwin', 'win32'])('checks the same filesystem marker on %s w
     releaseSuiteLock(covered)
     expect(existsSync(join(directory, 'lock.d'))).toBe(true)
   } finally { releaseSuiteLock(lease) }
-}, 3000)
+}, HOOK_SPAWN_TIMEOUT_MS)
 
 it.each(['cli', 'wrapper', 'vitest setup', 'library', 'certification'])('refuses a stale marker through the %s entrypoint without waiting', async (entry) => {
   const directory = root()
@@ -228,10 +228,10 @@ it.each(['cli', 'wrapper', 'vitest setup', 'library', 'certification'])('refuses
     : entry === 'wrapper' ? ['scripts/with-suite-lease.mjs', '--', process.execPath, '-e', '']
       : entry === 'vitest setup' ? ['--input-type=module', '-e', setupScript]
         : entry === 'library' ? ['--input-type=module', '-e', script] : ['--input-type=module', '-e', certifyScript]
-  const result = spawnSync(process.execPath, args, { cwd: join(ROOT, 'toolkit'), env, encoding: 'utf8', timeout: 2000 })
+  const result = spawnSync(process.execPath, args, { cwd: join(ROOT, 'toolkit'), env, encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
   expect(result.status, result.stderr).toBe(75)
   expect(result.stderr).toContain(`suite lease ${lease.holder.leaseId} from WT_SUITE_LEASE is no longer held`)
-}, 3500)
+}, HOOK_SPAWN_TIMEOUT_MS)
 
 it.each([{ flags: ['watch'] }, { flags: [] }])('does not acquire when resolved Vitest configuration enables watch with argv $flags', async ({ flags }) => {
   const directory = root()
@@ -311,18 +311,17 @@ it('keeps the lease through the ordinary chain: a package manager waiting on a t
   const holder = spawn(process.execPath, [CLI, 'run', '--', process.execPath, '-e', manager], { env: envFor(directory), stdio: ['ignore', 'pipe', 'pipe'] })
   const holderDone = new Promise<number | null>((resolve) => holder.once('exit', resolve))
   await withChainCleanup(release, holder, holderDone, async () => {
-    await waitFor(() => existsSync(ready), 8000)
-    const blocked = spawnSync(process.execPath, [CLI, 'run', ...competitorArgs({ waitS: 0.8, staleS: 0.8 }), '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: 4000 })
+    await waitFor(() => existsSync(ready))
+    const blocked = spawnSync(process.execPath, [CLI, 'run', ...competitorArgs({ waitS: 0.8, staleS: 0.8 }), '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(blocked.status, 'a competitor was admitted while the worker of the covered chain still ran').toBe(75)
     expect(blocked.stdout).toBe('')
     writeFileSync(release, '1')
     expect(await holderDone).toBe(0)
-    const admitted = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '4', '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: 8000 })
+    const admitted = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '4', '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(admitted.status, admitted.stderr).toBe(0)
     expect(admitted.stdout).toBe('admitted')
   })
-  // Budget: ready wait 8 s + body spawns 4 s + 8 s + cleanup wait up to 15 s; 40 s keeps the margin a loaded hosted Windows runner needs.
-}, 40_000)
+}, HOOK_SPAWN_TIMEOUT_MS * 4)
 
 // The real package manager in the chain: `pnpm run` waits on its script (the runner), which waits on its worker.
 // Skipped, by name, where pnpm is not on PATH (for example an external lane that must never call it).
@@ -344,15 +343,14 @@ it.skipIf(!pnpmAvailable)('keeps the lease through a real `pnpm run` chain until
     // and stop at once, naming the holder's stderr, when the chain exited before its worker was ready.
     await waitFor(() => existsSync(ready) || hasExited(holder), 40_000)
     expect(existsSync(ready), `the chain exited before its worker was ready: ${stderr}`).toBe(true)
-    const blocked = spawnSync(process.execPath, [CLI, 'run', ...competitorArgs({ waitS: 0.8, staleS: 0.8 }), '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: 4000 })
+    const blocked = spawnSync(process.execPath, [CLI, 'run', ...competitorArgs({ waitS: 0.8, staleS: 0.8 }), '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(blocked.status, 'a competitor was admitted while the pnpm-run worker still ran').toBe(75)
     writeFileSync(release, '1')
     expect(await holderDone, stderr).toBe(0)
-    const admitted = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '4', '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: 8000 })
+    const admitted = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '4', '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(admitted.status, admitted.stderr).toBe(0)
   })
-  // Budget: ready wait up to 40 s + body spawns 4 s + 8 s + cleanup wait up to 15 s, so 60 s.
-}, 60_000)
+}, HOOK_SPAWN_TIMEOUT_MS * 5)
 
 it('ends a chain by its release word instead of killing it, so its cwd is free for the directory removal', async () => {
   const directory = root()
@@ -385,8 +383,10 @@ it.each(['direct', 'nested'])('releases the %s CLI lease after its direct child 
   const holder = spawn(process.execPath, [CLI, 'run', '--', ...command], { env: envFor(directory), stdio: ['ignore', 'pipe', 'pipe'] })
   const holderDone = new Promise<number | null>((resolve) => holder.once('exit', resolve))
   try {
-    await waitFor(() => existsSync(descendantPid), 8000)
-    const result = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '0.8', '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: 4000 })
+    await waitFor(() => existsSync(descendantPid))
+    expect(await holderDone, 'the direct child must exit while its descendant stays alive').toBe(0)
+    expect(() => process.kill(Number(readFileSync(descendantPid, 'utf8')), 0)).not.toThrow()
+    const result = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '0.8', '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toBe('admitted')
   } finally {
@@ -394,7 +394,7 @@ it.each(['direct', 'nested'])('releases the %s CLI lease after its direct child 
     holder.kill('SIGKILL')
     await holderDone
   }
-}, 12_000)
+}, HOOK_SPAWN_TIMEOUT_MS * 2)
 
 it('returns from a certification gate after its direct child exits despite a background descendant', async () => {
   const directory = root()
@@ -405,17 +405,18 @@ it('returns from a certification gate after its direct child exits despite a bac
   const spawnGate = (_command: string, _args: string[], options: { env: NodeJS.ProcessEnv; detached?: boolean }) => spawn(process.execPath, ['-e', program], { env: options.env, stdio: 'ignore', ...(options.detached !== undefined ? { detached: options.detached } : {}) })
   try {
     const gate = runGate('test', ROOT, lease, spawnGate)
-    await waitFor(() => existsSync(pidFile), 8000)
-    const gateResult = await Promise.race([gate, new Promise((resolve) => setTimeout(() => resolve('blocked'), 800))])
+    await waitFor(() => existsSync(pidFile))
+    const gateResult = await gate
     expect(gateResult, 'gate held the lease for an out-of-contract descendant').toBe(0)
+    expect(() => process.kill(Number(readFileSync(pidFile, 'utf8')), 0)).not.toThrow()
     releaseSuiteLock(lease)
-    const result = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '0.8', '--', process.execPath, '-e', ''], { env: envFor(directory), encoding: 'utf8', timeout: 4000 })
+    const result = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '0.8', '--', process.execPath, '-e', ''], { env: envFor(directory), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(result.status, result.stderr).toBe(0)
   } finally {
     killIfAlive(pidFile)
     releaseSuiteLock(lease)
   }
-}, 12_000)
+}, HOOK_SPAWN_TIMEOUT_MS * 2)
 
 it.skipIf(BROKER_UNREACHABLE_ON_WIN32).each(['mode', 'verify', 'status', 'requester'])('broker refuses unsupported %s request fields', async (field) => {
   const directory = root(); const address = join(directory, 'broker.sock')
@@ -440,17 +441,17 @@ it.skipIf(BROKER_UNREACHABLE_ON_WIN32).each(['mode', 'verify', 'status', 'reques
     server.close()
     for (const [key, value] of Object.entries(previous)) if (value === undefined) delete process.env[key]; else process.env[key] = value
   }
-}, 4000)
+}, HOOK_SPAWN_TIMEOUT_MS)
 
 it('uses the environment wait override for ordinary top-level commands', async () => {
   const directory = root()
   const lease = await acquireSuiteLock({ root: directory, argv: ['certification'] })
   try {
-    const result = spawnSync(process.execPath, [CLI, 'run', ...competitorArgs({ staleS: 0.1 }), '--', process.execPath, '-e', ''], { env: { ...envFor(directory), ...competitorWaitEnv(0.1) }, encoding: 'utf8', timeout: 2000 })
+    const result = spawnSync(process.execPath, [CLI, 'run', ...competitorArgs({ staleS: 0.1 }), '--', process.execPath, '-e', ''], { env: { ...envFor(directory), ...competitorWaitEnv(0.1) }, encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(result.status, result.stderr).toBe(75)
     expect(result.stderr).toMatch(/certification.*wt-suite-lock status/)
   } finally { releaseSuiteLock(lease) }
-}, 3500)
+}, HOOK_SPAWN_TIMEOUT_MS)
 
 it('keeps the single certification lease through the receipt before handing the FIFO to a competitor', async () => {
   const directory = root(); const toolkit = join(directory, 'toolkit'); mkdirSync(toolkit)

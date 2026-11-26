@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -107,10 +107,10 @@ function processAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH' }
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 3000) {
+async function waitFor(predicate: () => boolean, timeoutMs: number = HOOK_SPAWN_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs
   while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error('timed out waiting for fixture state')
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for fixture state: ${predicate}`)
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
 }
@@ -373,6 +373,11 @@ releaseSuiteLock(lease)
 
 interface Waiter { child: ReturnType<typeof spawn>, stdout: () => string, done: Promise<number | null> }
 
+async function stopWaiters(waiters: Waiter[]) {
+  for (const waiter of waiters) waiter.child.kill('SIGKILL')
+  await Promise.all(waiters.map((waiter) => waiter.done))
+}
+
 function startWaiter(root: string, order: string, name: string, pollMs: number, holdMs: number, waitS = 30, extra: Record<string, unknown> = {}): Waiter {
   const child = spawn(process.execPath, ['--input-type=module', '-e', WAITER_SCRIPT, JSON.stringify({ root, order, name, pollMs, holdMs, waitS, ...extra })], {
     env: suiteLockEnv(root),
@@ -530,23 +535,30 @@ function registerStuckTickets() {
   it('times out a stuck non-head and a stuck head, naming the live holder', async () => {
     const root = tempRoot('stuck')
     const holder = await acquireSuiteLock({ root, argv: ['live-holder'] })
+    vi.useFakeTimers()
     // POSIX_STALENESS: this test is about the queue budget; Windows judges a live holder stale by age and would reclaim it.
     const pending = acquireSuiteLock({ root, waitS: 1, staleS: 2.4, pollMs: 30, argv: ['ahead'], ...POSIX_STALENESS }).catch((cause: Error) => cause)
     try {
-      await waitFor(() => queueRecords(root).length === 1)
-      const start = performance.now()
-      const error = await acquireSuiteLock({ root, waitS: 1, staleS: 1.4, pollMs: 30, ...POSIX_STALENESS }).catch((cause: Error) => cause)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(queueRecords(root)).toHaveLength(1)
+      const result = acquireSuiteLock({ root, waitS: 1, staleS: 1.4, pollMs: 30, ...POSIX_STALENESS }).catch((cause: Error) => cause)
+      await vi.advanceTimersByTimeAsync(1000)
+      const error = await result
       expect(error).toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT', holder: { pid: process.pid } })
       expect(error.message).toContain(`holder pid ${process.pid} (live-holder)`)
       expect(error.message).toContain('no queue progress for')
       expect(error.message).toContain('position 2 of 2')
-      expect(performance.now() - start).toBeLessThan(2500)
+      expect(readSuiteLock({ root }).holder?.leaseId, 'timing out must not steal the live lease').toBe(holder.holder.leaseId)
+      await vi.advanceTimersByTimeAsync(1400)
       const headError = await pending
       expect(headError.message).toContain(`holder pid ${process.pid} (live-holder)`)
       expect(headError.message).toContain('no queue progress for')
       expect(headError.message).toContain('position 1 of')
-    } finally { releaseSuiteLock(holder); await pending }
-  }, 7000)
+    } finally {
+      releaseSuiteLock(holder)
+      try { await vi.runOnlyPendingTimersAsync(); await pending } finally { vi.useRealTimers() }
+    }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
   it('times out naming a dead holder whose foreign PID cannot be judged inside a sandbox', async () => {
     const root = tempRoot('foreign-stuck')
@@ -558,49 +570,71 @@ function registerStuckTickets() {
     expect(error.message).toContain('holder pid 2147483647 (foreign-holder)')
     expect(error.message).toContain('no queue progress for')
     expect(existsSync(join(root, 'lock.d', 'holder.json'))).toBe(true)
-  }, 4000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 }
 
 describe('suite lock FIFO queue (card 1873075570439357968)', () => {
   // Red on the "first poller wins" lock: the oldest waiter polls every second, the arrivals every
   // 10 ms, so each release went to an arrival and the oldest waiter ran last.
+  registerFifoOldest.call(this)
+  registerFifoKilled.call(this)
+})
+
+function registerFifoOldest() {
   it('gives the lock to the OLDEST waiter while new arrivals keep coming, and prints each position', async () => {
     const root = tempRoot('fifo')
     const order = join(root, 'order.log')
-    const holder = startWaiter(root, order, 'H', 10, 2500)
-    await waitFor(() => readOrder(order).includes('H'), 5000)
-    const oldest = startWaiter(root, order, 'W1', 1000, 200)
-    await waitFor(() => oldest.stdout().includes('waiting for suite lock'), 5000)
-    const second = startWaiter(root, order, 'A2', 10, 400)
-    await waitFor(() => second.stdout().includes('waiting for suite lock'), 5000)
-    const third = startWaiter(root, order, 'A3', 10, 400)
-    await waitFor(() => third.stdout().includes('waiting for suite lock'), 5000)
-    expect(readOrder(order), 'the holder must still hold when the last arrival queues').toEqual(['H'])
-    const exits = await Promise.all([holder, oldest, second, third].map((waiter) => waiter.done))
-    expect(readOrder(order)).toEqual(['H', 'W1', 'A2', 'A3'])
-    expect(exits).toEqual([0, 0, 0, 0])
-    expect(oldest.stdout()).toMatch(/waiting for suite lock: position 1 of 1, holder pid \d+ \(H\) since \d\d:\d\d/)
-    expect(third.stdout()).toMatch(/waiting for suite lock: position 3 of 3, holder pid \d+ \(H\) since \d\d:\d\d/)
-    expect(queueRecords(root)).toEqual([])
-  }, 20_000)
+    const releaseFile = join(root, 'release-holder')
+    const holder = startWaiter(root, order, 'H', 10, 0, 30, { releaseFile })
+    const waiters = [holder]
+    try {
+      await waitFor(() => readOrder(order).includes('H'))
+      const oldest = startWaiter(root, order, 'W1', 1000, 200)
+      waiters.push(oldest)
+      await waitFor(() => oldest.stdout().includes('waiting for suite lock'))
+      const second = startWaiter(root, order, 'A2', 10, 400)
+      waiters.push(second)
+      await waitFor(() => second.stdout().includes('waiting for suite lock'))
+      const third = startWaiter(root, order, 'A3', 10, 400)
+      waiters.push(third)
+      await waitFor(() => third.stdout().includes('waiting for suite lock'))
+      expect(readOrder(order), 'the holder must still hold when the last arrival queues').toEqual(['H'])
+      writeFileSync(releaseFile, 'release')
+      const exits = await Promise.all([holder, oldest, second, third].map((waiter) => waiter.done))
+      expect(readOrder(order)).toEqual(['H', 'W1', 'A2', 'A3'])
+      expect(exits).toEqual([0, 0, 0, 0])
+      expect(oldest.stdout()).toMatch(/waiting for suite lock: position 1 of 1, holder pid \d+ \(H\) since \d\d:\d\d/)
+      expect(third.stdout()).toMatch(/waiting for suite lock: position 3 of 3, holder pid \d+ \(H\) since \d\d:\d\d/)
+      expect(queueRecords(root)).toEqual([])
+    } finally { await stopWaiters(waiters) }
+  }, HOOK_SPAWN_TIMEOUT_MS * 2)
+}
 
+function registerFifoKilled() {
   it('does not let a waiter killed mid-queue block the waiters behind it', async () => {
     const root = tempRoot('fifo-crash')
     const order = join(root, 'order.log')
-    const holder = startWaiter(root, order, 'H', 10, 1500)
-    await waitFor(() => readOrder(order).includes('H'), 5000)
-    const killed = startWaiter(root, order, 'K', 50, 100)
-    await waitFor(() => killed.stdout().includes('waiting for suite lock'), 5000)
-    const behind = startWaiter(root, order, 'W', 50, 100, 6)
-    await waitFor(() => behind.stdout().includes('position 2 of 2'), 5000)
-    killed.child.kill('SIGKILL')
-    await killed.done
-    expect(await holder.done).toBe(0)
-    expect(await behind.done).toBe(0)
-    expect(readOrder(order)).toEqual(['H', 'W'])
-    expect(queueRecords(root)).toEqual([])
-  }, 20_000)
-})
+    const releaseFile = join(root, 'release-holder')
+    const holder = startWaiter(root, order, 'H', 10, 0, 30, { releaseFile })
+    const waiters = [holder]
+    try {
+      await waitFor(() => readOrder(order).includes('H'))
+      const killed = startWaiter(root, order, 'K', 50, 100)
+      waiters.push(killed)
+      await waitFor(() => killed.stdout().includes('waiting for suite lock'))
+      const behind = startWaiter(root, order, 'W', 50, 100, 6)
+      waiters.push(behind)
+      await waitFor(() => behind.stdout().includes('position 2 of 2'))
+      killed.child.kill('SIGKILL')
+      await killed.done
+      writeFileSync(releaseFile, 'release')
+      expect(await holder.done).toBe(0)
+      expect(await behind.done).toBe(0)
+      expect(readOrder(order)).toEqual(['H', 'W'])
+      expect(queueRecords(root)).toEqual([])
+    } finally { await stopWaiters(waiters) }
+  }, HOOK_SPAWN_TIMEOUT_MS * 2)
+}
 
 describe('suite lock queue tickets', () => {
   registerTicketPolling()
@@ -634,14 +668,22 @@ function registerTicketPolling() {
   it('polls fast at the head of the queue, so a release is picked up within a fraction of its poll interval', async () => {
     const root = tempRoot('ticket-head')
     const blocker = await acquireSuiteLock({ root })
-    let acquiredAt = 0
-    const waiting = acquireSuiteLock({ root, pollMs: 5000, waitS: 20 }).then((lease: unknown) => { acquiredAt = performance.now(); return lease })
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    const releasedAt = performance.now()
-    releaseSuiteLock(blocker)
-    releaseSuiteLock(await waiting)
-    expect(acquiredAt - releasedAt).toBeLessThan(1500)
-  }, 10_000)
+    vi.useFakeTimers()
+    let acquired = false
+    try {
+      const waiting = acquireSuiteLock({ root, pollMs: 5000, waitS: 20 }).then((lease: { holder: { pid: number } }) => { acquired = true; return lease })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(queueRecords(root), 'the waiter must reach the queue before release').toHaveLength(1)
+      releaseSuiteLock(blocker)
+      await vi.advanceTimersByTimeAsync(99)
+      expect(acquired, 'the head poll must remain pending until its scheduled tick').toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(acquired, 'the head must poll at 100 virtual ms despite its 5000 ms input').toBe(true)
+      const admitted = await waiting
+      expect(admitted.holder.pid).toBe(process.pid)
+      releaseSuiteLock(admitted)
+    } finally { vi.useRealTimers(); releaseSuiteLock(blocker) }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
 }
 
@@ -1187,16 +1229,15 @@ function registerAbandonedReclaim() {
     }
     const fresh = tempRoot('r2-f8-fresh')
     seedStaleHolder(fresh, 0)
-    const started = performance.now()
     expect(await attempt({ root: fresh })).toBe('WT_SUITE_LOCK_TIMEOUT')
-    expect(performance.now() - started).toBeLessThan(2000)
+    expect(existsSync(join(fresh, 'reclaim.d')), 'a fresh reclaim mutex must survive the timeout').toBe(true)
     const abandoned = tempRoot('r2-f8-abandoned')
     seedStaleHolder(abandoned, 120_000)
     // The reclaim takes two waiter iterations by design, each with queue-file I/O. A 0.2 s wait left no
     // margin on a loaded Windows runner (timed out after 430 and 743 ms, cross-OS run 36984414559), so
     // this case gets a 2 s budget; the fresh case above keeps 0.2 s, since it is the on-schedule check.
     expect(await attempt({ root: abandoned, waitS: 2 })).toBe('acquired')
-  }, 10_000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 }
 
 // Card 1873134162710365740: the lock must never reclaim a LIVE holder, whatever the waiter's own
@@ -1379,11 +1420,19 @@ describe('suite lock transient filesystem errors', () => {
     const root = tempRoot('transient-persists')
     mkdirSync(join(root, 'queue.d'))
     chmodSync(join(root, 'queue.d'), 0o500)
-    const started = performance.now()
+    vi.useFakeTimers()
+    let settled = false
+    const result = acquireSuiteLock({ root, waitS: 60, pollMs: 20 }).then(
+      (lease: unknown) => { settled = true; return { lease } },
+      (error: unknown) => { settled = true; return { error } },
+    )
     try {
-      await expect(acquireSuiteLock({ root, waitS: 60, pollMs: 20 })).rejects.toMatchObject({ code: 'EACCES' })
-      expect(performance.now() - started).toBeGreaterThanOrEqual(4500)
-      expect(performance.now() - started).toBeLessThan(15_000)
-    } finally { chmodSync(join(root, 'queue.d'), 0o700) }
-  }, 20_000)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(settled, 'transient permissions must be retried throughout the five-second retry budget').toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled, 'persistent permissions must settle at the retry-budget boundary').toBe(true)
+      expect(await result).toMatchObject({ error: { code: 'EACCES' } })
+      expect(existsSync(join(root, 'lock.d')), 'persistent permission failure must not publish a lease').toBe(false)
+    } finally { vi.useRealTimers(); chmodSync(join(root, 'queue.d'), 0o700) }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 })

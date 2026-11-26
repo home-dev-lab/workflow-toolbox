@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -504,25 +504,30 @@ function registerReleaseArrivalBudget() {
   it('R5c a release merely arriving does not renew the non-release waiter window', async () => {
     const root = tempRoot(); const holder = await acquireSuiteLock({ root })
     const firstAbort = new AbortController(); const releaseAbort = new AbortController()
+    vi.useFakeTimers()
     const first = acquireSuiteLock({ root, signal: firstAbort.signal, waitS: 3, pollMs: 10 })
-    await waitFor(() => records(root).length === 1)
-    const started = performance.now()
+    await vi.advanceTimersByTimeAsync(0)
     const second = acquireSuiteLock({ root, waitS: 1.5, pollMs: 10 })
-    const secondResult = second.then((lease: { holder: unknown }) => ({ lease }), (error: { code?: string }) => ({ error }))
-    await waitFor(() => records(root).length === 2)
-    await new Promise((resolve) => setTimeout(resolve, 800))
+    let settled = false
+    const secondResult = second.then((lease: { holder: unknown }) => { settled = true; return { lease } }, (error: { code?: string }) => { settled = true; return { error } })
+    await vi.advanceTimersByTimeAsync(800)
+    expect(records(root)).toHaveLength(2)
     const release = acquireSuiteLock({ root, env: isolatedEnv(root), priority: 'release', signal: releaseAbort.signal, waitS: 3, pollMs: 10 })
     const releaseResult = release.catch(() => {})
-    await waitFor(() => records(root).length === 3)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(records(root)).toHaveLength(3)
     try {
+      await vi.advanceTimersByTimeAsync(700)
+      expect(settled, 'release arrival must not move the original deadline').toBe(true)
       expect(await secondResult).toMatchObject({ error: { code: 'WT_SUITE_LOCK_TIMEOUT' } })
-      expect(performance.now() - started, 'release arrival must not restart the ordinary deadline').toBeLessThan(2_000)
+      expect(records(root).map((name) => JSON.parse(readFileSync(join(root, 'queue.d', name), 'utf8')).priority), 'the overtaking release is still queued at the original deadline').toContain('release')
     }
     finally {
       releaseAbort.abort(); firstAbort.abort(); releaseSuiteLock(holder)
       await Promise.allSettled([first, releaseResult])
+      vi.useRealTimers()
     }
-  }, 10_000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
 }
 
@@ -837,25 +842,25 @@ function registerHandBackDeadline({ outcome, seedLightTicket }: ReviewRegression
     const root = tempRoot()
     let flips = 0
     let ticket = ''
-    // The seam keeps flipping for ten times the wait, so only the deadline can end the loop in time: the
-    // count of flips before it does not depend on how fast this machine runs (a small CPU slice per flip,
-    // a one-second wait). Past that bound the seam stops, so a missing deadline check fails this test
-    // (the lock is acquired) instead of looping forever and holding the real suite lock.
-    const started = performance.now()
+    // Each hand-back advances the subject clock, not the host. A broken deadline
+    // gets ten opportunities before the fixture admits, producing the wrong result.
+    let now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
     const beforeAcquire = () => {
-      if (performance.now() - started > 10_000) return
+      if (flips === 10) return
       flips += 1
       ticket = seedLightTicket(root)
     }
     const afterHandBack = () => {
       if (ticket) { rmSync(ticket, { force: true }); rmSync(ticket.replace(/\.json$/, '.ticket'), { force: true }) }
       ticket = ''
-      for (let spin = 0; spin < 200_000; spin += 1) Math.sqrt(spin) // CPU work, not a wait
+      now += 600
     }
-    expect(await outcome(root, { argv: ['E'], waitS: 1, beforeAcquire, afterHandBack })).toBe('WT_SUITE_LOCK_TIMEOUT')
-    expect(flips, 'the seam flipped the order at least twice').toBeGreaterThan(1)
-    expect(performance.now() - started).toBeLessThan(5_000)
-  }, 20_000)
+    try {
+      expect(await outcome(root, { argv: ['E'], waitS: 1, staleS: 1, beforeAcquire, afterHandBack })).toBe('WT_SUITE_LOCK_TIMEOUT')
+      expect(flips, 'the deadline must be checked after each immediate hand-back').toBe(3)
+    } finally { clock.mockRestore() }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
 }
 
