@@ -13,6 +13,9 @@ import { acquireSuiteLock, readBrokerSuiteLock, releaseSuiteLock } from '../../.
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { createSuiteLockBroker, DEFAULT_LANE_SUITE_LOCK_MAX_HOLD_S, DEFAULT_LANE_SUITE_LOCK_STOP_GRACE_S, laneSuiteLockMaxHoldSeconds } from '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs'
 
+// Broker startup and up to five queue witnesses, plus teardown.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + 5000
+
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BROKER = join(ROOT, 'plugin/bin/lib/host/lane-suite-lock-broker.mjs')
 const admission = suiteAdmissionFixture(join(ROOT, 'plugin'))
@@ -145,7 +148,7 @@ function brokerWaiter(address: string, name: string, waitS = 10) {
 // WT_SUITE_LOCK_BROKER (lane-sandbox.mjs:477), the one switch that routes a client to a broker
 // (plugin/bin/lib/suite-lock.mjs:319). These tests listen on a unix-socket path under tmpdir, which
 // Windows runners do not serve (every test timed out there), so they run on POSIX hosts only.
-describe.skipIf(process.platform === 'win32')('lane suite-lock broker [requires unix-domain sockets; broker is Linux-sandbox-only]', () => {
+describe.skipIf(process.platform === 'win32')('lane suite-lock broker [requires unix-domain sockets; broker is Linux-sandbox-only]', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerClientBudgetRenewal()
   registerQueuePositions()
   registerInvalidProgress()
@@ -333,7 +336,7 @@ function registerQueueImprovement() {
       await second.waitForReply(granted)
       await third.waitForReply((text) => /progress 0 1(?: 0)?\n/.test(text))
     } finally { first.socket.destroy(); second.socket.destroy(); third.socket.destroy() }
-  }, 12_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -366,7 +369,7 @@ function registerReleaseHandover() {
       releaseSuiteLock(holder)
       await first.stop(); await second.stop(); server.close(); restore()
     }
-  }, 15_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -398,7 +401,7 @@ function registerReleaseWatchdog() {
     } finally {
       releaseSuiteLock(holder); await first.stop(); await middle?.stop(); await second.stop(); server.close(); restore()
     }
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -423,7 +426,7 @@ function registerNonReleaseCounts() {
     } finally {
       controller.abort(); first.socket.destroy(); second.socket.destroy(); releaseSuiteLock(holder); server.close(); restore()
     }
-  }, 12_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -441,7 +444,7 @@ function registerProjectSetupReuse() {
     child.stdin!.end('exit')
     expect(await new Promise<number | null>((resolve) => child.once('exit', resolve))).toBe(0)
     await waitFor(() => !existsSync(broker.lock))
-  }, HOOK_SPAWN_TIMEOUT_MS * 2)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -458,7 +461,7 @@ function registerSetupLeaseLoss() {
     const exit = await new Promise<string | null>((resolve) => child.once('exit', (_code, signal) => resolve(signal)))
     expect(exit).toBe('SIGTERM')
     expect(stderr).toContain('vitest: suite lease lost (broker gone); stopping run')
-  }, 15_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -510,7 +513,7 @@ function registerIdleStatus() {
       expect(acquired, 'status created a lock holder even momentarily').toBe(false)
       expect(existsSync(broker.lock)).toBe(false)
     } finally { observer.close() }
-  }, 5000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -917,7 +920,7 @@ function registerHoldBound() {
     expect(await exitWithin(next, 10_000)).toBe(0)
     expect(nextStdout).toBe('next')
     await waitFor(() => !existsSync(broker.lock), 15_000)
-  }, 30_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -1041,7 +1044,7 @@ function registerMalformedClients() {
     }
     expect(reply).toMatch(/^granted /)
     next.socket.end()
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -1059,7 +1062,7 @@ function registerBrokerDisappearance() {
     const reclaimed = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '1', '--', process.execPath, '-e', 'process.stdout.write("reclaimed")'], { encoding: 'utf8', env: sealedPluginCliEnv(broker.root, { WT_SUITE_LOCK_DIR: join(broker.root, 'locks'), WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' }) })
     expect(reclaimed.status, reclaimed.stderr).toBe(0)
     expect(reclaimed.stdout).toBe('reclaimed')
-  }, 10_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -1085,12 +1088,12 @@ async function brokerQueuedTicket(workerEnv: NodeJS.ProcessEnv, level: number) {
   } finally { first.socket.destroy(); second.socket.destroy() }
 }
 
-describe.skipIf(process.platform === 'win32')('lane suite-lock broker carries the lane worker lock level [unix-domain sockets]', () => {
+describe.skipIf(process.platform === 'win32')('lane suite-lock broker carries the lane worker lock level [unix-domain sockets]', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each([[{ WT_SUITE_LOCK_PRIORITY: 'P0' }, 0], [{ WT_SUITE_LOCK_PRIORITY: 'P1' }, 1], [{ WT_SUITE_LOCK_PRIORITY: 'P2' }, 2], [{}, 2]] as const)('a broker started with lane worker env %j queues its tickets at level %i', async (workerEnv, level) => {
     const ticket = await brokerQueuedTicket(workerEnv, level)
     expect(ticket.level, 'the level of the ticket the broker queued for the lane').toBe(level)
     expect(ticket.argv.at(-1), 'the broker prefixes its own label; the client argv ends the ticket argv').toBe('second')
-  }, 12_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
 const SANDBOX_ENTRIES = ['api', 'cli', 'package-wrapper', 'vitest-setup'] as const
@@ -1116,7 +1119,7 @@ async function startSandboxAcquisition(broker: Awaited<ReturnType<typeof startBr
   return status
 }
 
-describe.skipIf(process.platform === 'win32')('routine sandbox gate default across acquisition entry points [unix-domain sockets]', () => {
+describe.skipIf(process.platform === 'win32')('routine sandbox gate default across acquisition entry points [unix-domain sockets]', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each(SANDBOX_ENTRIES.flatMap((entry) => [false, true].map((light) => ({ entry, light }))))('$entry queues P2 without a declared level (light=$light)', async ({ entry, light }) => {
     const broker = await startBroker(process.pid, { WT_SUITE_LOCK_STATIC_LANE: '0' })
     const first = connect(broker.socket, { argv: ['holder'], waitS: 10 })
@@ -1131,10 +1134,10 @@ describe.skipIf(process.platform === 'win32')('routine sandbox gate default acro
       expect(ticket.light === true).toBe(light)
       expect((await readBrokerSuiteLock(broker.socket)).queue).toMatchObject([{ level: 2, effectiveLevel: 2 }])
     } finally { first.socket.destroy(); await pending }
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
-describe.skipIf(process.platform === 'win32')('sandbox suite-lock runner launcher prefix [unix-domain sockets]', () => {
+describe.skipIf(process.platform === 'win32')('sandbox suite-lock runner launcher prefix [unix-domain sockets]', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each([
     { prefix: ['run', '--light', '--'], light: true },
     { prefix: ['run', '--'], light: false },
@@ -1168,5 +1171,5 @@ describe.skipIf(process.platform === 'win32')('sandbox suite-lock runner launche
     }
     expect(await done, stderr).toBe(0)
     expect(stdout).toBe('ran')
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })

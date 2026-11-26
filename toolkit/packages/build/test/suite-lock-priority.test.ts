@@ -19,6 +19,9 @@ import { currentPidNamespace } from '../../../../plugin/bin/lib/host/pid-namespa
 // @ts-expect-error runtime JavaScript under toolkit/test-support/
 import { suiteLeaseArgvForProject, suiteLeaseClassFor, suiteLeaseClassForProject } from '../../../test-support/suite-lease.global-setup.mjs'
 
+// Two sequential status commands, plus cleanup after containment.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + 5000
+
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 it('rejects invalid declared size and project before queueing', async () => {
   const moduleUrl = new URL('../../../../plugin/bin/lib/suite-lock-priority.mjs', import.meta.url).href
@@ -102,7 +105,7 @@ function registerLightOrderingBasics() {
     expect(order).toEqual([...lights, 'E1', `L${LIGHT_BYPASS_MAX_GRANTS + 1}`])
     const onDisk = readFileSync(join(root, 'light-grants'), 'utf8').trim()
     expect(onDisk.startsWith('{') ? (JSON.parse(onDisk) as { grants: number }).grants : Number(onDisk), 'every light grant is counted').toBe(LIGHT_BYPASS_MAX_GRANTS + 1)
-  }, 30_000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
   // Fence, not a lock: it pins the constant's value, it does not exercise the bound (T2 does).
 }
@@ -316,7 +319,7 @@ function registerBrokerOtherRefusal() {
 }
 
 
-describe('release priority', () => {
+describe('release priority', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerMixedReleaseTickets()
   registerReleaseOrdering()
   registerReleaseTicketFields()
@@ -331,7 +334,7 @@ describe('release priority', () => {
 })
 
 function registerMixedReleaseTickets() {
-  it.for(['before', 'after'])('A6a claims a free lock with a base-version ticket queued %s the remaining release', { timeout: 30_000 }, async (placement, { skip }) => {
+  it.for(['before', 'after'])('A6a claims a free lock with a base-version ticket queued %s the remaining release', { timeout: HOOK_SPAWN_TIMEOUT_MS }, async (placement, { skip }) => {
     const root = tempRoot(); const base = await baseSuiteLock(root, 'preRelease')
     if (!base.client) { skip(base.unavailable); return }
     const old = base.client; const lock = join(root, 'shared')
@@ -504,28 +507,33 @@ function registerReleaseArrivalBudget() {
   it('R5c a release merely arriving does not renew the non-release waiter window', async () => {
     const root = tempRoot(); const holder = await acquireSuiteLock({ root })
     const firstAbort = new AbortController(); const releaseAbort = new AbortController()
+    const pending: Promise<unknown>[] = []
     vi.useFakeTimers()
-    const first = acquireSuiteLock({ root, signal: firstAbort.signal, waitS: 3, pollMs: 10 })
-    await vi.advanceTimersByTimeAsync(0)
-    const second = acquireSuiteLock({ root, waitS: 1.5, pollMs: 10 })
-    let settled = false
-    const secondResult = second.then((lease: { holder: unknown }) => { settled = true; return { lease } }, (error: { code?: string }) => { settled = true; return { error } })
-    await vi.advanceTimersByTimeAsync(800)
-    expect(records(root)).toHaveLength(2)
-    const release = acquireSuiteLock({ root, env: isolatedEnv(root), priority: 'release', signal: releaseAbort.signal, waitS: 3, pollMs: 10 })
-    const releaseResult = release.catch(() => {})
-    await vi.advanceTimersByTimeAsync(0)
-    expect(records(root)).toHaveLength(3)
     try {
+      const first = acquireSuiteLock({ root, signal: firstAbort.signal, waitS: 3, pollMs: 10 })
+      pending.push(first.catch(() => {}))
+      await vi.advanceTimersByTimeAsync(0)
+      const second = acquireSuiteLock({ root, signal: firstAbort.signal, waitS: 1.5, pollMs: 10 })
+      let settled = false
+      const secondResult = second.then((lease: { holder: unknown }) => { settled = true; return { lease } }, (error: { code?: string }) => { settled = true; return { error } })
+      pending.push(secondResult)
+      await vi.advanceTimersByTimeAsync(800)
+      expect(records(root)).toHaveLength(2)
+      const release = acquireSuiteLock({ root, env: isolatedEnv(root), priority: 'release', signal: releaseAbort.signal, waitS: 3, pollMs: 10 })
+      const releaseResult = release.catch(() => {})
+      pending.push(releaseResult)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(records(root)).toHaveLength(3)
       await vi.advanceTimersByTimeAsync(700)
       expect(settled, 'release arrival must not move the original deadline').toBe(true)
       expect(await secondResult).toMatchObject({ error: { code: 'WT_SUITE_LOCK_TIMEOUT' } })
       expect(records(root).map((name) => JSON.parse(readFileSync(join(root, 'queue.d', name), 'utf8')).priority), 'the overtaking release is still queued at the original deadline').toContain('release')
     }
     finally {
-      releaseAbort.abort(); firstAbort.abort(); releaseSuiteLock(holder)
-      await Promise.allSettled([first, releaseResult])
-      vi.useRealTimers()
+      try {
+        releaseAbort.abort(); firstAbort.abort(); releaseSuiteLock(holder)
+        await Promise.allSettled(pending)
+      } finally { vi.useRealTimers() }
     }
   }, HOOK_SPAWN_TIMEOUT_MS)
 
@@ -576,7 +584,7 @@ function registerReleaseCliOrdering() {
       const result = spawnSync(process.execPath, [CLI, 'run', ...flags, '--', process.execPath, '-e', ''], { env: isolatedEnv(root), encoding: 'utf8' })
       expect(result.status, result.stderr).toBe(2)
     }
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -607,7 +615,7 @@ function registerMixedReleaseClients() {
     await Promise.all(all)
     expect(peak).toBe(1)
     expect(done.sort()).toEqual(['E1', 'E2', 'L', 'R1', 'R2'])
-  }, 30_000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
 }
 
@@ -662,7 +670,7 @@ describe('direct release-holder watchdog renewal', () => {
 
 })
 
-describe('wt-suite-lock status judges the holder like release does', () => {
+describe('wt-suite-lock status judges the holder like release does', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   const status = (root: string, ...flags: string[]) => spawnSync(process.execPath, [CLI, 'status', ...flags], { env: isolatedEnv(root), encoding: 'utf8' })
   function deadHolder(root: string) {
         mkdirSync(join(root, 'lock.d'), { recursive: true })
@@ -874,7 +882,7 @@ function registerOperatorReclaim({ deadHolderIn }: ReviewRegressionHelpers) {
     const result = operatorReleaseSuiteLock({ root, afterLockAside: () => { during = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: isolatedEnv(root), encoding: 'utf8', timeout: 20_000 }).stdout } })
     expect(result.released).toBe(true)
     expect(during, 'an acquirer was granted the lock while the release held lock.d aside').toBe('WT_SUITE_LOCK_TIMEOUT')
-  }, 30_000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
   it('F6b an operator release reports busy, and removes nothing, while another reclaim holds reclaim.d', () => {
     const root = tempRoot()

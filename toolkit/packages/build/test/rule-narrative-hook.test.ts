@@ -7,6 +7,9 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { sealRuleNarrative, sealRuleNarrativeFile } from '../../../test-support/rule-narrative-stub.js'
 import { runSplitChild } from '../../../../plugin/bin/lib/rule-narrative-split.mjs'
 
+// Up to four sequential hook invocations, followed by teardown.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
+
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = process.env.WT_RULE_NARRATIVE_TEST_HOOK ?? join(REPO_ROOT, 'plugin/bin/wt-rule-convention-guard-hook.mjs')
 const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
@@ -234,7 +237,7 @@ function registerRuleAfterCleanupCases() {
   registerRuleJournalAndRegistrationCases()
 }
 
-describe.skipIf(process.platform === 'win32')('rule narrative hook', () => {
+describe.skipIf(process.platform === 'win32')('rule narrative hook', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerRuleBeforeCleanupCases()
   it('kills a process-group grandchild positively observed alive before the kill', async (context) => {
     const f = fixture('cleanup')

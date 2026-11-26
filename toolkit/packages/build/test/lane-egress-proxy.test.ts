@@ -14,6 +14,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const LIB = join(fileURLToPath(new URL('../../../..', import.meta.url)), 'plugin/bin/lib/host')
 const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+// Two sequential child commands, plus teardown after containment.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + 5000
+const TLS_TEST_BUDGET_MS = CONTAINMENT_CEILING_MS + 5000
 interface Decision { ok: boolean, host: string | null, port: number | null, reason: string }
 interface ProxyModule {
   egressDecision: (line: string, allow: Set<string>) => Decision
@@ -36,7 +39,7 @@ it.skipIf(process.platform !== 'linux')('does not block opening an existing FIFO
     expect(result.error).toBeUndefined()
     expect(result.status).toBe(0)
   } finally { rmSync(root, { recursive: true, force: true }) }
-})
+}, CONTAINMENT_TEST_BUDGET_MS)
 const servers: net.Server[] = []
 afterEach(() => { for (const s of servers.splice(0)) s.close() })
 
@@ -175,8 +178,8 @@ function registerEgressHalfCloseCases() {
   it('still answers a client that half-closes right after its request, once the resolver has answered', async () => {
     let answer!: () => void
     const server = proxy.createEgressProxy({ allow, resolve: (_h: string, _o: unknown, cb: (e: Error | null, a?: string) => void) => { answer = () => cb(Object.assign(new Error('nx'), { code: 'ENOTFOUND' })) } })
-    // The server's end event witnesses the half-close before DNS is released.
-    server.on('connection', (socket) => socket.on('end', () => answer()))
+    // A later turn lets Node finish its automatic close unless half-open support keeps the reply path alive.
+    server.on('connection', (socket) => socket.on('end', () => setImmediate(answer)))
     const port = await listen(server)
     const reply = await new Promise<string>((resolve) => {
       const socket = net.connect(port, '127.0.0.1', () => socket.end('CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n'))
@@ -223,6 +226,7 @@ describe('egress proxy server (loopback, injected resolver)', () => {
 // plain TCP server that only records what arrives; nothing reaches the internet.
 async function tunnelWithServername(servername: string) {
   const received: Buffer[] = []
+  const connections = new Set<net.Socket>()
   let handshakeReceived = () => {}
   const upstream = net.createServer((c) => { c.on('data', (d) => { received.push(d); if (proxy.readClientHello(Buffer.concat(received)).ok) handshakeReceived() }); c.on('error', () => {}) })
   servers.push(upstream)
@@ -234,21 +238,37 @@ async function tunnelWithServername(servername: string) {
     resolve: (_h: string, _o: unknown, cb: (e: Error | null, a?: string) => void) => cb(null, '104.18.32.47'),
     connect: (_t: unknown, onConnect: () => void) => net.connect(upstreamPort, '127.0.0.1', onConnect),
   })
+  for (const listener of [upstream, server]) listener.on('connection', (connection: net.Socket) => connections.add(connection))
   servers.push(server)
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   const port = (server.address() as net.AddressInfo).port
-  await new Promise<void>((resolve, reject) => {
-    const socket = net.connect(port, '127.0.0.1', () => socket.write('CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n'))
-    const timer = setTimeout(() => { socket.destroy(); reject(new Error('waiting for TLS handshake or SNI refusal')) }, CONTAINMENT_CEILING_MS)
-    handshakeReceived = () => socket.destroy()
-    socket.once('data', () => {
-      const client = tls.connect({ socket, servername, rejectUnauthorized: false })
-      client.on('error', () => {})
-    })
-    socket.on('close', () => { clearTimeout(timer); resolve() })
-    socket.on('error', () => {})
-  })
+  const socket = net.connect(port, '127.0.0.1', () => socket.write('CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n'))
+  handshakeReceived = () => socket.destroy()
+  try { await observeTls(socket, servername) }
+  finally { for (const connection of connections) connection.destroy() }
   return { received: Buffer.concat(received), log }
+}
+
+async function observeTls(socket: net.Socket, servername: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let client: tls.TLSSocket | undefined
+  try {
+    await new Promise<void>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('containment ceiling: waiting for TLS handshake or SNI refusal')), CONTAINMENT_CEILING_MS)
+      socket.once('data', () => {
+        client = tls.connect({ socket, servername, rejectUnauthorized: false })
+        client.on('error', () => {})
+      })
+      socket.once('close', () => resolve())
+      socket.on('error', reject)
+    })
+  } finally {
+    clearTimeout(timer)
+    client?.destroy()
+    socket.destroy()
+    socket.removeAllListeners('data')
+    socket.removeAllListeners('close')
+  }
 }
 
 describe('SNI must equal the CONNECT host (real TLS client, round 4 HIGH 1)', () => {
@@ -257,13 +277,13 @@ describe('SNI must equal the CONNECT host (real TLS client, round 4 HIGH 1)', ()
     expect(received[0]).toBe(0x16)
     expect(proxy.readClientHello(received)).toMatchObject({ ok: true, sni: 'chatgpt.com' })
     expect(log).toEqual([{ host: 'chatgpt.com', port: 443, decision: 'allowed', reason: 'allowed' }])
-  })
+  }, TLS_TEST_BUDGET_MS)
 
   it('a mismatched SNI is refused: the tunnel closes and the upstream receives nothing', async () => {
     const { received, log } = await tunnelWithServername('attacker.workers.dev')
     expect(received.length).toBe(0)
     expect(log).toEqual([{ host: 'chatgpt.com', port: 443, decision: 'denied', reason: 'TLS SNI attacker.workers.dev does not match the CONNECT host' }])
-  })
+  }, TLS_TEST_BUDGET_MS)
 })
 
 describe('egress log hardening (round 4, MED 2)', () => {
@@ -446,7 +466,7 @@ function registerProxyParentExitCase(PROXY: string) {
     } finally { rmSync(root, { recursive: true, force: true }) }
   }, CONTAINMENT_CEILING_MS + 5000)
 }
-describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', () => {
+describe('proxy lifecycle (round 4, LOW 5 and LOW 6)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   const PROXY = join(LIB, 'lane-egress-proxy.mjs')
   registerProxyParentIdentityCases()
   registerProxyRefusalCases(PROXY)
@@ -545,5 +565,5 @@ function registerRelayRefusalCases() {
     const bad = spawnSync(process.execPath, [PROXY, '--socket', '/nonexistent-dir-for-egress/r.sock', '--relay', '127.0.0.1'], { encoding: 'utf8' })
     expect(bad.status).toBe(3)
     expect(bad.stderr).toContain('--relay needs <host>:<port>')
-  })
+  }, CONTAINMENT_TEST_BUDGET_MS)
 }

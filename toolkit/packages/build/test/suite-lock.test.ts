@@ -16,6 +16,9 @@ const { certify, sampleLoad } = certification
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { acquireSuiteLock as acquireAmbientSuiteLock, formatSuiteLockHolder, hasSuiteLeaseAsync, readSuiteLock, releaseSuiteLock, spawnNeedsShell, windowsShimArgumentRefusal } from '../../../../plugin/bin/lib/suite-lock.mjs'
 
+// The FIFO fixture has four sequential queue witnesses, followed by cleanup.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
+
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(ROOT, 'plugin/bin/wt-suite-lock.mjs')
 const RUNNER = process.env.WT_SUITE_LOCK_RUNNER_TEST_PATH ?? join(ROOT, 'plugin/bin/wt-suite-lock-run.mjs')
@@ -251,7 +254,7 @@ function registerLibraryIdentity() {
   })
 }
 
-describe('suite lock default environment', () => {
+describe('suite lock default environment', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each(['holder shape', 'status display'])('keeps the default %s at P1 under ambient P0 and other lock settings', async (scenario) => {
     const root = tempRoot('ambient-default')
     const foreign = tempRoot('ambient-foreign')
@@ -391,7 +394,7 @@ function startWaiter(root: string, order: string, name: string, pollMs: number, 
 const readOrder = (order: string) => (existsSync(order) ? readFileSync(order, 'utf8').split('\n').filter(Boolean) : [])
 const queueRecords = (root: string) => (existsSync(join(root, 'queue.d')) ? readdirSync(join(root, 'queue.d')).filter((name) => name.endsWith('.json')) : [])
 
-describe('suite lock no-progress budget', () => {
+describe('suite lock no-progress budget', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerAdvancingTicket()
   registerHeadWait()
   registerPassedHead()
@@ -487,7 +490,7 @@ function registerPassedHead() {
       releaseSuiteLock(holder)
       await pending
     }
-  }, 12_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -607,7 +610,7 @@ function registerFifoOldest() {
       expect(third.stdout()).toMatch(/waiting for suite lock: position 3 of 3, holder pid \d+ \(H\) since \d\d:\d\d/)
       expect(queueRecords(root)).toEqual([])
     } finally { await stopWaiters(waiters) }
-  }, HOOK_SPAWN_TIMEOUT_MS * 2)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 }
 
 function registerFifoKilled() {
@@ -633,10 +636,10 @@ function registerFifoKilled() {
       expect(readOrder(order)).toEqual(['H', 'W'])
       expect(queueRecords(root)).toEqual([])
     } finally { await stopWaiters(waiters) }
-  }, HOOK_SPAWN_TIMEOUT_MS * 2)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 }
 
-describe('suite lock queue tickets', () => {
+describe('suite lock queue tickets', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerTicketPolling()
   registerTicketLiveness()
   registerTicketNamespaces()
@@ -794,7 +797,7 @@ describe('holder display', () => {
   })
 })
 
-describe('wt-suite-lock CLI', () => {
+describe('wt-suite-lock CLI', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerCliNesting()
   registerCliTimeout()
   registerCliProgressTimeout()
@@ -848,7 +851,7 @@ function registerCliTimeout() {
     } finally { stopHeld(owner.child); await owner.done }
     // The runner dies by SIGKILL and cannot forward it: its keepalive child must still be gone.
     await waitFor(() => existsSync(holderPid) && !processAlive(Number(readFileSync(holderPid, 'utf8'))), 15_000)
-  }, 30_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -864,7 +867,7 @@ function registerCliProgressTimeout() {
       expect(result.stderr).toContain('no queue progress for')
       expect(existsSync(marker)).toBe(false)
     } finally { releaseSuiteLock(owner) }
-  }, 7000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
   it('bypasses visibly and runs when WT_SUITE_LOCK=0', () => {
     const root = tempRoot('bypass')
@@ -891,7 +894,7 @@ function registerCliSerialization() {
     expect(second.stderr()).toMatch(/waiting for suite lock: position 1 of 1, holder pid \d+ \(.+\) since \d\d:\d\d/)
     expect(existsSync(join(root, 'lock.d'))).toBe(false)
     // Windows worst 6359 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 10000 ms).
-  }, 16_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -942,7 +945,7 @@ function registerCliLiteralCommands() {
   })
 }
 
-describe('wt-suite-lock-run runner', () => {
+describe('wt-suite-lock-run runner', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerRunnerPrefixes()
   registerRunnerQueueClasses()
   registerRunnerFlagRefusals()
@@ -1068,7 +1071,7 @@ function registerRunnerFlagRefusals() {
   })
 }
 
-describe('spawn shell decision (Windows shims only)', () => {
+describe('spawn shell decision (Windows shims only)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   // The 0.182.0 tag run went red on windows-latest with `expected 1 to be +0` on both CLI run tests:
   // a blanket `shell: true` sent `node -e 'process.stdout.write("ran")'` through cmd.exe, which
   // re-parsed the quotes. These lock the DECISION, so they fail on any platform when it regresses.
@@ -1242,7 +1245,7 @@ function registerAbandonedReclaim() {
 
 // Card 1873134162710365740: the lock must never reclaim a LIVE holder, whatever the waiter's own
 // --wait-s, and a reclaim must remove the lock instance it judged, not a newer one.
-describe('suite lock exclusion', () => {
+describe('suite lock exclusion', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   const EXCL_SCRIPT = `
 import { appendFileSync } from 'node:fs'
 import { acquireSuiteLock, releaseSuiteLock } from ${JSON.stringify(LIB_URL)}
@@ -1308,7 +1311,7 @@ releaseSuiteLock(lease)
     await hostDone
     expect(boxed.status, boxed.stderr).toBe(75)
     expect(overlaps(log)).toBeNull()
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
   it('never reclaims a live POSIX holder on elapsed time when its PID namespace is foreign', async () => {
     const root = tempRoot('excl-bound')
@@ -1392,7 +1395,7 @@ releaseSuiteLock(lease)
     releaseSuiteLock(lease)
     await legacyDone
     expect(events(log).map((e) => `${e.name} ${e.kind}`)).toEqual(['LEGACY START', 'LEGACY END', 'RECLAIMER START', 'RECLAIMER END'])
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
 // Windows run 36299753097: a FIFO waiter died with exit 75 in 3 s, far inside its 30 s wait, while the

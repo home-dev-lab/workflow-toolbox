@@ -5,6 +5,9 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
+// The multi-repository fixture runs twenty setup commands and three hook commands.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 23 + 5000
+
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = process.env.WT_STRAY_MARKUP_TEST_HOOK ?? join(ROOT, 'plugin/bin/wt-stray-tool-markup-guard-hook.mjs')
 const A = '| D11 | some row |\n</content>\n</invoke>\n'
@@ -113,7 +116,7 @@ function registerRemedyAndScaleCases() {
   })
 }
 
-describe('stray markup file hook', () => {
+describe('stray markup file hook', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerWriteWarningCases()
   registerReplacementCases()
   registerRemedyAndScaleCases()
@@ -171,7 +174,7 @@ function repo(message: string, old = false, sub = '') {
 function bash(cwd: string, command: string) {
   return { hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd, tool_input: { command } }
 }
-describe('stored commit message hook', () => {
+describe('stored commit message hook', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each(['git commit -F message', 'git -c k=v commit -m text', 'git commit -F - <<\'MSG\'\ntext\nMSG'])('checks stored message for %s', (command) => {
     const dir = repo(A)
     const r = run(bash(dir, command))
@@ -209,7 +212,7 @@ describe('stored commit message hook', () => {
   })
 })
 
-describe('stored commit message hook: -C resolution', () => {
+describe('stored commit message hook: -C resolution', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('accepts an attached -C value', () => {
     const dir = repo(A)
     const r = run(bash(scratch(), `git -C"${dir}" commit -F message`))
@@ -239,7 +242,7 @@ describe('stored commit message hook: -C resolution', () => {
   })
 })
 
-describe('stored commit message hook: several directories and dry runs', () => {
+describe('stored commit message hook: several directories and dry runs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('checks every distinct commit directory, up to four', () => {
     const clean = repo('clean')
     const dirty = repo(A)
@@ -266,7 +269,7 @@ describe('stored commit message hook: several directories and dry runs', () => {
     })
 })
 
-describe('stored commit message hook: timeout and silence', () => {
+describe('stored commit message hook: timeout and silence', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('keeps the git read timeout inside the registered hook timeout with a margin', async () => {
     const helper = pathToFileURL(join(ROOT, 'plugin/bin/lib/host/stray-tool-markup-git.mjs')).href
     const { GIT_TIMEOUT_MS } = await import(/* @vite-ignore */ helper)

@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
+import { HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
 import { describe, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { appendSupervisorJournal, classifyLane, inspectProcess, latestWorktreeWrite, processEvidenceStatus, sameIdentity, supervisionUnavailableMessage, terminateLane } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
@@ -10,7 +11,8 @@ import { inspectLauncherProcess, inspectStartedProcess } from '../../../../plugi
 
 // A hang remains a failure; provider selection and budgets are asserted by calls,
 // never by the time this worker happens to receive on a busy host.
-const CONTAINMENT_CEILING_MS = 30_000
+const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+const CONTAINMENT_TEST_BUDGET_MS = CONTAINMENT_CEILING_MS + 5000
 
 function withinContainment<T>(call: () => T): T {
   // The VM deadline can interrupt synchronous inspection even with a frozen clock.
@@ -286,7 +288,7 @@ function registerWindowsProviderCases() {
     expect(execFile).toHaveBeenCalledTimes(1)
     expect(String(execFile.mock.calls[0]?.[1]?.at(-1))).toContain('Get-Process -Id 432')
     expect(String(execFile.mock.calls[0]?.[1]?.at(-1))).not.toContain('Get-CimInstance')
-  }, CONTAINMENT_CEILING_MS)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -299,7 +301,7 @@ function registerWindowsTimeoutCases() {
       expect(execFile).toHaveBeenCalledTimes(1)
       expect(execFile).toHaveBeenCalledWith('powershell.exe', expect.arrayContaining(['-Command', expect.stringContaining('Get-Process -Id 432')]), expect.objectContaining({ timeout: 100 }))
     } finally { vi.useRealTimers() }
-  }, CONTAINMENT_CEILING_MS)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
   it('retries a transient empty Windows process read within one total timeout budget', () => {
     const argv = ['node.exe', 'worker.mjs']
@@ -345,7 +347,7 @@ function registerWindowsSpawnIdentityCases() {
       expect(execFile).toHaveBeenCalledWith('powershell.exe', expect.any(Array), expect.objectContaining({ timeout: 50 }))
       expect(execFile.mock.calls.reduce((total, call) => total + call[2].timeout, 0)).toBe(100)
     } finally { vi.useRealTimers() }
-  }, CONTAINMENT_CEILING_MS)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 

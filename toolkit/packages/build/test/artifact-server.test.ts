@@ -16,6 +16,9 @@ import { artifactUrl, assignArtifactMounts, atomicWriteJson, checkArtifactUrl, c
 import { inspectProcess, sameIdentity } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import { wslCheckFixture } from './helpers/wsl-check-fixture.js'
 
+// Six sequential fixture phases, with teardown after the last containment failure.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + 5000
+
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SERVER = join(REPO_ROOT, 'plugin/bin/wt-artifact-server.mjs')
 const ENSURE = join(REPO_ROOT, 'plugin/bin/wt-artifact-server-ensure.mjs')
@@ -732,7 +735,7 @@ function expectIdentityRefusal(result: Awaited<ReturnType<typeof runCli>>, contr
   expect(spawnReceipts(control.spawns), 'identity refusal must not spawn a second server').toHaveLength(0)
 }
 
-describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real paused process (%s adapter)', (platform) => {
+describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real paused process (%s adapter)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, (platform) => {
   it.each(['stop', 'restart'])('%s respects platform identity availability while the original PID lives', async (command) => {
     const stateHome = temporaryDir('paused-stop-state')
     const reservation = await reservePort()
@@ -766,7 +769,7 @@ describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real paused 
         await waitFor(() => pidAlive(state.pid) ? null : true)
       } else await stopChild(server)
     }
-  }, 30_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
 function drainingResponsePreload(stateHome: string) {
@@ -796,7 +799,7 @@ async function holdDrainingResponse(port: number) {
   return request
 }
 
-describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real draining response (%s adapter)', (platform) => {
+describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real draining response (%s adapter)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, (platform) => {
   it.each(['stop', 'restart'])('%s respects platform identity availability while the original response drains', async (command) => {
     const stateHome = temporaryDir('draining-stop-state')
     const reservation = await reservePort()
@@ -831,10 +834,10 @@ describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real drainin
       if (platform === 'linux') await waitFor(() => pidAlive(state.pid) ? null : true)
       else await stopChild(server)
     }
-  }, 30_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
-describe('health probe settles on a broken reply', () => {
+describe('health probe settles on a broken reply', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('settles as unknown as soon as the server dies after sending headers and part of the body', async () => {
     const cut: Handler = (_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json', 'content-length': '200' })
@@ -871,7 +874,7 @@ describe('health probe settles on a broken reply', () => {
   }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
-describe('health probe budget', () => {
+describe('health probe budget', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('honours the timeout as the whole budget: a complete slow reply reads within it, and unknown past it', async () => {
     for (const expire of [false, true]) {
       const arrived = eventBarrier()
@@ -914,7 +917,7 @@ describe('health probe budget', () => {
     expect(run.stdout.trim()).toBe('REJECTED ERR_SOCKET_BAD_PORT\nACTIVE TIMERS 0')
     expect(run.stderr, 'a timer fired after the rejection').not.toMatch(/ReferenceError|before initialization/)
     expect(run.status).toBe(0)
-  }, HOOK_SPAWN_TIMEOUT_MS)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
 describe('test requests and health probes open fresh connections', () => {
@@ -1001,7 +1004,7 @@ function waitForMonitorExit(monitor: ChildProcess): Promise<void> {
   })
 }
 
-describe('review test infrastructure', () => {
+describe('review test infrastructure', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-01] retries awaited async predicates', async () => {
     let calls = 0
     const result = await waitFor(async () => ++calls === 3 ? 'ready' : null)
@@ -1043,7 +1046,7 @@ describe('review test infrastructure', () => {
   }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
-describe('review test infrastructure', () => {
+describe('review test infrastructure', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('rejects an undiscovered server wait when a silent monitor exits', async () => {
     const stateHome = temporaryDir('monitor-silent-exit')
     const monitor = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: ['ignore', 'pipe', 'pipe'], env: envWithoutNodeOptions() })
@@ -1176,7 +1179,7 @@ async function artifactPage(source: string, file = 'document.md') {
   return { title: response.body.match(/<title>(.*?)<\/title>/)?.[1], port, root }
 }
 
-describe('artifact page titles', () => {
+describe('artifact page titles', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each([1, 2, 3, 4, 5, 6])('uses the first ATX heading at level %i', async (level) => {
     const { title } = await artifactPage(`Intro\n${'#'.repeat(level)} First heading\n# Later heading`)
     expect(title).toBe('First heading')
@@ -1216,7 +1219,7 @@ describe('artifact page titles', () => {
   })
 })
 
-describe('artifact directory titles', () => {
+describe('artifact directory titles', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('puts the directory name before its path in a directory listing title', async () => {
     const { port } = await artifactPage('plain text')
     const response = await rawRequest(port, '/artifacts/', `localhost:${port}`)
@@ -1255,7 +1258,7 @@ function projectWithRoots(tag: string) {
   return { project, reports, worktrees }
 }
 
-describe('owner decision 1: default enablement', () => {
+describe('owner decision 1: default enablement', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-02] starts by default and only WT_ARTIFACT_SERVER=0 disables it', async () => {
     const { project } = projectWithRoots('default-on')
     const stateHome = temporaryDir('default-on-state')
@@ -1282,7 +1285,7 @@ describe('owner decision 1: default enablement', () => {
   })
 })
 
-describe('owner decision 2: discovery and one instance', () => {
+describe('owner decision 2: discovery and one instance', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[A-02] derives a stable per-user port outside Atrium range', () => {
     const username = userInfo().username
     expect(deriveArtifactPort(username)).toBe(deriveArtifactPort(username))
@@ -1373,7 +1376,7 @@ describe('owner decision 2: discovery and one instance', () => {
     await closeServer(reservation.server)
     spawnEnsure(project, baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_MODE: '0',
-      WT_ARTIFACT_SERVER_TEST_SPAWN_LOG: testLog, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      WT_ARTIFACT_SERVER_TEST_SPAWN_LOG: testLog, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
       WT_ARTIFACT_SERVER_TEST_PORT_ATTEMPTS: '1', WT_ARTIFACT_SERVER_TEST_HOLDER_BOUND_MS: '1',
       WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '1', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: '1',
       WT_ARTIFACT_SERVER_TEST_RETRY_OVERALL_CAP_MS: '1',
@@ -1408,7 +1411,7 @@ describe('owner decision 2: discovery and one instance', () => {
     const preloadDir = temporaryDir('retry-test-mode-gate-preload')
     const preload = join(preloadDir, 'freeze-server.cjs')
     const frozenLog = join(preloadDir, 'frozen.log')
-    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid, argv: process.argv }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000) }\n`)
+    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid, argv: process.argv }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS}) }\n`)
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
@@ -1581,7 +1584,7 @@ describe('owner decision 2: discovery and one instance', () => {
       WT_ARTIFACT_SERVER_TEST_ACQUISITION_LOG: acquisitionLog,
     }
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     if (!holder.pid) throw new Error('startup claim holder has no pid')
     expect(holder.spawnargs).toEqual([process.execPath, ENSURE])
@@ -1642,7 +1645,7 @@ describe('owner decision 2: discovery and one instance', () => {
     const preload = join(preloadDir, 'freeze-server.cjs')
     const frozenLog = join(preloadDir, 'frozen.log')
     const spawnLog = join(preloadDir, 'spawns.log')
-    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid, argv: process.argv }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000) }\n`)
+    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid, argv: process.argv }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS}) }\n`)
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
@@ -1684,7 +1687,7 @@ describe('owner decision 2: discovery and one instance', () => {
       WT_ARTIFACT_SERVER_TEST_ACQUISITION_LOG: acquisitionLog,
     }
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     if (!holder.pid) throw new Error('startup claim holder has no pid')
     await waitFor(() => spawnReceipts(acquisitionLog).length === 1 ? true : null)
@@ -1714,7 +1717,7 @@ describe('owner decision 2: discovery and one instance', () => {
     const port = reservation.port
     await closeServer(reservation.server)
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     await waitForPublishedClaimOwner(stateHome)
     const contender = spawnEnsure(project, baseEnv(stateHome, {
@@ -1735,7 +1738,7 @@ describe('owner decision 2: discovery and one instance', () => {
     const preloadDir = temporaryDir('startup-retry-slow-health-preload')
     const preload = join(preloadDir, 'freeze-server.cjs')
     const frozenLog = join(preloadDir, 'frozen.log')
-    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000) }\n`)
+    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS}) }\n`)
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
@@ -1786,13 +1789,13 @@ describe('owner decision 2: discovery and one instance', () => {
       NODE_OPTIONS: `--require=${preload}`,
     }
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     if (!holder.pid) throw new Error('startup claim holder has no pid')
     await waitFor(() => spawnReceipts(acquisitionLog).length === 1 ? true : null)
     const contender = spawnEnsure(project, baseEnv(stateHome, {
       ...common, WT_ARTIFACT_SERVER_TEST_HOLDER_BOUND_MS: '300',
-      WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '2', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: '30000',
+      WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '2', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     const output = childOutput(contender)
     await waitForMonitorLine(contender, /startup claim holder did not finish/i)
@@ -1844,7 +1847,7 @@ describe('owner decision 2: discovery and one instance', () => {
     await closeServer(reservation.server)
     const shutdownFile = join(temporaryDir('startup-shutdown-request'), 'shutdown')
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
       ...(process.platform === 'win32' ? { WT_ARTIFACT_SERVER_TEST_SHUTDOWN_FILE: shutdownFile } : {}),
     }))
     const output = childOutput(holder)
@@ -1867,7 +1870,7 @@ describe('owner decision 2: discovery and one instance', () => {
     const preloadDir = temporaryDir('startup-not-ready-preload')
     const preload = join(preloadDir, 'delay-server.cjs')
     const delayedProcess = join(preloadDir, 'delayed-process.json')
-    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').writeFileSync(${JSON.stringify(delayedProcess)}, JSON.stringify({ pid: process.pid, argv: process.argv })); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000) }\n`)
+    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').writeFileSync(${JSON.stringify(delayedProcess)}, JSON.stringify({ pid: process.pid, argv: process.argv })); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS}) }\n`)
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
@@ -1887,7 +1890,7 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(output.stdout()).not.toMatch(/no available port/i)
     expect(holder.exitCode).toBeNull()
     expect(readdirSync(registrationsPath(stateHome))).toHaveLength(1)
-  }, 15_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
   it('still reports no available port when candidate ports are occupied', async () => {
     const { project } = projectWithRoots('startup-no-port')
@@ -1925,7 +1928,7 @@ describe('owner decision 2: discovery and one instance', () => {
     await closeServer(reservation.server)
     const env = baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_SPAWN_LOG: spawnLog,
-      WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     })
     const holder = spawnEnsure(project, env)
     if (!holder.pid) throw new Error('startup claim holder has no pid')
@@ -1978,7 +1981,7 @@ describe('owner decision 2: discovery and one instance', () => {
     await stopChild(holder)
     expect(state.port).toBe(port)
     // Windows worst 18035 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 25000 ms).
-  }, 46_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
   it('[A-02] probes all candidates before starting after a fallback port becomes free', async () => {
     const { project } = projectWithRoots('fallback')
@@ -2063,7 +2066,7 @@ describe('owner decision 2: discovery and one instance', () => {
         NODE_OPTIONS: `--require=${preload}`,
       }))
       const output = childOutput(monitor)
-      const own = await waitForState(stateHome, (value) => value.port !== address.port, 30_000)
+      const own = await waitForState(stateHome, (value) => value.port !== address.port, HOOK_SPAWN_TIMEOUT_MS)
         .catch(() => readState(stateHome))
       const serverEvents = spawnReceipts(serverDiagnostic).map((line) => JSON.parse(line) as unknown)
       expect(own?.port, `ports=${address.port},${address.port + 1} candidate observations=${JSON.stringify(candidateObservations)} server events=${JSON.stringify(serverEvents)} monitor pid=${monitor.pid} exit=${monitor.exitCode} signal=${monitor.signalCode} stdout=${output.stdout()} stderr=${output.stderr()}`).not.toBe(address.port)
@@ -2100,7 +2103,7 @@ async function expectForcedControls(stateHome: string, first: Discovery, project
   await waitFor(() => pidAlive(second.pid) ? null : true)
 }
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('reports EADDRINUSE on a taken port and serves successfully once that port is free', async () => {
     const stateHome = temporaryDir('serve-port-collision')
     const reservation = await reservePort()
@@ -2127,10 +2130,10 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     // terminates the process tree, so its exit code is the terminator's (1), not the server's.
     expect(server.exitCode).toBe(process.platform === 'win32' ? 1 : 0)
     expect(output.stderr()).toBe('')
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('reports EADDRINUSE for a second serve without disrupting the live artifact server', async () => {
     const stateHome = temporaryDir('serve-existing-server')
     const reservation = await reservePort()
@@ -2149,7 +2152,7 @@ describe('owner decision 3: session lifetime and operator controls', () => {
   }, 20_000)
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('tolerates a transient discovery miss and uses a bounded removal retry while the server stops', async () => {
     const stateHome = temporaryDir('removed-state-home')
     const witness = discoveryMissPreload(stateHome)
@@ -2207,7 +2210,7 @@ fs.statSync = function(file, ...args) {
   return { preload, missed, recovered }
 }
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[V3-idle-registration][V3-last-deregistration] keeps an idle registered session alive past grace and stops immediately after clean removal', async () => {
     const { project } = projectWithRoots('clean-stop')
     const stateHome = temporaryDir('clean-stop-state')
@@ -2228,7 +2231,7 @@ describe('owner decision 3: session lifetime and operator controls', () => {
   }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[V3-dead-pid-grace] removes a dead registration and stops after grace', async () => {
     const { project } = projectWithRoots('dead-stop')
     const stateHome = temporaryDir('dead-stop-state')
@@ -2249,7 +2252,7 @@ describe('owner decision 3: session lifetime and operator controls', () => {
   })
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('restarts a lost server while its session registration remains live', async () => {
     const { project } = projectWithRoots('lost-server-restart')
     const stateHome = temporaryDir('lost-server-restart-state')
@@ -2298,7 +2301,7 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     await closeServer(reservation.server)
     const monitor = spawnEnsure(project, baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_WATCH_MS: '4000',
-      WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '2', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: '30000',
+      WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '2', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: String(HOOK_SPAWN_TIMEOUT_MS),
       WT_ARTIFACT_SERVER_TEST_ATTACHMENT_LOG: attachmentLog,
     }))
     const output = childOutput(monitor)
@@ -2325,10 +2328,10 @@ describe('owner decision 3: session lifetime and operator controls', () => {
       await closeServer(foreign)
     }
     // Windows worst 13936 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 18000 ms).
-  }, 35_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each(CONTROL_PLATFORMS)('[V3-stop-refused][V3-force] respects registrations and platform identity availability (%s adapter)', async (platform) => {
     const { project } = projectWithRoots('controls')
     const stateHome = temporaryDir('controls-state')
@@ -2415,7 +2418,7 @@ function twoProjectsWithOneReportEach() {
   return { projectOne, projectTwo, reportOne }
 }
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[V1] extends a colliding short hash instead of dropping a root', () => {
     const assignments = new Map<string, string>()
     const roots = assignArtifactMounts([
@@ -2429,7 +2432,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[E-01] registers with owner-only per-session files and exposes no HTTP controls', async () => {
     const project = temporaryDir('multi-project')
     const rootA = temporaryDir('root-a')
@@ -2462,7 +2465,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   }, 37_000)
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('keeps root-index links inside a proxy path while preserving the unprefixed destination', async () => {
     const project = temporaryDir('relative-index-project')
     const root = temporaryDir('relative-index-root')
@@ -2489,7 +2492,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[A-01] defaults to project-unique reports/worktrees names and chooses the longest URL root', async () => {
     const { project, reports, worktrees } = projectWithRoots('defaults')
     const nestedCwd = join(project, 'packages', 'nested')
@@ -2530,7 +2533,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[A-01] lets default roots from different projects coexist', async () => {
     const one = projectWithRoots('coexist-one')
     const two = projectWithRoots('coexist-two')
@@ -2553,7 +2556,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[A-01] adds stable hash suffixes when projects share a basename', async () => {
     const parentOne = temporaryDir('same-name-one')
     const parentTwo = temporaryDir('same-name-two')
@@ -2579,7 +2582,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[V2] keeps first-assigned mount URLs when projects join, leave, and rejoin', async () => {
     const { projectOne, projectTwo, reportOne } = twoProjectsWithOneReportEach()
     const stateHome = temporaryDir('stable-state')
@@ -2627,7 +2630,7 @@ describe('review decisions: filesystem roots and URLs', () => {
     const result = spawnSync(process.execPath, [ENSURE], { cwd: project, encoding: 'utf8', env: baseEnv(stateHome), timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(result.status).toBe(1)
     expect(result.stderr).toMatch(/state directory.*writable|secure/i)
-  }, HOOK_SPAWN_TIMEOUT_MS)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
 it('locks PATH-independent tailnet resolution, status and recovery', async () => {
@@ -2677,7 +2680,7 @@ function tailscaleStub(mode: 'present' | 'https' | 'https-path' | 'https-port' |
   }
 }
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('parses the URL token from the captured Tailscale Serve header', () => {
     const served = [
       'https://desktop-ug8o6r2.tailc54ed8.ts.net (tailnet only)',
@@ -2692,7 +2695,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('runs every Tailscale fixture through a real executable', () => {
     const cwd = temporaryDir('tailscale-windows-executable')
     const { env } = tailscaleStub('present', cwd)
@@ -2705,7 +2708,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-02] accepts MagicDNS, rejects an evil Host, and reports the tailnet URL', async () => {
     const { project } = projectWithRoots('tailscale')
     const stateHome = temporaryDir('tailscale-state')
@@ -2732,7 +2735,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-02] sets remoteUrl to null when the stubbed tailscale binary is absent', async () => {
     const { project } = projectWithRoots('no-tailscale')
     const stateHome = temporaryDir('no-tailscale-state')
@@ -2752,14 +2755,14 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('reports the configured Tailscale timeout and measured elapsed time', async () => {
     const { project } = projectWithRoots('tailscale-timeout')
     const stateHome = temporaryDir('tailscale-timeout-state')
     const reservation = await reservePort()
     await closeServer(reservation.server)
     mkdirSync(serverStateDir(stateHome), { recursive: true, mode: 0o700 })
-    writeFileSync(join(serverStateDir(stateHome), 'ip'), 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)\n')
+    writeFileSync(join(serverStateDir(stateHome), 'ip'), `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS})\n`)
     const monitor = spawnEnsure(project, baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_TAILSCALE_BINARY: process.execPath,
       WT_ARTIFACT_SERVER_PORT: String(reservation.port),
@@ -2776,7 +2779,7 @@ describe('owner decision 5: Tailscale access', () => {
   }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('distinguishes a successful no-tailnet result from a failed lookup', async () => {
     const { project } = projectWithRoots('no-tailnet-result')
     const stateHome = temporaryDir('no-tailnet-result-state')
@@ -2791,7 +2794,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-02] uses the HTTPS MagicDNS URL only when the stub reports a matching Serve proxy', async () => {
     const { project, reports } = projectWithRoots('tailscale-https')
     const artifact = join(reports, 'phone.md')
@@ -2814,7 +2817,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('includes a path-mounted Serve mapping in the HTTPS artifact URL', async () => {
     const { project } = projectWithRoots('tailscale-https-path')
     const stateHome = temporaryDir('tailscale-https-path-state')
@@ -2829,7 +2832,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('preserves a non-default HTTPS port from the Serve mapping', async () => {
     const { project } = projectWithRoots('tailscale-https-port')
     const stateHome = temporaryDir('tailscale-https-port-state')
@@ -2844,7 +2847,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('does not claim a MagicDNS name whose mapping belongs to another service', async () => {
     const { project } = projectWithRoots('tailscale-hijack')
     const stateHome = temporaryDir('tailscale-hijack-state')
@@ -2895,7 +2898,7 @@ async function startWslInteropServer(tag: string, serveStatus: (port: number) =>
   return { artifact, stateHome, port: reservation.port, state }
 }
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.skipIf(process.platform !== 'linux')('offers no URL under WSL interop without a serve route, and names the command that creates it', async () => {
     const { artifact, stateHome, port, state } = await startWslInteropServer('tailscale-wsl', () => 'No serve config')
     const route = `tailscale serve --bg --set-path /artifacts http://127.0.0.1:${port}`
@@ -2914,7 +2917,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.skipIf(process.platform !== 'linux')('keeps the HTTPS serve route under WSL interop without probing it from WSL', async () => {
     const { state } = await startWslInteropServer('tailscale-wsl-route',
       (port) => `https://host.tailnet.ts.net (tailnet only)\n|-- /artifacts proxy http://127.0.0.1:${port}\n`)
@@ -2924,7 +2927,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.skipIf(process.platform !== 'linux')('classifies a configured Windows executable as Windows interop, whatever the case of .exe', async () => {
     const { state } = await startWslInteropServer('tailscale-wsl-configured', () => 'No serve config', { configured: true })
     expect(state.tailnetVia).toBe('windows-interop')
@@ -2933,7 +2936,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.skipIf(process.platform !== 'linux')('offers no URL and no route advice under WSL interop when the serve or DNS status cannot be read', async () => {
     for (const { failing, reason } of [
       { failing: 'serve status', reason: 'could not read tailscale serve status (exit 1); no URL offered' },
@@ -2954,7 +2957,7 @@ function unownedAddressStub(cwd: string, serveStatus: string) {
   writeFileSync(join(cwd, 'serve'), `process.stdout.write(${JSON.stringify(serveStatus)})\n`)
 }
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('keeps an HTTPS serve route when the tailnet address cannot be bound', async () => {
     const { project } = projectWithRoots('tailscale-unbound-https')
     const stateHome = temporaryDir('tailscale-unbound-https-state')
@@ -2968,7 +2971,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('drops the http tailnet URL, with its reason, when the tailnet address cannot be bound', async () => {
     const { project } = projectWithRoots('tailscale-unbound-http')
     const stateHome = temporaryDir('tailscale-unbound-http-state')
@@ -3244,7 +3247,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('review decisions: serving security matrix', () => {
+describe('review decisions: serving security matrix', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerCompleteBrowserDumpTests()
   registerExitedBrowserTest()
   registerBrowserSignalTests()
@@ -3286,7 +3289,7 @@ function registerCompleteBrowserDumpTests() {
     const result = await renderInChrome('http://localhost/never-fetched', { browser, boundMs: 5_000, exitGraceMs: 60_000 })
     expect(result).toMatchObject({ completed: true, stoppedAfterDump: true, code: null })
     await waitFor(() => pidAlive(result.pid!) ? null : true)
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 }
 
 function fakeBrowser(source: string): BrowserCommand {
@@ -3571,7 +3574,7 @@ function registerCanonicalRootTest() {
         rawRequest(port, '/b/blocked-a', `localhost:${port}`), rawRequest(port, '/b/blocked-b', `localhost:${port}`),
       ])
       return statuses.map((response) => response.status).join(',') === '403,200,200,403' ? true : null
-    }, 30_000)
+    }, HOOK_SPAWN_TIMEOUT_MS)
     expect((await rawRequest(port, '/a/blocked-a', `localhost:${port}`)).status).toBe(403)
     expect((await rawRequest(port, '/a/blocked-b', `localhost:${port}`)).status).toBe(200)
     expect((await rawRequest(port, '/b/blocked-a', `localhost:${port}`)).status).toBe(200)

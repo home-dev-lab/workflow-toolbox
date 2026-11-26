@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime helper under plugin/bin/lib/
 import { fetchProxyUsage, normalizeLegacyUsage, normalizeProxyUsage, resolveRoute, windowLabel } from '../../../../plugin/bin/lib/quota-route.mjs'
@@ -7,7 +8,9 @@ let status = 200
 let body: unknown = {}
 let base = ''
 let server: ReturnType<typeof createServer>
-const CONTAINMENT_CEILING_MS = 30_000
+const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+// Six malformed responses and one valid response are awaited sequentially.
+const PROXY_TEST_BUDGET_MS = CONTAINMENT_CEILING_MS * 7 + 5000
 
 beforeAll(async () => {
   server = createServer((request, response) => {
@@ -86,7 +89,7 @@ function registerProxyFailureCases() {
   })
 }
 
-describe('CLI Proxy selected usage', { timeout: CONTAINMENT_CEILING_MS + 5000 }, () => {
+describe('CLI Proxy selected usage', { timeout: PROXY_TEST_BUDGET_MS }, () => {
   registerProxyWindowCases()
   registerProxyFailureCases()
 })

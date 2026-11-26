@@ -11,6 +11,9 @@ import { executorBrief, executorCanUseTool, parseExecutorArgs } from '../../../.
 // @ts-expect-error ESM runtime module
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
+// Includes fixture setup, launch, receipt, exit and worker cleanup phases.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 12 + 5000
+
 prepareContextModeFixture()
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -369,7 +372,7 @@ function registerExecutorResultCases() {
   })
 }
 
-describe('Claude SDK executor', { timeout: HOOK_SPAWN_TIMEOUT_MS + 5000 }, () => {
+describe('Claude SDK executor', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerExecutorNoticeCases()
   registerExecutorArgumentCases()
   registerExecutorRoleCases()

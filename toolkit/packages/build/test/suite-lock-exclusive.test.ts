@@ -12,6 +12,9 @@ import { runGate, certify } from '../../../scripts/release-certify.mjs'
 import { EventEmitter } from 'node:events'
 import { competitorArgs, competitorWaitEnv } from './helpers/suite-lock-platform.js'
 
+// Four sequential readiness/command phases; the package-manager chain needs five.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 5 + 5000
+
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(ROOT, 'plugin/bin/wt-suite-lock.mjs')
 const roots: string[] = []
@@ -67,7 +70,7 @@ it('refuses legacy mode flags rather than silently changing the lease', () => {
   const result = spawnSync(process.execPath, [CLI, 'run', '--shared', '--', process.execPath, '-e', ''], { env: envFor(root()), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
   expect(result.status, result.stderr).toBe(2)
   expect(result.stderr).toContain('unknown argument: --shared')
-}, HOOK_SPAWN_TIMEOUT_MS)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('forwards the exact held marker to every certification gate', async () => {
   const directory = root()
@@ -119,7 +122,7 @@ it('covers nested CLI, package wrapper, Vitest setup and library on a simulated 
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout).toBe('covered')
   expect(existsSync(join(directory, ['shared', 'd'].join('.')))).toBe(false)
-}, HOOK_SPAWN_TIMEOUT_MS)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('refuses a stale inherited marker immediately with its lease id and status remedy', async () => {
   const directory = root()
@@ -132,7 +135,7 @@ it('refuses a stale inherited marker immediately with its lease id and status re
   expect(readdirSync(join(directory, 'queue.d')).filter((name) => name.endsWith('.json')), 'a stale inherited lease must refuse before queueing').toEqual([])
   expect(result.stderr).toContain(`suite lease ${lease.holder.leaseId} from WT_SUITE_LEASE is no longer held`)
   expect(result.stderr).toContain('wt-suite-lock status')
-}, HOOK_SPAWN_TIMEOUT_MS)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('a different domain marker cannot bypass an independent lease', async () => {
   const first = root(); const second = root()
@@ -152,7 +155,7 @@ it('an old holder without a marker makes a nested client wait and name the holde
     expect(result.status, result.stderr).toBe(75)
     expect(result.stderr).toMatch(/older holder.*wt-suite-lock status/)
   } finally { releaseSuiteLock(lease) }
-}, HOOK_SPAWN_TIMEOUT_MS)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('certification writes a receipt while holding its one lease, even with no gates', async () => {
   const directory = root(); const toolkit = join(directory, 'toolkit')
@@ -231,7 +234,7 @@ it.each(['cli', 'wrapper', 'vitest setup', 'library', 'certification'])('refuses
   const result = spawnSync(process.execPath, args, { cwd: join(ROOT, 'toolkit'), env, encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
   expect(result.status, result.stderr).toBe(75)
   expect(result.stderr).toContain(`suite lease ${lease.holder.leaseId} from WT_SUITE_LEASE is no longer held`)
-}, HOOK_SPAWN_TIMEOUT_MS)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it.each([{ flags: ['watch'] }, { flags: [] }])('does not acquire when resolved Vitest configuration enables watch with argv $flags', async ({ flags }) => {
   const directory = root()
@@ -297,7 +300,7 @@ it.each([
     releaseSuiteLock(holder)
     rmSync(sentinel, { force: true })
   }
-}, 30_000)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('keeps the lease through the ordinary chain: a package manager waiting on a test runner waiting on its worker', async () => {
   // Stand-ins for `pnpm test` -> vitest -> worker: each parent waits for its child, so the direct
@@ -321,7 +324,7 @@ it('keeps the lease through the ordinary chain: a package manager waiting on a t
     expect(admitted.status, admitted.stderr).toBe(0)
     expect(admitted.stdout).toBe('admitted')
   })
-}, HOOK_SPAWN_TIMEOUT_MS * 4)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 // The real package manager in the chain: `pnpm run` waits on its script (the runner), which waits on its worker.
 // Skipped, by name, where pnpm is not on PATH (for example an external lane that must never call it).
@@ -350,7 +353,7 @@ it.skipIf(!pnpmAvailable)('keeps the lease through a real `pnpm run` chain until
     const admitted = spawnSync(process.execPath, [CLI, 'run', '--wait-s', '4', '--', process.execPath, '-e', 'process.stdout.write("admitted")'], { env: envFor(directory), encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
     expect(admitted.status, admitted.stderr).toBe(0)
   })
-}, HOOK_SPAWN_TIMEOUT_MS * 5)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('ends a chain by its release word instead of killing it, so its cwd is free for the directory removal', async () => {
   const directory = root()
@@ -360,7 +363,7 @@ it('ends a chain by its release word instead of killing it, so its cwd is free f
   const holderDone = new Promise<number | null>((resolve) => holder.once('exit', resolve))
   await stopChain(release, holder, holderDone)
   expect({ code: holder.exitCode, signal: holder.signalCode }, 'the chain ended on its own release word').toEqual({ code: 0, signal: null })
-}, 20_000)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('reports a cleanup failure only when the body succeeded, never in place of the body error', async () => {
   const directory = root()
@@ -373,7 +376,7 @@ it('reports a cleanup failure only when the body succeeded, never in place of th
   await expect(withChainCleanup(release, failing.holder, failing.holderDone, async () => { throw new Error('body error') })).rejects.toThrow('body error')
   const passing = spawnQuick()
   await expect(withChainCleanup(release, passing.holder, passing.holderDone, async () => {})).rejects.toThrow(/ENOENT/)
-})
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it.each(['direct', 'nested'])('releases the %s CLI lease after its direct child exits even with a background descendant', async (mode) => {
   const directory = root()
@@ -394,7 +397,7 @@ it.each(['direct', 'nested'])('releases the %s CLI lease after its direct child 
     holder.kill('SIGKILL')
     await holderDone
   }
-}, HOOK_SPAWN_TIMEOUT_MS * 2)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('returns from a certification gate after its direct child exits despite a background descendant', async () => {
   const directory = root()
@@ -416,7 +419,7 @@ it('returns from a certification gate after its direct child exits despite a bac
     killIfAlive(pidFile)
     releaseSuiteLock(lease)
   }
-}, HOOK_SPAWN_TIMEOUT_MS * 2)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it.skipIf(BROKER_UNREACHABLE_ON_WIN32).each(['mode', 'verify', 'status', 'requester'])('broker refuses unsupported %s request fields', async (field) => {
   const directory = root(); const address = join(directory, 'broker.sock')
@@ -451,7 +454,7 @@ it('uses the environment wait override for ordinary top-level commands', async (
     expect(result.status, result.stderr).toBe(75)
     expect(result.stderr).toMatch(/certification.*wt-suite-lock status/)
   } finally { releaseSuiteLock(lease) }
-}, HOOK_SPAWN_TIMEOUT_MS)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('keeps the single certification lease through the receipt before handing the FIFO to a competitor', async () => {
   const directory = root(); const toolkit = join(directory, 'toolkit'); mkdirSync(toolkit)
@@ -475,7 +478,7 @@ it('keeps the single certification lease through the receipt before handing the 
     expect(new Set(seen).size).toBe(1)
     expect(await finish).toBe(0)
   } finally { competitor?.kill('SIGKILL') }
-}, 8000)
+}, CONTAINMENT_TEST_BUDGET_MS)
 
 it('covers a certification gate, package wrapper and Vitest setup on the Windows-simulated marker path', async () => {
   const directory = root(); const toolkit = join(directory, 'toolkit'); mkdirSync(toolkit)

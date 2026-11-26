@@ -39,6 +39,8 @@ const QUOTA_BACKOFF_LIB = join(REPO_ROOT, 'plugin/bin/lib/quota-backoff.mjs')
 const QUOTA_CACHE_TOLERANCE_LIB = join(REPO_ROOT, 'plugin/bin/lib/quota-cache-tolerance.mjs')
 const QUOTA_WINDOW_COMPLETENESS_LIB = join(REPO_ROOT, 'plugin/bin/lib/quota-window-completeness.mjs')
 const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+// Five chained probe processes, plus teardown after containment.
+const CONTAINMENT_TEST_BUDGET_MS = CONTAINMENT_CEILING_MS * 5 + 5000
 
 // Exit at the real watcher's sleep boundary, after all output for that poll.
 // A delegation fixture creates its transcript only after the gate's first check.
@@ -357,7 +359,7 @@ function readFlag(flagPath: string) {
   return JSON.parse(readFileSync(flagPath, 'utf8'))
 }
 
-describe('wt-service-watch: writes the flag on real degradation', () => {
+describe('wt-service-watch: writes the flag on real degradation', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('relay sessions print the skip line and do not write state', () => {
     const dir = tmpRoot('wt-service-watch-relay-')
     const fixture = writeFixture(dir, 'payload.json', degradedApiPayload())
@@ -397,7 +399,7 @@ describe('wt-service-watch: writes the flag on real degradation', () => {
   })
 })
 
-describe('wt-service-watch: invariant 2 — only the gated components count', () => {
+describe('wt-service-watch: invariant 2 — only the gated components count', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('claude.ai degraded ALONE does not write a flag', () => {
     const dir = tmpRoot('wt-service-watch-')
     const fixture = writeFixture(dir, 'payload.json', claudeAiOnlyDegradedPayload())
@@ -420,7 +422,7 @@ describe('wt-service-watch: invariant 2 — only the gated components count', ()
   })
 })
 
-describe('wt-service-watch: invariant 1 — a failed probe is never an outage', () => {
+describe('wt-service-watch: invariant 1 — a failed probe is never an outage', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('an unreadable fixture (network-failure stand-in) does not write a flag', () => {
     const dir = tmpRoot('wt-service-watch-')
     const flagPath = join(dir, 'flag.json')
@@ -461,7 +463,7 @@ describe('wt-service-watch: invariant 1 — a failed probe is never an outage', 
   })
 })
 
-describe('wt-service-watch: invariant 3 — the flag fails open and expires', () => {
+describe('wt-service-watch: invariant 3 — the flag fails open and expires', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('an EXPIRED flag reads as not-degraded via the shared reader', async () => {
     const dir = tmpRoot('wt-service-watch-')
     const flagPath = join(dir, 'flag.json')
@@ -513,7 +515,7 @@ describe('wt-service-watch: invariant 3 — the flag fails open and expires', ()
   })
 })
 
-describe('wt-service-watch: transitions emit exactly once, steady state emits nothing', () => {
+describe('wt-service-watch: transitions emit exactly once, steady state emits nothing', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('healthy → degraded → degraded (steady) → healthy, chained across --once polls', () => {
     const dir = tmpRoot('wt-service-watch-')
     const flagPath = join(dir, 'flag.json')
@@ -548,7 +550,7 @@ describe('wt-service-watch: transitions emit exactly once, steady state emits no
   })
 })
 
-describe('wt-service-watch: flag write is atomic (no partial JSON)', () => {
+describe('wt-service-watch: flag write is atomic (no partial JSON)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('the flag file, once present, always parses — no .tmp leftovers', () => {
     const dir = tmpRoot('wt-service-watch-')
     const flagPath = join(dir, 'flag.json')
@@ -560,7 +562,7 @@ describe('wt-service-watch: flag write is atomic (no partial JSON)', () => {
   })
 })
 
-describe('wt-service-watch: --help documents the cadence knobs', () => {
+describe('wt-service-watch: --help documents the cadence knobs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('prints the flags and their defaults, exit 0', () => {
     const res = boundedSpawnSync(process.execPath, [SERVICE_WATCH, '--help'], { encoding: 'utf8' })
     expect(res.status).toBe(0)
@@ -624,7 +626,7 @@ function registerRelayArcCase() {
   })
 }
 
-describe('wt-arc-watch: suppresses emission while the service flag is live, resumes without backlog', () => {
+describe('wt-arc-watch: suppresses emission while the service flag is live, resumes without backlog', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   function projectDir(): string {
     return tmpRoot('wt-arc-watch-project-')
   }
@@ -687,7 +689,7 @@ function registerSilentDelegationCase(projectDir: () => string) {
   })
 }
 
-describe('wt-arc-watch: gated on THIS session\'s own first delegation, not on process start', () => {
+describe('wt-arc-watch: gated on THIS session\'s own first delegation, not on process start', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   // What this protects: 2026-07-30, a read-only relay (front desk) armed
   // delegated-arc-watch and received a STALE analysis it had no way to act
   // on, BEFORE it had even received its own role. The manifest can only say
@@ -737,7 +739,7 @@ function registerQuotaProbePreferenceCases() {
   })
 }
 
-describe('monitors.json registers the new monitor', () => {
+describe('monitors.json registers the new monitor', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('lists service-status-watch pointing at wt-service-watch.mjs', () => {
     const monitors = JSON.parse(readFileSync(MONITORS_JSON, 'utf8'))
     const entry = monitors.find((m: { name: string }) => m.name === 'service-status-watch')
@@ -885,13 +887,13 @@ function registerQuotaCacheConcurrentCase() {
   }, CONTAINMENT_CEILING_MS + 5000)
 }
 
-describe('quota-cache: fail-open on anything but a fresh, structurally valid reading', () => {
+describe('quota-cache: fail-open on anything but a fresh, structurally valid reading', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerQuotaCacheMissCases()
   registerQuotaCacheReadWriteCases()
   registerQuotaCacheConcurrentCase()
 })
 
-describe('quota-backoff: grows on failure, capped, immediate at zero failures', () => {
+describe('quota-backoff: grows on failure, capped, immediate at zero failures', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('zero (or invalid) consecutive failures means the normal poll cadence', () => {
     expect(computeBackoffViaChildProcess(300, 0)).toBe(300_000)
     expect(computeBackoffViaChildProcess(300, -5)).toBe(300_000)
@@ -926,7 +928,7 @@ describe('quota-backoff: grows on failure, capped, immediate at zero failures', 
 // by moving both constants together.
 // -----------------------------------------------------------------------------------
 
-describe('quota-cache-tolerance: the watcher tolerates staleness the hook would not — locks the RELATIONSHIP', () => {
+describe('quota-cache-tolerance: the watcher tolerates staleness the hook would not — locks the RELATIONSHIP', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   // "Small" polls (below where the window-based cap binds — see the cap block further
   // down) still show the original poll-proportional relationship from SUIVI 2.
   it('INVARIANT: for small polls, tolerance is at least double the poll interval', () => {
@@ -1000,7 +1002,7 @@ describe('quota-cache-tolerance: the watcher tolerates staleness the hook would 
 // Round 3 (card 1899394115301279304): each window is watched on its own, so a reading carrying ONE
 // window is usable; the missing one is reported in words by the watcher (quota-watch-plan-windows.test.ts),
 // never dropped silently. Only a reading with no window at all is never a success.
-describe('quota-window-completeness: a reading is usable per window, never with no window at all', () => {
+describe('quota-window-completeness: a reading is usable per window, never with no window at all', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each([
     ['every watched window present', { five_hour: { pct: 1 }, seven_day: { pct: 1 } }],
     ['missing five_hour', { seven_day: { pct: 50 } }],
@@ -1020,7 +1022,7 @@ describe('quota-window-completeness: a reading is usable per window, never with 
 // Card 1898619335555942069: its process-level regressions stay standalone `node --test` files; these
 // runners put both under the gate (the window-state file had no runner before this merge). The
 // completeness selftest was removed: its assertions live in quota-window-completeness.test.ts.
-describe('wt-quota-watch.mjs: standalone window regressions under node --test', () => {
+describe('wt-quota-watch.mjs: standalone window regressions under node --test', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each([
     fileURLToPath(new URL('./quota-watch-windows.selftest.mjs', import.meta.url)),
     fileURLToPath(new URL('./quota-window-state.selftest.mjs', import.meta.url)),
@@ -1212,7 +1214,7 @@ function runWatcherWithPreload(cfg: string, maxCycles: number, sleepLogPath: str
   return runWatcher(cfg, { maxCycles, sleepLogPath, extraEnv: { NODE_OPTIONS: `--import=${pathToFileURL(preloadPath).href}` } })
 }
 
-describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
+describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   // -------------------------------------------------------------------------------
   // Finding 1, cross-family review (2026-07-31): a poisoned/foreign cache file used to be
   // trusted as the BASELINE (the very first reading), pre-seeding state.fired with
@@ -1254,7 +1256,7 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
   })
 })
 
-describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
+describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   // -------------------------------------------------------------------------------
   // Finding 2, cross-family review (2026-07-31): a reading covering only SOME windows used
   // to be accepted as success, silently dropping whatever was missing with no DEGRADED
@@ -1279,7 +1281,7 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
   })
 })
 
-describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
+describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('an externally-corrupted PARTIAL cache in steady state is rejected, forcing a live probe (attack fixture)', async () => {
     const cfg = tmpRoot('wt-quota-watch-partial-cache-')
     const counterPath = join(cfg, 'counter.txt')
@@ -1326,7 +1328,7 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
   })
 })
 
-describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
+describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('a live probe refills the shared cache in the format the per-turn hook reads', async () => {
     const cfg = tmpRoot('wt-quota-watch-cache-')
     const counterPath = join(cfg, 'counter.txt')
@@ -1370,7 +1372,7 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
   })
 })
 
-describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
+describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('a cache-sourced success does NOT re-arm degraded-once or reset probe backoff after repeated live failures', async () => {
     const cfg = tmpRoot('wt-quota-watch-cache-backoff-')
     const counterPath = join(cfg, 'counter.txt')
@@ -1400,7 +1402,7 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
   })
 })
 
-describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
+describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('keeps a degraded watcher visible over time without regressing to per-cycle noise, and restarts that schedule after live recovery', async () => {
     const failingCfg = tmpRoot('wt-quota-watch-visible-degraded-')
     writeCounterProbe(failingCfg, join(failingCfg, 'counter.txt'), 'always-fail')
@@ -1440,7 +1442,7 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
   })
 })
 
-describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
+describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('recovers automatically after a transient failure, and resets to the NORMAL cadence — deterministically', async () => {
     const cfg = tmpRoot('wt-quota-watch-recover-')
     const counterPath = join(cfg, 'counter.txt')
@@ -1459,7 +1461,7 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
   })
 })
 
-describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
+describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   // -----------------------------------------------------------------------------------
   // Concern raised at integration (2026-07-31): the test seam above (WT_QUOTA_WATCH_TEST_
   // SLEEP_LOG / WT_QUOTA_WATCH_TEST_MAX_CYCLES) makes the watcher exit(0) quietly after N
@@ -1508,7 +1510,7 @@ describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
   })
 })
 
-describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', () => {
+describe('wt-quota-watch.mjs: cache-first probing (the actual 429 fix)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('a missing sleep barrier times out and the real watcher continues', async () => {
     const cfg = tmpRoot('wt-quota-watch-barrier-bound-')
     writeCounterProbe(cfg, join(cfg, 'counter.txt'), 'always-succeed')

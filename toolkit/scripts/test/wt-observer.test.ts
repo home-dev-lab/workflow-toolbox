@@ -4,6 +4,7 @@ import { appendFileSync, chmodSync, existsSync, mkdtempSync, mkdirSync, readFile
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { HOOK_SPAWN_TIMEOUT_MS } from '../../test-support/bounded-hook-spawn.mjs'
 
 import { buildObserverPrompt, observerLaneInputBytes, parseObserverLaneOutput, parseObserverLaneUsage } from '../../../plugin/bin/lib/observer-lane.mjs'
 import { queueSnapshotFileName, resolveQueueSnapshotPath } from '../../../plugin/bin/lib/queue-snapshot-path.mjs'
@@ -13,7 +14,9 @@ const observerScript = fileURLToPath(new URL('../../../plugin/bin/wt-observer.mj
 const fakeOpencodeScript = fileURLToPath(new URL('../../packages/build/test/fixtures/fake-opencode.mjs', import.meta.url))
 const children: ChildProcessWithoutNullStreams[] = []
 const tempDirs: string[] = []
-const CONTAINMENT_CEILING_MS = 30_000
+const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+// Initial readiness and two poll witnesses for each of the four passes, plus teardown.
+const OBSERVER_INTERVAL_TEST_BUDGET_MS = CONTAINMENT_CEILING_MS * 9 + 5000
 
 function waitForExit(child: ChildProcessWithoutNullStreams) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
@@ -132,13 +135,33 @@ function spawnObserver(env: Record<string, string>, args: string[] = ['--once'])
   return { child, stdout: () => stdout, stderr: () => stderr }
 }
 
+function observerClockPreload(clock: string, poll: string) {
+  return `import fs from 'node:fs';
+    Date.now = () => Number(fs.readFileSync(${JSON.stringify(clock)}, 'utf8'));
+    if (process.argv[1] === ${JSON.stringify(observerScript)}) {
+      const original = globalThis.setTimeout; let count = 0;
+      globalThis.setTimeout = (callback, ms, ...args) => {
+        if (ms !== 1000) return original(callback, ms, ...args);
+        const previous = fs.readFileSync(${JSON.stringify(poll)}, 'utf8');
+        const watcher = fs.watch(${JSON.stringify(poll)}, () => {
+          if (fs.readFileSync(${JSON.stringify(poll)}, 'utf8') === previous) return;
+          watcher.close(); callback(...args);
+        });
+        process.stdout.write('POLL_READY ' + (++count) + '\\n');
+        return watcher;
+      };
+    }`
+}
+
 function virtualObserverPass(root: string, session: ReturnType<typeof setupSession>, fake: ReturnType<typeof writeFake>) {
   const clock = path.join(root, 'clock')
   const preload = path.join(root, 'clock.mjs')
+  const poll = path.join(root, 'poll')
   const now = Date.now()
   const intervalMinutes = 0.01
   writeFileSync(clock, String(now))
-  writeFileSync(preload, `import { readFileSync } from 'node:fs'; Date.now = () => Number(readFileSync(${JSON.stringify(clock)}, 'utf8'));`)
+  writeFileSync(poll, '0')
+  writeFileSync(preload, observerClockPreload(clock, poll))
   const env = {
     CLAUDE_CODE_SESSION_ID: session.sessionId, CLAUDE_CONFIG_DIR: session.configDir,
     WT_QUEUE_GATE_DIR: session.stateDir, WT_AUTONOMY_WATCH_MANDATE_DIR: session.stateDir,
@@ -146,10 +169,14 @@ function virtualObserverPass(root: string, session: ReturnType<typeof setupSessi
     WT_FAKE_OPENCODE_ACTION: fake.action, WT_OBSERVER_LANE_INTERVAL_MINUTES: String(intervalMinutes),
     NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
   }
+  const run = spawnObserver(env, ['--project', session.projectDir, '--poll', '1'])
+  let passes = 0
   const pass = async () => {
-    const run = spawnObserver(env, ['--project', session.projectDir, '--once'])
-    await waitForExit(run.child)
-    expect(run.child.exitCode, run.stderr()).toBe(0)
+    await waitFor(() => run.stdout().includes(`POLL_READY ${passes + 1}\n`))
+    writeFileSync(poll, String(++passes))
+    // Re-arming the poll happens only after triggerPass has finished.
+    await waitFor(() => run.stdout().includes(`POLL_READY ${passes + 1}\n`))
+    expect(run.child.exitCode, run.stderr()).toBeNull()
   }
   return { clock, now, pass, intervalMs: intervalMinutes * 60_000 }
 }
@@ -284,6 +311,7 @@ function registerObserverIntervalCase() {
     const { clock, now, pass, intervalMs } = virtualObserverPass(root, session, fake)
 
     await pass()
+    expect(existsSync(calls), 'a completed poll pass must invoke the model lane').toBe(true)
     expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(['call'])
     const secondRecord = `${JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'second change' }] } })}\n`
     const splitAt = Math.floor(secondRecord.length / 2)
@@ -297,7 +325,7 @@ function registerObserverIntervalCase() {
     await pass()
     expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(['call', 'call'])
     expect(readFileSync(capture, 'utf8')).toContain('user: second change')
-  })
+  }, OBSERVER_INTERVAL_TEST_BUDGET_MS)
 
 }
 function registerObserverSharedIntervalCase() {

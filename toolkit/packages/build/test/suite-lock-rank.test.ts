@@ -11,6 +11,9 @@ import { suiteAdmissionFixture } from './helpers/suite-lock-admission-fixture.js
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { suiteBrokerAddress, suiteBrokerFixture } from './helpers/suite-broker-fixture.js'
 
+// Two broker commands and their publication waits, plus teardown.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
+
 const plugin = process.env.WT_RANK_TEST_PLUGIN ?? resolve(import.meta.dirname, '../../../../plugin')
 const admission = suiteAdmissionFixture(plugin)
 const cliPath = join(admission.plugin, 'bin/wt-suite-lock.mjs')
@@ -43,7 +46,7 @@ const readState = (root: string, projects = ['alpha', 'beta']) => state.readSuit
 const statePath = (root: string, kind: string, project: string) => join(root, kind, createHash('sha256').update(project).digest('hex').slice(0, 16) + '.json')
 const events = (root: string) => readFileSync(join(root, 'journal.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
 
-describe('started work and defensive rank state', () => {
+describe('started work and defensive rank state', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerStartedTurns()
   registerCorruptRankState()
   registerMalformedRankState()
@@ -357,7 +360,7 @@ function registerSnapshotSafety() {
   })
 }
 
-describe('round two release and ranking contracts', () => {
+describe('round two release and ranking contracts', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerCompletionContracts()
   registerCompletionCallers()
   registerExhaustedOrder()
@@ -398,7 +401,7 @@ function registerCompletionContracts() {
     expect(history.heldMs, 'command accounting must exclude the pre-command grant gap').toBe(123)
     expect(history.overran).toBe(false)
     expect(readState(root).turns.alpha).toBe(1)
-  }, HOOK_SPAWN_TIMEOUT_MS)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 }
 
 function registerCliStarted() {
@@ -713,12 +716,12 @@ function registerBrokerCompletion() {
     expect(Number.isFinite(heldMs)).toBe(true); expect(heldMs).toBeGreaterThanOrEqual(0)
     expect(readState(root).history.alpha).toMatchObject({ project: 'alpha', size: 'S', heldMs, overran: false })
     expect(events(root).at(-1)).toMatchObject({ served: true, exit: 17 })
-  }, HOOK_SPAWN_TIMEOUT_MS * 2)
+  }, CONTAINMENT_TEST_BUDGET_MS)
   it('broker measures S duration monotonically on the host despite a wall clock step', async () => {
     const root = temp(); let clock: ReturnType<typeof vi.spyOn> | undefined
     const { monotonic, release, command } = brokerMonotonicFixture(root)
     try {
-      const exit = await brokerRun(root, [process.execPath, '-e', command], 30, () => {
+      const exit = await brokerRun(root, [process.execPath, '-e', command], HOOK_SPAWN_TIMEOUT_MS / 1000, () => {
         clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3600_000)
         monotonic.mockReturnValue(1123)
         writeFileSync(release, 'release')
@@ -727,7 +730,7 @@ function registerBrokerCompletion() {
       expect(readState(root).history.alpha.heldMs, 'broker duration must use the host monotonic clock').toBe(123)
       expect(readState(root)).toMatchObject({ turns: { alpha: 1 }, history: { alpha: { size: 'S', overran: false } } })
     } finally { clock?.mockRestore(); monotonic.mockRestore() }
-  }, HOOK_SPAWN_TIMEOUT_MS * 2)
+  }, CONTAINMENT_TEST_BUDGET_MS)
   it('broker hold-limit loss records a long S overrun without serving a turn', async () => {
     const root = temp(); let clock: ReturnType<typeof vi.spyOn> | undefined
     try {
