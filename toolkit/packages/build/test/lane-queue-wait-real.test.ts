@@ -196,7 +196,7 @@ afterEach(() => {
 
 // Each case first proves the unmodified fixture IS discounted (so a counted result cannot be a
 // vacuous pass), then removes exactly one proof and expects the lane to count again.
-describe.skipIf(SKIP !== null)(`lane queue-wait discount with real processes (${SKIP ?? 'runs on this host'})`, () => {
+function registerSupervisionTests() {
   it('discounts a lane whose broker is queued behind another holder', () => withFixture({}, expectExcluded), 60_000)
 
   it('counts a lane whose supervision record says running', () => withFixture({}, (fixture) => {
@@ -223,6 +223,9 @@ describe.skipIf(SKIP !== null)(`lane queue-wait discount with real processes (${
     expectCounted(fixture)
   }), 60_000)
 
+}
+
+function registerBrokerTests() {
   it('counts a lane whose record stays queued after its broker ticket is gone', () => withFixture({}, (fixture) => {
     expectExcluded(fixture)
     // A stopped broker cannot re-create its ticket, so the stale record is what remains.
@@ -246,6 +249,9 @@ describe.skipIf(SKIP !== null)(`lane queue-wait discount with real processes (${
     expectCounted(fixture)
   }), 60_000)
 
+}
+
+function registerWorkingTests() {
   it('counts a lane that runs a tool other than a polling shell', () => withFixture({ busy: true }, (fixture) => {
     writeRecord(fixture)
     expectCounted(fixture)
@@ -254,4 +260,10 @@ describe.skipIf(SKIP !== null)(`lane queue-wait discount with real processes (${
   it('discounts only one of two lanes that share a run', () => withFixture({ two: true }, (fixture) => {
     expect(countOwned(fixture)).toMatchObject({ state: 'ok', count: 1, liveCount: 2, excludedCount: 1 })
   }), 60_000)
+}
+
+describe.skipIf(SKIP !== null)(`lane queue-wait discount with real processes (${SKIP ?? 'runs on this host'})`, () => {
+  registerSupervisionTests()
+  registerBrokerTests()
+  registerWorkingTests()
 })

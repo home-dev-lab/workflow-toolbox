@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withoutOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
-import { writeSaturatedLaneCounter } from './helpers/saturated-lane-counter.js'
+import { mixedLaneCounterSource, writeSaturatedLaneCounter } from './helpers/saturated-lane-counter.js'
 // @ts-expect-error Standalone plugin helper has no declaration surface.
 import { materialiseAllowedSkills, opencodeChildEnv, verifyEffectiveOpencodeSkillDiscovery, verifyOpencodeSkillFence } from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
 
@@ -28,22 +28,25 @@ it.skipIf(process.platform === 'win32')('isolates the skill refusal from a satur
   const config = path.join(root, 'config'); const lane = path.join(root, 'lane'); const bin = path.join(root, 'bin')
   try {
     for (const dir of [config, lane, bin]) mkdirSync(dir)
-    writeSaturatedLaneCounter(bin)
+    writeSaturatedLaneCounter(bin, 19)
     writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
     const brief = path.join(lane, 'brief.md'); writeFileSync(brief, '# brief\n## Gates\npnpm test\n')
     const env = { ...unfencedProcessEnv, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, CLAUDE_CONFIG_DIR: config, WT_LANE_SKILLS: 'save-memory', WT_LANE_MIN_AVAILABLE_MIB: '0' }
     const args = ['--dir', lane, '--model', 'openai/gpt-5.6-luna', '--brief', brief, '--allow-no-git']
     // Control: the production launcher reads the saturated counter and refuses at the cap.
-    // Only its admission mutex is private, so this control never queues behind a real launch.
+    // Its mutex is private and wait evidence is injected; PID parsing and counting stay real.
     const module = new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url).href
-    const source = `import { main } from ${JSON.stringify(module)}; process.exitCode = await main({ argv: ${JSON.stringify(args)}, admissionOptions: { lockPath: ${JSON.stringify(path.join(root, 'production-admission.lock'))} } })`
+    const counterSource = mixedLaneCounterSource(new URL('../../../../plugin/bin/lib/wt-lane-saturation-core.mjs', import.meta.url).href, 16)
+    const source = `${counterSource}\nimport { main } from ${JSON.stringify(module)}; process.exitCode = await main({ argv: ${JSON.stringify(args)}, admissionOptions: { counter, lockPath: ${JSON.stringify(path.join(root, 'production-admission.lock'))} } })`
     const production = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env })
     expect(production.status).toBe(1)
-    expect(production.stderr).toContain('Refused: 16 lanes live, cap 16')
+    expect(JSON.parse(production.stdout)).toMatchObject({ state: 'ok', count: 16, liveCount: 19, excludedCount: 3,
+      pids: Array.from({ length: 16 }, (_, index) => 2147483000 + index) })
+    expect(production.stderr).toContain('Refused: 16 lanes running (3 queued on the suite lock, not counted), cap 16')
     const result = spawnSync(process.execPath, [LANE_LAUNCHER, ...args], { encoding: 'utf8', env })
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('save-memory is a single-writer')
-    expect(result.stderr).not.toContain('lanes live')
+    expect(result.stderr).not.toContain('lanes running')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
