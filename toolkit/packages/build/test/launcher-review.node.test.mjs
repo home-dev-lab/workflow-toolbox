@@ -97,7 +97,7 @@ test('R7: the briefing hard cap explicitly excepts the background launcher waite
   for (const directory of ['agent-templates', 'launch-agents/agents']) {
     const text = readFileSync(path.join(repo, 'plugin', directory, 'pilot-orchestrator.md'), 'utf8')
     const rule = text.slice(text.indexOf('If the brief authorizes lane calls'), text.indexOf('On resumption, read'))
-    assert.match(rule, /a hard cap, except for the bounded background launcher waiter for lane exits described\s+below/,
+    assert.match(rule, /foreground calls\s+capped at five minutes; lane exits through the bounded background launcher waiter\s+described\s+below/,
       'the briefing hard-cap rule must explicitly except the bounded background launcher waiter')
   }
 })

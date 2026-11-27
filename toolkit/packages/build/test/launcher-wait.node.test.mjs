@@ -143,7 +143,8 @@ test('agent templates and skill agree on the bounded background launcher wake ch
     const text = read(`agent-templates/${name}.md`)
     assert.equal(text, read(`launch-agents/agents/${name}.md`), 'agent template twins must remain byte-identical')
     assert.match(text, /launcher waiter.*wake channel/s, 'templates must distinguish the background launcher wake channel')
-    assert.match(text, /other external CLI.*HARD CAP/s, 'other external CLI waits retain the in-turn hard cap')
+    assert.match(text, /other external CLI wait.{0,200}background Bash/s, 'other external CLI waits move to a tracked background command')
+    assert.match(text, /foreground call[^.]*five minutes/, 'a foreground call keeps the five-minute cap')
     assert.doesNotMatch(text, /never arm your own background watcher and yield/, 'the external-lane rule must not prohibit the launcher waiter')
   }
   const skill = read('skills/external-lane/SKILL.md')
