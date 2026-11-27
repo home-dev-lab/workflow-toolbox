@@ -107,9 +107,12 @@ function trackDetached(pid: number, state: Discovery | null = null) {
 
 function detachedIdentityMatches(expected: ProcessIdentity, inspect = detachedIdentity) {
   const actual = inspect(expected.pid)
-  // The server sets process.title after spawn-receipt polling can capture its original Linux argv.
-  const serverTitleChanged = expected.argv.length === 3 && expected.argv[0] === process.execPath &&
-    expected.argv[1] === SERVER && expected.argv[2] === 'serve' &&
+  // Receipt polling can capture the command before process.title changes it. Linux exposes
+  // separate argv entries; Darwin's ps adapter exposes the whole command as one entry.
+  const serverArgv = [process.execPath, SERVER, 'serve']
+  const startedAsServer = JSON.stringify(expected.argv) === JSON.stringify(serverArgv) ||
+    (expected.argv.length === 1 && expected.argv[0] === serverArgv.join(' '))
+  const serverTitleChanged = startedAsServer &&
     actual?.argv.length === 1 && actual.argv[0] === 'wt-artifact-srv'
   return sameIdentity(expected, serverTitleChanged ? { ...actual, argv: expected.argv } : actual)
 }
@@ -1035,6 +1038,40 @@ function waitForMonitorExit(monitor: ChildProcess): Promise<void> {
     monitor.once('error', reject)
   })
 }
+
+function darwinDetachedIdentity(command: string, start = 'Fri Nov 27 07:00:00 2026'): ProcessIdentity {
+  const identity = inspectProcess(123, {
+    platform: 'darwin', captureCwd: false,
+    spawnSync: () => ({ status: 0, stdout: `123 ${start} 123 S ${command}\n` }),
+  })
+  if (!identity) throw new Error('Darwin ps fixture must produce a process identity')
+  return identity
+}
+
+describe('detached server title identity', () => {
+  it('matches a detached server captured by Darwin ps before its title change', () => {
+    const captured = darwinDetachedIdentity(`${process.execPath} ${SERVER} serve`)
+    const titled = darwinDetachedIdentity('wt-artifact-srv')
+    expect(detachedIdentityMatches(captured, () => titled),
+      'Darwin pre-title identity must authorize teardown after the server title changes').toBe(true)
+  })
+
+  it('preserves Darwin identity checks outside the exact server title transition', () => {
+    const captured = darwinDetachedIdentity(`${process.execPath} ${SERVER} serve`)
+    const titled = darwinDetachedIdentity('wt-artifact-srv')
+    const cases: Array<[ProcessIdentity, ProcessIdentity | null]> = [
+      [captured, darwinDetachedIdentity('wt-artifact-srv', 'Fri Nov 27 07:00:01 2026')],
+      [captured, { ...titled, pid: 124 }],
+      [captured, null],
+      [captured, darwinDetachedIdentity('wt-artifact-srv extra')],
+      [captured, darwinDetachedIdentity('unrelated-server')],
+      [darwinDetachedIdentity(`${process.execPath} ${ENSURE} serve`), titled],
+      [darwinDetachedIdentity(`${process.execPath} ${SERVER} stop`), titled],
+      [darwinDetachedIdentity(`${process.execPath} ${SERVER} serve extra`), titled],
+    ]
+    for (const [before, after] of cases) expect(detachedIdentityMatches(before, () => after)).toBe(false)
+  })
+})
 
 describe('detached server title identity', () => {
   const expected: ProcessIdentity = { pid: 123, argv: [process.execPath, SERVER, 'serve'], startTime: 10 }
