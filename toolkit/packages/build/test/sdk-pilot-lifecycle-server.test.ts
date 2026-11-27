@@ -2336,7 +2336,7 @@ describe.sequential('runner-hosted SDK pilot lifecycle', () => {
   it.skipIf(process.platform === 'win32' || inBwrapPidNamespace)(`the shipped launcher keeps ordinary descendants in the terminated lane group [${descendantSkipReason}]`, async () => {
     const saved = prepareDescendantFixture()
     const git = descendantFixtureGit
-    const lifecycle = testLifecycle('FULL', [], fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url)), DESCENDANT_LANE_WAIT_MS, {
+    const lifecycle = testLifecycle('FULL', [], REAL_LAUNCHER_WITH_FIXTURE_COUNTER, DESCENDANT_LANE_WAIT_MS, {
       git,
       lanePlatform: 'darwin',
       laneProcessReader: emulatedLaneProcessReader(),

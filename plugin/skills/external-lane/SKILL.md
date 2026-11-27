@@ -17,7 +17,63 @@ Use an external lane for a complete implementation or review, not a five-minute 
 4. Monitor with the allow-covered waiter: `Monitor({command: 'node <configDir>/scripts/wt-lane-wait.mjs --dir <wt>'})`. The matching rule is `Bash(node <configDir>/scripts/wt-lane-wait.mjs:*)`; an allow rule covers the command a Monitor runs. It waits for the host-owned supervision record's terminal state and exit code; an `EXIT=` in the lane's stdout is display-only. A report is input, not proof.
 5. Read the report and diff-read the worktree. Run real required gates on that tree, detached with independent `EXIT=` logs. Never re-gate less than once on the real tree. Then commit and merge normally.
 
-### Waiter outcomes and process evidence
+### Delegate launcher routing
+
+A delegate must pass its own raw liveness agent ID explicitly: the inherited
+`CLAUDE_CODE_SESSION_ID` identifies its parent session, not the delegate.
+Use IDs containing only letters, digits, underscores or hyphens. Before launching,
+write your liveness file as described in the pilot template (`complete:false`,
+`waitingOn:"lane"`, your raw ID in `agentId`). Then launch and wait using that same ID:
+
+```sh
+node <configDir>/scripts/wt-lane.mjs --launcher-agent <id> --dir <worktree> --model <provider/model> --brief <worktree>/.lane/brief.md
+node <configDir>/scripts/wt-lane-wait.mjs --launcher-agent <id> --poll 2 --timeout 3300
+```
+
+Run the **second command as your own background Bash tool call** (`run_in_background:true`),
+then yield. Its completion is the channel that wakes you. Re-arm it on expiry and
+after handling each lane exit. Launcher
+mode returns 0 when it consumes an event, 125 when its wait budget ends, and 1 when
+delivery is unknown. Completion text carries the work's own exit code. Persistent
+acknowledgements prevent later waiters from replaying consumed events; pending events from
+before waiter startup are delivered too. Use one waiter per launcher ID.
+
+`WT_LAUNCHER_AGENT=<id>` is the lane flag's fallback. Set it per lane launch rather than
+exporting a delegate's identity into main. The host watcher publishes lane-exit events;
+keep that watcher running from the updated install.
+
+Read [launcher delivery operations](references/launcher-delivery.md) for event storage,
+orphan fallback, publication, reader leases and journal recovery. The waiter's exit code
+is its delivery verdict; it fails closed when it cannot record evidence.
+Publication and cleanup errors do not change the caller's exit status; a waiter reports
+exit 1 when output completed but its printed journal record could not be stored. A delegate must keep `complete:false` while
+waiting and mark it complete only after handling its final work events.
+Printed-record writes get three attempts (four for Windows sharing errors). Exhaustion
+reports delivery unknown, retains the claim and may replay. The precise duplicate bound
+is one extra output per crash or failed commit between stdout and a durable printed
+record; arbitrarily repeated interruptions in that window have no finite total bound.
+After printed is durable, done-file rename failures never cause another output.
+The journal compacts at 64 KiB via a uniquely named, exclusively created (`O_EXCL`)
+fsync'd checkpoint and atomic replacement; pre-existing hard links are never truncated.
+The active journal is bounded by that threshold plus three maximum 1099-byte frames.
+Abandoned checkpoints left by process death are not delivery evidence; their aggregate
+storage is not bounded under repeated crashes and they are not automatically collected.
+The race and compaction tests exercise selected schedules and empty-checkpoint crash
+boundaries, not exhaustive interleavings or a hardware power-loss simulation. See the
+[delivery design note](references/launcher-event-delivery.md) for proof limits.
+File fsync and process-death recovery apply on Linux, macOS and Windows; directory
+fsync is unavailable through portable Node on Windows, and macOS fsync is not
+F_FULLFSYNC. Unconditional hardware power-loss durability is not claimed.
+Restart old waiters before upgrading: dead legacy private claims return to pending
+without trusting their markers and may replay once. Done history is retained
+for seven days, exceeding the one-day completion lookback. Temporary hard links reserve
+names until done retention; half-written temporary files never enter pending.
+Windows sharing failures retry at most four attempts and report a named exhaustion.
+Legacy spool files, locks and malformed old claims are ignored with `launcher-legacy-ignored`.
+Gate/test/queue events and supervision notices retain their existing channels; recovery
+WAKEs stay with main. The launcher waiter consumes lane-exit events only.
+
+### Lane waiter outcomes
 
 The waiter's `--timeout` caps only the wait. `WAIT BUDGET ENDED: lane pid <N> still running`
 exits **125**, leaving the lane alive. If identity cannot be verified it prints `liveness unknown (<reason>)`;
