@@ -477,6 +477,22 @@ function unwrapInitializer(node) {
   return node
 }
 
+function isPromiseResolve(node) {
+  return ts.isCallExpression(node) && node.arguments.length === 1
+    && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'resolve'
+    && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Promise'
+}
+
+// `await`, and `Promise.resolve(...)` around a module load, still yield the module.
+function moduleInitializer(node) {
+  let current = unwrapInitializer(node)
+  for (;;) {
+    if (ts.isAwaitExpression(current)) current = unwrapInitializer(current.expression)
+    else if (isPromiseResolve(current)) current = unwrapInitializer(current.arguments[0])
+    else return current
+  }
+}
+
 function bindingPropertyName(node) {
   if (ts.isComputedPropertyName(node)) {
     return ts.isStringLiteralLike(node.expression) ? node.expression.text : undefined
@@ -511,8 +527,7 @@ function collectBindings(sourceFile) {
   const visit = (node) => {
     collectImportedBindings(node, direct, namespaces)
     if (ts.isVariableDeclaration(node) && node.initializer) {
-      let initializer = unwrapInitializer(node.initializer)
-      if (ts.isAwaitExpression(initializer)) initializer = unwrapInitializer(initializer.expression)
+      const initializer = moduleInitializer(node.initializer)
       if (moduleName(initializer)) {
         if (ts.isIdentifier(node.name)) namespaces.add(node.name.text)
         else collectNamedBindings(node.name)

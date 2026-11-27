@@ -110,6 +110,8 @@ const bindingCensusCases = [
   ['unawaited dynamic import member counts conservatively', "const cp = import('node:child_process'); cp.spawn('node')", true],
   ['unawaited dynamic import destructure counts conservatively', "const { spawn } = import('node:child_process'); spawn('node')", true],
   ['promise callback reusing the import name', "const cp = import('node:child_process'); await cp.then(cp => cp.spawnSync('node'))", true],
+  ['Promise.resolve-wrapped dynamic import destructure', "const { spawnSync } = await Promise.resolve(await import('node:child_process')); spawnSync('node')", true],
+  ['Promise.resolve-wrapped import beside a same-name type-only import', "import type { spawnSync } from 'node:child_process'; async function run() { const { spawnSync } = await Promise.resolve(await import('node:child_process')); spawnSync('node') }", true],
   ['namespace sync destructure', "import * as cp from 'node:child_process'; const { spawnSync } = cp; spawnSync('node')", true],
   ['default async destructure', "import cp from 'child_process'; const { spawn } = cp; spawn('node')", true],
   ['default sync member', "import cp from 'node:child_process'; cp.execFileSync('node')", true],
