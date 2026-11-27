@@ -14,7 +14,9 @@ returned raw id, or use `name` with `isolation: "worktree"` inside a repository.
 non-isolated teammate loses its observer and its own background completion may not wake it.
 Delegates in either permitted shape self-woke in the measured majority (606 of 628 and
 168 of 173 on two installations), not every case.
-Prefer a bounded foreground poll. If you end your turn waiting for a tracked background
+Never run a foreground tool call longer than 5 minutes.
+Run anything longer in the background (a background Bash command or a Monitor on its end line),
+end your turn, and resume on the completion notification. For a tracked background
 task, the arc watch announces unresolved completion to main with an exact SendMessage
 relay, re-emitting until you resume; main sends it verbatim, and that relay remains a
 model step. For detached work put
