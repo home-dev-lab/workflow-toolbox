@@ -10,6 +10,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - `quality:changed` explains when an edited over-limit function forfeits its inherited allowance, including its original base values, while preserving regression verdicts and diagnostics for new functions.
 
 ### Fixed
+- The GPT-lane bound of 16 now counts only lanes that are working: a lane whose run is queued on the suite lock (its supervision record says queued, its broker holds a fresh ticket behind another live holder, and the lane itself only polls) is no longer counted by the saturation hook or by wt-lane launch admission, and the admission refusal names how many queued lanes it left out. Any lane not proved to be waiting stays counted.
 - Lane-launching tests no longer fail when the machine already runs the maximum number of external lanes: the adopted-launcher consent tests and the skill-fence tests now use the isolated launcher fixture, and a saturated-counter test keeps the real cap refusal covered.
 
 - Delegate-launched lanes now retain an explicit `--launcher-agent` identity (or

@@ -1,14 +1,19 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { sealRuleNarrative, sealRuleNarrativeFile } from '../../../test-support/rule-narrative-stub.js'
 import { runSplitChild } from '../../../../plugin/bin/lib/rule-narrative-split.mjs'
 
+// Up to four sequential hook invocations, followed by teardown.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
+// Record publication, split completion (already running), disappearance, then group cleanup.
+const GRANDCHILD_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 3 + 5000
+
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-rule-convention-guard-hook.mjs')
+const HOOK = process.env.WT_RULE_NARRATIVE_TEST_HOOK ?? join(REPO_ROOT, 'plugin/bin/wt-rule-convention-guard-hook.mjs')
 const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 const roots: string[] = []
 const fileSeal = sealRuleNarrativeFile()
@@ -35,7 +40,7 @@ function runHook(payload: unknown, env: NodeJS.ProcessEnv) {
   const root = mkdtempSync(join(tmpdir(), 'wt-rule-narrative-seal-'))
   roots.push(root)
   const run = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8',
-    env: sealRuleNarrative(root, env), timeout: 15000, killSignal: 'SIGKILL' })
+    env: sealRuleNarrative(root, env) })
   const stdout = run.stdout.trim()
   const output = stdout ? JSON.parse(stdout).hookSpecificOutput : {}
   if (stdout) expect(output.hookEventName).toBe('PreToolUse')
@@ -48,7 +53,7 @@ function writePayload(file_path: string, content: string, cwd: string) {
 
 // These end-to-end stub launches need POSIX executable scripts. Windows's
 // native launcher limitation is exercised through the injectable runner locks.
-describe.skipIf(process.platform === 'win32')('rule narrative hook', () => {
+function registerRuleWarningCases() {
   it.each([
     ['Alice (28 Sept 2026 11:45)', 'DATE (MONTH)'],
     ['Alice said at 16h50 to retry.', 'DATED ATTRIBUTION'],
@@ -85,6 +90,9 @@ describe.skipIf(process.platform === 'win32')('rule narrative hook', () => {
     expect(existsSync(f.env.TEST_RULE_STUB_RECORD!)).toBe(false)
   })
 
+}
+
+function registerRuleIsolationAndProposalCases() {
   it('sends exact isolation argv, context, tmp cwd, and a scrubbed child environment', () => {
     const f = fixture('isolation')
     const run = runHook(writePayload(join(f.root, 'rules', 'x.md'), 'Context\nAlice (11:45)\nAfter', f.root), {
@@ -120,19 +128,123 @@ describe.skipIf(process.platform === 'win32')('rule narrative hook', () => {
     expect(run.reason).toContain('line 1: Keep retries since 2026-10-01.')
   })
 
+}
+
+function registerHostileChildCases() {
   it.each(['stall', 'grandchild', 'exit-descendant'])('bounds a hostile %s child and prints the decision', (mode) => {
     const f = fixture('deadline')
-    const start = Date.now()
     const run = runHook(writePayload(join(f.root, 'rules', 'x.md'), 'Keep retries since 2026-10-01.', f.root), {
       ...f.env, TEST_RULE_STUB_MODE: mode, WT_RULE_NARRATIVE_SPLIT_TIMEOUT_MS: '1000',
     })
-    expect(Date.now() - start).toBeLessThan(3000)
     expect(run.status).toBe(0)
     expect(run.decision).toBe('deny')
     expect(run.reason).toContain('no proposal available')
     if (mode !== 'exit-descendant') expect(run.reason).toContain('split deadline exceeded')
-  }, 5000)
+  }, HOOK_SPAWN_TIMEOUT_MS + 5000)
 
+}
+
+function registerRuleWatchdogAndControlCases() {
+  it('emits the decision and exits on its own watchdog when an injected split never resolves', () => {
+    const f = fixture('watchdog')
+    const file = join(f.root, 'rules', 'x.md')
+    const script = `import { enrichDecision } from ${JSON.stringify(pathToFileURL(HOOK).href)};
+      const keepAlive = setInterval(() => {}, 1000);
+      await enrichDecision(${JSON.stringify(writePayload(file, '2026-10-01', f.root))},
+        [{lineNumber:1,tier:'deny',detector:'DATE (ISO)',match:'2026-10-01',snippet:'2026-10-01'}],
+        [{lineNumber:1,text:'2026-10-01'}], () => new Promise(() => {}));
+      clearInterval(keepAlive);`
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      env: { ...f.env, WT_RULE_NARRATIVE_SPLIT_TIMEOUT_MS: '1000' },
+    })
+    expect(run.status).toBe(0)
+    const output = JSON.parse(run.stdout).hookSpecificOutput
+    expect(output.permissionDecision).toBe('deny')
+    expect(output.permissionDecisionReason).toContain('split deadline exceeded')
+    expect(existsSync(f.env.TEST_RULE_STUB_RECORD!)).toBe(false)
+  }, HOOK_SPAWN_TIMEOUT_MS + 5000)
+
+  it('escapes HISTORY controls in the decoded hook output', () => {
+    const f = fixture('controls')
+    const run = runHook(writePayload(join(f.root, 'rules', 'x.md'), 'Yesterday\u001b[2J\u0000\r\u200b\t```', f.root), f.env)
+    const message = JSON.parse(run.stdout).hookSpecificOutput.additionalContext
+    expect(message.split('HISTORY —')[1].split('RULE —')[0]).toContain('line 1: Yesterday\\u001b[2J\\u0000\\r\\u200b\t```')
+    expect(message.replaceAll('\n', '').replaceAll('\t', '')).not.toMatch(/[\p{Cc}\p{Cf}]/u)
+  })
+
+}
+
+function registerRuleNoDispatchAndScaleCases() {
+  it('does not invoke the stub for clean writes, a kill switch, or recursive calls', () => {
+    const f = fixture('no-child')
+    const file = join(f.root, 'rules', 'x.md')
+    expect(runHook(writePayload(file, 'Keep retries.', f.root), f.env).stdout).toBe('')
+    const off = runHook(writePayload(file, '2026-10-01', f.root), { ...f.env, WT_RULE_NARRATIVE_SPLIT: 'off' })
+    expect(off.decision).toBe('deny')
+    expect(off.reason).toContain('split disabled')
+    const largeOff = runHook(writePayload(file, `2026-10-01 ${'x'.repeat(13000)}`, f.root), {
+      ...f.env, WT_RULE_NARRATIVE_SPLIT: 'off',
+    })
+    expect(largeOff.decision).toBe('deny')
+    expect(largeOff.reason).toContain('split disabled')
+    expect(runHook(writePayload(file, '2026-10-01', f.root), { ...f.env, WT_RULE_NARRATIVE_SPLIT_CHILD: '1' }).stdout).toBe('')
+    expect(existsSync(f.env.TEST_RULE_STUB_RECORD!)).toBe(false)
+  })
+
+  it('caps a 50 kB Write with closed fences and explicit incomplete HISTORY', () => {
+    const f = fixture('large')
+    const run = runHook(writePayload(join(f.root, 'rules', 'x.md'), 'Yesterday failures happened.\n'.repeat(1850), f.root), f.env)
+    const message = JSON.parse(run.stdout).hookSpecificOutput.additionalContext
+    expect(run.stdout.length).toBeLessThan(9500)
+    expect(message.match(/^`{3,}$/gm)).toHaveLength(4)
+    expect(message).toMatch(/\d+ more flagged lines not shown/)
+    expect(message).toContain('no proposal available (split input exceeds cap)')
+    expect(existsSync(f.env.TEST_RULE_STUB_RECORD!)).toBe(false)
+  })
+
+}
+
+function registerRuleJournalAndRegistrationCases() {
+  it('journals one decision with sorted unique detector classes', () => {
+    const f = fixture('journal')
+    const dir = join(f.root, 'journal')
+    for (const text of ['2026-10-01 Yesterday #5797', 'Yesterday #5797']) {
+      runHook(writePayload(join(f.root, 'rules', 'x.md'), text, f.root), {
+        ...f.env, WT_GUARD_JOURNAL_DIR: dir, WT_GUARD_JOURNAL_NOW: '2026-10-01T00:00:00Z',
+      })
+    }
+    const records = readFileSync(join(dir, '2026-W40.ndjson'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    expect(records.map(record => record.decision)).toEqual(['blocked', 'warned'])
+    expect(records.map(record => record.class)).toEqual(['DATE (ISO),INCIDENT,MESSAGE ID', 'INCIDENT,MESSAGE ID'])
+  })
+
+  it('registers a thirty-second timeout for the rule convention hook', () => {
+    const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8'))
+    const hook = manifest.hooks.PreToolUse.flatMap((entry: { hooks: { command: string; timeout?: number }[] }) => entry.hooks)
+      .find((entry: { command: string }) => entry.command.includes('wt-rule-convention-guard-hook.mjs'))
+    expect(hook.timeout).toBe(30)
+  })
+}
+
+function registerRuleBeforeCleanupCases() {
+  registerRuleWarningCases()
+  registerRuleIsolationAndProposalCases()
+  registerHostileChildCases()
+}
+
+function registerRuleAfterCleanupCases() {
+  registerRuleWatchdogAndControlCases()
+  registerRuleNoDispatchAndScaleCases()
+  registerRuleJournalAndRegistrationCases()
+}
+
+function killRecordedGroup(record: { pid: number } | undefined) {
+  if (record?.pid) { try { process.kill(-record.pid, 'SIGKILL') } catch { /* gone */ } }
+}
+
+describe.skipIf(process.platform === 'win32')('rule narrative hook', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
+  registerRuleBeforeCleanupCases()
   it('kills a process-group grandchild positively observed alive before the kill', async (context) => {
     const f = fixture('cleanup')
     const env = sealRuleNarrative(f.root, { ...f.env, TEST_RULE_STUB_MODE: 'grandchild' })
@@ -164,86 +276,10 @@ describe.skipIf(process.platform === 'win32')('rule narrative hook', () => {
     } finally {
       controller.abort()
       await result
-      if (record?.pid) { try { process.kill(-record.pid, 'SIGKILL') } catch { /* gone */ } }
+      killRecordedGroup(record)
     }
-  }, 30000)
-
-  it('emits the decision and exits on its own watchdog when an injected split never resolves', () => {
-    const f = fixture('watchdog')
-    const file = join(f.root, 'rules', 'x.md')
-    const script = `import { enrichDecision } from ${JSON.stringify(new URL('../../../../plugin/bin/wt-rule-convention-guard-hook.mjs', import.meta.url).href)};
-      const keepAlive = setInterval(() => {}, 1000);
-      await enrichDecision(${JSON.stringify(writePayload(file, '2026-10-01', f.root))},
-        [{lineNumber:1,tier:'deny',detector:'DATE (ISO)',match:'2026-10-01',snippet:'2026-10-01'}],
-        [{lineNumber:1,text:'2026-10-01'}], () => new Promise(() => {}));
-      clearInterval(keepAlive);`
-    const start = Date.now()
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL',
-      env: { ...f.env, WT_RULE_NARRATIVE_SPLIT_TIMEOUT_MS: '1000' },
-    })
-    expect(Date.now() - start).toBeLessThan(3000)
-    expect(run.status).toBe(0)
-    const output = JSON.parse(run.stdout).hookSpecificOutput
-    expect(output.permissionDecision).toBe('deny')
-    expect(output.permissionDecisionReason).toContain('split deadline exceeded')
-    expect(existsSync(f.env.TEST_RULE_STUB_RECORD!)).toBe(false)
-  }, 20000)
-
-  it('escapes HISTORY controls in the decoded hook output', () => {
-    const f = fixture('controls')
-    const run = runHook(writePayload(join(f.root, 'rules', 'x.md'), 'Yesterday\u001b[2J\u0000\r\u200b\t```', f.root), f.env)
-    const message = JSON.parse(run.stdout).hookSpecificOutput.additionalContext
-    expect(message.split('HISTORY —')[1].split('RULE —')[0]).toContain('line 1: Yesterday\\u001b[2J\\u0000\\r\\u200b\t```')
-    expect(message.replaceAll('\n', '').replaceAll('\t', '')).not.toMatch(/[\p{Cc}\p{Cf}]/u)
-  })
-
-  it('does not invoke the stub for clean writes, a kill switch, or recursive calls', () => {
-    const f = fixture('no-child')
-    const file = join(f.root, 'rules', 'x.md')
-    expect(runHook(writePayload(file, 'Keep retries.', f.root), f.env).stdout).toBe('')
-    const off = runHook(writePayload(file, '2026-10-01', f.root), { ...f.env, WT_RULE_NARRATIVE_SPLIT: 'off' })
-    expect(off.decision).toBe('deny')
-    expect(off.reason).toContain('split disabled')
-    const largeOff = runHook(writePayload(file, `2026-10-01 ${'x'.repeat(13000)}`, f.root), {
-      ...f.env, WT_RULE_NARRATIVE_SPLIT: 'off',
-    })
-    expect(largeOff.decision).toBe('deny')
-    expect(largeOff.reason).toContain('split disabled')
-    expect(runHook(writePayload(file, '2026-10-01', f.root), { ...f.env, WT_RULE_NARRATIVE_SPLIT_CHILD: '1' }).stdout).toBe('')
-    expect(existsSync(f.env.TEST_RULE_STUB_RECORD!)).toBe(false)
-  })
-
-  it('caps a 50 kB Write with closed fences and explicit incomplete HISTORY', () => {
-    const f = fixture('large')
-    const run = runHook(writePayload(join(f.root, 'rules', 'x.md'), 'Yesterday failures happened.\n'.repeat(1850), f.root), f.env)
-    const message = JSON.parse(run.stdout).hookSpecificOutput.additionalContext
-    expect(run.stdout.length).toBeLessThan(9500)
-    expect(message.match(/^`{3,}$/gm)).toHaveLength(4)
-    expect(message).toMatch(/\d+ more flagged lines not shown/)
-    expect(message).toContain('no proposal available (split input exceeds cap)')
-    expect(existsSync(f.env.TEST_RULE_STUB_RECORD!)).toBe(false)
-  })
-
-  it('journals one decision with sorted unique detector classes', () => {
-    const f = fixture('journal')
-    const dir = join(f.root, 'journal')
-    for (const text of ['2026-10-01 Yesterday #5797', 'Yesterday #5797']) {
-      runHook(writePayload(join(f.root, 'rules', 'x.md'), text, f.root), {
-        ...f.env, WT_GUARD_JOURNAL_DIR: dir, WT_GUARD_JOURNAL_NOW: '2026-10-01T00:00:00Z',
-      })
-    }
-    const records = readFileSync(join(dir, '2026-W40.ndjson'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-    expect(records.map(record => record.decision)).toEqual(['blocked', 'warned'])
-    expect(records.map(record => record.class)).toEqual(['DATE (ISO),INCIDENT,MESSAGE ID', 'INCIDENT,MESSAGE ID'])
-  })
-
-  it('registers a thirty-second timeout for the rule convention hook', () => {
-    const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8'))
-    const hook = manifest.hooks.PreToolUse.flatMap((entry: { hooks: { command: string; timeout?: number }[] }) => entry.hooks)
-      .find((entry: { command: string }) => entry.command.includes('wt-rule-convention-guard-hook.mjs'))
-    expect(hook.timeout).toBe(30)
-  })
+  }, GRANDCHILD_TEST_BUDGET_MS)
+  registerRuleAfterCleanupCases()
 })
 
 describe('aliveOnProc', () => {

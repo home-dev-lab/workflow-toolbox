@@ -40,6 +40,13 @@ export function laneLaunchAdmissionLockPath({ env = process.env, home, ...option
   return join(root, 'launch-admission.lock')
 }
 
+// A lane queued on the suite lock is not counted; the refusal says how many, so a full house of
+// working lanes and a full house of queued ones read differently.
+function refusalLine(live) {
+  const queued = live.excludedCount > 0 ? ` (${live.excludedCount} queued on the suite lock, not counted)` : ''
+  return `wt-lane: Refused: ${live.count} lanes running${queued}, cap ${LANE_LAUNCH_CAP}; wait for a lane to exit, then retry the same wt-lane command`
+}
+
 function admissionLease(options, initial) {
   let workerPid = null
   let verifyWorker = () => false
@@ -212,7 +219,7 @@ export async function withLaneLaunchAdmission(launch, options = {}) {
     detach = releaseOnExit(claim, () => lease?.abort())
     const live = resolved.counter(LANE_PROCESS_NAMES)
     if (live.state === 'ok' && live.count >= LANE_LAUNCH_CAP) {
-      resolved.warn(`wt-lane: Refused: ${live.count} lanes live, cap ${LANE_LAUNCH_CAP}; wait for a lane to exit, then retry the same wt-lane command`)
+      resolved.warn(refusalLine(live))
       return 1
     }
     lease = admissionLease(resolved, live)

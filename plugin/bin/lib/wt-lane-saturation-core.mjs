@@ -1,5 +1,6 @@
 import { stripNonCommandText } from './command-invocation.mjs'
 import { inspectLaneLockWait, pgrepLaneName } from './host/lane-lock-wait.mjs'
+import { inspectLaneQueueWait } from './host/lane-queue-wait.mjs'
 
 /** Shared default for hook and wt-lane admission. The hook's explicit environment override
  *  changes its advisory/deny bound; wt-lane retains this hard launch ceiling. */
@@ -37,8 +38,19 @@ export function stripNonExecutedText(command) {
   return out
 }
 
+/** The default wait inspector: a lane queued on the suite lock (proved from its supervision record,
+ *  its process shape and the host queue), else a lane blocked in a synchronous lock client. Only a
+ *  `waiting` verdict discounts a lane; every other answer leaves it counted. */
+export function inspectLaneWait(pid) {
+  const queued = inspectLaneQueueWait(pid)
+  if (queued?.state === 'waiting') return queued
+  const chained = inspectLaneLockWait(pid)
+  if (chained?.state === 'waiting') return chained
+  return { state: 'unknown', reason: `${queued?.reason ?? 'no queue-wait verdict'}; ${chained?.reason ?? 'no lock-wait verdict'}` }
+}
+
 function counterOptions(options) {
-  return { pgrep: options?.pgrep ?? pgrepLaneName, inspectLockWait: options?.inspectLockWait ?? inspectLaneLockWait }
+  return { pgrep: options?.pgrep ?? pgrepLaneName, inspectLockWait: options?.inspectLockWait ?? inspectLaneWait }
 }
 
 function failedPgrepStatus(res) {
@@ -95,15 +107,29 @@ export function countLaneProcessesReal(names = LANE_PROCESS_NAMES, ownedPids = n
   return countNonWaitingLanes([...matchedPids], inspectLockWait)
 }
 
+function isProvedWait(evidence) {
+  return evidence?.state === 'waiting' && typeof evidence.reason === 'string' && evidence.reason.trim() !== ''
+}
+
+// One waiter key stands for one queued request: a second pid carrying the same key is a lane that
+// was not proved to be that request, so it stays counted.
+function claimWaiterKey(evidence, claimed) {
+  const key = typeof evidence.waiterKey === 'string' && evidence.waiterKey !== '' ? evidence.waiterKey : null
+  if (key === null) return true
+  if (claimed.has(key)) return false
+  claimed.add(key)
+  return true
+}
+
 function countNonWaitingLanes(matchedPids, inspectLockWait) {
   const pids = []
   const excluded = []
+  const claimed = new Set()
   for (const pid of matchedPids) {
     let evidence
     try { evidence = inspectLockWait(pid) } catch { /* a broken idle detector must retain the lane */ }
-    if (evidence?.state === 'waiting' && typeof evidence.reason === 'string' && evidence.reason.trim()) {
-      excluded.push({ pid, reason: evidence.reason })
-    } else pids.push(pid)
+    if (isProvedWait(evidence) && claimWaiterKey(evidence, claimed)) excluded.push({ pid, reason: evidence.reason })
+    else pids.push(pid)
   }
   return { state: 'ok', count: pids.length, pids, liveCount: matchedPids.length, excludedCount: excluded.length, excluded }
 }
