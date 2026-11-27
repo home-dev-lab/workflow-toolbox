@@ -34,6 +34,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   so retention cannot immediately prune newly acknowledged old events. Gate and queue output,
   supervision notices and recovery WAKEs keep their existing main-owned channels.
 
+- Quota-watcher account-cache test fixtures now pin `USERPROFILE` alongside `HOME` so Windows resolves the fixture's home directory, with regression cases covering competing home variables and `os.homedir()`.
+
 ## [0.203.0] - 2026-11-25
 
 ### Added

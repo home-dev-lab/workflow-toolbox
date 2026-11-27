@@ -97,11 +97,20 @@ function resolvedValue(source: string, captured: string) {
   return /^[A-Za-z_$][\w$]*$/.test(captured) ? declaredValue(source, captured) ?? captured : captured
 }
 
+// The array-form capture runs to the next comma, bracket or newline, so a flag passed as the last
+// argument of a call keeps the call's closing parenthesis. Drop parentheses the value never opened.
+function withoutUnopenedClose(value: string) {
+  let result = value
+  const count = (text: string, char: string) => text.split(char).length - 1
+  while (result.endsWith(')') && count(result, ')') > count(result, '(')) result = result.slice(0, -1).trimEnd()
+  return result
+}
+
 function importFlagViolations(source: string) {
   const found: Array<{ value: string, ok: boolean }> = []
   let parsed: ReturnType<typeof parsedFlags> | undefined
   for (const match of source.matchAll(ARRAY_FORM)) {
-    const captured = match[1]?.trim() ?? ''
+    const captured = withoutUnopenedClose(match[1]?.trim() ?? '')
     const resolved = resolvedValue(source, captured)
     if (isUrlValue(resolved)) { found.push({ value: captured, ok: true }); continue }
     // Parse only a not-ok regex verdict: scanning from a match cannot recover its context.
@@ -307,4 +316,15 @@ describe('node --import / --loader arguments are URLs', () => {
     ]))
     expect(violations).toEqual([])
   })
+})
+
+it('accepts a URL argument that closes the enclosing call', () => {
+  const sample = [
+    "nodeArgs.push('--import', pathToFileURL(preload).href)",
+    "nodeArgs.push('--import', preload)",
+  ].join('\n')
+  expect(importFlagViolations(sample).map(({ value, ok }) => `${ok ? 'ok' : 'BAD'} ${value}`)).toEqual([
+    'ok pathToFileURL(preload).href',
+    'BAD preload',
+  ])
 })
