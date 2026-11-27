@@ -5,6 +5,8 @@
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
+// @ts-expect-error Standalone differential helper has no declaration surface.
+import { assertRootStateEquivalent } from './helpers/lane-queue-equivalence.mjs'
 
 const LIB = join(fileURLToPath(new URL('../../../..', import.meta.url)), 'plugin/bin/lib')
 const { inspectLaneQueueWait } = await import(pathToFileURL(join(LIB, 'host/lane-queue-wait.mjs')).href)
@@ -55,8 +57,9 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
 
 const inspect = (deps: Record<string, unknown>) => inspectLaneQueueWait(100, deps)
 
-describe('inspectLaneQueueWait with injected readers', () => {
+function registerTicketTests() {
   it('proves a lane waiting when every source agrees', () => {
+    expect(assertRootStateEquivalent()).toBe(200)
     expect(inspect(makeDeps().deps)).toMatchObject({ state: 'waiting', waiterKey: 'r1', reason: expect.stringContaining('ticket 7') })
   })
 
@@ -90,6 +93,9 @@ describe('inspectLaneQueueWait with injected readers', () => {
     expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'no live lock holder ahead of the broker ticket' })
   })
 
+}
+
+function registerRecordTests() {
   it('counts a lane whose broker holds the lock', () => {
     const fixture = makeDeps()
     fixture.holders[STATIC_ROOT] = { pid: 81, startTime: 810, pidNamespace: NS }
@@ -123,6 +129,9 @@ describe('inspectLaneQueueWait with injected readers', () => {
     expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'queue-wait evidence changed during inspection' })
   })
 
+}
+
+function registerPollingTests() {
   it('counts a lane started by another lane', () => {
     const fixture = makeDeps()
     fixture.table.set(90, { ...fixture.table.get(90)!, comm: 'codex' })
@@ -151,6 +160,9 @@ describe('inspectLaneQueueWait with injected readers', () => {
     expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'lane shell zsh is not waiting on a child' })
   })
 
+}
+
+function registerUnreadableTests() {
   it('counts a lane when a held root names no readable holder', () => {
     const fixture = makeDeps()
     fixture.holders[STATIC_ROOT] = null
@@ -167,4 +179,11 @@ describe('inspectLaneQueueWait with injected readers', () => {
   it('counts every lane on a platform other than Linux', () => {
     expect(inspect(makeDeps({ platform: 'darwin' }).deps)).toEqual({ state: 'unknown', reason: 'queue-wait evidence unavailable on darwin' })
   })
+}
+
+describe('inspectLaneQueueWait with injected readers', () => {
+  registerTicketTests()
+  registerRecordTests()
+  registerPollingTests()
+  registerUnreadableTests()
 })

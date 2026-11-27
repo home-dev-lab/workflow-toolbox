@@ -102,6 +102,7 @@ export const spawningTestFiles = [
   'packages/build/test/lane-postdiff-check-cli.test.ts',
   'packages/build/test/lane-probe.test.ts',
   'packages/build/test/lane-queue-deadline.test.ts',
+  'packages/build/test/lane-queue-wait-real.test.ts',
   'packages/build/test/lane-sandbox-git-history.test.ts',
   'packages/build/test/lane-sandbox.test.ts',
   'packages/build/test/lane-saturation-hook.test.ts',

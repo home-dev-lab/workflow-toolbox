@@ -202,6 +202,10 @@ function sameLiveIdentity(record, row) {
   return Boolean(row) && typeof row.namespace === 'string' && row.namespace !== '' && sameIdentity(record, row)
 }
 
+function otherLockHolder(holder, holderRow, broker) {
+  return holderRow && holder.pid !== broker.pid && sameLiveIdentity(holder, holderRow) ? { pid: holderRow.pid, startTime: holderRow.startTime } : null
+}
+
 function readRootState(root, broker, deps) {
   const now = deps.now()
   const lock = deps.readLock({ env: deps.env, root, now: () => now })
@@ -215,7 +219,7 @@ function readRootState(root, broker, deps) {
     root,
     tickets: tickets.map((entry) => entry.number),
     brokerHolds: Boolean(holder) && (holder.pid === broker.pid || sameLiveIdentity(holder, broker)),
-    otherHolder: holderRow && holder.pid !== broker.pid && sameLiveIdentity(holder, holderRow) ? { pid: holderRow.pid, startTime: holderRow.startTime } : null,
+    otherHolder: otherLockHolder(holder, holderRow, broker),
   }
 }
 

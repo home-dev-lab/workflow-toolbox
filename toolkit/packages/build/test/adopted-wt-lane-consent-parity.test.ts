@@ -4,7 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { writeSaturatedLaneCounter } from './helpers/saturated-lane-counter.js'
+import { mixedLaneCounterSource, writeSaturatedLaneCounter } from './helpers/saturated-lane-counter.js'
 // @ts-expect-error ESM fixture helper
 import { writeIsolatedLaneLauncher } from './helpers/isolated-lane-launcher.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -208,13 +208,16 @@ function launch(f: Awaited<ReturnType<typeof fixture>>, model = 'openai/gpt-5.6-
 
 it.skipIf(process.platform === 'win32').each([16, 19])('isolates adopted launches while the production counter sees %i live lanes', async (count) => {
   const f = await fixture()
-  writeSaturatedLaneCounter(join(f.root, 'bin'), count)
+  writeSaturatedLaneCounter(join(f.root, 'bin'), count + 3)
   writeFileSync(join(f.config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
-  // Keep a control on the real admission mechanism, with only its mutex isolated.
+  // Keep real admission and counting, with an isolated mutex and injected wait evidence.
   const module = new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url).href
-  const control = await runChild('production admission control', ['--input-type=module', '--eval', `import { main } from ${JSON.stringify(module)}; process.exitCode = await main({ argv: ['--dir', ${JSON.stringify(f.project)}, '--model', 'openai/gpt-5.6-luna', '--brief', ${JSON.stringify(join(f.project, 'brief.md'))}], admissionOptions: { lockPath: ${JSON.stringify(join(f.root, 'production-admission.lock'))} } })`], f.env)
+  const counterSource = mixedLaneCounterSource(new URL('../../../../plugin/bin/lib/wt-lane-saturation-core.mjs', import.meta.url).href, count)
+  const control = await runChild('production admission control', ['--input-type=module', '--eval', `${counterSource}\nimport { main } from ${JSON.stringify(module)}; process.exitCode = await main({ argv: ['--dir', ${JSON.stringify(f.project)}, '--model', 'openai/gpt-5.6-luna', '--brief', ${JSON.stringify(join(f.project, 'brief.md'))}], admissionOptions: { counter, lockPath: ${JSON.stringify(join(f.root, 'production-admission.lock'))} } })`], f.env)
   expect(control.status, control.stderr).toBe(1)
-  expect(control.stderr).toContain(`Refused: ${count} lanes live, cap 16`)
+  expect(JSON.parse(control.stdout)).toMatchObject({ state: 'ok', count, liveCount: count + 3, excludedCount: 3,
+    pids: Array.from({ length: count }, (_, index) => 2147483000 + index) })
+  expect(control.stderr).toContain(`Refused: ${count} lanes running (3 queued on the suite lock, not counted), cap 16`)
   const started = await launch(f)
   expect(started.status, started.stderr).toBe(0)
   expect(started.stdout).toMatch(/^pid=\d+$/m)
