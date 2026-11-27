@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
+import { resolveLaneReport } from './lane-report.mjs'
 
 function directoryEntries(directory, report) {
   try { return readdirSync(directory, { withFileTypes: true }) } catch (error) {
@@ -81,8 +82,4 @@ function pruneArchives(ownFile, cutoff, report) {
   }
 }
 
-function reportPresent(file) {
-  try { return statSync(file).isFile() } catch { return false }
-}
-
-export const exitNoticeStore = { load, records, reportPresent, pruneArchives }
+export const exitNoticeStore = { load, records, resolveLaneReport, pruneArchives }

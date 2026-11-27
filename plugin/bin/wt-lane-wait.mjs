@@ -8,6 +8,7 @@ import { laneHostDir } from './lib/host/lane-host-dir.mjs'
 import { legacySupervision } from './lib/lane-supervisor-core.mjs'
 import { launcherId } from './lib/launcher-routing.mjs'
 import { startLauncherWait } from './lib/launcher-wait.mjs'
+import { laneRunStartMs, resolveLaneReport } from './lib/host/lane-report.mjs'
 
 const DEFAULT_POLL = 30
 const DEFAULT_TIMEOUT = 3300
@@ -91,6 +92,15 @@ function reportSize(file) {
   try { return `${statSync(file).size}` } catch { return 'none' }
 }
 
+// `report=<bytes>` for `.lane/report.md`; a report under another name also prints its path.
+function reportField(worktree, record) {
+  const found = resolveLaneReport(worktree, laneRunStartMs(record))
+  if (found.status === 'unknown') return 'report=unknown'
+  if (found.status === 'none') return found.older ? `report=none older=${found.older}` : 'report=none'
+  const size = reportSize(found.path)
+  return path.basename(found.path) === 'report.md' ? `report=${size}` : `report=${size} reportPath=${found.path}`
+}
+
 function publicationPending(record) {
   return ['terminating', 'launch-failed', 'exited', 'abandoned'].includes(record?.state)
 }
@@ -118,7 +128,7 @@ function terminalCause(exit, record) {
 
 function printDone(exit, record, lane, log) {
   const cause = terminalCause(exit, record)
-  process.stdout.write(`LANE DONE exit=${exit.text}${cause} report=${reportSize(path.join(lane, 'report.md'))} log=${log}\n`)
+  process.stdout.write(`LANE DONE exit=${exit.text}${cause} ${reportField(path.dirname(lane), record)} log=${log}\n`)
   return exit.status
 }
 

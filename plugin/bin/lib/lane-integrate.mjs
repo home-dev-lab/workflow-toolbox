@@ -7,6 +7,8 @@ import { assertArchiveOutsideWorktree, readWorktreeRetentionMarker } from './lif
 import { hardenedGitArgs } from './host/hardened-git.mjs'
 import { laneHostDir, readWorktreeRegular } from './host/lane-host-dir.mjs'
 import { readSuiteLock } from './suite-lock.mjs'
+import { laneRunStartMs, resolveLaneReport, standardLaneReport } from './host/lane-report.mjs'
+import { readCurrentSupervision } from './lane-supervisor-core.mjs'
 import { prepareCertification, certifyIntegration, cleanupCertification, certifiedIndexDifference } from './host/integration-quality.mjs'
 
 const STEP_NAMES = ['preflight', 'commit', 'merge', 'archive', 'pre-remove-check', 'remove', 'ci-branch', 'push', 'dispatch']
@@ -103,26 +105,44 @@ function verificationSection(report) {
   return lines.slice(heading + 1, nextHeading < 0 ? undefined : nextHeading).join('\n').trim()
 }
 
-function preflight(options, runner) {
-  if (!options.message || !fs.existsSync(options.message) || !fs.statSync(options.message).isFile()) throw new Error(`commit message file is missing: ${options.message ?? '(not provided)'}`)
-  const message = fs.readFileSync(options.message, 'utf8')
-  if (!message.trim()) throw new Error(`commit message file is empty: ${options.message}`)
+// The report of the lane's latest default-slot run; without a readable record no cutoff applies.
+// A `.lane/report.md` older than that run is still accepted, as before named reports were searched.
+function laneReportPath(dir) {
+  const found = resolveLaneReport(dir, laneRunStartMs(readCurrentSupervision(dir, null)))
+  if (found.status === 'present') return found.path
+  const standard = found.status === 'none' ? standardLaneReport(dir) : null
+  if (standard) return standard
+  const detail = found.status === 'unknown' ? `.lane could not be read (${found.error})`
+    : `none found among ${found.searched.join(', ')}${found.older ? ` (older: ${found.older})` : ''}`
+  throw new Error(`lane report is missing or empty: ${detail}`)
+}
+
+function readCommitMessage(file) {
+  if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`commit message file is missing: ${file ?? '(not provided)'}`)
+  const message = fs.readFileSync(file, 'utf8')
+  if (!message.trim()) throw new Error(`commit message file is empty: ${file}`)
   const commitSubject = message.split(/\r?\n/, 1)[0].trim()
-  if (!commitSubject) throw new Error(`commit message first line is empty: ${options.message}`)
-  options.dir = canonical(options.dir)
-  options.into = canonical(options.into)
+  if (!commitSubject) throw new Error(`commit message first line is empty: ${file}`)
+  return { message, commitSubject }
+}
+
+function assertWorktreePair(options, runner) {
   assertRegisteredWorktree(runner, options.dir)
   assertRegisteredWorktree(runner, options.into)
   if (!sameWorktreePath(commonGitDir(runner, options.dir), commonGitDir(runner, options.into))) throw new Error('--dir and --into must be worktrees of the same repository')
   const integrationStatus = git(runner, options.into, ['status', '--porcelain']).trim()
   if (integrationStatus) throw new Error(`integration worktree is dirty: ${integrationStatus.split(/\r?\n/).join(', ')}`)
-  const reportPath = path.join(options.dir, '.lane', 'report.md')
+}
+
+function readLaneReport(dir) {
+  const reportPath = laneReportPath(dir)
   if (!fs.existsSync(reportPath) || !fs.statSync(reportPath).isFile() || !fs.readFileSync(reportPath, 'utf8').trim()) throw new Error(`lane report is missing or empty: ${reportPath}`)
-  const report = fs.readFileSync(reportPath, 'utf8')
-  const verification = verificationSection(report)
+  const verification = verificationSection(fs.readFileSync(reportPath, 'utf8'))
   if (!verification) throw new Error(`lane report has no non-empty ## Verification section: ${reportPath}`)
-  const marker = readWorktreeRetentionMarker(options.dir)
-  if (marker) throw new Error(`worktree removal refused by retention marker for card ${marker.cardId}; use the sanctioned command wt-worktree-remove.mjs`)
+  return { reportPath, verification }
+}
+
+function laneState(options, runner, verification) {
   const status = git(runner, options.dir, ['status', '--porcelain']).split(/\r?\n/)
     .filter((line) => line && !line.slice(3).split(' -> ').some((name) => name === '.lane' || name.startsWith(`.lane${path.sep}`) || name.startsWith('.lane/')))
     .join('\n')
@@ -131,21 +151,37 @@ function preflight(options, runner) {
   const saysClean = /\b(clean (?:tree|worktree|working tree)|working tree clean|git status[^\n]*clean)\b/i.test(verification)
   if (saysChanges && !status && ahead === 0) throw new Error('report claims changes/no commit, but the lane is clean and not ahead')
   if (saysClean && status) throw new Error('report claims a clean tree, but git status reports changes')
-  options.reportPath = reportPath
-  options.messageText = message
-  options.commitSubject = commitSubject
-  options.mergeSubject = options.mergeSubject ?? `merge: ${commitSubject}`
+  return { status, ahead }
+}
+
+function recordIntegrationTargets(options, runner) {
   options.laneBranch = git(runner, options.dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']).trim()
   options.laneTip = git(runner, options.dir, ['rev-parse', 'HEAD']).trim()
   options.integrationHead = git(runner, options.into, ['rev-parse', 'HEAD']).trim()
-  options.hasChanges = Boolean(status)
-  options.ahead = ahead
   options.repoRoot = canonical(git(runner, options.into, ['rev-parse', '--show-toplevel']).trim())
   options.gitDir = commonGitDir(runner, options.into)
   options.archiveRoot = path.resolve(options.archiveRoot ?? path.join(options.repoRoot, '.claude', 'reports'))
   options.archiveDestination = path.join(options.archiveRoot, path.basename(options.dir), 'lane')
   assertArchiveOutsideWorktree({ root: options.dir, archiveRoot: options.archiveRoot, target: options.archiveDestination })
   options.authorizeFile = path.resolve(options.authorizeFile ?? path.join(options.gitDir, 'wt-push-authorized.json'))
+}
+
+function preflight(options, runner) {
+  const { message, commitSubject } = readCommitMessage(options.message)
+  options.dir = canonical(options.dir)
+  options.into = canonical(options.into)
+  assertWorktreePair(options, runner)
+  const { reportPath, verification } = readLaneReport(options.dir)
+  const marker = readWorktreeRetentionMarker(options.dir)
+  if (marker) throw new Error(`worktree removal refused by retention marker for card ${marker.cardId}; use the sanctioned command wt-worktree-remove.mjs`)
+  const { status, ahead } = laneState(options, runner, verification)
+  options.reportPath = reportPath
+  options.messageText = message
+  options.commitSubject = commitSubject
+  options.mergeSubject = options.mergeSubject ?? `merge: ${commitSubject}`
+  options.hasChanges = Boolean(status)
+  options.ahead = ahead
+  recordIntegrationTargets(options, runner)
 }
 
 function resolveConflictMarkers(content) {

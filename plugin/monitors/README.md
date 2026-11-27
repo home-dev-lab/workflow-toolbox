@@ -178,11 +178,19 @@ The append-only version-1 JSONL journal is
 also receives its lane result synchronously from the lifecycle result.
 
 Completion notices scan the machine-wide lane host state, independently of the project root.
-`LANE exited: owner=... worktree=... runId=... state=... exit=... at=... report=... present|absent`
+`LANE exited: owner=... worktree=... runId=... state=... exit=... at=... report=<path> present`
 wakes the recorded owning session for both session- and pilot-owned lanes, including exits while
 the watcher was stopped. Terminal records and nonterminal records with both processes classified
 gone qualify; unknown process identity does not. Missing exit codes or exit times render as `unknown`.
 An unset or invalid `CLAUDE_CODE_SESSION_ID` disables completion notices with a stderr diagnostic.
+
+The report field comes from the shared lane report resolver (`plugin/bin/lib/host/lane-report.mjs`), which
+`wt-lane-wait.mjs` and `wt-lane.mjs integrate` also use. Only files modified since the run started count,
+less 2 s for coarse file-system timestamps. The start is the record's `launchedAt`, else the time in a
+`<pid>-<ms>` runId; with neither, no cutoff applies. A fresh `.lane/report.md` wins, else the newest
+`.lane/*report*.md` (case-insensitive, regular files only, no dotfiles). Without one the field reads
+`report=none found among .lane/report.md, .lane/*report*.md`, followed by `(older: <path>)` when a report
+from before the start exists; `report=unknown: ...` means `.lane` could not be read.
 
 Announced run IDs persist in `wt-lane-exit-notices/<session-id>.json` beside the lane host state root,
 independently of the plugin/config directory. The archive retains 24 hours and at most 10,000 entries;

@@ -167,7 +167,7 @@ test('C4 publication: a sweep finishes a reservation after history eligibility e
   assert.equal(result.ok, false)
   f.options.now += 2 * 24 * 3_600_000
   const s = scanner(f, { store: { load: () => ({ entries: new Map(), baseline: false }),
-    records: () => [], reportPresent: () => false } })
+    records: () => [], resolveLaneReport: () => ({ status: 'none', searched: [], older: null }) } })
   s.sweep()
   assert.equal(readdirSync(path.join(f.box, 'pending')).length, 1, 'the sweep must promote the source before a reader runs')
   assert.equal(events.takeLauncherEvent('delegate', f.options)?.line, 'old', 'a reserved source must be delivered without re-appending expired history')

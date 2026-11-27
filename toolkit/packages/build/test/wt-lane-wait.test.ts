@@ -302,6 +302,14 @@ describe('wt-lane-wait', () => {
     expect(readFileSync(join(f.lane, 'run.log'), 'utf8')).toContain('EXIT=0')
   })
 
+  it('reports a report written under a brief-chosen name with its size and path', () => {
+    const f = fixture("const fs = require('node:fs'); setTimeout(() => { fs.appendFileSync('.lane/run.log', 'EXIT=0\\n'); setTimeout(() => {}, 80) }, 80)")
+    writeFileSync(join(f.lane, 'B7-lane-report-r2.md'), 'named')
+    const result = run(f.root)
+    expect(result.status, failureDiagnostic(f, result)).toBe(0)
+    expect(result.stdout.trim()).toContain(` report=5 reportPath=${join(f.lane, 'B7-lane-report-r2.md')} log=`)
+  })
+
   it('shows detached fixture errors and visible receipt lines in failure diagnostics', () => {
     const f = fixture("throw new Error('fixture publication failed')")
     const result = run(f.root)

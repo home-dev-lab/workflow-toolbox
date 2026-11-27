@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { laneHostStateRoot } from './host/lane-host-dir.mjs'
 import { exitNoticeStore } from './host/lane-exit-store.mjs'
+import { laneRunStartMs } from './host/lane-report.mjs'
 import { classifyLane as defaultClassifyLane, writeJsonAtomic } from './lane-supervisor-core.mjs'
 import { deliverLauncherRoute, routeLauncherEvent, storedLauncherRoute } from './launcher-routing.mjs'
 import { pendingLauncherEvents } from './host/launcher-events.mjs'
@@ -30,11 +31,17 @@ function completedEntry(record, modifiedAt, settings, now) {
   return at >= now - settings.lookbackMs ? { runId: record.runId, at } : null
 }
 
+function reportField(record, store) {
+  const found = store.resolveLaneReport(record.worktree, laneRunStartMs(record))
+  if (found.status === 'present') return `report=${found.path} present`
+  if (found.status === 'unknown') return `report=unknown: .lane could not be read (${found.error})`
+  return `report=none found among ${found.searched.join(', ')}${found.older ? ` (older: ${found.older})` : ''}`
+}
+
 function completionLine(record, store) {
-  const report = path.join(record.worktree, '.lane', 'report.md')
   const exit = Number.isFinite(record.exit) ? record.exit : 'unknown'
   const fields = `owner=${record.owner ?? 'unknown'} worktree=${record.worktree} runId=${record.runId} state=${record.state} exit=${exit} at=${record.exitedAt ?? 'unknown'}`
-  return singleLine(`LANE exited: ${fields} report=${report} ${store.reportPresent(report) ? 'present' : 'absent'}`)
+  return singleLine(`LANE exited: ${fields} ${reportField(record, store)}`)
 }
 
 function boundedArchive(archive, now, settings) {
