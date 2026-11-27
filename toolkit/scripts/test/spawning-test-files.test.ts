@@ -106,8 +106,10 @@ const bindingCensusCases = [
   ['type-only named import clause', "import type { spawn } from 'node:child_process'; spawn('node')", false],
   ['type-only named import specifier', "import { type spawn as run } from 'node:child_process'; run('node')", false],
   ['mixed named value import', "import { type spawn, execFile as run } from 'node:child_process'; run('node')", true],
-  ['unawaited dynamic import member', "const cp = import('node:child_process'); cp.spawn('node')", false],
-  ['unawaited dynamic import destructure', "const { spawn } = import('node:child_process'); spawn('node')", false],
+  // An unawaited import still counts: a callback can reuse its name for the resolved module.
+  ['unawaited dynamic import member counts conservatively', "const cp = import('node:child_process'); cp.spawn('node')", true],
+  ['unawaited dynamic import destructure counts conservatively', "const { spawn } = import('node:child_process'); spawn('node')", true],
+  ['promise callback reusing the import name', "const cp = import('node:child_process'); await cp.then(cp => cp.spawnSync('node'))", true],
   ['namespace sync destructure', "import * as cp from 'node:child_process'; const { spawnSync } = cp; spawnSync('node')", true],
   ['default async destructure', "import cp from 'child_process'; const { spawn } = cp; spawn('node')", true],
   ['default sync member', "import cp from 'node:child_process'; cp.execFileSync('node')", true],

@@ -429,11 +429,12 @@ function testFilesUnder(directory) {
   })
 }
 
-function moduleName(node, awaited) {
+// An unawaited import() still counts: a later callback can reuse its name for the resolved module.
+function moduleName(node) {
   if (!ts.isCallExpression(node) || node.arguments.length !== 1) return undefined
   const argument = node.arguments[0]
   if (!ts.isStringLiteral(argument) || !CHILD_PROCESS_MODULES.has(argument.text)) return undefined
-  if (awaited && node.expression.kind === ts.SyntaxKind.ImportKeyword) return argument.text
+  if (node.expression.kind === ts.SyntaxKind.ImportKeyword) return argument.text
   if (ts.isIdentifier(node.expression) && node.expression.text === 'require') return argument.text
   return undefined
 }
@@ -511,9 +512,8 @@ function collectBindings(sourceFile) {
     collectImportedBindings(node, direct, namespaces)
     if (ts.isVariableDeclaration(node) && node.initializer) {
       let initializer = unwrapInitializer(node.initializer)
-      const awaited = ts.isAwaitExpression(initializer)
-      if (awaited) initializer = unwrapInitializer(initializer.expression)
-      if (moduleName(initializer, awaited)) {
+      if (ts.isAwaitExpression(initializer)) initializer = unwrapInitializer(initializer.expression)
+      if (moduleName(initializer)) {
         if (ts.isIdentifier(node.name)) namespaces.add(node.name.text)
         else collectNamedBindings(node.name)
       }
