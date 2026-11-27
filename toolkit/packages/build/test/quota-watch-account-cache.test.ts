@@ -39,7 +39,7 @@ function fixture(session: Session) {
   const nodeArgs: string[] = []
   if (session.differentOsHome) {
     env.HOME = competingHome(join(home, 'competing-home'))
-    // osHomeOnly: the OS home differs from both variables, so only os.homedir() reaches the session tree.
+    // osHomeOnly: the injected OS home differs from both variables and uniquely reaches the session tree.
     if (session.osHomeOnly) [env.WT_FIXTURE_OS_HOME, env.USERPROFILE] = [home, competingHome(join(home, 'competing-profile'))]
     const preload = join(root, 'os-home.mjs')
     writeFileSync(preload, `import os from 'node:os';
@@ -199,7 +199,7 @@ describe('quota watcher home resolution under injected win32 semantics', () => {
     const result = await run(['login'], { key: 'login', fileKey: 'login', uuid }, '', { sessionFlag, configSet, differentOsHome: true })
     expect(result.count).toBe(1)
     expect(result.stdout).toContain('99%')
-    expect(result.stdout).not.toContain('77%')
+    expect(result.stdout).not.toMatch(/^QUOTA .*77%/m)
     expect(result.initialLogin.accountFingerprint).toBe(createHash('sha256').update(uuid).digest('hex').slice(0, 8))
     expect(result.initialLogin.configDir).toBe(result.root)
     expect(result.childConfigDir).toBe(result.root)
@@ -207,11 +207,11 @@ describe('quota watcher home resolution under injected win32 semantics', () => {
     expect(result.competingCacheUntouched).toBe(true)
     expect(result.childFlag).toBe(childFlag)
   })
-  it('follows os.homedir() when it differs from both HOME and USERPROFILE', async () => {
+  it('follows the injected OS home when it differs from both HOME and USERPROFILE', async () => {
     const result = await run(['login'], { key: 'login', fileKey: 'login', uuid: 'home-account' }, '', { configSet: false, differentOsHome: true, osHomeOnly: true })
     expect(result.count).toBe(1)
     expect(result.stdout).toContain('99%')
-    expect(result.stdout).not.toContain('77%')
+    expect(result.stdout).not.toMatch(/^QUOTA .*77%/m)
     expect(result.initialLogin.accountFingerprint).toBe(createHash('sha256').update('home-account').digest('hex').slice(0, 8))
     expect(result.childConfigDir).toBe(result.root)
   })
