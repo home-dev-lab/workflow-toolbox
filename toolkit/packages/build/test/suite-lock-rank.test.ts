@@ -234,8 +234,10 @@ function registerMonotonicAndRecovery() {
   it('library leases measure monotonic duration and old leases fall back to wall time', async () => {
     const root = temp(); const lease = await lock.acquireSuiteLock({ root, env: envFor(root), project: 'alpha', size: 'S' })
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3600_000)
+    // A start whose sum with 123 is inexact in binary floating point, so the check is not host dependent.
+    lease.startedMonotonic = 42.98057095643348
     const monotonic = vi.spyOn(performance, 'now').mockReturnValue(lease.startedMonotonic + 123)
-    try { lock.releaseSuiteLock(lease, { served: true }); expect(readState(root).history.alpha.heldMs, 'duration must use the monotonic lease start').toBe(123); expect(readState(root).history.alpha.overran).toBe(false) }
+    try { lock.releaseSuiteLock(lease, { served: true }); expect(readState(root).history.alpha.heldMs, 'duration must use the monotonic lease start').toBeCloseTo(123, 6); expect(readState(root).history.alpha.overran).toBe(false) }
     finally { monotonic.mockRestore(); clock.mockRestore() }
     const old = { holder: { startedAt: new Date(now - 1234).toISOString() } }
     expect(state.suiteLockReleaseOutcome(old, {}, now).heldMs).toBe(1234)
