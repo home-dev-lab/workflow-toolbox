@@ -429,6 +429,7 @@ function testFilesUnder(directory) {
   })
 }
 
+// An unawaited import() still counts: a later callback can reuse its name for the resolved module.
 function moduleName(node) {
   if (!ts.isCallExpression(node) || node.arguments.length !== 1) return undefined
   const argument = node.arguments[0]
@@ -440,7 +441,7 @@ function moduleName(node) {
 
 function collectNamedImportBindings(bindings, direct) {
   for (const element of bindings.elements) {
-    if (PROCESS_FUNCTIONS.has(element.propertyName?.text ?? element.name.text)) direct.add(element.name.text)
+    if (!element.isTypeOnly && PROCESS_FUNCTIONS.has(element.propertyName?.text ?? element.name.text)) direct.add(element.name.text)
   }
 }
 
@@ -449,6 +450,7 @@ function isValueNamespaceImport(clause) {
 }
 
 function collectClauseBindings(clause, direct, namespaces) {
+  if (clause?.isTypeOnly) return
   if (clause?.name && !clause.isTypeOnly) namespaces.add(clause.name.text)
   if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
     collectNamedImportBindings(clause.namedBindings, direct)
@@ -462,6 +464,10 @@ function collectImportedBindings(node, direct, namespaces) {
     const clause = node.importClause
     collectClauseBindings(clause, direct, namespaces)
   }
+  if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference)) {
+    const module = node.moduleReference.expression
+    if (module && ts.isStringLiteral(module) && CHILD_PROCESS_MODULES.has(module.text)) namespaces.add(node.name.text)
+  }
 }
 
 function unwrapInitializer(node) {
@@ -469,6 +475,22 @@ function unwrapInitializer(node) {
     || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)
     || ts.isTypeAssertionExpression(node)) node = node.expression
   return node
+}
+
+function isPromiseResolve(node) {
+  return ts.isCallExpression(node) && node.arguments.length === 1
+    && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'resolve'
+    && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Promise'
+}
+
+// `await`, and `Promise.resolve(...)` around a module load, still yield the module.
+function moduleInitializer(node) {
+  let current = unwrapInitializer(node)
+  for (;;) {
+    if (ts.isAwaitExpression(current)) current = unwrapInitializer(current.expression)
+    else if (isPromiseResolve(current)) current = unwrapInitializer(current.arguments[0])
+    else return current
+  }
 }
 
 function bindingPropertyName(node) {
@@ -505,8 +527,7 @@ function collectBindings(sourceFile) {
   const visit = (node) => {
     collectImportedBindings(node, direct, namespaces)
     if (ts.isVariableDeclaration(node) && node.initializer) {
-      let initializer = unwrapInitializer(node.initializer)
-      if (ts.isAwaitExpression(initializer)) initializer = unwrapInitializer(initializer.expression)
+      const initializer = moduleInitializer(node.initializer)
       if (moduleName(initializer)) {
         if (ts.isIdentifier(node.name)) namespaces.add(node.name.text)
         else collectNamedBindings(node.name)
@@ -519,6 +540,15 @@ function collectBindings(sourceFile) {
   return { direct, namespaces }
 }
 
+function isProcessCall(node, direct, namespaces) {
+  if (!ts.isCallExpression(node)) return false
+  const callee = unparenthesized(node.expression)
+  if (ts.isIdentifier(callee)) return direct.has(callee.text)
+  if (!PROCESS_FUNCTIONS.has(nativeCallKey(callee))) return false
+  const receiver = unparenthesized(callee.expression)
+  return ts.isIdentifier(receiver) && namespaces.has(receiver.text)
+}
+
 function spawnsProcess(path) {
   const source = readFileSync(path, 'utf8')
   const sourceFile = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
@@ -526,13 +556,7 @@ function spawnsProcess(path) {
   let found = false
   const visit = (node) => {
     if (found) return
-    if (ts.isCallExpression(node)) {
-      if (ts.isIdentifier(node.expression) && direct.has(node.expression.text)) found = true
-      if (ts.isPropertyAccessExpression(node.expression)
-        && ts.isIdentifier(node.expression.expression)
-        && namespaces.has(node.expression.expression.text)
-        && PROCESS_FUNCTIONS.has(node.expression.name.text)) found = true
-    }
+    if (isProcessCall(node, direct, namespaces)) found = true
     ts.forEachChild(node, visit)
   }
   visit(sourceFile)
