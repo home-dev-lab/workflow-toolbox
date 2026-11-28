@@ -75,8 +75,8 @@ describe('resolveLaneReport: precedence and directory states', () => {
 
 describe('laneRunStartMs', () => {
   it('uses launchedAt, else the launch time in a <pid>-<ms> runId, else NaN', () => {
-    expect(laneRunStartMs({ launchedAt: '2026-11-12T20:40:10.637Z', runId: '1-5' })).toBe(Date.parse('2026-11-12T20:40:10.637Z'))
-    expect(laneRunStartMs({ launchedAt: 'not a date', runId: '1916911-1794515997264' })).toBe(1794515997264)
+    expect(laneRunStartMs({ launchedAt: '2026-11-12T20:40:10.637Z', runId: '1-5' })).toBe(Date.parse('2026-11-12T20:40:10.637Z')) // float-exact: Date.parse yields integer milliseconds
+    expect(laneRunStartMs({ launchedAt: 'not a date', runId: '1916911-1794515997264' })).toBe(1794515997264) // float-exact: parsed integer from the runId
     expect(laneRunStartMs({ runId: 'custom' })).toBeNaN()
     expect(laneRunStartMs(null)).toBeNaN()
   })
