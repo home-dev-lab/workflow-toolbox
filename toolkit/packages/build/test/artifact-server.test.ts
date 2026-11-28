@@ -2478,13 +2478,18 @@ describe('owner decision 3: session lifetime and operator controls', { timeout: 
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
+    // Windows has no SIGTERM, and taskkill /T takes the detached server down with the monitor before
+    // anything deregisters, so a clean removal there goes through the shutdown-file seam.
+    const shutdown = join(stateHome, 'monitor.shutdown')
     const monitor = spawnEnsure(project, baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_IDLE_GRACE_S: '0.5',
+      ...(process.platform === 'win32' ? { WT_ARTIFACT_SERVER_TEST_SHUTDOWN_FILE: shutdown } : {}),
     }))
     const state = await waitForState(stateHome)
     await new Promise((resolve) => setTimeout(resolve, 650))
     expect(pidAlive(state.pid)).toBe(true)
-    await stopChild(monitor)
+    if (process.platform === 'win32') await requestCleanMonitorStop(monitor, shutdown)
+    else await stopChild(monitor)
     // The server was spawned detached by the monitor, so no ChildProcess handle
     // exists here. Its disappearance is the witness; the bound only contains hangs.
     await waitFor(() => pidAlive(state.pid) ? null : true, HOOK_SPAWN_TIMEOUT_MS)
@@ -2510,6 +2515,34 @@ describe('owner decision 3: session lifetime and operator controls', { timeout: 
       throw new Error(`${String(error)}; sweep diagnostic=${sweepDiagnostic(stateHome)}`)
     })
     expect(readdirSync(registrationsPath(stateHome)), `sweep diagnostic=${sweepDiagnostic(stateHome)}`).toHaveLength(0)
+  })
+})
+
+describe('owner decision 3: a registration left on disk by a killed server', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
+  it('[V3-dead-pid-grace] removes a registration a killed server left on disk once the next server starts', async () => {
+    const { project } = projectWithRoots('tree-kill-leftover')
+    const stateHome = temporaryDir('tree-kill-leftover-state')
+    const reservation = await reservePort()
+    const port = reservation.port
+    await closeServer(reservation.server)
+    const env = baseEnv(stateHome, { WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_IDLE_GRACE_S: '0.2' })
+    const first = spawnEnsure(project, env)
+    const state = await waitForState(stateHome)
+    await waitFor(async () => (await health(state)).registeredSessions === 1 ? true : null)
+    // What a Windows tree kill leaves: the server and its monitor both gone, the registration still on disk.
+    process.kill(state.pid, 'SIGKILL')
+    await stopChild(first, 'SIGKILL', false)
+    await waitFor(() => pidAlive(state.pid) ? null : true)
+    expect(registeredSessionPids(stateHome)).toEqual([first.pid])
+
+    const second = spawnEnsure(project, env)
+    const next = await waitForState(stateHome, (candidate) => candidate.pid !== state.pid)
+    trackDetached(next.pid, next)
+    await waitFor(() => {
+      const pids = registeredSessionPids(stateHome)
+      return pids.length === 1 && pids[0] === second.pid ? true : null
+    }, STATE_WAIT_MS)
+    await stopChild(second, 'SIGKILL', false)
   })
 })
 
