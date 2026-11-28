@@ -112,8 +112,9 @@ function laneReportPath(dir) {
   if (found.status === 'present') return found.path
   const standard = found.status === 'none' ? standardLaneReport(dir) : null
   if (standard) return standard
+  const older = found.older ? ' (older: ' + found.older + ')' : ''
   const detail = found.status === 'unknown' ? `.lane could not be read (${found.error})`
-    : `none found among ${found.searched.join(', ')}${found.older ? ` (older: ${found.older})` : ''}`
+    : `none found among ${found.searched.join(', ')}${older}`
   throw new Error(`lane report is missing or empty: ${detail}`)
 }
 

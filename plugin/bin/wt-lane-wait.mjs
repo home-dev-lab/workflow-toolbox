@@ -120,10 +120,8 @@ function abandonmentCause(source) {
 
 function terminalCause(exit, record) {
   if (record?.state === 'abandoned') return abandonmentCause(record.decisionSource)
-  const cause = laneHostPlatform === 'win32' && exit.text === '137'
-    ? ' cause=unavailable-on-this-platform signal=unavailable'
-    : record?.killedBy ? ` cause=${record.killedBy.cause} signal=${record.killedBy.signal}` : ''
-  return cause
+  if (laneHostPlatform === 'win32' && exit.text === '137') return ' cause=unavailable-on-this-platform signal=unavailable'
+  return record?.killedBy ? ` cause=${record.killedBy.cause} signal=${record.killedBy.signal}` : ''
 }
 
 function printDone(exit, record, lane, log) {

@@ -53,9 +53,13 @@ function better(a, b) {
 function pick(candidates, cutoff) {
   let standard = null; let fresh = null; let older = null
   for (const item of candidates) {
-    if (item.mtimeMs < cutoff) { if (better(item, older)) older = item; continue }
-    if (item.name === STANDARD_NAME) standard = item
-    else if (better(item, fresh)) fresh = item
+    if (item.mtimeMs < cutoff) {
+      if (better(item, older)) older = item
+    } else if (item.name === STANDARD_NAME) {
+      standard = item
+    } else if (better(item, fresh)) {
+      fresh = item
+    }
   }
   return { chosen: standard ?? fresh, older }
 }

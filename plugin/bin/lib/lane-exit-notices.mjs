@@ -35,7 +35,8 @@ function reportField(record, store) {
   const found = store.resolveLaneReport(record.worktree, laneRunStartMs(record))
   if (found.status === 'present') return `report=${found.path} present`
   if (found.status === 'unknown') return `report=unknown: .lane could not be read (${found.error})`
-  return `report=none found among ${found.searched.join(', ')}${found.older ? ` (older: ${found.older})` : ''}`
+  const older = found.older ? ' (older: ' + found.older + ')' : ''
+  return `report=none found among ${found.searched.join(', ')}${older}`
 }
 
 function completionLine(record, store) {
