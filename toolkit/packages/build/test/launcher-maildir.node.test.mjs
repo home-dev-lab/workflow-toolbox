@@ -129,10 +129,13 @@ test('F: Windows sharing retries are bounded and named without escaping', (t) =>
 test('Windows partial-write rollback preserves earlier frames at a nonzero offset', (t) => {
   const f = fixture(t)
   mkdirSync(f.box, { recursive: true })
-  fresh(f, String.raw`const open=fs.openSync,truncate=fs.ftruncateSync,flags=new Map();
-    fs.openSync=(file,value,...args)=>{
-      if(fs.statSync(file,{throwIfNoEntry:false})?.isDirectory())throw Object.assign(new Error('Windows cannot open a directory descriptor'),{code:'EISDIR'});
-      const fd=open(file,value,...args);flags.set(fd,value);return fd};
+  fresh(f, String.raw`const open=fs.openSync,truncate=fs.ftruncateSync,fsync=fs.fsyncSync,flags=new Map(),directories=new Set();
+    fs.openSync=(file,value,...args)=>{const fd=open(file,value,...args);flags.set(fd,value);
+      if(fs.statSync(file,{throwIfNoEntry:false})?.isDirectory())directories.add(fd);return fd};
+    fs.closeSync=((close)=>(fd)=>{directories.delete(fd);return close(fd)})(fs.closeSync);
+    fs.fsyncSync=(fd)=>{
+      if(directories.has(fd))throw Object.assign(new Error('Windows cannot fsync a directory descriptor'),{code:'EPERM'});
+      return fsync(fd)};
     fs.ftruncateSync=(fd,size)=>{
       if(flags.get(fd)&fs.constants.O_APPEND)throw Object.assign(new Error('Windows append handle cannot truncate'),{code:'EPERM'});
       return truncate(fd,size)};
