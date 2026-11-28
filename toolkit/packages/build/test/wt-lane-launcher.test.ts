@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { hermeticPath } from './helpers/hermetic-path.js'
 import { prepareFakeLane } from './helpers/owned-lane-process.js'
-import { laneSandboxContext, noteInsideLaneSandbox, skipInsideLaneSandbox } from '../../../test-support/lane-sandbox-context.js'
+import { laneSandboxContext, noteInsideLaneSandbox } from '../../../test-support/lane-sandbox-context.js'
 // @ts-expect-error ESM runtime module
 import { LaneSandboxRefusal, trustedSystemExecutable } from '../../../../plugin/bin/lib/host/lane-sandbox.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -65,14 +65,7 @@ const BWRAP_WORKS = process.platform === 'linux' && (() => { try { return statSy
 const ZSH_WORKS = process.platform !== 'win32' && spawnSync('zsh', ['--version'], { stdio: 'ignore' }).status === 0
 const laneContext = laneSandboxContext()
 const LOW_PRIORITY_RECORD = '# RECORD_LANE'
-const INHERITED_LOW_PRIORITY_NOTE = 'the lane itself runs at niceness 19; the low-priority assertion would be vacuous'
-const PARENT_AT_LOWEST_PRIORITY_NOTE = 'the test process already runs at niceness 19 (for example a gate launched under nice); the low-priority assertion would be vacuous'
 if (!BWRAP_WORKS || !ZSH_WORKS) noteInsideLaneSandbox('wt-lane-launcher.test.ts > collection-time sandbox gate skipIf', 'usable root-owned bwrap or zsh is unavailable; real sandbox gate case omitted', laneContext)
-// A test process already at niceness 19 cannot show the launcher lowering it; skip, named, instead of failing.
-function skipAtLowestPriority(ctx: { task: { name: string }, skip: (note: string) => void }): void {
-  console.warn(`[low-priority skip] ${ctx.task.name}: ${PARENT_AT_LOWEST_PRIORITY_NOTE}`)
-  ctx.skip(PARENT_AT_LOWEST_PRIORITY_NOTE)
-}
 function assertsSandboxIoniceRefusal(log: string): boolean {
   if (!laneContext.inside) return false
   try { trustedSystemExecutable('ionice', process.env.PATH); return false } catch (error) {
@@ -2501,9 +2494,9 @@ describe.skipIf(process.platform === 'win32')('wt-lane low priority', () => {
   const hasIonice = process.platform === 'linux' && spawnSync('ionice', ['-p', String(process.pid)], { stdio: 'ignore' }).status === 0
   const readLog = (dir: string) => { const log = join(dir, '.lane', 'run.log'); waitFor(log); return readFileSync(log, 'utf8') }
 
-  it('runs the lane at niceness 19 by default, idles its I/O class where ionice exists, and logs the priority stage', (ctx) => {
-    if (laneContext.inside && getPriority() === 19) skipInsideLaneSandbox(ctx, INHERITED_LOW_PRIORITY_NOTE, laneContext)
-    if (getPriority() === 19) skipAtLowestPriority(ctx)
+  // Holds at any parent niceness, 19 included. At 19 the lowering itself cannot be observed here; the injected
+  // setPriority seam in lane-priority.test.ts locks that call at any niceness.
+  it('runs the lane at niceness 19 by default, idles its I/O class where ionice exists, and logs the priority stage', () => {
     const f = fixture(LOW_PRIORITY_RECORD)
     ok(run(f))
     const log = readLog(f.dir)
