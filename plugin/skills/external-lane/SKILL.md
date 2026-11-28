@@ -81,9 +81,8 @@ if only the child survives it names the gone worker and the running child. Neith
 `LANE DONE exit=<n>` displays the terminal host-record exit and passes through integers in 0–255, including
 124 or 125; integers outside that range return 1. Read the outcome text as well as the code.
 `LANE DIED exit=unknown` exits 1; argument or supervision errors exit 2.
-The report field reads `report=<bytes>` for `.lane/report.md`, `report=<bytes> reportPath=<path>` for another
-`.lane/*report*.md` written since the run started, `report=none` (with `older=<path>` when only an older report
-exists) or `report=unknown` when `.lane` cannot be read.
+Report field: `report=<bytes>`, `report=<bytes> reportPath=<path>`, `report=none [older=<path>]` or
+`report=unknown`.
 The supervisor records its own deadline as `state=decision-needed`, `reason=timeout-bound`, and `timeoutAt`;
 this is a live decision point. Non-running budget lines include `state=<state>`; `state=decision-needed`
 also includes `timeoutAt` and `decisionDueAt`, and `state=terminating` identifies pending termination.
