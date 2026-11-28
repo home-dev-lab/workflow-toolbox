@@ -13,7 +13,9 @@ const { inspectLaneQueueWait } = await import(pathToFileURL(join(LIB, 'host/lane
 
 const NS = 'pid:[4026531836]'
 const LOCK_ROOT = '/lock'
-const STATIC_ROOT = '/lock/static-lane'
+// Roots and record paths are built with the host's join, as the inspector builds them.
+const STATIC_ROOT = join(LOCK_ROOT, 'static-lane')
+const RECORD = join('/host', 'supervision', 'r1.json')
 type Row = { pid: number; ppid: number; startTime: number; comm: string; state: string; argv: string[]; namespace: string; children: number[] }
 type Ticket = { number: number; held: boolean; holder: { pid: number; startTime: number; pidNamespace: string }; ageMs: number }
 
@@ -43,7 +45,7 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
   const table = processTable()
   const tickets: Record<string, Ticket[]> = { [join(LOCK_ROOT, 'queue.d')]: [brokerTicket()], [join(STATIC_ROOT, 'queue.d')]: [] }
   const holders: Record<string, unknown> = { [LOCK_ROOT]: { pid: 50, startTime: 500, pidNamespace: NS } }
-  const records: Record<string, unknown> = { '/host/supervision/r1.json': queuedRecord() }
+  const records: Record<string, unknown> = { [RECORD]: queuedRecord() }
   const readProcess = (pid: number) => {
     const found = table.get(pid)
     if (!found) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
@@ -113,13 +115,13 @@ function registerRecordTests() {
 
   it('counts a lane whose run has records in two slots', () => {
     const fixture = makeDeps({ slots: () => [null, 'b'] })
-    fixture.records['/host/supervision-b/r1.json'] = queuedRecord()
+    fixture.records[join('/host', 'supervision-b', 'r1.json')] = queuedRecord()
     expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'supervision records are ambiguous' })
   })
 
   it('counts a lane whose record is not active', () => {
     const fixture = makeDeps()
-    fixture.records['/host/supervision/r1.json'] = queuedRecord({ state: 'exited' })
+    fixture.records[RECORD] = queuedRecord({ state: 'exited' })
     expect(inspect(fixture.deps)).toEqual({ state: 'unknown', reason: 'supervision record is not active' })
   })
 
