@@ -1,9 +1,11 @@
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
+// @ts-expect-error ESM runtime module
+import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 const { integrateLane, parseIntegrateArgs } = await import(process.env.WT_INTEGRATION_MODULE
   ?? new URL('../../../../plugin/bin/lib/lane-integrate.mjs', import.meta.url).href)
 
@@ -65,6 +67,17 @@ function fixture() {
   const archiveRoot = join(root, 'archive')
   const stdout: string[] = []; const stderr: string[] = []
   return { root, repository, lane, into, report, message, archiveRoot, stdout, stderr }
+}
+
+// A default-slot supervision record launched now, so the report cutoff applies; removed afterwards.
+async function withLaunchRecord(lane: string, body: () => Promise<void>) {
+  const supervision = join(laneHostDir(lane), 'supervision')
+  try {
+    mkdirSync(supervision, { recursive: true })
+    writeFileSync(join(supervision, '1-1.json'), JSON.stringify({ runId: '1-1', state: 'exited', launchedAt: new Date().toISOString() }))
+    writeFileSync(join(supervision, 'current.json'), JSON.stringify({ runId: '1-1' }))
+    await body()
+  } finally { rmSync(laneHostDir(lane), { recursive: true, force: true }) }
 }
 
 function options(f: ReturnType<typeof fixture>, extra: Record<string, unknown> = {}) {
@@ -134,6 +147,31 @@ function options(f: ReturnType<typeof fixture>, extra: Record<string, unknown> =
     const clean = fixture(); writeFileSync(clean.report, '# Report\n\n## Verification\nNo commit was created.\n')
     expect(await integrateLane(options(clean))).toBe(1)
     expect(clean.stderr.join('\n')).toContain('clean and not ahead')
+  })
+
+  it('reads a report written under a brief-chosen name, and names an older one it refuses', async () => {
+    const named = fixture(); rmSync(named.report)
+    writeFileSync(join(named.lane, '.lane', 'C1-lane-report.md'), '# Report\n\n## Verification\nNo commit was created.\n')
+    expect(await integrateLane(options(named))).toBe(1)
+    expect(named.stderr.join('\n')).toContain('clean and not ahead')
+
+    const stale = fixture(); rmSync(stale.report)
+    const old = join(stale.lane, '.lane', 'C1-lane-report.md')
+    writeFileSync(old, '# Report\n\n## Verification\nNo commit was created.\n')
+    const hour = (Date.now() - 3_600_000) / 1000; utimesSync(old, hour, hour)
+    await withLaunchRecord(stale.lane, async () => {
+      expect(await integrateLane(options(stale))).toBe(1)
+      expect(stale.stderr.join('\n')).toContain(`lane report is missing or empty: none found among .lane/report.md, .lane/*report*.md (older: ${old})`)
+    })
+  })
+
+  it('still accepts a .lane/report.md written before the recorded launch', async () => {
+    const f = fixture(); writeFileSync(f.report, '# Report\n\n## Verification\nNo commit was created.\n')
+    const hour = (Date.now() - 3_600_000) / 1000; utimesSync(f.report, hour, hour)
+    await withLaunchRecord(f.lane, async () => {
+      expect(await integrateLane(options(f))).toBe(1)
+      expect(f.stderr.join('\n')).toContain('clean and not ahead')
+    })
   })
 
   it('refuses an integration worktree from another repository', async () => {

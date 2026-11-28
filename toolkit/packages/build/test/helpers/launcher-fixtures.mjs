@@ -31,7 +31,7 @@ export function live(f, complete = false) {
 export function scanner(f, extra = {}) {
   const lines = [], errors = []
   const store = { load: () => ({ entries: new Map(), through: f.through ?? null, baseline: false }),
-    records: () => [{ record: f.record, modifiedAt: f.options.now }], reportPresent: () => false }
+    records: () => [{ record: f.record, modifiedAt: f.options.now }], resolveLaneReport: () => ({ status: 'none', searched: [], older: null }) }
   const sweep = notices.createLaneExitNotices({ ...f.options, sessionId: 'session', clock: () => f.options.now,
     store, stdout: (line) => { lines.push(line) }, stderr: (line) => { errors.push(line) }, write: () => {}, ...extra })
   return { sweep, lines, errors }

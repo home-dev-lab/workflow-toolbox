@@ -55,7 +55,7 @@ test('B: EACCES routing cannot change sweep or waiter caller exit', (t) => {
     fs.mkdirSync=(file,...args)=>{if(String(file).includes('wt-launcher-events')) throw Object.assign(new Error('denied'),{code:'EACCES'});return mkdir(file,...args)};
     syncBuiltinESMExports();
     const {createLaneExitNotices}=await import(${JSON.stringify(moduleUrl('lib/lane-exit-notices.mjs'))});
-    const store={load:()=>({entries:new Map(),baseline:false}),records:()=>[{record,modifiedAt:options.now}],reportPresent:()=>false};
+    const store={load:()=>({entries:new Map(),baseline:false}),records:()=>[{record,modifiedAt:options.now}],resolveLaneReport:()=>({status:'none',searched:[],older:null})};
     createLaneExitNotices({...options,sessionId:'session',store,write:()=>{},stderr:line=>fs.writeSync(2,line+'\n')})();`)
   assert.match(result.stderr, /launcher-publish-failed.*EACCES/)
   const waiter = fresh(f, String.raw`const mkdir=fs.mkdirSync;
@@ -83,7 +83,7 @@ test('C: archive failure prints nothing for that record and keeps scanning', (t)
   const f = fixture(t); delete f.record.launcherAgentId
   const second = { ...f.record, runId: '30-40' }; let writes = 0
   const store = { load: () => ({ entries: new Map(), baseline: false }),
-    records: () => [f.record, second].map((record) => ({ record, modifiedAt: f.options.now })), reportPresent: () => false }
+    records: () => [f.record, second].map((record) => ({ record, modifiedAt: f.options.now })), resolveLaneReport: () => ({ status: 'none', searched: [], older: null }) }
   const s = scanner(f, { store, write: () => { if (++writes === 1) throw new Error('archive denied') } })
   s.sweep()
   assert.equal(s.lines.length, 1, 'only the successfully archived record may print')
