@@ -31,7 +31,8 @@ function startCutoff(startedAt) {
   return Number.isFinite(start) ? start - MTIME_TOLERANCE_MS : -Infinity
 }
 
-// Symbolic links are not followed: a lane-writable link must not point a reader outside `.lane/`.
+// Entries that are symbolic links are skipped, so a link named like a report is never chosen. `.lane`
+// itself is not link-checked, and the chosen file is read later by path.
 function candidate(laneDir, entry) {
   if (!entry.isFile() || !REPORT_NAME.test(entry.name)) return null
   const file = path.join(laneDir, entry.name)
@@ -41,12 +42,12 @@ function candidate(laneDir, entry) {
   }
 }
 
-// Newest first; the standard name wins a tie, then the name order keeps the pick deterministic.
+// Newest first; the standard name wins a tie, then the later round by numeric name order (r10 after r2).
 function better(a, b) {
   if (!b) return true
   if (a.mtimeMs !== b.mtimeMs) return a.mtimeMs > b.mtimeMs
   if ((a.name === STANDARD_NAME) !== (b.name === STANDARD_NAME)) return a.name === STANDARD_NAME
-  return a.name < b.name
+  return a.name.localeCompare(b.name, 'en', { numeric: true }) > 0
 }
 
 function pick(candidates, cutoff) {

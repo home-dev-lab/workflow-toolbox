@@ -69,6 +69,17 @@ function fixture() {
   return { root, repository, lane, into, report, message, archiveRoot, stdout, stderr }
 }
 
+// A default-slot supervision record launched now, so the report cutoff applies; removed afterwards.
+async function withLaunchRecord(lane: string, body: () => Promise<void>) {
+  const supervision = join(laneHostDir(lane), 'supervision')
+  try {
+    mkdirSync(supervision, { recursive: true })
+    writeFileSync(join(supervision, '1-1.json'), JSON.stringify({ runId: '1-1', state: 'exited', launchedAt: new Date().toISOString() }))
+    writeFileSync(join(supervision, 'current.json'), JSON.stringify({ runId: '1-1' }))
+    await body()
+  } finally { rmSync(laneHostDir(lane), { recursive: true, force: true }) }
+}
+
 function options(f: ReturnType<typeof fixture>, extra: Record<string, unknown> = {}) {
   return {
     dir: f.lane,
@@ -148,14 +159,19 @@ function options(f: ReturnType<typeof fixture>, extra: Record<string, unknown> =
     const old = join(stale.lane, '.lane', 'C1-lane-report.md')
     writeFileSync(old, '# Report\n\n## Verification\nNo commit was created.\n')
     const hour = (Date.now() - 3_600_000) / 1000; utimesSync(old, hour, hour)
-    const supervision = join(laneHostDir(stale.lane), 'supervision')
-    try {
-      mkdirSync(supervision, { recursive: true })
-      writeFileSync(join(supervision, '1-1.json'), JSON.stringify({ runId: '1-1', state: 'exited', launchedAt: new Date().toISOString() }))
-      writeFileSync(join(supervision, 'current.json'), JSON.stringify({ runId: '1-1' }))
+    await withLaunchRecord(stale.lane, async () => {
       expect(await integrateLane(options(stale))).toBe(1)
       expect(stale.stderr.join('\n')).toContain(`lane report is missing or empty: none found among .lane/report.md, .lane/*report*.md (older: ${old})`)
-    } finally { rmSync(laneHostDir(stale.lane), { recursive: true, force: true }) }
+    })
+  })
+
+  it('still accepts a .lane/report.md written before the recorded launch', async () => {
+    const f = fixture(); writeFileSync(f.report, '# Report\n\n## Verification\nNo commit was created.\n')
+    const hour = (Date.now() - 3_600_000) / 1000; utimesSync(f.report, hour, hour)
+    await withLaunchRecord(f.lane, async () => {
+      expect(await integrateLane(options(f))).toBe(1)
+      expect(f.stderr.join('\n')).toContain('clean and not ahead')
+    })
   })
 
   it('refuses an integration worktree from another repository', async () => {

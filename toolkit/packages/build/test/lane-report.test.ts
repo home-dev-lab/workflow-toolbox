@@ -41,7 +41,7 @@ describe('resolveLaneReport: candidate selection', () => {
     const root = worktree(); laneFile(root, '.hidden-report.md', -1_000); const upper = laneFile(root, 'X-REPORT.MD', -5_000)
     expect(resolveLaneReport(root, NOW - 60_000)).toEqual({ status: 'present', path: upper })
   })
-  it('ignores a directory and a symbolic link named like a report', () => {
+  it.skipIf(process.platform === 'win32')('ignores a directory and a symbolic link named like a report', () => {
     const root = worktree(); mkdirSync(join(root, '.lane', 'dir-report.md'))
     const target = laneFile(root, 'target.txt', -1_000); symlinkSync(target, join(root, '.lane', 'link-report.md'))
     expect(resolveLaneReport(root, NOW - 60_000)).toEqual(NONE)
@@ -52,6 +52,10 @@ describe('resolveLaneReport: precedence and directory states', () => {
   it('prefers a fresh .lane/report.md over a newer named report', () => {
     const root = worktree(); const standard = laneFile(root, 'report.md', -30_000); laneFile(root, 'x-report.md', -5_000)
     expect(resolveLaneReport(root, NOW - 60_000)).toEqual({ status: 'present', path: standard })
+  })
+  it('breaks an mtime tie toward the later round by numeric name order', () => {
+    const root = worktree(); laneFile(root, 'a-report-r2.md', -5_000); const later = laneFile(root, 'a-report-r10.md', -5_000)
+    expect(resolveLaneReport(root, NOW - 60_000)).toEqual({ status: 'present', path: later })
   })
   it('applies no cutoff when the start is unknown', () => {
     const root = worktree(); const old = laneFile(root, 'old-report.md', -3_600_000)
@@ -79,7 +83,7 @@ describe('laneRunStartMs', () => {
 })
 
 describe('standardLaneReport', () => {
-  it('returns .lane/report.md whatever its age, and null for a link or a missing file', () => {
+  it.skipIf(process.platform === 'win32')('returns .lane/report.md whatever its age, and null for a link or a missing file', () => {
     const root = worktree(); expect(standardLaneReport(root)).toBeNull()
     const target = laneFile(root, 'target.txt', 0); symlinkSync(target, join(root, '.lane', 'report.md'))
     expect(standardLaneReport(root)).toBeNull()
