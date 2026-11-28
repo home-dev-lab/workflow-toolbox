@@ -130,14 +130,16 @@ test('Windows partial-write rollback preserves earlier frames at a nonzero offse
   const f = fixture(t)
   mkdirSync(f.box, { recursive: true })
   fresh(f, String.raw`const open=fs.openSync,truncate=fs.ftruncateSync,flags=new Map();
-    fs.openSync=(file,value,...args)=>{const fd=open(file,value,...args);flags.set(fd,value);return fd};
+    fs.openSync=(file,value,...args)=>{
+      if(fs.statSync(file,{throwIfNoEntry:false})?.isDirectory())throw Object.assign(new Error('Windows cannot open a directory descriptor'),{code:'EISDIR'});
+      const fd=open(file,value,...args);flags.set(fd,value);return fd};
     fs.ftruncateSync=(fd,size)=>{
       if(flags.get(fd)&fs.constants.O_APPEND)throw Object.assign(new Error('Windows append handle cannot truncate'),{code:'EPERM'});
       return truncate(fd,size)};
     syncBuiltinESMExports();
     const m=await import(${JSON.stringify(moduleUrl('lib/host/launcher-journal.mjs'))});
     const optionsWin={...options,platform:'win32',reportReason:()=>{}};
-    const paths={box:${JSON.stringify(f.box)}},seed=m.openLauncherJournal(paths,{...optionsWin,platform:'linux'});
+    const paths={box:${JSON.stringify(f.box)}},seed=m.openLauncherJournal(paths,optionsWin);
     const claimRecord={v:1,type:'claim',name:'1-1-simulated.json',token:'11111111-1111-4111-8111-111111111111',at:options.now};
     const earlier=['claim','printed','done'].map(type=>({...claimRecord,type,name:'1-0-earlier.json'}));
     try {for(const record of earlier)m.appendJournalRecord(seed,record,optionsWin)} finally {m.closeLauncherJournal(seed)}

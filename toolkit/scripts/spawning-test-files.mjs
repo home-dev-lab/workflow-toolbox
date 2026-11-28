@@ -108,6 +108,7 @@ export const spawningTestFiles = [
   'packages/build/test/lane-saturation-hook.test.ts',
   'packages/build/test/launcher-delivery.node.test.mjs',
   'packages/build/test/launcher-emitters.node.test.mjs',
+  'packages/build/test/launcher-journal-append.node.test.mjs',
   'packages/build/test/launcher-journal.node.test.mjs',
   'packages/build/test/launcher-maildir.node.test.mjs',
   'packages/build/test/launcher-review.node.test.mjs',
