@@ -156,12 +156,15 @@ function options(f: ReturnType<typeof fixture>, extra: Record<string, unknown> =
     expect(named.stderr.join('\n')).toContain('clean and not ahead')
 
     const stale = fixture(); rmSync(stale.report)
-    const old = join(stale.lane, '.lane', 'C1-lane-report.md')
+    // Windows reaches the lane through its 8.3 temp alias (RUNNER~1); a symlink alias does the same on POSIX.
+    const lane = process.platform === 'win32' ? stale.lane : join(stale.root, 'lane-alias')
+    if (lane !== stale.lane) symlinkSync(stale.lane, lane, 'dir')
+    const old = join(lane, '.lane', 'C1-lane-report.md')
     writeFileSync(old, '# Report\n\n## Verification\nNo commit was created.\n')
     const hour = (Date.now() - 3_600_000) / 1000; utimesSync(old, hour, hour)
     await withLaunchRecord(stale.lane, async () => {
-      expect(await integrateLane(options(stale))).toBe(1)
-      expect(stale.stderr.join('\n')).toContain(`lane report is missing or empty: none found among .lane/report.md, .lane/*report*.md (older: ${old})`)
+      expect(await integrateLane(options(stale, { dir: lane }))).toBe(1)
+      expect(stale.stderr.join('\n')).toContain(`lane report is missing or empty: none found among .lane/report.md, .lane/*report*.md (older: ${(realpathSync.native ?? realpathSync)(old)})`)
     })
   })
 
