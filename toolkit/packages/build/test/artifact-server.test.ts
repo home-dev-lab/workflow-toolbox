@@ -1,10 +1,13 @@
-import { spawn, spawnSync, type ChildProcess } from '../../../test-support/bounded-hook-spawn.mjs'
-import { createServer, request as httpRequest, type Server } from 'node:http'
+import { spawn, spawnSync, HOOK_SPAWN_TIMEOUT_MS, type ChildProcess } from '../../../test-support/bounded-hook-spawn.mjs'
+import { once } from 'node:events'
+import { setTimeout as nodeSetTimeout, clearTimeout as nodeClearTimeout } from 'node:timers'
+import { createServer, request as httpRequest, type Server, type ServerResponse } from 'node:http'
+import { Socket } from 'node:net'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { basename, delimiter, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error standalone Node selftest shares its regression cases with Vitest
 import { registerArtifactCspTests } from './artifact-server-csp.selftest.mjs'
 // @ts-expect-error runtime .mjs helper shipped by the plugin has no TypeScript declaration
@@ -13,40 +16,54 @@ import { artifactUrl, assignArtifactMounts, atomicWriteJson, checkArtifactUrl, c
 import { inspectProcess, sameIdentity } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import { wslCheckFixture } from './helpers/wsl-check-fixture.js'
 
+// Six sequential fixture phases, with teardown after the last containment failure.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + 5000
+
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SERVER = join(REPO_ROOT, 'plugin/bin/wt-artifact-server.mjs')
 const ENSURE = join(REPO_ROOT, 'plugin/bin/wt-artifact-server-ensure.mjs')
 const MONITORS = join(REPO_ROOT, 'plugin/monitors/monitors.json')
+// Capture before fake timers can replace either globals or node:timers exports.
+const containmentTimer = nodeSetTimeout
+const clearContainmentTimer = nodeClearTimeout
 const temporaryDirs: string[] = []
-const children = new Set<ChildProcess>()
+const children = new class extends Set<ChildProcess> {
+  override add(child: ChildProcess) { trackChildClose(child); return super.add(child) }
+}()
 const childOutputs = new WeakMap<ChildProcess, ReturnType<typeof captureChildOutput>>()
 const ensureOutputs = new Map<string, Array<ReturnType<typeof captureChildOutput>>>()
 type ProcessIdentity = { pid: number, argv: string[], startTime: number, startTimeApproximate?: boolean, image?: { name: string, path: string | null }, cwd?: string | null }
 type DetachedProcess = { identity: ProcessIdentity | null, state: Discovery | null }
 const detachedProcesses = new Map<number, DetachedProcess>()
 const serverProcessLogs = new Map<string, { captured: Set<number>, timer: ReturnType<typeof setInterval> }>()
-const CANDIDATE_PROBE_MS = 750
-const FALLBACK_CANDIDATES = 2
 const FALLBACK_READINESS_MS = 5_000
 const FALLBACK_DISCOVERY_MARGIN_MS = 2_000
 // Test startup cap chosen equal to RETRY_WINDOW_MS in plugin/bin/wt-artifact-server-ensure.mjs;
 // deferrals and the overall retry cap can keep the real monitor working beyond this test budget.
 const MONITORED_SERVER_STARTUP_CAP_MS = 60_000
-const STOP_CHILD_WAIT_MS = 10_000
-const STOP_DETACHED_WAIT_MS = 10_000
+const STOP_CHILD_WAIT_MS = HOOK_SPAWN_TIMEOUT_MS
+const STOP_DETACHED_WAIT_MS = HOOK_SPAWN_TIMEOUT_MS
 // One monitor and up to four spawned servers (initial attempt plus three retries) stop sequentially.
 const MONITORED_SERVER_TEARDOWN_BOUND_MS = STOP_CHILD_WAIT_MS + 4 * STOP_DETACHED_WAIT_MS + FALLBACK_DISCOVERY_MARGIN_MS
 const MONITORED_SERVER_TEST_BOUND_MS = MONITORED_SERVER_STARTUP_CAP_MS + MONITORED_SERVER_TEARDOWN_BOUND_MS
 // The selftest includes three deliberate 5 s command timeouts; its worst isolated run was ~21 s.
 // A 75 s bound exceeds three times the full-precision measured total plus 12 s of startup/cleanup margin.
 const TAILNET_SELFTEST_BOUND_MS = 75_000
-const FALLBACK_DISCOVERY_BOUND_MS = CANDIDATE_PROBE_MS * FALLBACK_CANDIDATES + FALLBACK_READINESS_MS + FALLBACK_DISCOVERY_MARGIN_MS
+const FALLBACK_DISCOVERY_BOUND_MS = HOOK_SPAWN_TIMEOUT_MS
 const PAUSED_CLAIM_HOLD_MS = 7_000
 const OLD_CLAIM_STALE_BOUND_MS = 3_000
 const CLAIM_OBSERVATION_MARGIN_MS = 1_000
 const CONTENDER_OBSERVATION_MS = 500
 const PAUSED_HOLDER_COMPLETION_BOUND_MS = PAUSED_CLAIM_HOLD_MS + FALLBACK_DISCOVERY_BOUND_MS
-const PAUSED_HOLDER_TEST_BOUND_MS = OLD_CLAIM_STALE_BOUND_MS + CLAIM_OBSERVATION_MARGIN_MS + CONTENDER_OBSERVATION_MS + PAUSED_HOLDER_COMPLETION_BOUND_MS + FALLBACK_DISCOVERY_MARGIN_MS
+const PAUSED_HOLDER_TEST_BOUND_MS = HOOK_SPAWN_TIMEOUT_MS + OLD_CLAIM_STALE_BOUND_MS + CLAIM_OBSERVATION_MARGIN_MS + CONTENDER_OBSERVATION_MS + PAUSED_HOLDER_COMPLETION_BOUND_MS + FALLBACK_DISCOVERY_MARGIN_MS
+const SIX_MONITOR_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS + MONITORED_SERVER_STARTUP_CAP_MS + 5000
+// Claim publication, the four-second observation input, server discovery, then two-session attachment.
+const HEARTBEATING_CLAIM_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + 4000 + PAUSED_HOLDER_COMPLETION_BOUND_MS + 5000
+// Canonical-root runner budget: two sequential 30 s containment waits plus 5 s, so 65 s. Measured history: the
+// Windows worst case was 19422 ms on cross-os runs 36967768077/36971793287/36974201587; the earlier fixed budget
+// was 49000 ms (about 2.5x that worst case; 20000 ms before it), too short for two full containment waits.
+const CANONICAL_ROOT_SETUP_ASSERTION_CLEANUP_ALLOWANCE_MS = 5_000
+const CANONICAL_ROOT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + CANONICAL_ROOT_SETUP_ASSERTION_CLEANUP_ALLOWANCE_MS
 // Hosted Windows completed the six-monitor race but retained a process handle beyond the old 2 s removal window.
 const WINDOWS_TEMP_REMOVE_RETRIES = { maxRetries: 100, retryDelay: 100 }
 // Linux can exercise all adapter branches with real processes; other hosts exercise their native refusal.
@@ -54,6 +71,11 @@ const CONTROL_PLATFORMS = process.platform === 'linux' ? ['linux', 'darwin', 'wi
 
 describe('HTML CSP opt-ins', () => {
   registerArtifactCspTests({ before: beforeAll, after: afterAll, test: it })
+})
+
+it('keeps the canonical-root runner alive through both sequential containment waits', () => {
+  const remainingAfterDiscovery = CANONICAL_ROOT_TEST_BUDGET_MS - HOOK_SPAWN_TIMEOUT_MS
+  expect(remainingAfterDiscovery, 'HTTP policy containment must finish before the runner deadline').toBeGreaterThan(HOOK_SPAWN_TIMEOUT_MS)
 })
 
 function temporaryDir(tag: string) {
@@ -84,12 +106,20 @@ function trackDetached(pid: number, state: Discovery | null = null) {
 }
 
 function detachedIdentityMatches(expected: ProcessIdentity, inspect = detachedIdentity) {
-  return sameIdentity(expected, inspect(expected.pid))
+  const actual = inspect(expected.pid)
+  // Receipt polling can capture the command before process.title changes it. Linux exposes
+  // separate argv entries; Darwin's ps adapter exposes the whole command as one entry.
+  const serverArgv = [process.execPath, SERVER, 'serve']
+  const startedAsServer = JSON.stringify(expected.argv) === JSON.stringify(serverArgv) ||
+    (expected.argv.length === 1 && expected.argv[0] === serverArgv.join(' '))
+  const serverTitleChanged = startedAsServer &&
+    actual?.argv.length === 1 && actual.argv[0] === 'wt-artifact-srv'
+  return sameIdentity(expected, serverTitleChanged ? { ...actual, argv: expected.argv } : actual)
 }
 
 function killWindowsTree(pid: number, run = spawnSync, includeTree = true) {
   const taskkill = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe')
-  return run(taskkill, ['/PID', String(pid), ...(includeTree ? ['/T'] : []), '/F'], { timeout: 5_000, windowsHide: true, stdio: 'ignore' })
+  return run(taskkill, ['/PID', String(pid), ...(includeTree ? ['/T'] : []), '/F'], { timeout: HOOK_SPAWN_TIMEOUT_MS, windowsHide: true, stdio: 'ignore' })
 }
 
 function sweepDiagnostic(stateHome: string) {
@@ -99,16 +129,33 @@ function sweepDiagnostic(stateHome: string) {
 
 async function requestCleanMonitorStop(child: ChildProcess, shutdownFile: string) {
   if (!child.pid || !pidAlive(child.pid)) return
-  const pid = child.pid
-  const closed = child.exitCode !== null
-    ? Promise.resolve()
-    : new Promise<void>((resolve) => child.once('close', () => resolve()))
   writeFileSync(shutdownFile, '')
-  await waitFor(() => pidAlive(pid) ? null : true, 5_000)
-  await closed
+  await waitForChildClose(child)
 }
 
-async function waitFor<T>(read: () => T | null | Promise<T | null>, timeoutMs = 15_000): Promise<T> {
+async function withinContainment<T>(waiting: Promise<T>, witness: string): Promise<T> {
+  let timer: ReturnType<typeof containmentTimer> | undefined
+  const stalled = new Promise<never>((_resolve, reject) => {
+    timer = containmentTimer(() => reject(new Error(`containment ceiling: awaiting ${witness}`)), HOOK_SPAWN_TIMEOUT_MS)
+  })
+  try { return await Promise.race([waiting, stalled]) }
+  finally { clearContainmentTimer(timer) }
+}
+
+function waitForChildClose(child: ChildProcess) {
+  // 'close' follows exit AND pipe drainage. Cache it at spawn time so an already
+  // delivered close event cannot be missed, including a signal-only termination.
+  return withinContainment(childCloses.get(child) ?? once(child, 'close'), `child pid=${child.pid} close`)
+}
+
+const childCloses = new WeakMap<ChildProcess, Promise<unknown>>()
+function trackChildClose(child: ChildProcess) {
+  const closed = new Promise((resolve) => child.once('close', resolve))
+  childCloses.set(child, closed)
+  return child
+}
+
+async function waitFor<T>(read: () => T | null | Promise<T | null>, timeoutMs: number = HOOK_SPAWN_TIMEOUT_MS): Promise<T> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const value = await read()
@@ -233,10 +280,12 @@ type RenderResult = {
 const RENDER_BOUND_MS = 20_000
 // A browser still alive this long after printing its complete DOM is stopped, and the test log says so.
 const EXIT_GRACE_MS = 2_000
-// The state wait keeps waitForState's default; the two renders run in parallel; the margin lets the render bound
-// fire before the runner's own timeout so a stall is reported as a render stall, not as a bare test timeout.
+// The renders run in parallel, but their Windows tree-termination commands run synchronously in sequence.
+// Include both command ceilings so the render diagnosis arrives before the runner's own timeout.
 const STATE_WAIT_MS = 15_000
-const SECURITY_MATRIX_TEST_BOUND_MS = STATE_WAIT_MS + RENDER_BOUND_MS + 3_000
+const SECURITY_MATRIX_TEST_BOUND_MS = STATE_WAIT_MS + RENDER_BOUND_MS + HOOK_SPAWN_TIMEOUT_MS * 2 + 3_000
+// A render can exhaust its stage bound before Windows tree termination consumes its own ceiling.
+const BROWSER_CONTROL_TEST_BUDGET_MS = RENDER_BOUND_MS + HOOK_SPAWN_TIMEOUT_MS + 5000
 
 function dumpComplete(stdout: string) {
   return stdout.trimEnd().endsWith('</html>')
@@ -385,7 +434,7 @@ async function closeServer(server: Server) {
   await new Promise<void>((resolve) => server.close(() => resolve()))
 }
 
-async function listenWhenReleased(server: Server, port: number, timeoutMs = 3_000) {
+async function listenWhenReleased(server: Server, port: number, timeoutMs = HOOK_SPAWN_TIMEOUT_MS) {
   await waitFor(async () => {
     const listening = await new Promise<boolean>((resolve, reject) => {
       const onError = (error: NodeJS.ErrnoException) => {
@@ -405,15 +454,9 @@ async function listenWhenReleased(server: Server, port: number, timeoutMs = 3_00
 async function stopChild(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM', includeWindowsTree = true) {
   if (!child.pid || !pidAlive(child.pid)) return
   const pid = child.pid
-  const closed = child.exitCode !== null
-    ? Promise.resolve()
-    : new Promise<void>((resolve) => child.once('close', () => resolve()))
   if (process.platform === 'win32') killWindowsTree(pid, spawnSync, includeWindowsTree)
   else child.kill(signal)
-  await waitFor(() => pidAlive(pid) ? null : true, STOP_CHILD_WAIT_MS).catch(() => {
-    throw new Error(`timed out waiting for test child pid=${pid} to exit before teardown`)
-  })
-  await closed
+  await waitForChildClose(child)
 }
 
 async function detachedServerMatches(expected: Discovery) {
@@ -484,7 +527,7 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true, ...(process.platform === 'win32' ? WINDOWS_TEMP_REMOVE_RETRIES : {}) })
   }
   ensureOutputs.clear()
-})
+}, MONITORED_SERVER_TEARDOWN_BOUND_MS)
 
 function spawnEnsure(cwd: string, env: NodeJS.ProcessEnv) {
   const stateHome = env.XDG_STATE_HOME
@@ -515,7 +558,7 @@ function runCli(args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
   })
 }
 
-async function waitForState(stateHome: string, predicate: (state: Discovery) => boolean = () => true, timeoutMs = 15_000,
+async function waitForState(stateHome: string, predicate: (state: Discovery) => boolean = () => true, timeoutMs: number = HOOK_SPAWN_TIMEOUT_MS,
   options: { monitor?: ChildProcess, track?: boolean } = {}) {
   const deadline = Date.now() + timeoutMs
   const state = await new Promise<Discovery>((resolve, reject) => {
@@ -523,24 +566,8 @@ async function waitForState(stateHome: string, predicate: (state: Discovery) => 
     let poller: ReturnType<typeof setInterval> | null = null
     const monitor = options.monitor
     const output = monitor ? childOutput(monitor) : null
-    const stopWaiting = () => {
-      clearTimeout(timer)
-      if (poller) clearInterval(poller)
-      watcher?.close()
-      monitor?.stdout?.removeListener('data', onOutput)
-      monitor?.removeListener('exit', onExit)
-    }
-    const timer = setTimeout(() => {
-      stopWaiting()
-      if (monitor) {
-        reject(monitorStateFailure(stateHome, monitor, `timed out waiting for monitor state after ${timeoutMs} ms`))
-        return
-      }
-      const outputs = ensureOutputs.get(stateHome) ?? []
-      const stdout = outputs.map((output) => lastOutputLine(output.stdout())).at(-1) ?? '<none>'
-      const stderr = outputs.map((output) => lastOutputLine(output.stderr())).at(-1) ?? '<none>'
-      reject(new Error(`timed out waiting for artifact server state; predicate=${JSON.stringify(predicate.toString())}; last state=${JSON.stringify(readState(stateHome))}; last stdout=${JSON.stringify(stdout)}; last stderr=${JSON.stringify(stderr)}`))
-    }, timeoutMs)
+    const stopWaiting = () => stopStateWaiting(timer, poller, watcher, monitor, onOutput, onExit)
+    const timer = setTimeout(() => { stopWaiting(); rejectStateTimeout(stateHome, predicate, timeoutMs, monitor, reject) }, timeoutMs)
     const inspect = () => {
       const value = readState(stateHome)
       if (!value || !predicate(value)) return false
@@ -548,41 +575,14 @@ async function waitForState(stateHome: string, predicate: (state: Discovery) => 
       resolve(value)
       return true
     }
-    const fail = (reason: string) => {
-      if (inspect()) return
-      // A monitor can give up while an already-spawned server is still starting.
-      // Only reject once every recorded server has also lost its chance to publish.
-      if (spawnReceipts(join(stateHome, 'server-processes.log')).some((pid) => pidAlive(Number(pid)))) return
-      stopWaiting()
-      reject(monitorStateFailure(stateHome, monitor!, reason))
-    }
+    const fail = (reason: string) => failStateMonitor(stateHome, monitor!, reason, inspect, stopWaiting, reject)
     let terminalReason: string | null = null
-    const onOutput = () => {
-      const terminal = output?.stdout().match(/^ARTIFACT SERVER (?:NOT STARTED|RETRY STOPPED):[^\r\n]*\r?\n/m)?.[0]
-      if (terminal) {
-        terminalReason = `monitor reported ${terminal.trimEnd()}`
-        fail(terminalReason)
-      }
-    }
+    const onOutput = () => readStateMonitorOutput(output, (reason) => { terminalReason = reason; fail(terminalReason) })
     const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
       terminalReason ??= `monitor exited code=${code} signal=${signal}`
       fail(terminalReason)
     }
-    const arm = () => {
-      if (inspect()) return
-      if (Date.now() >= deadline) return
-      watcher?.close()
-      const stateDir = join(stateHome, 'wt-artifact-server')
-      // Canonical spelling before libuv, as the wake-channel server does: on the hosted Windows runner the
-      // temp state home carries an 8.3 short name, and fs.watch on that spelling trips libuv's
-      // src\win\fs-event.c:72 assertion, which ABORTS the vitest worker with no result line (runs 27–31 of
-      // the cross-OS card; run 31's traced single-file step printed the assertion after two tests).
-      const watchTarget = realpathSync.native(existsSync(stateDir) ? stateDir : stateHome)
-      watcher = watch(watchTarget, { persistent: false }, () => {
-        if (!inspect() && existsSync(stateDir)) arm()
-      })
-      inspect()
-    }
+    const arm = () => armStateWatch(stateHome, deadline, inspect, () => watcher, (next) => { watcher = next }, arm)
     // fs.watch is the fast path, not the correctness boundary: events may be coalesced or
     // dropped on every supported platform. Poll the state predicate as a bounded backstop.
     poller = setInterval(() => {
@@ -596,6 +596,57 @@ async function waitForState(stateHome: string, predicate: (state: Discovery) => 
   })
   if (options.track !== false) trackDetached(state.pid, state)
   return state
+}
+
+function stopStateWaiting(timer: ReturnType<typeof setTimeout>, poller: ReturnType<typeof setInterval> | null,
+  watcher: ReturnType<typeof watch> | null, monitor: ChildProcess | undefined, onOutput: () => void,
+  onExit: (code: number | null, signal: NodeJS.Signals | null) => void) {
+  clearTimeout(timer)
+  if (poller) clearInterval(poller)
+  watcher?.close()
+  monitor?.stdout?.removeListener('data', onOutput)
+  monitor?.removeListener('exit', onExit)
+}
+
+function readStateMonitorOutput(output: ReturnType<typeof childOutput> | null, fail: (reason: string) => void) {
+  const terminal = output?.stdout().match(/^ARTIFACT SERVER (?:NOT STARTED|RETRY STOPPED):[^\r\n]*\r?\n/m)?.[0]
+  if (terminal) fail(`monitor reported ${terminal.trimEnd()}`)
+}
+
+function rejectStateTimeout(stateHome: string, predicate: (state: Discovery) => boolean, timeoutMs: number,
+  monitor: ChildProcess | undefined, reject: (error: Error) => void) {
+  if (monitor) {
+    reject(monitorStateFailure(stateHome, monitor, `timed out waiting for monitor state after ${timeoutMs} ms`))
+    return
+  }
+  const outputs = ensureOutputs.get(stateHome) ?? []
+  const stdout = outputs.map((output) => lastOutputLine(output.stdout())).at(-1) ?? '<none>'
+  const stderr = outputs.map((output) => lastOutputLine(output.stderr())).at(-1) ?? '<none>'
+  reject(new Error(`timed out waiting for artifact server state; predicate=${JSON.stringify(predicate.toString())}; last state=${JSON.stringify(readState(stateHome))}; last stdout=${JSON.stringify(stdout)}; last stderr=${JSON.stringify(stderr)}`))
+}
+
+function failStateMonitor(stateHome: string, monitor: ChildProcess, reason: string, inspect: () => boolean,
+  stopWaiting: () => void, reject: (error: Error) => void) {
+  if (inspect()) return
+  // A monitor can give up while an already-spawned server is still starting.
+  // Only reject once every recorded server has also lost its chance to publish.
+  if (spawnReceipts(join(stateHome, 'server-processes.log')).some((pid) => pidAlive(Number(pid)))) return
+  stopWaiting()
+  reject(monitorStateFailure(stateHome, monitor, reason))
+}
+
+function armStateWatch(stateHome: string, deadline: number, inspect: () => boolean,
+  current: () => ReturnType<typeof watch> | null, publish: (watcher: ReturnType<typeof watch>) => void, arm: () => void) {
+  if (inspect()) return
+  if (Date.now() >= deadline) return
+  current()?.close()
+  const stateDir = join(stateHome, 'wt-artifact-server')
+  // Canonical spelling before libuv: fs.watch on an 8.3 short name can abort a Windows worker.
+  const watchTarget = realpathSync.native(existsSync(stateDir) ? stateDir : stateHome)
+  publish(watch(watchTarget, { persistent: false }, () => {
+    if (!inspect() && existsSync(stateDir)) arm()
+  }))
+  inspect()
 }
 
 // Every request opens its own socket (`agent: false`), never a pooled keep-alive socket of Node's global agent
@@ -630,20 +681,32 @@ function envWithoutNodeOptions() {
 }
 
 type Handler = Parameters<typeof createServer>[1]
-async function probeAgainst(handler: Handler, timeout: number, beforeCleanup: () => Promise<void> = async () => {}) {
+function eventBarrier() {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+async function probeAgainst(handler: Handler, timeout: number, drive: () => Promise<void> = async () => {}) {
   const server = createServer(handler)
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
   const { port } = server.address() as { port: number }
-  let timer: NodeJS.Timeout | undefined
-  const pending = new Promise<'pending'>((resolve) => { timer = setTimeout(() => resolve('pending'), timeout * 4 + 2_000) })
-  const started = Date.now()
+  // Socket I/O stays real, but its independent idle clock must not race fixture
+  // arrival on a loaded host. Drive the probe's whole-budget timer virtually.
+  const idleTimeout = vi.spyOn(Socket.prototype, 'setTimeout').mockImplementation(function (this: Socket, _ms, callback) {
+    if (callback) this.once('timeout', callback)
+    return this
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
-    const result = await Promise.race([probeArtifactServer(port, timeout), pending])
-    const elapsed = Date.now() - started
-    await beforeCleanup()
-    return { result, elapsed }
+    const pending = probeArtifactServer(port, timeout)
+    await withinContainment(drive(), 'probe fixture event')
+    const result = await withinContainment(pending, 'health probe settlement')
+    expect(vi.getTimerCount(), 'probe must clear its whole-budget timer').toBe(0)
+    return { result }
   } finally {
-    clearTimeout(timer)
+    vi.useRealTimers()
+    idleTimeout.mockRestore()
     server.closeAllConnections()
     await closeServer(server)
   }
@@ -703,7 +766,7 @@ function expectIdentityRefusal(result: Awaited<ReturnType<typeof runCli>>, contr
   expect(spawnReceipts(control.spawns), 'identity refusal must not spawn a second server').toHaveLength(0)
 }
 
-describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real paused process (%s adapter)', (platform) => {
+describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real paused process (%s adapter)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, (platform) => {
   it.each(['stop', 'restart'])('%s respects platform identity availability while the original PID lives', async (command) => {
     const stateHome = temporaryDir('paused-stop-state')
     const reservation = await reservePort()
@@ -711,7 +774,7 @@ describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real paused 
     const env = baseEnv(stateHome, { WT_ARTIFACT_SERVER_PORT: String(reservation.port) })
     const server = spawn(process.execPath, [SERVER, 'serve'], { env, stdio: 'ignore' })
     children.add(server)
-    const state = await waitForState(stateHome, () => true, 15_000, { track: false })
+    const state = await waitForState(stateHome, () => true, STATE_WAIT_MS, { track: false })
     const { preload, spawns } = pausedStopPreload(stateHome, state.pid)
     const control = controlPlatformEnv(stateHome, env, platform)
     try {
@@ -737,7 +800,7 @@ describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real paused 
         await waitFor(() => pidAlive(state.pid) ? null : true)
       } else await stopChild(server)
     }
-  }, 30_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
 function drainingResponsePreload(stateHome: string) {
@@ -767,7 +830,7 @@ async function holdDrainingResponse(port: number) {
   return request
 }
 
-describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real draining response (%s adapter)', (platform) => {
+describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real draining response (%s adapter)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, (platform) => {
   it.each(['stop', 'restart'])('%s respects platform identity availability while the original response drains', async (command) => {
     const stateHome = temporaryDir('draining-stop-state')
     const reservation = await reservePort()
@@ -778,7 +841,7 @@ describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real drainin
       env: { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(preload)}` }, stdio: 'ignore',
     })
     children.add(server)
-    const state = await waitForState(stateHome, () => true, 15_000, { track: false })
+    const state = await waitForState(stateHome, () => true, STATE_WAIT_MS, { track: false })
     const request = await holdDrainingResponse(state.port)
     const control = controlPlatformEnv(stateHome, env, platform)
     try {
@@ -802,67 +865,95 @@ describe.each(CONTROL_PLATFORMS)('artifact stop confirmation with a real drainin
       if (platform === 'linux') await waitFor(() => pidAlive(state.pid) ? null : true)
       else await stopChild(server)
     }
-  }, 30_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
-describe('health probe settles on a broken reply', () => {
+describe('health probe settles on a broken reply', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('settles as unknown as soon as the server dies after sending headers and part of the body', async () => {
     const cut: Handler = (_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json', 'content-length': '200' })
       response.write('{"service":', () => response.socket?.destroy())
     }
-    const { result, elapsed } = await probeAgainst(cut, 2_000)
+    const { result } = await probeAgainst(cut, 2_000)
     expect(result).toEqual({ kind: 'unknown' })
-    expect(elapsed, 'the cut reply was only noticed by a timer').toBeLessThan(1_000)
-  })
+    // No virtual time advanced: the broken-response event, not a timer, settled it.
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
   it('settles as unknown within its timeout and closes the socket when the server trickles bytes without finishing', async () => {
     let bytes = 0
-    let serverSawClose = false
-    let closedBeforeCleanup = false
+    let reply: ServerResponse
+    const arrived = eventBarrier()
+    const closed = eventBarrier()
     const trickle: Handler = (_request, response) => {
+      reply = response
       response.writeHead(200, { 'content-type': 'application/json' })
-      const tick = setInterval(() => { if (!response.destroyed) response.write(' ', () => { bytes++ }) }, 50)
-      response.on('close', () => { serverSawClose = true; clearInterval(tick) })
+      response.once('close', () => closed.resolve())
+      response.write(' ', () => { bytes++; arrived.resolve() })
     }
-    // Read the flag before the fixture's own cleanup closes every connection, so only the probe can have set it.
-    const settleWindow = async () => { closedBeforeCleanup = await waitFor(() => serverSawClose ? true : null, 15_000).then(() => true, () => false) }
-    const { result, elapsed } = await probeAgainst(trickle, 300, settleWindow)
+    const settleWindow = async () => {
+      await arrived.promise
+      for (let chunk = 0; chunk < 2; chunk++) {
+        await vi.advanceTimersByTimeAsync(50)
+        await new Promise<void>((resolve) => reply.write(' ', () => { bytes++; resolve() }))
+      }
+      await vi.advanceTimersByTimeAsync(200)
+      await closed.promise // Only the probe can close it before fixture cleanup.
+    }
+    const { result } = await probeAgainst(trickle, 300, settleWindow)
     expect(result).toEqual({ kind: 'unknown' })
-    expect(bytes, 'bytes kept arriving, so the idle timer never fired').toBeGreaterThanOrEqual(3)
-    expect(elapsed, 'the probe outlived its own timeout').toBeLessThan(300 + 500)
-    expect(closedBeforeCleanup, 'the probe left its socket open').toBe(true)
-  })
+    expect(bytes, 'the unfinished reply delivered all fixture chunks before the deadline').toBe(3)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
-describe('health probe budget', () => {
+describe('health probe budget', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('honours the timeout as the whole budget: a complete slow reply reads within it, and unknown past it', async () => {
-    const slow: Handler = (_request, response) => {
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.write('{')
-      setTimeout(() => response.write('"service":"x"'), 120)
-      setTimeout(() => response.end('}'), 240)
+    for (const expire of [false, true]) {
+      const arrived = eventBarrier()
+      let reply: ServerResponse
+      const slow: Handler = (_request, response) => {
+        reply = response
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.write('{', () => arrived.resolve())
+      }
+      const drive = async () => {
+        await arrived.promise
+        await vi.advanceTimersByTimeAsync(120)
+        await new Promise<void>((resolve) => reply.write('"service":"x"', () => resolve()))
+        if (expire) await vi.advanceTimersByTimeAsync(80)
+        else { await vi.advanceTimersByTimeAsync(120); reply.end('}') }
+      }
+      expect((await probeAgainst(slow, expire ? 200 : 1_000, drive)).result).toEqual({ kind: expire ? 'unknown' : 'foreign' })
     }
-    expect((await probeAgainst(slow, 1_000)).result).toEqual({ kind: 'foreign' })
-    expect((await probeAgainst(slow, 200)).result).toEqual({ kind: 'unknown' })
-  })
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
   it('settles as unknown when a connected server never answers', async () => {
-    const { result, elapsed } = await probeAgainst(() => {}, 300)
+    const arrived = eventBarrier()
+    const drive = async () => { await arrived.promise; await vi.advanceTimersByTimeAsync(300) }
+    const { result } = await probeAgainst(() => arrived.resolve(), 300, drive)
     expect(result).toEqual({ kind: 'unknown' })
-    expect(elapsed).toBeLessThan(300 + 500)
-  })
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+  registerInvalidHealthPort.call(this)
+})
+
+function registerInvalidHealthPort() {
   it('rejects an invalid port at once and leaves no timer that throws or holds the process', () => {
-    const script = "import('./plugin/bin/lib/artifact-server.mjs').then((m) => m.probeArtifactServer(-1, 5000)).then(() => console.log('RESOLVED'), (error) => console.log('REJECTED', error.code))"
-    const started = Date.now()
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: join(fileURLToPath(new URL('.', import.meta.url)), '../../../..'), encoding: 'utf8', timeout: 15_000 })
-    expect(run.stdout.trim()).toBe('REJECTED ERR_SOCKET_BAD_PORT')
+    const script = `
+      const active = new Set(); const schedule = globalThis.setTimeout; const cancel = globalThis.clearTimeout;
+      globalThis.setTimeout = (...args) => { const timer = schedule(...args); active.add(timer); return timer };
+      globalThis.clearTimeout = timer => { active.delete(timer); return cancel(timer) };
+      const m = await import('./plugin/bin/lib/artifact-server.mjs');
+      try { await m.probeArtifactServer(-1, 5000); console.log('RESOLVED') }
+      catch (error) { console.log('REJECTED', error.code) }
+      console.log('ACTIVE TIMERS', active.size);
+      for (const timer of active) cancel(timer);
+    `
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: REPO_ROOT, encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
+    expect(run.stdout.trim()).toBe('REJECTED ERR_SOCKET_BAD_PORT\nACTIVE TIMERS 0')
     expect(run.stderr, 'a timer fired after the rejection').not.toMatch(/ReferenceError|before initialization/)
     expect(run.status).toBe(0)
-    expect(Date.now() - started, 'a 5 s timer kept the process alive').toBeLessThan(4_000)
-  })
-})
+  }, CONTAINMENT_TEST_BUDGET_MS)
+}
 
 describe('test requests and health probes open fresh connections', () => {
   async function connectionsFor(send: (port: number) => Promise<unknown>) {
@@ -906,22 +997,23 @@ function publishState(stateHome: string, state: Discovery) {
   writeFileSync(statePath(stateHome), JSON.stringify(state))
 }
 
-function waitForMonitorLine(monitor: ChildProcess, line: string): Promise<void> {
+function waitForMonitorLine(monitor: ChildProcess, line: string | RegExp): Promise<void> {
   const output = childOutput(monitor)
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
+  let cleanup = () => {}
+  const pending = new Promise<void>((resolve, reject) => {
+    cleanup = () => {
       monitor.stdout?.removeListener('data', onData)
       monitor.removeListener('exit', onExit)
       monitor.removeListener('error', onError)
     }
     const onData = () => {
-      if (!output.stdout().includes(line)) return
+      if (typeof line === 'string' ? !output.stdout().includes(line) : !line.test(output.stdout())) return
       cleanup()
       resolve()
     }
     const onExit = () => {
       cleanup()
-      reject(new Error(`monitor exited before writing ${JSON.stringify(line)}`))
+      reject(new Error(`monitor exited before writing ${JSON.stringify(String(line))}`))
     }
     const onError = (error: Error) => {
       cleanup()
@@ -933,6 +1025,7 @@ function waitForMonitorLine(monitor: ChildProcess, line: string): Promise<void> 
     onData()
     if (monitor.exitCode !== null || monitor.signalCode !== null) onExit()
   })
+  return withinContainment(pending, `monitor output ${String(line)}`).finally(cleanup)
 }
 
 function waitForMonitorExit(monitor: ChildProcess): Promise<void> {
@@ -946,7 +1039,71 @@ function waitForMonitorExit(monitor: ChildProcess): Promise<void> {
   })
 }
 
-describe('review test infrastructure', () => {
+function darwinDetachedIdentity(command: string, start = 'Fri Nov 27 07:00:00 2026'): ProcessIdentity {
+  const identity = inspectProcess(123, {
+    platform: 'darwin', captureCwd: false,
+    spawnSync: () => ({ status: 0, stdout: `123 ${start} 123 S ${command}\n` }),
+  })
+  if (!identity) throw new Error('Darwin ps fixture must produce a process identity')
+  return identity
+}
+
+describe('detached server title identity', () => {
+  it('matches a detached server captured by Darwin ps before its title change', () => {
+    const captured = darwinDetachedIdentity(`${process.execPath} ${SERVER} serve`)
+    const titled = darwinDetachedIdentity('wt-artifact-srv')
+    expect(detachedIdentityMatches(captured, () => titled),
+      'Darwin pre-title identity must authorize teardown after the server title changes').toBe(true)
+  })
+
+  it('preserves Darwin identity checks outside the exact server title transition', () => {
+    const captured = darwinDetachedIdentity(`${process.execPath} ${SERVER} serve`)
+    const titled = darwinDetachedIdentity('wt-artifact-srv')
+    const cases: Array<[ProcessIdentity, ProcessIdentity | null]> = [
+      [captured, darwinDetachedIdentity('wt-artifact-srv', 'Fri Nov 27 07:00:01 2026')],
+      [captured, { ...titled, pid: 124 }],
+      [captured, null],
+      [captured, darwinDetachedIdentity('wt-artifact-srv extra')],
+      [captured, darwinDetachedIdentity('unrelated-server')],
+      [darwinDetachedIdentity(`${process.execPath} ${ENSURE} serve`), titled],
+      [darwinDetachedIdentity(`${process.execPath} ${SERVER} stop`), titled],
+      [darwinDetachedIdentity(`${process.execPath} ${SERVER} serve extra`), titled],
+    ]
+    for (const [before, after] of cases) expect(detachedIdentityMatches(before, () => after)).toBe(false)
+  })
+})
+
+describe('detached server title identity', () => {
+  const expected: ProcessIdentity = { pid: 123, argv: [process.execPath, SERVER, 'serve'], startTime: 10 }
+
+  it('matches a detached server captured before its title change', () => {
+    expect(detachedIdentityMatches(expected, () => ({ ...expected, argv: ['wt-artifact-srv'] }))).toBe(true)
+  })
+
+  it('refuses a recycled detached PID even after the server title change', () => {
+    expect(detachedIdentityMatches(expected, () => ({ ...expected, argv: ['wt-artifact-srv'], startTime: 11 }))).toBe(false)
+  })
+
+  it('preserves identity checks outside the exact server title transition', () => {
+    const titled = { ...expected, argv: ['wt-artifact-srv'] }
+    const cases: Array<[ProcessIdentity, ProcessIdentity | null]> = [
+      [expected, { ...titled, pid: 124 }],
+      [expected, null],
+      [expected, { ...titled, argv: ['unrelated-server'] }],
+      [expected, { ...titled, argv: ['wt-artifact-srv', 'extra'] }],
+      [{ ...expected, argv: [process.execPath, ENSURE, 'serve'] }, titled],
+      [{ ...expected, argv: [process.execPath, SERVER, 'stop'] }, titled],
+      [{ ...expected, argv: [...expected.argv, 'extra'] }, titled],
+      [{ ...expected, image: { name: 'node', path: null } }, titled],
+      [{ ...expected, cwd: '/expected-cwd' }, { ...titled, cwd: '/different-cwd' }],
+    ]
+    for (const [captured, actual] of cases) expect(detachedIdentityMatches(captured, () => actual)).toBe(false)
+    expect(detachedIdentityMatches(titled, () => titled)).toBe(true)
+    expect(detachedIdentityMatches(expected, () => expected)).toBe(true)
+  })
+})
+
+describe('review test infrastructure', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-01] retries awaited async predicates', async () => {
     let calls = 0
     const result = await waitFor(async () => ++calls === 3 ? 'ready' : null)
@@ -988,7 +1145,7 @@ describe('review test infrastructure', () => {
   }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
-describe('review test infrastructure', () => {
+describe('review test infrastructure', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('rejects an undiscovered server wait when a silent monitor exits', async () => {
     const stateHome = temporaryDir('monitor-silent-exit')
     const monitor = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: ['ignore', 'pipe', 'pipe'], env: envWithoutNodeOptions() })
@@ -1052,7 +1209,7 @@ describe('review test infrastructure', () => {
     expect(calls).toEqual([[
       join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
       ['/PID', '123', '/T', '/F'],
-      { timeout: 5_000, windowsHide: true, stdio: 'ignore' },
+      { timeout: HOOK_SPAWN_TIMEOUT_MS, windowsHide: true, stdio: 'ignore' },
     ]])
   })
 })
@@ -1121,7 +1278,7 @@ async function artifactPage(source: string, file = 'document.md') {
   return { title: response.body.match(/<title>(.*?)<\/title>/)?.[1], port, root }
 }
 
-describe('artifact page titles', () => {
+describe('artifact page titles', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each([1, 2, 3, 4, 5, 6])('uses the first ATX heading at level %i', async (level) => {
     const { title } = await artifactPage(`Intro\n${'#'.repeat(level)} First heading\n# Later heading`)
     expect(title).toBe('First heading')
@@ -1161,7 +1318,7 @@ describe('artifact page titles', () => {
   })
 })
 
-describe('artifact directory titles', () => {
+describe('artifact directory titles', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('puts the directory name before its path in a directory listing title', async () => {
     const { port } = await artifactPage('plain text')
     const response = await rawRequest(port, '/artifacts/', `localhost:${port}`)
@@ -1200,7 +1357,7 @@ function projectWithRoots(tag: string) {
   return { project, reports, worktrees }
 }
 
-describe('owner decision 1: default enablement', () => {
+describe('owner decision 1: default enablement', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-02] starts by default and only WT_ARTIFACT_SERVER=0 disables it', async () => {
     const { project } = projectWithRoots('default-on')
     const stateHome = temporaryDir('default-on-state')
@@ -1227,7 +1384,38 @@ describe('owner decision 1: default enablement', () => {
   })
 })
 
-describe('owner decision 2: discovery and one instance', () => {
+describe('owner decision 2: discovery and one instance', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
+  registerDiscovery1.call(this)
+  registerDiscovery2.call(this)
+  registerDiscovery3.call(this)
+  registerDiscovery4.call(this)
+  registerDiscovery5.call(this)
+  registerDiscovery6.call(this)
+  registerDiscovery7.call(this)
+  registerDiscovery8.call(this)
+  registerDiscovery9.call(this)
+  registerDiscovery10.call(this)
+  registerDiscovery11.call(this)
+  registerDiscovery12.call(this)
+  registerDiscovery13.call(this)
+  registerDiscovery14.call(this)
+  registerDiscovery15.call(this)
+  registerDiscovery16.call(this)
+  registerDiscovery17.call(this)
+  registerDiscovery18.call(this)
+  registerDiscovery19.call(this)
+  registerDiscovery20.call(this)
+  registerDiscovery21.call(this)
+  registerDiscovery22.call(this)
+  registerDiscovery23.call(this)
+  registerDiscovery24.call(this)
+  registerDiscovery25.call(this)
+  registerDiscovery26.call(this)
+  registerDiscovery27.call(this)
+  registerDiscovery28.call(this)
+})
+
+function registerDiscovery1() {
   it('[A-02] derives a stable per-user port outside Atrium range', () => {
     const username = userInfo().username
     expect(deriveArtifactPort(username)).toBe(deriveArtifactPort(username))
@@ -1236,6 +1424,9 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(deriveArtifactPort(`${username}-other`)).not.toBe(deriveArtifactPort(username))
   })
 
+}
+
+function registerDiscovery2() {
   it('[E-01] lets two concurrent monitors attach to one server', async () => {
     const { project } = projectWithRoots('race')
     const stateHome = temporaryDir('race-state')
@@ -1253,6 +1444,9 @@ describe('owner decision 2: discovery and one instance', () => {
     if (process.platform !== 'win32') expect(statSync(statePath(stateHome)).mode & 0o777).toBe(0o600)
   })
 
+}
+
+function registerDiscovery3() {
   it.skipIf(process.platform === 'win32')('runs the shared server from its state directory, never the starting session project [requires a readable process cwd]', async () => {
     const { project } = projectWithRoots('server-cwd')
     const stateHome = temporaryDir('server-cwd-state')
@@ -1266,6 +1460,9 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(server?.cwd).toBe(realpathSync(serverStateDir(stateHome)))
   })
 
+}
+
+function registerDiscovery4() {
   it('starts exactly one server when concurrent monitors ensure an empty state', async () => {
     const { project } = projectWithRoots('startup-claim-race')
     const stateHome = temporaryDir('startup-claim-race-state')
@@ -1284,11 +1481,14 @@ describe('owner decision 2: discovery and one instance', () => {
 
     const state = await waitForState(stateHome)
     // Six PowerShell-backed process identity checks can exceed the Linux-sized bound on Windows CI.
-    await waitFor(async () => (await health(state)).registeredSessions === 6 ? true : null, 60_000)
+    await waitFor(async () => (await health(state)).registeredSessions === 6 ? true : null, MONITORED_SERVER_STARTUP_CAP_MS)
     expect(spawnReceipts(spawnLog)).toHaveLength(1)
     expect(spawnReceipts(contentionLog).length).toBeGreaterThan(0)
-  }, 90_000)
+  }, SIX_MONITOR_TEST_BUDGET_MS)
 
+}
+
+function registerDiscovery5() {
   it('retains its registration when an occupied candidate is temporarily unresponsive', async () => {
     const { project } = projectWithRoots('unresponsive-candidate')
     const stateHome = temporaryDir('unresponsive-candidate-state')
@@ -1301,15 +1501,17 @@ describe('owner decision 2: discovery and one instance', () => {
     if (!address || typeof address === 'string') throw new Error('listener has no TCP port')
     try {
       const monitor = spawnEnsure(project, baseEnv(stateHome, { WT_ARTIFACT_SERVER_PORT: String(address.port) }))
-      const output = childOutput(monitor)
-      await waitFor(() => output.stdout().includes('ARTIFACT SERVER STARTUP PENDING') ? true : null, 5_000)
+      await waitForMonitorLine(monitor, 'ARTIFACT SERVER STARTUP PENDING')
       expect(monitor.exitCode).toBeNull()
       expect(readdirSync(registrationsPath(stateHome))).toHaveLength(1)
     } finally {
       await closeServer(occupied)
     }
-  })
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery6() {
   it('ignores all test controls unless master test mode is enabled', async () => {
     const { project } = projectWithRoots('test-mode-gate')
     const stateHome = temporaryDir('test-mode-gate-state')
@@ -1319,7 +1521,7 @@ describe('owner decision 2: discovery and one instance', () => {
     await closeServer(reservation.server)
     spawnEnsure(project, baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_MODE: '0',
-      WT_ARTIFACT_SERVER_TEST_SPAWN_LOG: testLog, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      WT_ARTIFACT_SERVER_TEST_SPAWN_LOG: testLog, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
       WT_ARTIFACT_SERVER_TEST_PORT_ATTEMPTS: '1', WT_ARTIFACT_SERVER_TEST_HOLDER_BOUND_MS: '1',
       WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '1', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: '1',
       WT_ARTIFACT_SERVER_TEST_RETRY_OVERALL_CAP_MS: '1',
@@ -1330,6 +1532,9 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(spawnReceipts(testLog)).toEqual([])
   })
 
+}
+
+function registerDiscovery7() {
   it('names every active test control in one startup banner', () => {
     const { project } = projectWithRoots('test-mode-banner')
     const stateHome = temporaryDir('test-mode-banner-state')
@@ -1348,17 +1553,19 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(result.stderr).toContain('WT_ARTIFACT_SERVER_TEST_CLAIM_STALE_MS=60000')
   })
 
+}
+
+function registerDiscovery8() {
   it('ignores hostile retry and readiness controls when test mode is disabled', async () => {
     const { project } = projectWithRoots('retry-test-mode-gate')
     const stateHome = temporaryDir('retry-test-mode-gate-state')
     const preloadDir = temporaryDir('retry-test-mode-gate-preload')
     const preload = join(preloadDir, 'freeze-server.cjs')
     const frozenLog = join(preloadDir, 'frozen.log')
-    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid, argv: process.argv }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000) }\n`)
+    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid, argv: process.argv }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS}) }\n`)
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
-    const startedAt = Date.now()
     const monitor = spawnEnsure(project, baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_MODE: '0',
       WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '1', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: '1',
@@ -1367,12 +1574,14 @@ describe('owner decision 2: discovery and one instance', () => {
     }))
     const output = childOutput(monitor)
 
-    await waitFor(() => /did not become ready/i.test(output.stdout()) ? true : null, 8_000)
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(4_000)
+    await waitForMonitorLine(monitor, /did not become ready/i)
+    expect(output.stdout()).toContain('spawned server did not become ready within 5000 ms; registration retained.')
+    expect(output.stderr()).not.toContain('ARTIFACT SERVER TEST MODE')
+    expect(output.stdout()).not.toMatch(/overall cap reached.*cap 1 ms/i)
     const receipts = await waitFor(() => {
       const values = jsonReceipts<{ pid: number, argv: string[] }>(frozenLog)
       return values.length >= 3 ? values : null
-    }, 20_000)
+    }, HOOK_SPAWN_TIMEOUT_MS)
     for (const receipt of receipts) {
       expect(receipt.argv).toEqual([process.execPath, SERVER, 'serve'])
       trackDetached(receipt.pid)
@@ -1380,8 +1589,11 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(output.stdout()).toMatch(/retry attempt 2\/3/i)
     expect(monitor.exitCode).toBeNull()
     expect(readdirSync(registrationsPath(stateHome))).toHaveLength(1)
-  }, 25_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery9() {
   it('recovers an aged empty claim left by an interrupted holder', async () => {
     const { project } = projectWithRoots('empty-startup-claim')
     const stateHome = temporaryDir('empty-startup-claim-state')
@@ -1402,6 +1614,9 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(spawnReceipts(spawnLog)).toHaveLength(1)
   })
 
+}
+
+function registerDiscovery10() {
   it.skipIf(process.platform === 'win32')('does not evict a live holder paused beyond the old three-second bound', async () => {
     const { project } = projectWithRoots('paused-startup-claim')
     const stateHome = temporaryDir('paused-startup-claim-state')
@@ -1439,6 +1654,9 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(spawnReceipts(spawnLog)).toHaveLength(1)
   }, PAUSED_HOLDER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery11() {
   it('keeps a live, heartbeating claim whose creation is over 30 seconds old', async () => {
     const { project } = projectWithRoots('long-startup-claim')
     const stateHome = temporaryDir('long-startup-claim-state')
@@ -1463,13 +1681,16 @@ describe('owner decision 2: discovery and one instance', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 4_000))
     expect(spawnReceipts(acquisitionLog)).toHaveLength(1)
-    const state = await waitForState(stateHome, () => true, 35_000)
-    await waitFor(async () => (await health(state)).registeredSessions === 2 ? true : null, 10_000)
+    const state = await waitForState(stateHome, () => true, PAUSED_HOLDER_COMPLETION_BOUND_MS)
+    await waitFor(async () => (await health(state)).registeredSessions === 2 ? true : null, HOOK_SPAWN_TIMEOUT_MS)
     expect(spawnReceipts(acquisitionLog)).toHaveLength(1)
     expect(spawnReceipts(spawnLog)).toHaveLength(1)
     // Windows worst 33677 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 45000 ms).
-  }, 85_000)
+  }, HEARTBEATING_CLAIM_TEST_BUDGET_MS)
 
+}
+
+function registerDiscovery12() {
   it('releases only its token file and cannot delete a replacement claim', async () => {
     const { project } = projectWithRoots('owned-startup-claim')
     const stateHome = temporaryDir('owned-startup-claim-state')
@@ -1491,6 +1712,9 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(readdirSync(claimPath)).toEqual(['replacement.json'])
   })
 
+}
+
+function registerDiscovery13() {
   it('reports a contention timeout and preserves its registration while the holder starts', async () => {
     const { project } = projectWithRoots('startup-contention-timeout')
     const stateHome = temporaryDir('startup-contention-timeout-state')
@@ -1505,14 +1729,17 @@ describe('owner decision 2: discovery and one instance', () => {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_HOLDER_BOUND_MS: '400',
     }))
     const output = childOutput(contender)
-    await waitFor(() => /startup claim holder did not finish/i.test(output.stdout()) ? true : null, 7_000)
+    await waitForMonitorLine(contender, /startup claim holder did not finish/i)
 
     expect(output.stdout()).not.toMatch(/no available port/i)
     expect(contender.exitCode).toBeNull()
     expect(readdirSync(registrationsPath(stateHome))).toHaveLength(2)
     await stopChild(holder)
-  })
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery14() {
   it('retries discovery after a contending holder dies and becomes served', async () => {
     const { project } = projectWithRoots('startup-retry-after-dead-holder')
     const stateHome = temporaryDir('startup-retry-after-dead-holder-state')
@@ -1526,7 +1753,7 @@ describe('owner decision 2: discovery and one instance', () => {
       WT_ARTIFACT_SERVER_TEST_ACQUISITION_LOG: acquisitionLog,
     }
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     if (!holder.pid) throw new Error('startup claim holder has no pid')
     expect(holder.spawnargs).toEqual([process.execPath, ENSURE])
@@ -1537,17 +1764,20 @@ describe('owner decision 2: discovery and one instance', () => {
     }))
     if (!contender.pid) throw new Error('startup contender has no pid')
     const output = childOutput(contender)
-    await waitFor(() => /startup claim holder did not finish/i.test(output.stdout()) ? true : null, 5_000)
+    await waitForMonitorLine(contender, /startup claim holder did not finish/i)
 
     await stopChild(holder, 'SIGKILL')
     children.delete(holder)
-    const state = await waitForState(stateHome, () => true, 8_000)
+    const state = await waitForState(stateHome, () => true, HOOK_SPAWN_TIMEOUT_MS)
     expect((await health(state)).service).toBe('workflow-toolbox-artifact-server')
     expect(spawnReceipts(spawnLog)).toEqual([`${contender.pid} ${port}`])
     expect(output.stdout()).toMatch(/retry attempt 1\/3/i)
     await waitFor(() => /attached.*startup retry/i.test(output.stdout()) ? true : null)
-  }, 15_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery15() {
   it('defers retry to a live startup holder instead of racing it', async () => {
     const { project } = projectWithRoots('startup-retry-live-holder')
     const stateHome = temporaryDir('startup-retry-live-holder-state')
@@ -1569,19 +1799,20 @@ describe('owner decision 2: discovery and one instance', () => {
       ...common, WT_ARTIFACT_SERVER_TEST_HOLDER_BOUND_MS: '300',
       WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: '12000',
     }))
-    const output = childOutput(contender)
-    await waitFor(() => /retry deferred.*live startup claim holder/i.test(output.stdout()) ? true : null, 5_000)
-    await new Promise((resolve) => setTimeout(resolve, 2_500))
-    expect(spawnReceipts(spawnLog)).toEqual([])
-    expect(spawnReceipts(acquisitionLog)).toEqual(expect.arrayContaining([expect.stringMatching(new RegExp(`^${holder.pid} `))]))
-    expect(spawnReceipts(acquisitionLog)).toHaveLength(1)
+    childOutput(contender)
+    await waitForMonitorLine(contender, /retry deferred.*live startup claim holder/i)
 
-    await waitForState(stateHome, () => true, 8_000)
+    await waitForState(stateHome, () => true, HOOK_SPAWN_TIMEOUT_MS)
+    await waitForMonitorLine(contender, /attached.*startup retry/i)
+    // Attachment is a later positive witness: throughout deferral and discovery,
+    // only the holder acquired the claim and spawned, regardless of host speed.
     expect(spawnReceipts(spawnLog)).toEqual([`${holder.pid} ${port}`])
     expect(spawnReceipts(acquisitionLog)).toHaveLength(1)
-    await waitFor(() => /attached.*startup retry/i.test(output.stdout()) ? true : null, 5_000)
-  }, 18_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery16() {
   it('stops retrying at the attempt budget while retaining registration', async () => {
     const { project } = projectWithRoots('startup-retry-attempt-bound')
     const stateHome = temporaryDir('startup-retry-attempt-bound-state')
@@ -1589,7 +1820,7 @@ describe('owner decision 2: discovery and one instance', () => {
     const preload = join(preloadDir, 'freeze-server.cjs')
     const frozenLog = join(preloadDir, 'frozen.log')
     const spawnLog = join(preloadDir, 'spawns.log')
-    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid, argv: process.argv }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000) }\n`)
+    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid, argv: process.argv }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS}) }\n`)
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
@@ -1601,7 +1832,7 @@ describe('owner decision 2: discovery and one instance', () => {
     if (!monitor.pid) throw new Error('startup monitor has no pid')
     const output = childOutput(monitor)
 
-    await waitFor(() => /retry stopped.*3\/3 attempts/i.test(output.stdout()) ? true : null, 12_000)
+    await waitFor(() => /retry stopped.*3\/3 attempts/i.test(output.stdout()) ? true : null, HOOK_SPAWN_TIMEOUT_MS)
     const receipts = jsonReceipts<{ pid: number, argv: string[] }>(frozenLog)
     expect(receipts).toHaveLength(4)
     for (const receipt of receipts) {
@@ -1618,6 +1849,9 @@ describe('owner decision 2: discovery and one instance', () => {
     // Windows worst 14940 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 22000 ms).
   }, 38_000)
 
+}
+
+function registerDiscovery17() {
   it('preserves the retry window while deferring, then serves after the holder dies', async () => {
     const { project } = projectWithRoots('startup-retry-window-bound')
     const stateHome = temporaryDir('startup-retry-window-bound-state')
@@ -1631,7 +1865,7 @@ describe('owner decision 2: discovery and one instance', () => {
       WT_ARTIFACT_SERVER_TEST_ACQUISITION_LOG: acquisitionLog,
     }
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     if (!holder.pid) throw new Error('startup claim holder has no pid')
     await waitFor(() => spawnReceipts(acquisitionLog).length === 1 ? true : null)
@@ -1641,19 +1875,22 @@ describe('owner decision 2: discovery and one instance', () => {
     }))
     const output = childOutput(contender)
 
-    await waitFor(() => /retry deferred/i.test(output.stdout()) ? true : null, 5_000)
+    await waitForMonitorLine(contender, /retry deferred/i)
     await new Promise((resolve) => setTimeout(resolve, 3_500))
     await stopChild(holder, 'SIGKILL')
     children.delete(holder)
 
-    const state = await waitForState(stateHome, () => true, 8_000)
+    const state = await waitForState(stateHome, () => true, HOOK_SPAWN_TIMEOUT_MS)
     expect(spawnReceipts(spawnLog)).toEqual([`${contender.pid} ${port}`])
     expect(output.stdout()).toMatch(/retry attempt 1\/3/i)
     await waitFor(() => /attached.*startup retry/i.test(output.stdout()) ? true : null)
     expect(contender.exitCode).toBeNull()
     expect((await health(state)).registeredSessions).toBe(1)
-  }, 18_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery18() {
   it('ends live-holder deferral at the absolute overall cap', async () => {
     const { project } = projectWithRoots('startup-retry-overall-cap')
     const stateHome = temporaryDir('startup-retry-overall-cap-state')
@@ -1661,7 +1898,7 @@ describe('owner decision 2: discovery and one instance', () => {
     const port = reservation.port
     await closeServer(reservation.server)
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     await waitForPublishedClaimOwner(stateHome)
     const contender = spawnEnsure(project, baseEnv(stateHome, {
@@ -1670,19 +1907,22 @@ describe('owner decision 2: discovery and one instance', () => {
     }))
     const output = childOutput(contender)
 
-    await waitFor(() => /overall cap reached after 0\/3 attempts and \d+ ms total wait \(cap 3000 ms\)/i.test(output.stdout()) ? true : null, 7_000)
+    await waitForMonitorLine(contender, /overall cap reached after 0\/3 attempts and \d+ ms total wait \(cap 3000 ms\)/i)
     expect(output.stdout()).not.toMatch(/retry attempt/i)
     expect(contender.exitCode).toBeNull()
     await stopChild(holder)
-  }, 10_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery19() {
   it('attaches to a slow healthy server during retry pre-scan without journalling an attempt', async () => {
     const { project } = projectWithRoots('startup-retry-slow-health')
     const stateHome = temporaryDir('startup-retry-slow-health-state')
     const preloadDir = temporaryDir('startup-retry-slow-health-preload')
     const preload = join(preloadDir, 'freeze-server.cjs')
     const frozenLog = join(preloadDir, 'frozen.log')
-    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000) }\n`)
+    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').appendFileSync(${JSON.stringify(frozenLog)}, JSON.stringify({ pid: process.pid }) + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS}) }\n`)
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
@@ -1691,7 +1931,7 @@ describe('owner decision 2: discovery and one instance', () => {
       WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: '10000', NODE_OPTIONS: `--require=${preload}`,
     }))
     const output = childOutput(monitor)
-    await waitFor(() => /did not become ready/i.test(output.stdout()) ? true : null, 5_000)
+    await waitForMonitorLine(monitor, /did not become ready/i)
     const [frozen] = await waitFor(() => {
       const receipts = jsonReceipts<{ pid: number }>(frozenLog)
       return receipts.length === 1 ? receipts : null
@@ -1699,24 +1939,22 @@ describe('owner decision 2: discovery and one instance', () => {
     if (!frozen) throw new Error('frozen artifact server receipt is missing')
     trackDetached(frozen.pid)
 
-    const slowHealthy = createServer((_request, response) => {
-      setTimeout(() => {
-        response.setHeader('content-type', 'application/json')
-        response.end(JSON.stringify({ service: 'workflow-toolbox-artifact-server', uid: typeof process.getuid === 'function' ? process.getuid() : userInfo().username }))
-      }, 500)
-    })
+    const slowHealthy = slowHealthyServer()
     await new Promise<void>((resolve, reject) => {
       slowHealthy.once('error', reject)
       slowHealthy.listen(port, '127.0.0.1', resolve)
     })
     try {
-      await waitFor(() => /attached.*startup retry/i.test(output.stdout()) ? true : null, 5_000)
+      await waitForMonitorLine(monitor, /attached.*startup retry/i)
       expect(output.stdout()).not.toMatch(/retry attempt/i)
     } finally {
       await closeServer(slowHealthy)
     }
-  }, 10_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery20() {
   it('journals retry spawn failures and remains bounded and registered', async () => {
     const { project } = projectWithRoots('startup-retry-error')
     const stateHome = temporaryDir('startup-retry-error-state')
@@ -1733,33 +1971,49 @@ describe('owner decision 2: discovery and one instance', () => {
       NODE_OPTIONS: `--require=${preload}`,
     }
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      ...common, WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     if (!holder.pid) throw new Error('startup claim holder has no pid')
     await waitFor(() => spawnReceipts(acquisitionLog).length === 1 ? true : null)
     const contender = spawnEnsure(project, baseEnv(stateHome, {
       ...common, WT_ARTIFACT_SERVER_TEST_HOLDER_BOUND_MS: '300',
-      WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '2', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: '30000',
+      WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '2', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     }))
     const output = childOutput(contender)
-    await waitFor(() => /startup claim holder did not finish/i.test(output.stdout()) ? true : null, 5_000)
+    await waitForMonitorLine(contender, /startup claim holder did not finish/i)
     writeFileSync(marker, 'fail')
     await stopChild(holder, 'SIGKILL')
     children.delete(holder)
 
-    await waitFor(() => /retry stopped.*2\/2 attempts/i.test(output.stdout()) ? true : null, 9_000)
+    await waitForMonitorLine(contender, /retry stopped.*2\/2 attempts/i)
     expect(output.stdout().match(/retry error.*forced retry spawn failure/gi)).toHaveLength(2)
     await new Promise((resolve) => setTimeout(resolve, 4_500))
     expect(output.stdout().match(/retry attempt/gi)).toHaveLength(2)
     expect(output.stdout().match(/retry stopped/gi)).toHaveLength(1)
     expect(contender.exitCode).toBeNull()
-    const registeredPids = readdirSync(registrationsPath(stateHome)).map((file) => {
-      return (JSON.parse(readFileSync(join(registrationsPath(stateHome), file), 'utf8')) as { pid: number }).pid
-    })
+    const registeredPids = registeredSessionPids(stateHome)
     expect(registeredPids).toContain(contender.pid)
     // Windows worst 11458 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 18000 ms).
-  }, 29_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function slowHealthyServer() {
+  return createServer((_request, response) => {
+    setTimeout(() => {
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ service: 'workflow-toolbox-artifact-server', uid: typeof process.getuid === 'function' ? process.getuid() : userInfo().username }))
+    }, 500)
+  })
+}
+
+function registeredSessionPids(stateHome: string) {
+  return readdirSync(registrationsPath(stateHome)).map((file) => {
+    return (JSON.parse(readFileSync(join(registrationsPath(stateHome), file), 'utf8')) as { pid: number }).pid
+  })
+}
+
+function registerDiscovery21() {
   it('reports a lost claim and preserves its registration and keepalive', async () => {
     const { project } = projectWithRoots('startup-claim-lost')
     const stateHome = temporaryDir('startup-claim-lost-state')
@@ -1783,6 +2037,9 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(readdirSync(registrationsPath(stateHome))).toHaveLength(1)
   })
 
+}
+
+function registerDiscovery22() {
   it('reports shutdown without claiming port exhaustion', async () => {
     const { project } = projectWithRoots('startup-shutdown')
     const stateHome = temporaryDir('startup-shutdown-state')
@@ -1791,7 +2048,7 @@ describe('owner decision 2: discovery and one instance', () => {
     await closeServer(reservation.server)
     const shutdownFile = join(temporaryDir('startup-shutdown-request'), 'shutdown')
     const holder = spawnEnsure(project, baseEnv(stateHome, {
-      WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
       ...(process.platform === 'win32' ? { WT_ARTIFACT_SERVER_TEST_SHUTDOWN_FILE: shutdownFile } : {}),
     }))
     const output = childOutput(holder)
@@ -1808,13 +2065,16 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(holder.exitCode).toBe(0)
   })
 
+}
+
+function registerDiscovery23() {
   it('reports a spawned server that was not ready without claiming port exhaustion', async () => {
     const { project } = projectWithRoots('startup-not-ready')
     const stateHome = temporaryDir('startup-not-ready-state')
     const preloadDir = temporaryDir('startup-not-ready-preload')
     const preload = join(preloadDir, 'delay-server.cjs')
     const delayedProcess = join(preloadDir, 'delayed-process.json')
-    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').writeFileSync(${JSON.stringify(delayedProcess)}, JSON.stringify({ pid: process.pid, argv: process.argv })); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000) }\n`)
+    writeFileSync(preload, `if (process.argv[1]?.endsWith('wt-artifact-server.mjs') && process.argv[2] === 'serve') { require('node:fs').writeFileSync(${JSON.stringify(delayedProcess)}, JSON.stringify({ pid: process.pid, argv: process.argv })); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS}) }\n`)
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
@@ -1830,12 +2090,15 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(delayed.argv).toEqual([process.execPath, SERVER, 'serve'])
     trackDetached(delayed.pid)
 
-    await waitFor(() => /did not become ready/i.test(output.stdout()) ? true : null, 12_000)
+    await waitFor(() => /did not become ready/i.test(output.stdout()) ? true : null, HOOK_SPAWN_TIMEOUT_MS)
     expect(output.stdout()).not.toMatch(/no available port/i)
     expect(holder.exitCode).toBeNull()
     expect(readdirSync(registrationsPath(stateHome))).toHaveLength(1)
-  }, 15_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
+}
+
+function registerDiscovery24() {
   it('still reports no available port when candidate ports are occupied', async () => {
     const { project } = projectWithRoots('startup-no-port')
     const stateHome = temporaryDir('startup-no-port-state')
@@ -1852,7 +2115,7 @@ describe('owner decision 2: discovery and one instance', () => {
         WT_ARTIFACT_SERVER_PORT: String(address.port), WT_ARTIFACT_SERVER_TEST_PORT_ATTEMPTS: '1',
       }))
       const output = childOutput(monitor)
-      await waitFor(() => /no available port/i.test(output.stdout()) ? true : null, 3_000)
+      await waitForMonitorLine(monitor, /no available port/i)
       expect(output.stdout()).not.toMatch(/startup claim holder did not finish/i)
     } finally {
       if (monitor) {
@@ -1861,8 +2124,11 @@ describe('owner decision 2: discovery and one instance', () => {
       }
       await closeServer(foreign)
     }
-  })
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery25() {
   it('recovers a startup claim after its holder is killed', async () => {
     const { project } = projectWithRoots('stale-startup-claim')
     const stateHome = temporaryDir('stale-startup-claim-state')
@@ -1872,7 +2138,7 @@ describe('owner decision 2: discovery and one instance', () => {
     await closeServer(reservation.server)
     const env = baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_SPAWN_LOG: spawnLog,
-      WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: '30000',
+      WT_ARTIFACT_SERVER_TEST_CLAIM_HOLD_MS: String(HOOK_SPAWN_TIMEOUT_MS),
     })
     const holder = spawnEnsure(project, env)
     if (!holder.pid) throw new Error('startup claim holder has no pid')
@@ -1898,6 +2164,9 @@ describe('owner decision 2: discovery and one instance', () => {
     expect(spawnReceipts(spawnLog)).toHaveLength(1)
   })
 
+}
+
+function registerDiscovery26() {
   it('reclaims a live holder that stops heartbeating', async () => {
     const { project } = projectWithRoots('frozen-startup-claim')
     const stateHome = temporaryDir('frozen-startup-claim-state')
@@ -1918,15 +2187,18 @@ describe('owner decision 2: discovery and one instance', () => {
     await waitFor(() => spawnReceipts(acquisitionLog).length === 1 ? true : null)
     spawnEnsure(project, baseEnv(stateHome, common))
 
-    const state = await waitForState(stateHome, () => true, 22_000)
+    const state = await waitForState(stateHome, () => true, HOOK_SPAWN_TIMEOUT_MS)
     expect(pidAlive(holder.pid)).toBe(true)
     expect(spawnReceipts(acquisitionLog)).toHaveLength(2)
     expect(spawnReceipts(spawnLog)).toHaveLength(1)
     await stopChild(holder)
     expect(state.port).toBe(port)
     // Windows worst 18035 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 25000 ms).
-  }, 46_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
+}
+
+function registerDiscovery27() {
   it('[A-02] probes all candidates before starting after a fallback port becomes free', async () => {
     const { project } = projectWithRoots('fallback')
     const stateHome = temporaryDir('fallback-state')
@@ -1951,34 +2223,85 @@ describe('owner decision 2: discovery and one instance', () => {
       if (fallback.server.listening) await closeServer(fallback.server)
       if (foreign.listening) await closeServer(foreign)
     }
-  }, FALLBACK_DISCOVERY_BOUND_MS + 2_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
+}
+
+function registerDiscovery28() {
   it('[E-04] refuses uid mismatch attachment and same-process forged stop identity', async () => {
     const stateHome = temporaryDir('mismatch-state')
+    const { serverDiagnostic, serverProcessLog, preload } = mismatchDiagnostics()
+    const decoy = mismatchDecoy()
+    const foreign = mismatchForeignServer(decoy, () => addressPort)
+    let addressPort = 0
+    const { fallback } = await listenWithReservedFallback(foreign)
+    const address = foreign.address()
+    if (!address || typeof address === 'string') throw new Error('foreign listener has no port')
+    addressPort = address.port
+    publishMismatchState(stateHome, address, decoy)
+    const observation = observeMismatchCandidates(address)
+    try {
+      const stopped = await runCli(['stop', '--force'], baseEnv(stateHome))
+      expect(stopped.code).not.toBe(0)
+      expect(stopped.stderr).toMatch(/identity|mismatch/i)
+      expect(foreign.listening).toBe(true)
+
+      const { project } = projectWithRoots('uid-mismatch')
+      await closeServer(fallback.server)
+      const monitor = spawnEnsure(project, baseEnv(stateHome, {
+        WT_ARTIFACT_SERVER_PORT: String(address.port),
+        WT_ARTIFACT_SERVER_TEST_PORT_ATTEMPTS: '2',
+        WT_ARTIFACT_SERVER_TEST_SERVER_PROCESS_LOG: serverProcessLog,
+        NODE_OPTIONS: `--require=${preload}`,
+      }))
+      const output = childOutput(monitor)
+      const own = await waitForState(stateHome, (value) => value.port !== address.port, HOOK_SPAWN_TIMEOUT_MS)
+        .catch(() => readState(stateHome))
+      const serverEvents = spawnReceipts(serverDiagnostic).map((line) => JSON.parse(line) as unknown)
+      expect(own?.port, `ports=${address.port},${address.port + 1} candidate observations=${JSON.stringify(observation.candidateObservations)} server events=${JSON.stringify(serverEvents)} monitor pid=${monitor.pid} exit=${monitor.exitCode} signal=${monitor.signalCode} stdout=${output.stdout()} stderr=${output.stderr()}`).not.toBe(address.port)
+    } finally {
+      observation.stop()
+      await observation.done
+      if (fallback.server.listening) await closeServer(fallback.server)
+      await closeServer(foreign)
+    }
+  }, 40_000)
+}
+
+function mismatchDiagnostics() {
     const diagnosticDir = temporaryDir('mismatch-diagnostic')
     const serverDiagnostic = join(diagnosticDir, 'server.jsonl')
     const serverProcessLog = join(diagnosticDir, 'server-processes.log')
     const preload = join(diagnosticDir, 'capture-server.cjs')
     writeFileSync(preload, `const cp = require('node:child_process'); const fs = require('node:fs'); const original = cp.spawn; const log = (value) => fs.appendFileSync(${JSON.stringify(serverDiagnostic)}, JSON.stringify({ at: new Date().toISOString(), ...value }) + '\\n'); cp.spawn = function(command, args, options) { if (!args?.[0]?.endsWith('wt-artifact-server.mjs') || args?.[1] !== 'serve') return original.call(this, command, args, options); const child = original.call(this, command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] }); log({ event: 'spawn', pid: child.pid, port: options?.env?.WT_ARTIFACT_SERVER_PORT }); child.stdout?.on('data', (chunk) => log({ event: 'stdout', pid: child.pid, text: String(chunk) })); child.stderr?.on('data', (chunk) => log({ event: 'stderr', pid: child.pid, text: String(chunk) })); child.once('error', (error) => log({ event: 'error', pid: child.pid, message: error.message, code: error.code })); child.once('exit', (code, signal) => log({ event: 'exit', pid: child.pid, code, signal })); return child }\n`)
     watchSpawnedServers(serverProcessLog)
+    return { serverDiagnostic, serverProcessLog, preload }
+}
+
+function mismatchDecoy() {
     const decoy = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
     children.add(decoy)
     if (!decoy.pid) throw new Error('decoy process has no pid')
-    const foreign = createServer((_request, response) => {
+    return decoy
+}
+
+function mismatchForeignServer(decoy: ChildProcess, port: () => number) {
+    return createServer((_request, response) => {
       response.setHeader('content-type', 'application/json')
-      response.end(JSON.stringify({ service: 'workflow-toolbox-artifact-server', version: 'x', uid: 'foreign-user', pid: decoy.pid, port: addressPort, registeredSessions: 0 }))
+      response.end(JSON.stringify({ service: 'workflow-toolbox-artifact-server', version: 'x', uid: 'foreign-user', pid: decoy.pid, port: port(), registeredSessions: 0 }))
     })
-    let addressPort = 0
-    const { fallback } = await listenWithReservedFallback(foreign)
-    const address = foreign.address()
-    if (!address || typeof address === 'string') throw new Error('foreign listener has no port')
-    addressPort = address.port
+}
+
+function publishMismatchState(stateHome: string, address: { port: number }, decoy: ChildProcess) {
     mkdirSync(join(stateHome, 'wt-artifact-server'), { recursive: true })
     writeFileSync(statePath(stateHome), JSON.stringify({
       version: 'x', pid: decoy.pid, port: address.port, baseUrl: `http://localhost:${address.port}`,
       remoteUrl: null, roots: [], startedAt: new Date().toISOString(),
     }))
     chmodSync(statePath(stateHome), 0o600)
+}
+
+function observeMismatchCandidates(address: { port: number }) {
     const candidateObservations: Array<{ port: number, kind: string, pid?: number, uid?: number | string }> = []
     let observing = true
     const observeCandidates = (async () => {
@@ -1995,33 +2318,8 @@ describe('owner decision 2: discovery and one instance', () => {
         await new Promise((resolve) => setTimeout(resolve, 25))
       }
     })()
-    try {
-      const stopped = await runCli(['stop', '--force'], baseEnv(stateHome))
-      expect(stopped.code).not.toBe(0)
-      expect(stopped.stderr).toMatch(/identity|mismatch/i)
-      expect(foreign.listening).toBe(true)
-
-      const { project } = projectWithRoots('uid-mismatch')
-      await closeServer(fallback.server)
-      const monitor = spawnEnsure(project, baseEnv(stateHome, {
-        WT_ARTIFACT_SERVER_PORT: String(address.port),
-        WT_ARTIFACT_SERVER_TEST_PORT_ATTEMPTS: '2',
-        WT_ARTIFACT_SERVER_TEST_SERVER_PROCESS_LOG: serverProcessLog,
-        NODE_OPTIONS: `--require=${preload}`,
-      }))
-      const output = childOutput(monitor)
-      const own = await waitForState(stateHome, (value) => value.port !== address.port, 30_000)
-        .catch(() => readState(stateHome))
-      const serverEvents = spawnReceipts(serverDiagnostic).map((line) => JSON.parse(line) as unknown)
-      expect(own?.port, `ports=${address.port},${address.port + 1} candidate observations=${JSON.stringify(candidateObservations)} server events=${JSON.stringify(serverEvents)} monitor pid=${monitor.pid} exit=${monitor.exitCode} signal=${monitor.signalCode} stdout=${output.stdout()} stderr=${output.stderr()}`).not.toBe(address.port)
-    } finally {
-      observing = false
-      await observeCandidates
-      if (fallback.server.listening) await closeServer(fallback.server)
-      await closeServer(foreign)
-    }
-  }, 40_000)
-})
+    return { candidateObservations, stop: () => { observing = false }, done: observeCandidates }
+}
 
 async function expectForcedControls(stateHome: string, first: Discovery, project: string, control: ReturnType<typeof controlPlatformEnv>, platform: string) {
   const restarted = await runCli(['restart', '--force'], control.env, project)
@@ -2047,7 +2345,7 @@ async function expectForcedControls(stateHome: string, first: Discovery, project
   await waitFor(() => pidAlive(second.pid) ? null : true)
 }
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('reports EADDRINUSE on a taken port and serves successfully once that port is free', async () => {
     const stateHome = temporaryDir('serve-port-collision')
     const reservation = await reservePort()
@@ -2065,7 +2363,7 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     const server = spawn(process.execPath, [SERVER, 'serve'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
     children.add(server)
     const output = childOutput(server)
-    const state = await waitForState(stateHome, () => true, 15_000, { track: false })
+    const state = await waitForState(stateHome, () => true, STATE_WAIT_MS, { track: false })
     expect(state.port).toBe(reservation.port)
     expect(state.pid).toBe(server.pid)
     expect((await health(state)).service).toBe('workflow-toolbox-artifact-server')
@@ -2074,10 +2372,10 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     // terminates the process tree, so its exit code is the terminator's (1), not the server's.
     expect(server.exitCode).toBe(process.platform === 'win32' ? 1 : 0)
     expect(output.stderr()).toBe('')
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('reports EADDRINUSE for a second serve without disrupting the live artifact server', async () => {
     const stateHome = temporaryDir('serve-existing-server')
     const reservation = await reservePort()
@@ -2086,24 +2384,25 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     const server = spawn(process.execPath, [SERVER, 'serve'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
     children.add(server)
     childOutput(server)
-    const state = await waitForState(stateHome, () => true, 15_000, { track: false })
+    const state = await waitForState(stateHome, () => true, STATE_WAIT_MS, { track: false })
     const result = await runCli(['serve'], env)
     expect(result.code).toBe(1)
     expect(result.stdout).toBe('')
     expect(result.stderr).toBe(`wt-artifact-server: port ${reservation.port} is already in use (EADDRINUSE)\n`)
     expect(readState(stateHome)).toEqual(state)
     expect((await health(state)).pid).toBe(server.pid)
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('tolerates a transient discovery miss and uses a bounded removal retry while the server stops', async () => {
     const stateHome = temporaryDir('removed-state-home')
+    const witness = discoveryMissPreload(stateHome)
     const reservation = await reservePort()
     const port = reservation.port
     await closeServer(reservation.server)
     const server = spawn(process.execPath, [SERVER, 'serve'], {
-      env: baseEnv(stateHome, { WT_ARTIFACT_SERVER_PORT: String(port) }),
+      env: baseEnv(stateHome, { WT_ARTIFACT_SERVER_PORT: String(port), NODE_OPTIONS: `--require=${JSON.stringify(witness.preload)}` }),
       stdio: 'ignore',
     })
     children.add(server)
@@ -2112,19 +2411,67 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     expect(state.pid).toBe(server.pid)
 
     const displacedState = `${statePath(stateHome)}.displaced`
-    renameSync(statePath(stateHome), displacedState)
-    await new Promise((resolve) => setTimeout(resolve, 35))
-    renameSync(displacedState, statePath(stateHome))
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(pidAlive(server.pid)).toBe(true)
+    // Remove at the ownership read itself: an in-flight sweep could otherwise republish
+    // discovery between a parent-side rename and the next ownership read.
+    writeFileSync(witness.arm, '')
+    try { await waitForDiscoveryWitness(server, witness.missed) }
+    finally { if (existsSync(displacedState)) renameSync(displacedState, statePath(stateHome)) }
+    await waitForDiscoveryWitness(server, witness.recovered)
+    expect((await health(state)).pid).toBe(server.pid)
 
     rmSync(stateHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 
-    await waitFor(() => pidAlive(server.pid!) ? null : true, 500)
-  })
+    await waitForChildClose(server)
+    expect(server.exitCode).toBe(0)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+async function waitForDiscoveryWitness(server: ChildProcess, file: string) {
+  try {
+    await waitFor(() => {
+      if (existsSync(file)) return true
+      if (server.exitCode !== null || server.signalCode !== null) throw new Error('server exited before witness')
+      return null
+    })
+  } catch (error) {
+    const alive = server.pid !== undefined && pidAlive(server.pid)
+    throw new Error(`${String(error)}; witness=${basename(file)} server alive=${alive} exitCode=${server.exitCode} signalCode=${server.signalCode}`)
+  }
+}
+
+function discoveryMissPreload(stateHome: string) {
+  const preload = join(stateHome, 'discovery-miss.cjs')
+  const missed = join(stateHome, 'discovery-missed')
+  const recovered = join(stateHome, 'discovery-recovered')
+  const arm = join(stateHome, 'discovery-arm')
+  writeFileSync(preload, `
+const fs = require('node:fs'); const stat = fs.statSync;
+const state = ${JSON.stringify(statePath(stateHome))}; let missing = false;
+fs.statSync = function(file, ...args) {
+  if (String(file) === state && fs.existsSync(${JSON.stringify(arm)})) {
+    fs.rmSync(${JSON.stringify(arm)}); fs.renameSync(state, state + '.displaced');
+  }
+  try {
+    const value = stat.call(this, file, ...args);
+    if (String(file) === state && missing) { fs.writeFileSync(${JSON.stringify(recovered)}, ''); missing = false }
+    return value;
+  } catch (error) {
+    if (String(file) === state && error.code === 'ENOENT' && fs.existsSync(state + '.displaced')) {
+      missing = true; fs.writeFileSync(${JSON.stringify(missed)}, '');
+      const deadline = Date.now() + ${HOOK_SPAWN_TIMEOUT_MS};
+      while (fs.existsSync(state + '.displaced')) {
+        if (Date.now() >= deadline) throw new Error('containment ceiling: awaiting discovery restoration');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+    throw error;
+  }
+}; require('node:module').syncBuiltinESMExports();
+`)
+  return { preload, missed, recovered, arm }
+}
+
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[V3-idle-registration][V3-last-deregistration] keeps an idle registered session alive past grace and stops immediately after clean removal', async () => {
     const { project } = projectWithRoots('clean-stop')
     const stateHome = temporaryDir('clean-stop-state')
@@ -2138,11 +2485,14 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     await new Promise((resolve) => setTimeout(resolve, 650))
     expect(pidAlive(state.pid)).toBe(true)
     await stopChild(monitor)
-    await waitFor(() => pidAlive(state.pid) ? null : true, 300)
-  })
+    // The server was spawned detached by the monitor, so no ChildProcess handle
+    // exists here. Its disappearance is the witness; the bound only contains hangs.
+    await waitFor(() => pidAlive(state.pid) ? null : true, HOOK_SPAWN_TIMEOUT_MS)
+    expect(readdirSync(registrationsPath(stateHome))).toHaveLength(0)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[V3-dead-pid-grace] removes a dead registration and stops after grace', async () => {
     const { project } = projectWithRoots('dead-stop')
     const stateHome = temporaryDir('dead-stop-state')
@@ -2156,14 +2506,14 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     const state = await waitForState(stateHome)
     await waitFor(async () => (await health(state)).registeredSessions === 1 ? true : null)
     await stopChild(monitor, 'SIGKILL', false)
-    await waitFor(() => pidAlive(state.pid) ? null : true, 15_000).catch((error) => {
+    await waitFor(() => pidAlive(state.pid) ? null : true, STATE_WAIT_MS).catch((error) => {
       throw new Error(`${String(error)}; sweep diagnostic=${sweepDiagnostic(stateHome)}`)
     })
     expect(readdirSync(registrationsPath(stateHome)), `sweep diagnostic=${sweepDiagnostic(stateHome)}`).toHaveLength(0)
   })
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('restarts a lost server while its session registration remains live', async () => {
     const { project } = projectWithRoots('lost-server-restart')
     const stateHome = temporaryDir('lost-server-restart-state')
@@ -2188,7 +2538,7 @@ describe('owner decision 3: session lifetime and operator controls', () => {
       const state = readState(stateHome)
       if (!state || state.pid === first.pid) return null
       try { return (await health(state)).pid === state.pid ? state : null } catch { return null }
-    }, 12_000)
+    }, HOOK_SPAWN_TIMEOUT_MS)
     trackDetached(second.pid, second)
     await waitFor(() => /artifact server lost/i.test(output.stdout()) && /artifact server attached/i.test(output.stdout()) ? true : null)
 
@@ -2199,7 +2549,7 @@ describe('owner decision 3: session lifetime and operator controls', () => {
       const registration = JSON.parse(readFileSync(join(registrationsPath(stateHome), file), 'utf8')) as { pid: number }
       return registration.pid === monitor.pid
     })).toBe(true)
-  }, 15_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
 describe('owner decision 3: session lifetime and operator controls', () => {
@@ -2212,7 +2562,7 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     await closeServer(reservation.server)
     const monitor = spawnEnsure(project, baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_TEST_WATCH_MS: '4000',
-      WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '2', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: '30000',
+      WT_ARTIFACT_SERVER_TEST_RETRY_ATTEMPTS: '2', WT_ARTIFACT_SERVER_TEST_RETRY_WINDOW_MS: String(HOOK_SPAWN_TIMEOUT_MS),
       WT_ARTIFACT_SERVER_TEST_ATTACHMENT_LOG: attachmentLog,
     }))
     const output = childOutput(monitor)
@@ -2226,7 +2576,7 @@ describe('owner decision 3: session lifetime and operator controls', () => {
     const foreign = createServer((_request, response) => response.end('foreign'))
     await listenWhenReleased(foreign, port)
     try {
-      await waitFor(() => /artifact server retry stopped.*2\/2 attempts/i.test(output.stdout()) ? true : null, 12_000)
+      await waitFor(() => /artifact server retry stopped.*2\/2 attempts/i.test(output.stdout()) ? true : null, HOOK_SPAWN_TIMEOUT_MS)
       await new Promise((resolve) => setTimeout(resolve, 2_500))
       expect(output.stdout().match(/artifact server lost/gi) ?? []).toHaveLength(1)
       expect(output.stdout().match(/artifact server retry stopped/gi) ?? []).toHaveLength(1)
@@ -2239,10 +2589,10 @@ describe('owner decision 3: session lifetime and operator controls', () => {
       await closeServer(foreign)
     }
     // Windows worst 13936 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 18000 ms).
-  }, 35_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
-describe('owner decision 3: session lifetime and operator controls', () => {
+describe('owner decision 3: session lifetime and operator controls', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each(CONTROL_PLATFORMS)('[V3-stop-refused][V3-force] respects registrations and platform identity availability (%s adapter)', async (platform) => {
     const { project } = projectWithRoots('controls')
     const stateHome = temporaryDir('controls-state')
@@ -2292,12 +2642,12 @@ async function startRootIndexProxy(port: number) {
 
 function expectDuplicateRootNameRefused(project: string, reports: string, worktrees: string) {
   const duplicate = spawnSync(process.execPath, [ENSURE], {
-    cwd: project, encoding: 'utf8', timeout: 3_000,
+    cwd: project, encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS,
     env: baseEnv(temporaryDir('duplicate-state'), {
       WT_ARTIFACT_SERVER_ROOTS: `same=${reports}${delimiter}same=${worktrees}`,
     }),
   })
-  expect(duplicate.status).not.toBe(0)
+  expect(duplicate.status).toBe(1)
   expect(duplicate.stderr).toMatch(/duplicate root name/i)
 }
 
@@ -2329,7 +2679,7 @@ function twoProjectsWithOneReportEach() {
   return { projectOne, projectTwo, reportOne }
 }
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[V1] extends a colliding short hash instead of dropping a root', () => {
     const assignments = new Map<string, string>()
     const roots = assignArtifactMounts([
@@ -2343,7 +2693,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[E-01] registers with owner-only per-session files and exposes no HTTP controls', async () => {
     const project = temporaryDir('multi-project')
     const rootA = temporaryDir('root-a')
@@ -2376,7 +2726,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   }, 37_000)
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('keeps root-index links inside a proxy path while preserving the unprefixed destination', async () => {
     const project = temporaryDir('relative-index-project')
     const root = temporaryDir('relative-index-root')
@@ -2403,7 +2753,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[A-01] defaults to project-unique reports/worktrees names and chooses the longest URL root', async () => {
     const { project, reports, worktrees } = projectWithRoots('defaults')
     const nestedCwd = join(project, 'packages', 'nested')
@@ -2444,7 +2794,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[A-01] lets default roots from different projects coexist', async () => {
     const one = projectWithRoots('coexist-one')
     const two = projectWithRoots('coexist-two')
@@ -2467,7 +2817,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[A-01] adds stable hash suffixes when projects share a basename', async () => {
     const parentOne = temporaryDir('same-name-one')
     const parentTwo = temporaryDir('same-name-two')
@@ -2493,7 +2843,7 @@ describe('review decisions: filesystem roots and URLs', () => {
   })
 })
 
-describe('review decisions: filesystem roots and URLs', () => {
+describe('review decisions: filesystem roots and URLs', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[V2] keeps first-assigned mount URLs when projects join, leave, and rejoin', async () => {
     const { projectOne, projectTwo, reportOne } = twoProjectsWithOneReportEach()
     const stateHome = temporaryDir('stable-state')
@@ -2538,10 +2888,10 @@ describe('review decisions: filesystem roots and URLs', () => {
     const stateDir = join(stateHome, 'wt-artifact-server')
     mkdirSync(stateDir)
     chmodSync(stateDir, 0o777)
-    const result = spawnSync(process.execPath, [ENSURE], { cwd: project, encoding: 'utf8', env: baseEnv(stateHome), timeout: 1_500 })
-    expect(result.status).not.toBe(0)
+    const result = spawnSync(process.execPath, [ENSURE], { cwd: project, encoding: 'utf8', env: baseEnv(stateHome), timeout: HOOK_SPAWN_TIMEOUT_MS })
+    expect(result.status).toBe(1)
     expect(result.stderr).toMatch(/state directory.*writable|secure/i)
-  })
+  }, CONTAINMENT_TEST_BUDGET_MS)
 })
 
 it('locks PATH-independent tailnet resolution, status and recovery', async () => {
@@ -2591,7 +2941,7 @@ function tailscaleStub(mode: 'present' | 'https' | 'https-path' | 'https-port' |
   }
 }
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('parses the URL token from the captured Tailscale Serve header', () => {
     const served = [
       'https://desktop-ug8o6r2.tailc54ed8.ts.net (tailnet only)',
@@ -2606,7 +2956,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('runs every Tailscale fixture through a real executable', () => {
     const cwd = temporaryDir('tailscale-windows-executable')
     const { env } = tailscaleStub('present', cwd)
@@ -2619,7 +2969,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-02] accepts MagicDNS, rejects an evil Host, and reports the tailnet URL', async () => {
     const { project } = projectWithRoots('tailscale')
     const stateHome = temporaryDir('tailscale-state')
@@ -2646,7 +2996,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-02] sets remoteUrl to null when the stubbed tailscale binary is absent', async () => {
     const { project } = projectWithRoots('no-tailscale')
     const stateHome = temporaryDir('no-tailscale-state')
@@ -2666,14 +3016,14 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('reports the configured Tailscale timeout and measured elapsed time', async () => {
     const { project } = projectWithRoots('tailscale-timeout')
     const stateHome = temporaryDir('tailscale-timeout-state')
     const reservation = await reservePort()
     await closeServer(reservation.server)
     mkdirSync(serverStateDir(stateHome), { recursive: true, mode: 0o700 })
-    writeFileSync(join(serverStateDir(stateHome), 'ip'), 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)\n')
+    writeFileSync(join(serverStateDir(stateHome), 'ip'), `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOOK_SPAWN_TIMEOUT_MS})\n`)
     const monitor = spawnEnsure(project, baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_TAILSCALE_BINARY: process.execPath,
       WT_ARTIFACT_SERVER_PORT: String(reservation.port),
@@ -2690,7 +3040,7 @@ describe('owner decision 5: Tailscale access', () => {
   }, MONITORED_SERVER_TEST_BOUND_MS)
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('distinguishes a successful no-tailnet result from a failed lookup', async () => {
     const { project } = projectWithRoots('no-tailnet-result')
     const stateHome = temporaryDir('no-tailnet-result-state')
@@ -2705,7 +3055,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('[B-02] uses the HTTPS MagicDNS URL only when the stub reports a matching Serve proxy', async () => {
     const { project, reports } = projectWithRoots('tailscale-https')
     const artifact = join(reports, 'phone.md')
@@ -2728,7 +3078,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('includes a path-mounted Serve mapping in the HTTPS artifact URL', async () => {
     const { project } = projectWithRoots('tailscale-https-path')
     const stateHome = temporaryDir('tailscale-https-path-state')
@@ -2743,7 +3093,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('preserves a non-default HTTPS port from the Serve mapping', async () => {
     const { project } = projectWithRoots('tailscale-https-port')
     const stateHome = temporaryDir('tailscale-https-port-state')
@@ -2758,7 +3108,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('does not claim a MagicDNS name whose mapping belongs to another service', async () => {
     const { project } = projectWithRoots('tailscale-hijack')
     const stateHome = temporaryDir('tailscale-hijack-state')
@@ -2809,7 +3159,7 @@ async function startWslInteropServer(tag: string, serveStatus: (port: number) =>
   return { artifact, stateHome, port: reservation.port, state }
 }
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.skipIf(process.platform !== 'linux')('offers no URL under WSL interop without a serve route, and names the command that creates it', async () => {
     const { artifact, stateHome, port, state } = await startWslInteropServer('tailscale-wsl', () => 'No serve config')
     const route = `tailscale serve --bg --set-path /artifacts http://127.0.0.1:${port}`
@@ -2828,7 +3178,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.skipIf(process.platform !== 'linux')('keeps the HTTPS serve route under WSL interop without probing it from WSL', async () => {
     const { state } = await startWslInteropServer('tailscale-wsl-route',
       (port) => `https://host.tailnet.ts.net (tailnet only)\n|-- /artifacts proxy http://127.0.0.1:${port}\n`)
@@ -2838,7 +3188,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.skipIf(process.platform !== 'linux')('classifies a configured Windows executable as Windows interop, whatever the case of .exe', async () => {
     const { state } = await startWslInteropServer('tailscale-wsl-configured', () => 'No serve config', { configured: true })
     expect(state.tailnetVia).toBe('windows-interop')
@@ -2847,7 +3197,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.skipIf(process.platform !== 'linux')('offers no URL and no route advice under WSL interop when the serve or DNS status cannot be read', async () => {
     for (const { failing, reason } of [
       { failing: 'serve status', reason: 'could not read tailscale serve status (exit 1); no URL offered' },
@@ -2868,7 +3218,7 @@ function unownedAddressStub(cwd: string, serveStatus: string) {
   writeFileSync(join(cwd, 'serve'), `process.stdout.write(${JSON.stringify(serveStatus)})\n`)
 }
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('keeps an HTTPS serve route when the tailnet address cannot be bound', async () => {
     const { project } = projectWithRoots('tailscale-unbound-https')
     const stateHome = temporaryDir('tailscale-unbound-https-state')
@@ -2882,7 +3232,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('owner decision 5: Tailscale access', () => {
+describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('drops the http tailnet URL, with its reason, when the tailnet address cannot be bound', async () => {
     const { project } = projectWithRoots('tailscale-unbound-http')
     const stateHome = temporaryDir('tailscale-unbound-http-state')
@@ -3158,7 +3508,7 @@ describe('owner decision 5: Tailscale access', () => {
   })
 })
 
-describe('review decisions: serving security matrix', () => {
+describe('review decisions: serving security matrix', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerCompleteBrowserDumpTests()
   registerExitedBrowserTest()
   registerBrowserSignalTests()
@@ -3186,21 +3536,21 @@ function registerCompleteBrowserDumpTests() {
       "process.stdout.write('<html><head></head><body data-script=\"ran\"></body></html>\\n')",
       'setInterval(() => {}, 1000)',
     ].join('\n'))
-    const started = Date.now()
-    const result = await renderInChrome('http://localhost/never-fetched', { browser, boundMs: 10_000 })
-    expect(Date.now() - started).toBeLessThan(10_000)
+    const signalsBefore = browserSignals
+    const result = await renderInChrome('http://localhost/never-fetched', { browser, boundMs: HOOK_SPAWN_TIMEOUT_MS })
+    expect(browserSignals - signalsBefore, 'the hung browser tree must be stopped after its complete dump').toBe(1)
     expect(result).toMatchObject({ completed: true, stoppedAfterDump: true, code: null })
     expect(result.stdout).toContain('data-script="ran"')
     const helperPid = Number(readFileSync(helperPidFile, 'utf8'))
     await waitFor(() => pidAlive(result.pid!) || pidAlive(helperPid) ? null : true)
-  }, 20_000)
+  }, MONITORED_SERVER_TEST_BOUND_MS)
 
   it('accepts a complete dump when the render bound expires during the exit grace', async () => {
     const browser = fakeBrowser("process.stdout.write('<html><head></head><body data-script=\"ran\"></body></html>\\n'); setInterval(() => {}, 1000)\n")
     const result = await renderInChrome('http://localhost/never-fetched', { browser, boundMs: 5_000, exitGraceMs: 60_000 })
     expect(result).toMatchObject({ completed: true, stoppedAfterDump: true, code: null })
     await waitFor(() => pidAlive(result.pid!) ? null : true)
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 }
 
 function fakeBrowser(source: string): BrowserCommand {
@@ -3259,7 +3609,7 @@ function registerBrowserSignalTests() {
     } finally {
       try { child.kill('SIGKILL') } catch { /* already gone */ }
     }
-  }, 20_000)
+  }, BROWSER_CONTROL_TEST_BUDGET_MS)
 }
 
 function registerBrowserExitTests() {
@@ -3268,13 +3618,13 @@ function registerBrowserExitTests() {
     const result = await renderInChrome('http://localhost/never-fetched', { browser, boundMs: 10_000 })
     expect(result).toMatchObject({ completed: true, stoppedAfterDump: false, code: 0 })
     expect(result.stdout).toContain('data-script="not-run"')
-  }, 20_000)
+  }, BROWSER_CONTROL_TEST_BUDGET_MS)
 
   it('names the render stage when a browser never produces a complete DOM', async () => {
     const browser = fakeBrowser("process.stdout.write('<html><head></head><body>'); setInterval(() => {}, 1000)\n")
     await expect(renderInChrome('http://localhost/never-fetched', { browser, boundMs: 1_500 }))
       .rejects.toThrow(/no complete DOM for http:\/\/localhost\/never-fetched within 1500 ms/)
-  }, 20_000)
+  }, BROWSER_CONTROL_TEST_BUDGET_MS)
 }
 
 function registerRichHtmlTest() {
@@ -3485,7 +3835,7 @@ function registerCanonicalRootTest() {
         rawRequest(port, '/b/blocked-a', `localhost:${port}`), rawRequest(port, '/b/blocked-b', `localhost:${port}`),
       ])
       return statuses.map((response) => response.status).join(',') === '403,200,200,403' ? true : null
-    }, 30_000)
+    }, HOOK_SPAWN_TIMEOUT_MS)
     expect((await rawRequest(port, '/a/blocked-a', `localhost:${port}`)).status).toBe(403)
     expect((await rawRequest(port, '/a/blocked-b', `localhost:${port}`)).status).toBe(200)
     expect((await rawRequest(port, '/b/blocked-a', `localhost:${port}`)).status).toBe(200)
@@ -3495,8 +3845,7 @@ function registerCanonicalRootTest() {
     renameSync(rootA, moved)
     symlinkSync(rootB, rootA)
     expect((await rawRequest(port, '/a/blocked-b', `localhost:${port}`)).status).toBe(403)
-    // Windows worst 19422 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 20000 ms).
-  }, 49_000)
+  }, CANONICAL_ROOT_TEST_BUDGET_MS)
 }
 
 function registerDeniedRootTests() {

@@ -35,16 +35,27 @@ it.each([16, 19])('T1 refuses an exported wt-lane launch at %i before any worker
     lockPath, counter: () => ({ state: 'ok', count, pids: [] }), warn: (line: string) => messages.push(line),
   } })
   expect(code).toBe(1)
-  expect(messages.join('\n')).toContain(`Refused: ${count} lanes live, cap 16`)
+  expect(messages.join('\n')).toContain(`Refused: ${count} lanes running, cap 16`)
   expect(existsSync(join(artifacts, 'brief-snapshots'))).toBe(false)
   expect(existsSync(join(artifacts, 'supervision'))).toBe(false)
   expect(existsSync(lockPath)).toBe(false)
 })
 
+it('T1 names the lanes queued on the suite lock that the refusal did not count', async () => {
+  const { root, lockPath } = setup()
+  const messages: string[] = []
+  const { main } = await launcher()
+  const code = await main({ argv: ['--dir', root, '--model', 'openai/gpt-6.1-sol', '--brief', join(root, 'brief.md')], admissionOptions: {
+    lockPath, counter: () => ({ state: 'ok', count: 16, pids: [], liveCount: 19, excludedCount: 3 }), warn: (line: string) => messages.push(line),
+  } })
+  expect(code).toBe(1)
+  expect(messages).toEqual(['wt-lane: Refused: 16 lanes running (3 queued on the suite lock, not counted), cap 16; wait for a lane to exit, then retry the same wt-lane command'])
+})
+
 it('propagates a launch refusal and non-zero status through a Node script caller', () => {
   const result = spawnSync(process.execPath, [fixture, 'refuse'], { encoding: 'utf8' })
   expect(result.status).toBe(1)
-  expect(result.stderr).toContain('Refused: 16 lanes live, cap 16')
+  expect(result.stderr).toContain('Refused: 16 lanes running, cap 16')
 })
 
 it.skipIf(process.platform !== 'linux')('does not claim a foreign run appearing during startup', () => {
@@ -443,7 +454,7 @@ it('uncounted grace: two launchers retain the cap while a delayed lane becomes c
   const result = await graceAdmission((poll) => ({ pids: poll >= 3 ? [43] : [] }), true)
   expect(result.results.sort()).toEqual([0, 1])
   expect(result.launches).toBe(1)
-  expect(result.messages).toEqual(['wt-lane: Refused: 16 lanes live, cap 16; wait for a lane to exit, then retry the same wt-lane command'])
+  expect(result.messages).toEqual(['wt-lane: Refused: 16 lanes running, cap 16; wait for a lane to exit, then retry the same wt-lane command'])
   expect(result.stopped).toEqual([])
   expect(result.reads).toBe(4)
 })

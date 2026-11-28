@@ -65,6 +65,7 @@ export function runDeadlineCase(scenario) {
     process, path: flavour.path, Int32Array, SharedArrayBuffer,
     Date: { now: () => now }, Atomics: { wait(_array, _index, _value, ms) { now += ms } },
     realpathSync: (value) => value, statSync() { throw new Error('no report') },
+    resolveLaneReport: () => ({ status: 'none', searched: [], older: null }), laneRunStartMs: () => Number.NaN,
     laneHostDir: () => flavour.host, laneHostPlatform: scenario.platform ?? 'linux', legacySupervision: () => [],
     readCurrentSupervisions: () => scenario.record ? [{ record: scenario.record }] : [], classifyLane: () => scenario.verdict ?? alive,
   }

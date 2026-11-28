@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -300,6 +300,23 @@ describe('wt-lane-wait', () => {
     expect(result.stdout.trim()).toContain('report=6')
     expect(existsSync(join(f.lane, 'run.log'))).toBe(true)
     expect(readFileSync(join(f.lane, 'run.log'), 'utf8')).toContain('EXIT=0')
+  })
+
+  it('reports a report written under a brief-chosen name with its size and path', () => {
+    const f = fixture("const fs = require('node:fs'); setTimeout(() => { fs.appendFileSync('.lane/run.log', 'EXIT=0\\n'); setTimeout(() => {}, 80) }, 80)")
+    writeFileSync(join(f.lane, 'B7-lane-report-r2.md'), 'named')
+    const result = run(f.root)
+    expect(result.status, failureDiagnostic(f, result)).toBe(0)
+    expect(result.stdout.trim()).toContain(` report=5 reportPath=${join(f.lane, 'B7-lane-report-r2.md')} log=`)
+  })
+
+  it('names a report older than the run instead of reporting it', () => {
+    const f = fixture("const fs = require('node:fs'); setTimeout(() => { fs.appendFileSync('.lane/run.log', 'EXIT=0\\n'); setTimeout(() => {}, 80) }, 80)")
+    const old = join(f.lane, 'B7-lane-report-r1.md'); writeFileSync(old, 'old')
+    const hour = (Date.now() - 3_600_000) / 1000; utimesSync(old, hour, hour)
+    const result = run(f.root)
+    expect(result.status, failureDiagnostic(f, result)).toBe(0)
+    expect(result.stdout.trim()).toContain(` report=none older=${old} log=`)
   })
 
   it('shows detached fixture errors and visible receipt lines in failure diagnostics', () => {

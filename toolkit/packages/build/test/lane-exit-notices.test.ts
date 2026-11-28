@@ -102,7 +102,7 @@ describe('session lane completion notices', () => {
     expect(first[0], 'existing report is present').toContain(`report=${join(worktree, '.lane', 'report.md')} present`)
     expect(first).toHaveLength(1)
     rmSync(join(worktree, '.lane', 'report.md')); record(f, '30-40')
-    expect(exits(watch(f).stdout)[0]).toContain(`report=${join(worktree, '.lane', 'report.md')} absent`)
+    expect(exits(watch(f).stdout)[0]).toMatch(/ report=none found among \.lane\/report\.md, \.lane\/\*report\*\.md$/)
   })
   it('persists across a change of configuration directory', () => {
     const f = fixture(); seed(f); record(f)
@@ -114,6 +114,42 @@ describe('session lane completion notices', () => {
     const result = watch(f, { CLAUDE_CODE_SESSION_ID: '../unsafe' })
     expect(result.stderr, 'unsafe session identifier is disabled').toContain('completion notices disabled')
     expect(existsSync(join(f.root, 'unsafe.json'))).toBe(false)
+  })
+})
+
+describe('session lane completion notices: report under a brief-chosen name', () => {
+  const NONE = ' report=none found among .lane/report.md, .lane/*report*.md'
+  const launched = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString()
+  function laneFile(worktree: string, name: string, offsetMs: number) {
+    const file = join(worktree, '.lane', name); const at = new Date(Date.now() + offsetMs)
+    mkdirSync(join(worktree, '.lane'), { recursive: true }); writeFileSync(file, 'report'); utimesSync(file, at, at)
+    return file
+  }
+  const onlyExit = (f: Fixture) => { const lines = exits(watch(f).stdout); expect(lines).toHaveLength(1); return lines[0] ?? '' }
+  it('reports a <card id>-lane-report.md written after launch as present', () => {
+    const f = fixture(); seed(f); const { worktree } = record(f, '10-20', { launchedAt: launched(-60_000) })
+    const file = laneFile(worktree, '1917664516-lane-report.md', -10_000)
+    expect(onlyExit(f).endsWith(` report=${file} present`), 'non-default report name is found').toBe(true)
+  })
+  it('says none found and names the older report when only a report from before launch exists', () => {
+    const f = fixture(); seed(f); const { worktree } = record(f, '10-20', { launchedAt: launched(-60_000) })
+    const old = laneFile(worktree, 'old-lane-report.md', -3_600_000)
+    expect(onlyExit(f).endsWith(`${NONE} (older: ${old})`), 'report from an earlier round is not this lane\'s report').toBe(true)
+  })
+  it('says none found, naming both patterns, when the lane wrote no report', () => {
+    const f = fixture(); seed(f); const { worktree } = record(f, '10-20', { launchedAt: launched(-60_000) })
+    laneFile(worktree, 'brief.md', -10_000); laneFile(worktree, 'report.txt', -10_000)
+    expect(onlyExit(f).endsWith(NONE)).toBe(true)
+  })
+  it('takes the start from a <pid>-<ms> runId when the record has no launch time', () => {
+    const f = fixture(); seed(f); const { worktree } = record(f, `10-${Date.now() - 60_000}`, { state: 'launch-failed', launchedAt: undefined })
+    const old = laneFile(worktree, 'B12-lane-report.md', -3_600_000)
+    expect(onlyExit(f).endsWith(`${NONE} (older: ${old})`)).toBe(true)
+  })
+  it('prefers a fresh named report over a .lane/report.md left by an earlier round', () => {
+    const f = fixture(); seed(f); const { worktree } = record(f, '10-20', { launchedAt: launched(-60_000) })
+    laneFile(worktree, 'report.md', -3_600_000); const fresh = laneFile(worktree, 'x-lane-report-r2.md', -5_000)
+    expect(onlyExit(f).endsWith(` report=${fresh} present`)).toBe(true)
   })
 })
 
@@ -182,30 +218,30 @@ describe('session lane completion notices', () => {
         if (attempts++ === 0) throw new Error('write refused')
         writeFileSync(file, JSON.stringify(value))
       } })
-    sweep(); expect(exits(lines.join('\n'))).toHaveLength(1); sweep(); sweep()
-    expect(exits(lines.join('\n'))).toHaveLength(2)
+    sweep(); expect(exits(lines.join('\n'))).toHaveLength(0); sweep(); sweep()
+    expect(exits(lines.join('\n'))).toHaveLength(1)
     expect(errors).toHaveLength(1)
   })
 })
 
 describe('completion notice interruption and retention locks', () => {
-  it('prints every completion before recording the batch as announced', async () => {
+  it('persists each completion before printing it', async () => {
     const f = fixture(); seed(f); record(f); record(f, '30-40')
     const { createLaneExitNotices } = await moduleUnderTest(); const calls: string[] = []
     createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: () => calls.push('stdout'),
       write: () => calls.push('write') })()
-    expect(calls, 'all completion output precedes the archive write').toEqual(['stdout', 'stdout', 'write'])
+    expect(calls, 'each completion output follows its archive write').toEqual(['write', 'stdout', 'write', 'stdout', 'write'])
   })
-  it('prints again after a writer throws following completion output', async () => {
+  it('never prints when archive persistence fails', async () => {
     const f = fixture(); seed(f); record(f)
     const { createLaneExitNotices } = await moduleUnderTest(); const lines: string[] = []; const calls: string[] = []
     const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: (line: string) => {
       calls.push('stdout'); lines.push(line)
     }, stderr: () => {}, write: () => { calls.push('write'); throw new Error('interrupted write') } })
     sweep()
-    expect(calls, 'the failed writer is reached only after output').toEqual(['stdout', 'write'])
+    expect(calls, 'the failed writer prevents output').toEqual(['write', 'write'])
     sweep()
-    expect(exits(lines.join('\n')), 'failed persistence leaves the printed run eligible').toHaveLength(2)
+    expect(exits(lines.join('\n')), 'failed persistence leaves the unprinted run eligible').toHaveLength(0)
     expect(entries(f)).toEqual([])
   })
   it('removes only expired regular other-session archives on a write', async () => {

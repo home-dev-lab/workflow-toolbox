@@ -189,7 +189,7 @@ try {
       lockPath, counter: () => ({ state: 'ok', count: 16, pids: [] }), warn: (line) => messages.push(line),
     } })
     assert.equal(code, 1, 'a launch at 16 must be refused before worktree validation or worker spawn')
-    assert.match(messages.join('\n'), /Refused: 16 lanes live, cap 16/)
+    assert.match(messages.join('\n'), /Refused: 16 lanes running, cap 16/)
     assert.deepEqual(readdirSync(root), [], 'a cap refusal must leave no worker artifacts or lock')
     const { laneHostDir } = await import(new URL('bin/lib/host/lane-host-dir.mjs', plugin))
     assert.equal(existsSync(laneHostDir(root)), false, 'a cap refusal must not create the real host-side run directory')

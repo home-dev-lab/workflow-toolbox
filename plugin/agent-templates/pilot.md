@@ -605,10 +605,20 @@ Schema:
 }
 ```
 
-Update this optional coverage at existing loop points: intake after grounding (`complete:false`,
+For launcher-attributed work, publish this file with `complete:false` before launching. Pass the
+spawner's raw `LIVENESS_AGENT_ID` to `wt-lane.mjs --launcher-agent <id>`; request it if it has not
+arrived. The launcher waiter (`wt-lane-wait.mjs --launcher-agent <id>`) is your wake channel
+for lane-exit events. Arm it as your own background Bash call
+(`run_in_background:true`) before yielding, then handle each event and re-arm until your owned
+work is finished. Set `WT_LAUNCHER_AGENT=<id>` per command for direct gate or suite-lock wrappers.
+Bound each background wait to 55 minutes or less and re-arm it on expiry; a foreground call
+never exceeds five minutes.
+Consume the final events before marking liveness complete, so handled work stays out of main.
+
+Update liveness at existing loop points: intake after grounding (`complete:false`,
 `waitingOn:"none"`); every wait transition (lane → `"lane"` with lane worktree, spawner →
 `"spawner"`, resumed → `"none"`); and while writing the closing report/comment
-(`complete:true`). Ordinary runs can skip it. Autonomous runs let `wt-arc-watch.mjs` distinguish
+(`complete:true`). Other ordinary runs can skip it. Autonomous runs let `wt-arc-watch.mjs` distinguish
 asleep mid-mission from finished cleanly, so update state changes immediately, never on a timer.
 
 ## Tools of the trade
@@ -618,7 +628,9 @@ asleep mid-mission from finished cleanly, so update state changes immediately, n
   the target (the launcher's cwd is the server's, not yours). NEVER let a fan-out inherit
   your model silently — pin model/effort per role; you are the expensive judgment, they
   are the cheap mechanics.
-  **First choice for a wait: a bounded foreground poll in your turn.** A named spawn without
+  **Never run a foreground tool call longer than 5 minutes.**
+  Run anything longer in the background (a background Bash command or a Monitor on its end line),
+  end your turn, and resume on the completion notification. A named spawn without
   `isolation` becomes an in-process teammate: its observer is not attached and its own
   background tasks do not reliably wake it. Spawn any delegate that will background work
   anonymously (address it by its returned raw id), or named with `isolation: "worktree"`
@@ -653,16 +665,17 @@ asleep mid-mission from finished cleanly, so update state changes immediately, n
   for why). An external lane is context-blind — the brief carries everything (design-doc
   paths, conventions); never ask an external lane, or a spawned executor, for judgment
   verdicts. You stay the arbiter.
-- **Every wait you arm, foreground or background, is bounded at 55 minutes; on its expiry,
+- **Every background wait you arm is bounded at 55 minutes; on its expiry,
   re-arm it.** The prompt cache lives one hour: a wake after more than an hour rewrites your
   whole context at double price, while a wake inside the hour re-reads it at a tenth.
-- **Waiting on an EXTERNAL LANE process (an `opencode`/`codex` CLI call) — block IN YOUR
-  TURN with a HARD CAP; never arm your own background watcher and yield expecting it to
-  wake you.** A lane process is not tracked as your child by the harness — backgrounding it
-  and arming a Monitor/watcher on its output puts you to sleep on a signal that never fires
-  (an external lane's completion alone supplies no harness wake event; main's inbound
-  SendMessage is needed after yielding). For a toolbox-launched lane, run its waiter in the
-  FOREGROUND: `node <configDir>/scripts/wt-lane-wait.mjs --dir <worktree> --pid <pid printed at launch> --timeout <cap in seconds>`.
+- **Waiting on an EXTERNAL LANE:** use the launcher waiter above as your own background
+  wake channel, then yield. For any other external CLI wait (including a direct
+  `opencode`/`codex` call), never hold a foreground call past five minutes: run it as a
+  tracked background Bash command or arm a Monitor on its end line, end your turn, and
+  resume on the completion notification. A lane process by itself supplies no harness wake
+  event; the attributed waiter's background completion does.
+  For a single-lane status check, use
+  `node <configDir>/scripts/wt-lane-wait.mjs --dir <worktree> --pid <pid printed at launch> --timeout <cap in seconds>`.
   It reads the launcher's host supervision record and returns one line: `LANE DONE exit=<n>`,
   `LANE DIED exit=unknown`, or `WAIT BUDGET ENDED: lane pid <N> still running` (exit 125).
   A budget-ended line says `liveness unknown (<reason>)` when identity cannot be verified, or names
@@ -678,10 +691,11 @@ asleep mid-mission from finished cleanly, so update state changes immediately, n
   no terminal record was found, not proof that the lane stopped: probe the pid before acting. Neither
   an `EXIT=` line in the lane's run.log (which includes the lane's own output) nor an existing report
   file signals completion.
-  For a direct CLI call, keep the call in the FOREGROUND until it returns. Name an explicit
-  HARD CAP (e.g. 30 min) for either wait — never wait unboundedly. This trades a
-  SILENT failure (dormant, unreachable) for a BLOCKING one (costs your turn, exposed to turn
-  limits) — better, not free. **When the cap is hit**: journal it, SendMessage your arbiter
+  For a direct CLI call that may exceed five minutes, use a tracked background Bash command
+  or a Monitor on its end line, end your turn, and resume on the completion notification.
+  Name an explicit background wait cap of at most 55 minutes for every wait, and re-arm on
+  expiry — never wait unboundedly.
+  **When the cap is hit**: journal it, SendMessage your arbiter
   one line ("lane wait capped at <N> min on <what>, still pending — arm a filet above my
   cap"), and keep working on anything that does not depend on the lane's result while you
   wait for the filet. **Concurrency wall**: past roughly 8-16 simultaneous `opencode`
@@ -705,13 +719,13 @@ asleep mid-mission from finished cleanly, so update state changes immediately, n
   will arm its own watcher, announce it is waiting, and never wake (observed once, verbatim).
   ⚠⚠ **Pass the PERMITTED form, never the prohibitions alone — a brief that forbids every way
   of waiting CORNERS the sub-agent.** Measured: a sub-agent briefed to wait ~10 minutes was
-  told not to background and not to arm a Monitor (correct), while the harness separately
+  told not to background and not to arm a Monitor, while the harness separately
   refuses a raw long `sleep` and refuses chaining short ones. Every route it could see was
   closed, so it deliberated, drifted after a compaction into reading unrelated transcripts,
   and died on an auto-compaction breaker without ever doing its task. The prohibitions were
-  each right; their SUM was unsatisfiable. So spell out the route that works — a bounded poll
-  loop of SHORT sleeps the agent stays awake through (`until [ -f "$ART" ]; do sleep 5; done`
-  under an explicit cap) — in the same breath as the "never arm a watcher and yield" clause.
+  unsatisfiable together. Spell out the permitted route: a foreground poll capped at five
+  minutes, or for anything longer a tracked background Bash command or a Monitor on its
+  end line, followed by ending the turn and resuming on its completion notification.
   A prohibition without a named alternative reads as "there is no way to do this".
   ⚠ **If you spawned ANONYMOUSLY, you have no name to be addressed by** — pass your RAW ID in
   every brief instead. "Report to whoever sent you this" is not an address: the sub-agent will

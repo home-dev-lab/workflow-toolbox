@@ -1,6 +1,9 @@
 import { acquireSuiteLock, hasSuiteLeaseAsync, releaseSuiteLock, suiteLeaseDomain, suiteLeaseMarker } from '../../plugin/bin/lib/suite-lock.mjs'
 import { guardLightRun, lightScopeMode } from '../../plugin/bin/lib/suite-lock-light-scope.mjs'
 import { lightScopeLog } from '../../plugin/bin/lib/host/suite-lock-light-scope-log.mjs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 // A focused run (coverage known to be off) is light: it goes before full suites queued earlier in the lock
 // queue. Anything else, and anything unknown or unreadable, is exclusive (fail closed): an unknown coverage
@@ -55,7 +58,23 @@ export function suiteLeaseArgvForProject(project) {
 }
 
 function skipSuiteLeaseSetup(project) {
-  return process.env.WT_SUITE_LOCK === '0' || project?.config?.watch === true
+  return project?.config?.watch === true
+}
+
+// The bypass value keeps this run out of the shared queue, and nothing else. Outside watch mode (which takes no lease
+// at all), workers and their children must not inherit it: the suite-lock tests run the lock in child processes, and an inherited bypass makes every one of them
+// skip the code under test. The run takes its lease from a fresh private lock directory instead, so workers see the
+// same shape as a queued run (a held lease, no bypass) while the shared queue is never touched.
+export function redirectBypassToPrivateLock(env = process.env) {
+  if (env.WT_SUITE_LOCK !== '0') return null
+  for (const key of ['WT_SUITE_LOCK', 'WT_SUITE_LOCK_BROKER', 'WT_SUITE_LEASE']) delete env[key]
+  env.WT_SUITE_LOCK_DIR = mkdtempSync(join(tmpdir(), 'wt-suite-bypass-'))
+  return env.WT_SUITE_LOCK_DIR
+}
+
+function removeOnExit(directory) {
+  if (!directory) return
+  process.once('exit', () => { try { rmSync(directory, { recursive: true, force: true }) } catch { /* scratch only */ } })
 }
 
 // A closed stderr reports EPIPE asynchronously as an 'error' event; unhandled, it would end the Vitest run.
@@ -92,8 +111,17 @@ function listenForSuiteLeaseEnd(lease, scopeGuard) {
   })
 }
 
+// No lease holds the private directory yet, so it goes now; a queue timeout or an unavailable lock ends the run with 75.
+function failSetup(error, privateLock) {
+  if (privateLock) rmSync(privateLock, { recursive: true, force: true })
+  if (error?.code !== 'WT_SUITE_LOCK_TIMEOUT' && error?.code !== 'WT_SUITE_LOCK_UNAVAILABLE') throw error
+  process.stderr.write(`vitest: ${error.message}\n`)
+  process.exit(75)
+}
+
 export default async function setup(project) {
   if (skipSuiteLeaseSetup(project)) return
+  const privateLock = redirectBypassToPrivateLock()
   let lease
   let scopeGuard = null
   try {
@@ -103,13 +131,12 @@ export default async function setup(project) {
     if (light) scopeGuard = vitestLightScopeGuard(argv)
     lease = await acquireSuiteLock({ argv, ...(light ? { light: true } : {}), onWait: (message) => process.stderr.write(`${message}\n`) })
   } catch (error) {
-    if (error?.code !== 'WT_SUITE_LOCK_TIMEOUT' && error?.code !== 'WT_SUITE_LOCK_UNAVAILABLE') throw error
-    process.stderr.write(`vitest: ${error.message}\n`)
-    process.exit(75)
+    failSetup(error, privateLock)
   }
   const previous = process.env.WT_SUITE_LEASE
   process.env.WT_SUITE_LEASE = suiteLeaseMarker(lease)
   listenForSuiteLeaseEnd(lease, scopeGuard)
+  removeOnExit(privateLock) // registered after the release listener, so the release runs first
   return () => {
     if (previous === undefined) delete process.env.WT_SUITE_LEASE
     else process.env.WT_SUITE_LEASE = previous

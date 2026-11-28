@@ -54,7 +54,7 @@ function readLaneWaitLock(pid) {
   return { ...lock, tickets: readQueueSnapshot(join(lock.root, 'queue.d')) }
 }
 
-function sameIdentity(record, row) {
+export function sameIdentity(record, row) {
   return record?.pid === row.pid && record.startTime === row.startTime && record.pidNamespace === row.namespace
 }
 

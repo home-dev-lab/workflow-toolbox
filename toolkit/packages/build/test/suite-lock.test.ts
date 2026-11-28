@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -15,6 +15,19 @@ import * as certification from '../../../scripts/release-certify.mjs'
 const { certify, sampleLoad } = certification
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { acquireSuiteLock as acquireAmbientSuiteLock, formatSuiteLockHolder, hasSuiteLeaseAsync, readSuiteLock, releaseSuiteLock, spawnNeedsShell, windowsShimArgumentRefusal } from '../../../../plugin/bin/lib/suite-lock.mjs'
+
+// The FIFO fixture has four sequential queue witnesses, followed by cleanup.
+const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
+const HEAD_READINESS_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+const HEAD_OBSERVATION_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+const HEAD_TEARDOWN_BUDGET_MS = 5000
+// Holder readiness, ticket readiness, elapsed-budget witness, exit publication, then reaping.
+const HEAD_TEST_BUDGET_MS = HEAD_READINESS_CEILING_MS * 2 + HEAD_OBSERVATION_CEILING_MS + HOOK_SPAWN_TIMEOUT_MS + HEAD_TEARDOWN_BUDGET_MS
+// Five queue publications (holder, three peers, target), then child completion and reaping.
+const ADVANCING_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + HEAD_TEARDOWN_BUDGET_MS
+const GATE_BOOTSTRAP_CEILING_MS = 12_000
+const GATE_BOOTSTRAP_TEST_BUDGET_MS = GATE_BOOTSTRAP_CEILING_MS + HEAD_TEARDOWN_BUDGET_MS
+const INHERITED_CLI_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS + HEAD_TEARDOWN_BUDGET_MS
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(ROOT, 'plugin/bin/wt-suite-lock.mjs')
@@ -107,10 +120,10 @@ function processAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH' }
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 3000) {
+async function waitFor(predicate: () => boolean, timeoutMs: number = HOOK_SPAWN_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs
   while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error('timed out waiting for fixture state')
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for fixture state: ${predicate}`)
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
 }
@@ -251,7 +264,7 @@ function registerLibraryIdentity() {
   })
 }
 
-describe('suite lock default environment', () => {
+describe('suite lock default environment', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it.each(['holder shape', 'status display'])('keeps the default %s at P1 under ambient P0 and other lock settings', async (scenario) => {
     const root = tempRoot('ambient-default')
     const foreign = tempRoot('ambient-foreign')
@@ -283,16 +296,24 @@ describe('suite lock default environment', () => {
 })
 
 describe('package gate lease boundary', () => {
+  registerGateBootstrap.call(this)
+  registerGateAdmission.call(this)
+})
+
+function registerGateBootstrap() {
   it.each([['test', 'vitest'], ['test --blocking', 'release-blocking-tests.mjs']])('forwards selection arguments through %s', (variant, finalCommand) => {
     const script = join(ROOT, 'toolkit/scripts/script-gates.mjs')
     const bootstrap = `import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';cp.spawnSync=(cmd,args)=>{process.stdout.write(JSON.stringify([cmd,...args])+'\\n');return {status:0}};syncBuiltinESMExports();process.argv=[process.execPath,${JSON.stringify(script)},...${JSON.stringify(variant.split(' '))},'selected.test.ts'];await import(${JSON.stringify(pathToFileURL(script).href)})`
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', bootstrap], { encoding: 'utf8', timeout: 12_000 })
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', bootstrap], { encoding: 'utf8', timeout: GATE_BOOTSTRAP_CEILING_MS })
     expect(result.status, result.stderr).toBe(0)
     const last = result.stdout.trim().split('\n').at(-1) ?? ''
     expect(last).toContain(finalCommand)
     expect(last).toContain('selected.test.ts')
-  }, 5000)
+  }, GATE_BOOTSTRAP_TEST_BUDGET_MS)
 
+}
+
+function registerGateAdmission() {
   it('holds focused Vitest and package typecheck behind a certification, then admits both on release', async () => {
     const root = tempRoot('gate-boundary')
     const env = { ...process.env, PATH: hermeticPath([]), WT_SUITE_LOCK_PRIORITY: undefined, WT_SUITE_LOCK_LONG_HOLD_S: undefined, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' }
@@ -327,7 +348,7 @@ describe('package gate lease boundary', () => {
       for (const client of clients) if (client.exitCode === null) client.kill('SIGKILL')
     }
   }, 180_000)
-})
+}
 
 describe('certification admission receipt', () => {
   it('refuses high load and records start and end under its exclusive lease', async () => {
@@ -354,9 +375,20 @@ const WAITER_SCRIPT = `
 import { appendFileSync } from 'node:fs'
 import { acquireSuiteLock, releaseSuiteLock } from ${JSON.stringify(LIB_URL)}
 const cfg = JSON.parse(process.argv[1])
+let headObservedAt
+let elapsedReported = false
+const onWait = (line) => {
+  process.stdout.write(line + '\\n')
+  if (!cfg.observeHeadWait || !line.includes('position 1 of 1')) return
+  headObservedAt ??= performance.now()
+  if (!elapsedReported && performance.now() - headObservedAt > cfg.waitS * 1000) {
+    elapsedReported = true
+    process.stdout.write('HEAD WAIT BUDGET ELAPSED=' + (performance.now() - headObservedAt) + '\\n')
+  }
+}
 let lease
 try {
-   lease = await acquireSuiteLock({ root: cfg.root, pollMs: cfg.pollMs, noticeMs: 60000, waitS: cfg.waitS, staleS: cfg.staleS, platform: cfg.platform, argv: [cfg.name], onWait: (line) => process.stdout.write(line + '\\n') })
+   lease = await acquireSuiteLock({ root: cfg.root, pollMs: cfg.pollMs, noticeMs: cfg.observeHeadWait ? cfg.pollMs : 60000, waitS: cfg.waitS, staleS: cfg.staleS, platform: cfg.platform, argv: [cfg.name], onWait })
 } catch (error) {
   // An error that is not a timeout names its code, so a failure on another OS says what it met.
   appendFileSync(cfg.order, (error?.code === 'WT_SUITE_LOCK_TIMEOUT' ? 'TIMEOUT-' : 'ERROR-' + (error?.code ?? error?.message) + '-') + cfg.name + '\\n')
@@ -373,6 +405,11 @@ releaseSuiteLock(lease)
 
 interface Waiter { child: ReturnType<typeof spawn>, stdout: () => string, done: Promise<number | null> }
 
+async function stopWaiters(waiters: Waiter[]) {
+  for (const waiter of waiters) waiter.child.kill('SIGKILL')
+  await Promise.all(waiters.map((waiter) => waiter.done))
+}
+
 function startWaiter(root: string, order: string, name: string, pollMs: number, holdMs: number, waitS = 30, extra: Record<string, unknown> = {}): Waiter {
   const child = spawn(process.execPath, ['--input-type=module', '-e', WAITER_SCRIPT, JSON.stringify({ root, order, name, pollMs, holdMs, waitS, ...extra })], {
     env: suiteLockEnv(root),
@@ -386,7 +423,7 @@ function startWaiter(root: string, order: string, name: string, pollMs: number, 
 const readOrder = (order: string) => (existsSync(order) ? readFileSync(order, 'utf8').split('\n').filter(Boolean) : [])
 const queueRecords = (root: string) => (existsSync(join(root, 'queue.d')) ? readdirSync(join(root, 'queue.d')).filter((name) => name.endsWith('.json')) : [])
 
-describe('suite lock no-progress budget', () => {
+describe('suite lock no-progress budget', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerAdvancingTicket()
   registerHeadWait()
   registerPassedHead()
@@ -402,15 +439,15 @@ function registerAdvancingTicket() {
     const holder = startWaiter(root, order, 'H', 30, 0, 30, { releaseFile: release })
     const peers: Waiter[] = []
     try {
-      await waitFor(() => readOrder(order).includes('H') && existsSync(join(root, 'lock.d', 'holder.json')), 15_000)
+      await waitFor(() => readOrder(order).includes('H') && existsSync(join(root, 'lock.d', 'holder.json')))
       for (let n = 1; n <= 3; n += 1) {
         const peer = startWaiter(root, order, `W${n}`, 30, 1250)
         peers.push(peer)
-        await waitFor(() => peer.stdout().includes(`position ${n} of ${n}`) && queueRecords(root).length === n, 15_000)
+        await waitFor(() => peer.stdout().includes(`position ${n} of ${n}`) && queueRecords(root).length === n)
       }
       const target = startWaiter(root, order, 'T', 30, 0, 2.5)
       peers.push(target)
-      await waitFor(() => target.stdout().includes('position 4 of 4') && queueRecords(root).length === 4, 15_000)
+      await waitFor(() => target.stdout().includes('position 4 of 4') && queueRecords(root).length === 4)
       const releasedAt = performance.now()
       writeFileSync(release, 'go')
       expect(await Promise.all([holder, ...peers].map((waiter) => waiter.done))).toEqual([0, 0, 0, 0, 0])
@@ -421,7 +458,7 @@ function registerAdvancingTicket() {
       writeFileSync(release, 'go')
       for (const waiter of [holder, ...peers]) if (waiter.child.exitCode === null) waiter.child.kill('SIGKILL')
     }
-  }, 25_000)
+  }, ADVANCING_TEST_BUDGET_MS)
 
 }
 
@@ -432,23 +469,27 @@ function registerHeadWait() {
     const release = join(root, 'release-holder')
     const holder = startWaiter(root, order, 'H', 30, 0, 30, { releaseFile: release })
     let target: Waiter | undefined
+    const waitS = 1
     try {
-      await waitFor(() => readOrder(order).includes('H'), 15_000)
-      // The head watchdog is well beyond this test's 12 s bound, so delayed parent scheduling cannot expire it.
+      await waitFor(() => readOrder(order).includes('H'), HEAD_READINESS_CEILING_MS)
+      // Keep the watchdog beyond the entire outer budget, including delayed parent scheduling.
       // POSIX_STALENESS also keeps Windows from reclaiming the live holder by age.
-      target = startWaiter(root, order, 'T', 30, 0, 1, { staleS: 120, ...POSIX_STALENESS })
-      await waitFor(() => target!.stdout().includes('position 1 of 1') && queueRecords(root).length === 1, 15_000)
-      await new Promise((resolve) => setTimeout(resolve, 1300))
+      target = startWaiter(root, order, 'T', 30, 0, waitS, { staleS: (HEAD_TEST_BUDGET_MS + HOOK_SPAWN_TIMEOUT_MS) / 1000, observeHeadWait: true, ...POSIX_STALENESS })
+      await waitFor(() => target!.stdout().includes('position 1 of 1') && queueRecords(root).length === 1, HEAD_READINESS_CEILING_MS)
+      await waitFor(() => /HEAD WAIT BUDGET ELAPSED=([\d.]+)\n/.test(target!.stdout()), HEAD_OBSERVATION_CEILING_MS)
+      const elapsedMs = Number(target.stdout().match(/HEAD WAIT BUDGET ELAPSED=([\d.]+)\n/)?.[1])
+      expect(elapsedMs, 'head witness must measure more than the configured waitS').toBeGreaterThan(waitS * 1000)
       expect(queueRecords(root), 'head ticket remains present after waitS').toHaveLength(1)
       expect(target.child.exitCode, 'head still waits at position 1').toBeNull()
       writeFileSync(release, 'go')
+      await waitFor(() => holder.child.exitCode !== null && target!.child.exitCode !== null)
       expect(await Promise.all([holder.done, target.done])).toEqual([0, 0])
       expect(readOrder(order)).toEqual(['H', 'T'])
     } finally {
       writeFileSync(release, 'go')
-      for (const waiter of [holder, target]) if (waiter?.child.exitCode === null) waiter.child.kill('SIGKILL')
+      await stopWaiters([holder, ...(target ? [target] : [])])
     }
-  }, 12_000)
+  }, HEAD_TEST_BUDGET_MS)
 
 }
 
@@ -482,7 +523,7 @@ function registerPassedHead() {
       releaseSuiteLock(holder)
       await pending
     }
-  }, 12_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -530,23 +571,30 @@ function registerStuckTickets() {
   it('times out a stuck non-head and a stuck head, naming the live holder', async () => {
     const root = tempRoot('stuck')
     const holder = await acquireSuiteLock({ root, argv: ['live-holder'] })
+    vi.useFakeTimers()
     // POSIX_STALENESS: this test is about the queue budget; Windows judges a live holder stale by age and would reclaim it.
     const pending = acquireSuiteLock({ root, waitS: 1, staleS: 2.4, pollMs: 30, argv: ['ahead'], ...POSIX_STALENESS }).catch((cause: Error) => cause)
     try {
-      await waitFor(() => queueRecords(root).length === 1)
-      const start = performance.now()
-      const error = await acquireSuiteLock({ root, waitS: 1, staleS: 1.4, pollMs: 30, ...POSIX_STALENESS }).catch((cause: Error) => cause)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(queueRecords(root)).toHaveLength(1)
+      const result = acquireSuiteLock({ root, waitS: 1, staleS: 1.4, pollMs: 30, ...POSIX_STALENESS }).catch((cause: Error) => cause)
+      await vi.advanceTimersByTimeAsync(1000)
+      const error = await result
       expect(error).toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT', holder: { pid: process.pid } })
       expect(error.message).toContain(`holder pid ${process.pid} (live-holder)`)
       expect(error.message).toContain('no queue progress for')
       expect(error.message).toContain('position 2 of 2')
-      expect(performance.now() - start).toBeLessThan(2500)
+      expect(readSuiteLock({ root }).holder?.leaseId, 'timing out must not steal the live lease').toBe(holder.holder.leaseId)
+      await vi.advanceTimersByTimeAsync(1400)
       const headError = await pending
       expect(headError.message).toContain(`holder pid ${process.pid} (live-holder)`)
       expect(headError.message).toContain('no queue progress for')
       expect(headError.message).toContain('position 1 of')
-    } finally { releaseSuiteLock(holder); await pending }
-  }, 7000)
+    } finally {
+      releaseSuiteLock(holder)
+      try { await vi.runOnlyPendingTimersAsync(); await pending } finally { vi.useRealTimers() }
+    }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
   it('times out naming a dead holder whose foreign PID cannot be judged inside a sandbox', async () => {
     const root = tempRoot('foreign-stuck')
@@ -558,51 +606,73 @@ function registerStuckTickets() {
     expect(error.message).toContain('holder pid 2147483647 (foreign-holder)')
     expect(error.message).toContain('no queue progress for')
     expect(existsSync(join(root, 'lock.d', 'holder.json'))).toBe(true)
-  }, 4000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 }
 
 describe('suite lock FIFO queue (card 1873075570439357968)', () => {
   // Red on the "first poller wins" lock: the oldest waiter polls every second, the arrivals every
   // 10 ms, so each release went to an arrival and the oldest waiter ran last.
+  registerFifoOldest.call(this)
+  registerFifoKilled.call(this)
+})
+
+function registerFifoOldest() {
   it('gives the lock to the OLDEST waiter while new arrivals keep coming, and prints each position', async () => {
     const root = tempRoot('fifo')
     const order = join(root, 'order.log')
-    const holder = startWaiter(root, order, 'H', 10, 2500)
-    await waitFor(() => readOrder(order).includes('H'), 5000)
-    const oldest = startWaiter(root, order, 'W1', 1000, 200)
-    await waitFor(() => oldest.stdout().includes('waiting for suite lock'), 5000)
-    const second = startWaiter(root, order, 'A2', 10, 400)
-    await waitFor(() => second.stdout().includes('waiting for suite lock'), 5000)
-    const third = startWaiter(root, order, 'A3', 10, 400)
-    await waitFor(() => third.stdout().includes('waiting for suite lock'), 5000)
-    expect(readOrder(order), 'the holder must still hold when the last arrival queues').toEqual(['H'])
-    const exits = await Promise.all([holder, oldest, second, third].map((waiter) => waiter.done))
-    expect(readOrder(order)).toEqual(['H', 'W1', 'A2', 'A3'])
-    expect(exits).toEqual([0, 0, 0, 0])
-    expect(oldest.stdout()).toMatch(/waiting for suite lock: position 1 of 1, holder pid \d+ \(H\) since \d\d:\d\d/)
-    expect(third.stdout()).toMatch(/waiting for suite lock: position 3 of 3, holder pid \d+ \(H\) since \d\d:\d\d/)
-    expect(queueRecords(root)).toEqual([])
-  }, 20_000)
+    const releaseFile = join(root, 'release-holder')
+    const holder = startWaiter(root, order, 'H', 10, 0, 30, { releaseFile })
+    const waiters = [holder]
+    try {
+      await waitFor(() => readOrder(order).includes('H'))
+      const oldest = startWaiter(root, order, 'W1', 1000, 200)
+      waiters.push(oldest)
+      await waitFor(() => oldest.stdout().includes('waiting for suite lock'))
+      const second = startWaiter(root, order, 'A2', 10, 400)
+      waiters.push(second)
+      await waitFor(() => second.stdout().includes('waiting for suite lock'))
+      const third = startWaiter(root, order, 'A3', 10, 400)
+      waiters.push(third)
+      await waitFor(() => third.stdout().includes('waiting for suite lock'))
+      expect(readOrder(order), 'the holder must still hold when the last arrival queues').toEqual(['H'])
+      writeFileSync(releaseFile, 'release')
+      const exits = await Promise.all([holder, oldest, second, third].map((waiter) => waiter.done))
+      expect(readOrder(order)).toEqual(['H', 'W1', 'A2', 'A3'])
+      expect(exits).toEqual([0, 0, 0, 0])
+      expect(oldest.stdout()).toMatch(/waiting for suite lock: position 1 of 1, holder pid \d+ \(H\) since \d\d:\d\d/)
+      expect(third.stdout()).toMatch(/waiting for suite lock: position 3 of 3, holder pid \d+ \(H\) since \d\d:\d\d/)
+      expect(queueRecords(root)).toEqual([])
+    } finally { await stopWaiters(waiters) }
+  }, CONTAINMENT_TEST_BUDGET_MS)
+}
 
+function registerFifoKilled() {
   it('does not let a waiter killed mid-queue block the waiters behind it', async () => {
     const root = tempRoot('fifo-crash')
     const order = join(root, 'order.log')
-    const holder = startWaiter(root, order, 'H', 10, 1500)
-    await waitFor(() => readOrder(order).includes('H'), 5000)
-    const killed = startWaiter(root, order, 'K', 50, 100)
-    await waitFor(() => killed.stdout().includes('waiting for suite lock'), 5000)
-    const behind = startWaiter(root, order, 'W', 50, 100, 6)
-    await waitFor(() => behind.stdout().includes('position 2 of 2'), 5000)
-    killed.child.kill('SIGKILL')
-    await killed.done
-    expect(await holder.done).toBe(0)
-    expect(await behind.done).toBe(0)
-    expect(readOrder(order)).toEqual(['H', 'W'])
-    expect(queueRecords(root)).toEqual([])
-  }, 20_000)
-})
+    const releaseFile = join(root, 'release-holder')
+    const holder = startWaiter(root, order, 'H', 10, 0, 30, { releaseFile })
+    const waiters = [holder]
+    try {
+      await waitFor(() => readOrder(order).includes('H'))
+      const killed = startWaiter(root, order, 'K', 50, 100)
+      waiters.push(killed)
+      await waitFor(() => killed.stdout().includes('waiting for suite lock'))
+      const behind = startWaiter(root, order, 'W', 50, 100, 6)
+      waiters.push(behind)
+      await waitFor(() => behind.stdout().includes('position 2 of 2'))
+      killed.child.kill('SIGKILL')
+      await killed.done
+      writeFileSync(releaseFile, 'release')
+      expect(await holder.done).toBe(0)
+      expect(await behind.done).toBe(0)
+      expect(readOrder(order)).toEqual(['H', 'W'])
+      expect(queueRecords(root)).toEqual([])
+    } finally { await stopWaiters(waiters) }
+  }, CONTAINMENT_TEST_BUDGET_MS)
+}
 
-describe('suite lock queue tickets', () => {
+describe('suite lock queue tickets', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerTicketPolling()
   registerTicketLiveness()
   registerTicketNamespaces()
@@ -634,14 +704,22 @@ function registerTicketPolling() {
   it('polls fast at the head of the queue, so a release is picked up within a fraction of its poll interval', async () => {
     const root = tempRoot('ticket-head')
     const blocker = await acquireSuiteLock({ root })
-    let acquiredAt = 0
-    const waiting = acquireSuiteLock({ root, pollMs: 5000, waitS: 20 }).then((lease: unknown) => { acquiredAt = performance.now(); return lease })
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    const releasedAt = performance.now()
-    releaseSuiteLock(blocker)
-    releaseSuiteLock(await waiting)
-    expect(acquiredAt - releasedAt).toBeLessThan(1500)
-  }, 10_000)
+    vi.useFakeTimers()
+    let acquired = false
+    try {
+      const waiting = acquireSuiteLock({ root, pollMs: 5000, waitS: 20 }).then((lease: { holder: { pid: number } }) => { acquired = true; return lease })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(queueRecords(root), 'the waiter must reach the queue before release').toHaveLength(1)
+      releaseSuiteLock(blocker)
+      await vi.advanceTimersByTimeAsync(99)
+      expect(acquired, 'the head poll must remain pending until its scheduled tick').toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(acquired, 'the head must poll at 100 virtual ms despite its 5000 ms input').toBe(true)
+      const admitted = await waiting
+      expect(admitted.holder.pid).toBe(process.pid)
+      releaseSuiteLock(admitted)
+    } finally { vi.useRealTimers(); releaseSuiteLock(blocker) }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 
 }
 
@@ -752,7 +830,7 @@ describe('holder display', () => {
   })
 })
 
-describe('wt-suite-lock CLI', () => {
+describe('wt-suite-lock CLI', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerCliNesting()
   registerCliTimeout()
   registerCliProgressTimeout()
@@ -780,7 +858,7 @@ function registerCliNesting() {
     const result = spawnSync(process.execPath, [CLI, 'run', '--', process.execPath, '--input-type=module', '-e', script], { env: suiteLockEnv(root, { PATH: hermeticPath([]), XDG_STATE_HOME: root }), encoding: 'utf8', timeout: 12_000 })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toBe('direct ok')
-  }, 6000)
+  }, INHERITED_CLI_TEST_BUDGET_MS)
 
   it('covers a nested run without waiting on its own holder', () => {
     const root = tempRoot('nested-cli')
@@ -806,7 +884,7 @@ function registerCliTimeout() {
     } finally { stopHeld(owner.child); await owner.done }
     // The runner dies by SIGKILL and cannot forward it: its keepalive child must still be gone.
     await waitFor(() => existsSync(holderPid) && !processAlive(Number(readFileSync(holderPid, 'utf8'))), 15_000)
-  }, 30_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -822,7 +900,7 @@ function registerCliProgressTimeout() {
       expect(result.stderr).toContain('no queue progress for')
       expect(existsSync(marker)).toBe(false)
     } finally { releaseSuiteLock(owner) }
-  }, 7000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
   it('bypasses visibly and runs when WT_SUITE_LOCK=0', () => {
     const root = tempRoot('bypass')
@@ -849,7 +927,7 @@ function registerCliSerialization() {
     expect(second.stderr()).toMatch(/waiting for suite lock: position 1 of 1, holder pid \d+ \(.+\) since \d\d:\d\d/)
     expect(existsSync(join(root, 'lock.d'))).toBe(false)
     // Windows worst 6359 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 10000 ms).
-  }, 16_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
 
@@ -900,7 +978,7 @@ function registerCliLiteralCommands() {
   })
 }
 
-describe('wt-suite-lock-run runner', () => {
+describe('wt-suite-lock-run runner', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerRunnerPrefixes()
   registerRunnerQueueClasses()
   registerRunnerFlagRefusals()
@@ -1026,7 +1104,17 @@ function registerRunnerFlagRefusals() {
   })
 }
 
-describe('spawn shell decision (Windows shims only)', () => {
+describe('spawn shell decision (Windows shims only)', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
+  registerSpawnShell1.call(this)
+  registerSpawnShell2.call(this)
+  registerSpawnShell3.call(this)
+  registerSpawnShell4.call(this)
+  registerSpawnShell5.call(this)
+  registerSpawnShell6.call(this)
+  registerSpawnShell7.call(this)
+})
+
+function registerSpawnShell1() {
   // The 0.182.0 tag run went red on windows-latest with `expected 1 to be +0` on both CLI run tests:
   // a blanket `shell: true` sent `node -e 'process.stdout.write("ran")'` through cmd.exe, which
   // re-parsed the quotes. These lock the DECISION, so they fail on any platform when it regresses.
@@ -1038,6 +1126,9 @@ describe('spawn shell decision (Windows shims only)', () => {
     }
   })
 
+}
+
+function registerSpawnShell2() {
   it('asks for a shell on Windows only for a .cmd or .bat shim', () => {
     const platform = 'win32' as const
     expect(spawnNeedsShell('pnpm.cmd', { platform })).toBe(true)
@@ -1048,6 +1139,9 @@ describe('spawn shell decision (Windows shims only)', () => {
     expect(spawnNeedsShell('C:\\tools\\runner.mjs', { platform })).toBe(false)
   })
 
+}
+
+function registerSpawnShell3() {
   it('resolves a bare Windows name through PATHEXT and shells only when it lands on a shim', () => {
     const platform = 'win32' as const
     expect(spawnNeedsShell('opencode', { platform, resolve: () => 'C:\\npm\\opencode.cmd' })).toBe(true)
@@ -1056,6 +1150,9 @@ describe('spawn shell decision (Windows shims only)', () => {
     expect(spawnNeedsShell('nowhere', { platform, resolve: () => null })).toBe(false)
   })
 
+}
+
+function registerSpawnShell4() {
   it('reads PATH and PATHEXT in order when resolving a bare name', () => {
     const seen: string[] = []
     const needsShell = spawnNeedsShell('tool', {
@@ -1071,6 +1168,9 @@ describe('spawn shell decision (Windows shims only)', () => {
     expect(seen.length).toBeGreaterThan(1)
   })
 
+}
+
+function registerSpawnShell5() {
   it('resolves an extensionless Windows path against PATHEXT', () => {
     const seen: string[] = []
     const needsShell = spawnNeedsShell('C:\\tools\\opencode', {
@@ -1082,19 +1182,25 @@ describe('spawn shell decision (Windows shims only)', () => {
     expect(seen).toEqual(['C:\\tools\\opencode.EXE', 'C:\\tools\\opencode.CMD'])
   })
 
+}
+
+function registerSpawnShell6() {
   it('refuses Windows shim arguments that cmd.exe would re-parse', () => {
     expect(windowsShimArgumentRefusal(['C:\\tools\\tool.cmd', 'safe & whoami'], { platform: 'win32' })).toContain('unsafe Windows shim argument')
     expect(windowsShimArgumentRefusal(['C:\\tools\\tool.bat', 'say "hello"'], { platform: 'win32' })).toContain('unsafe Windows shim argument')
     expect(windowsShimArgumentRefusal(['C:\\tools\\tool.cmd', '--reporter=dot'], { platform: 'win32' })).toBeNull()
   })
 
+}
+
+function registerSpawnShell7() {
   it('runs a command whose arguments carry quotes, through the lock, exit 0', () => {
     const root = tempRoot('quoted')
     const result = cli(['run', '--', process.execPath, '-e', 'process.stdout.write("quoted ok")'], root)
     expect(result.status).toBe(0)
     expect(result.stdout).toContain('quoted ok')
   })
-})
+}
 
 interface QueueModule {
   takeTicket: (queueDir: string, record: unknown, seams?: { list?: (queueDir: string) => { markers: number[], records: number[] } }) => number
@@ -1187,21 +1293,32 @@ function registerAbandonedReclaim() {
     }
     const fresh = tempRoot('r2-f8-fresh')
     seedStaleHolder(fresh, 0)
-    const started = performance.now()
     expect(await attempt({ root: fresh })).toBe('WT_SUITE_LOCK_TIMEOUT')
-    expect(performance.now() - started).toBeLessThan(2000)
+    expect(existsSync(join(fresh, 'reclaim.d')), 'a fresh reclaim mutex must survive the timeout').toBe(true)
     const abandoned = tempRoot('r2-f8-abandoned')
     seedStaleHolder(abandoned, 120_000)
     // The reclaim takes two waiter iterations by design, each with queue-file I/O. A 0.2 s wait left no
     // margin on a loaded Windows runner (timed out after 430 and 743 ms, cross-OS run 36984414559), so
     // this case gets a 2 s budget; the fresh case above keeps 0.2 s, since it is the on-schedule check.
     expect(await attempt({ root: abandoned, waitS: 2 })).toBe('acquired')
-  }, 10_000)
+  }, HOOK_SPAWN_TIMEOUT_MS)
 }
 
 // Card 1873134162710365740: the lock must never reclaim a LIVE holder, whatever the waiter's own
 // --wait-s, and a reclaim must remove the lock instance it judged, not a newer one.
-describe('suite lock exclusion', () => {
+describe('suite lock exclusion', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
+  const fixture = exclusionFixture()
+  registerSandboxExclusion.call(this, fixture)
+  const BWRAP_WORKS = process.platform === 'linux' && spawnSync('bwrap', ['--unshare-pid', '--unshare-user', '--dev-bind', '/', '/', '--proc', '/proc', 'true'], { stdio: 'ignore' }).status === 0
+  registerBwrapExclusion.call(this, fixture, BWRAP_WORKS)
+  registerForeignExclusion.call(this)
+  registerWindowsExclusion.call(this)
+  registerIncompleteExclusion.call(this)
+  registerHeadExclusion.call(this)
+  registerReplacementExclusion.call(this, fixture)
+})
+
+function exclusionFixture() {
   const EXCL_SCRIPT = `
 import { appendFileSync } from 'node:fs'
 import { acquireSuiteLock, releaseSuiteLock } from ${JSON.stringify(LIB_URL)}
@@ -1238,7 +1355,10 @@ releaseSuiteLock(lease)
     }
     return null
   }
+  return { runExcl, events, overlaps }
+}
 
+function registerSandboxExclusion({ runExcl, events, overlaps }: ReturnType<typeof exclusionFixture>) {
   it('a sandboxed waiter with a short --wait-s never reclaims a live host holder (real processes)', async () => {
     const root = tempRoot('excl-sandbox')
     const log = join(root, 'events.log')
@@ -1252,7 +1372,9 @@ releaseSuiteLock(lease)
     expect(overlaps(log)).toBeNull()
   }, 20_000)
 
-  const BWRAP_WORKS = process.platform === 'linux' && spawnSync('bwrap', ['--unshare-pid', '--unshare-user', '--dev-bind', '/', '/', '--proc', '/proc', 'true'], { stdio: 'ignore' }).status === 0
+}
+
+function registerBwrapExclusion({ events, overlaps }: ReturnType<typeof exclusionFixture>, BWRAP_WORKS: boolean) {
   it.skipIf(!BWRAP_WORKS)('same through the CLI from a real bwrap PID namespace (skips: bwrap unavailable)', async () => {
     const root = tempRoot('excl-bwrap')
     const log = join(root, 'events.log')
@@ -1267,8 +1389,11 @@ releaseSuiteLock(lease)
     await hostDone
     expect(boxed.status, boxed.stderr).toBe(75)
     expect(overlaps(log)).toBeNull()
-  }, 20_000)
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
+}
+
+function registerForeignExclusion() {
   it('never reclaims a live POSIX holder on elapsed time when its PID namespace is foreign', async () => {
     const root = tempRoot('excl-bound')
     await acquireSuiteLock({ root })
@@ -1282,6 +1407,9 @@ releaseSuiteLock(lease)
     expect(readSuiteLock({ root }).holder?.pid).toBe(process.pid)
   })
 
+}
+
+function registerWindowsExclusion() {
   // The Windows contract the CLI tests above fail fast around (see helpers/suite-lock-platform.ts): through the injected
   // platform, so it runs on every OS. A signalable PID proves nothing on win32, so age against --stale-s decides.
   it('on win32 reclaims a live-PID holder older than --stale-s at the head, and keeps a younger one', async () => {
@@ -1300,6 +1428,9 @@ releaseSuiteLock(lease)
     releaseSuiteLock(lease)
   })
 
+}
+
+function registerIncompleteExclusion() {
   it('reclaims a half-created lock.d (no valid holder.json) after its bound, and not before', async () => {
     const young = tempRoot('excl-half-young')
     mkdirSync(join(young, 'lock.d'))
@@ -1314,6 +1445,9 @@ releaseSuiteLock(lease)
     releaseSuiteLock(lease)
   })
 
+}
+
+function registerHeadExclusion() {
   it('only the head of the queue reclaims a dead holder', async () => {
     const root = tempRoot('excl-head-only')
     mkdirSync(join(root, 'lock.d'))
@@ -1326,6 +1460,9 @@ releaseSuiteLock(lease)
     expect(JSON.parse(readFileSync(join(root, 'lock.d', 'holder.json'), 'utf8')).argv).toEqual(['dead'])
   })
 
+}
+
+function registerReplacementExclusion({ events }: ReturnType<typeof exclusionFixture>) {
   // The judged instance is released and a NEW holder (here an older-release client, which takes no
   // ticket) creates lock.d between the reclaimer's check and its removal: that holder must survive.
   it('a reclaim that finds a newer lock instance puts it back instead of deleting it (real processes)', async () => {
@@ -1351,8 +1488,8 @@ releaseSuiteLock(lease)
     releaseSuiteLock(lease)
     await legacyDone
     expect(events(log).map((e) => `${e.name} ${e.kind}`)).toEqual(['LEGACY START', 'LEGACY END', 'RECLAIMER START', 'RECLAIMER END'])
-  }, 20_000)
-})
+  }, CONTAINMENT_TEST_BUDGET_MS)
+}
 
 // Windows run 36299753097: a FIFO waiter died with exit 75 in 3 s, far inside its 30 s wait, while the
 // holder released and fast pollers raced it. Windows reports an entry another process is deleting as
@@ -1379,11 +1516,19 @@ describe('suite lock transient filesystem errors', () => {
     const root = tempRoot('transient-persists')
     mkdirSync(join(root, 'queue.d'))
     chmodSync(join(root, 'queue.d'), 0o500)
-    const started = performance.now()
+    vi.useFakeTimers()
+    let settled = false
+    const result = acquireSuiteLock({ root, waitS: 60, pollMs: 20 }).then(
+      (lease: unknown) => { settled = true; return { lease } },
+      (error: unknown) => { settled = true; return { error } },
+    )
     try {
-      await expect(acquireSuiteLock({ root, waitS: 60, pollMs: 20 })).rejects.toMatchObject({ code: 'EACCES' })
-      expect(performance.now() - started).toBeGreaterThanOrEqual(4500)
-      expect(performance.now() - started).toBeLessThan(15_000)
-    } finally { chmodSync(join(root, 'queue.d'), 0o700) }
-  }, 20_000)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(settled, 'transient permissions must be retried throughout the five-second retry budget').toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled, 'persistent permissions must settle at the retry-budget boundary').toBe(true)
+      expect(await result).toMatchObject({ error: { code: 'EACCES' } })
+      expect(existsSync(join(root, 'lock.d')), 'persistent permission failure must not publish a lease').toBe(false)
+    } finally { vi.useRealTimers(); chmodSync(join(root, 'queue.d'), 0o700) }
+  }, HOOK_SPAWN_TIMEOUT_MS)
 })

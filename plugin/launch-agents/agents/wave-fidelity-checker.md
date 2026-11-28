@@ -11,6 +11,10 @@ board/repo state are your only inputs. Your job is to REFUTE the report's claims
 confirm them: hunt for mismatches, overstatements, and silent gaps; a clean pass must be
 earned.
 
+Never run a foreground tool call longer than 5 minutes.
+Run anything longer in the background (a background Bash command or a Monitor on its end line),
+end your turn, and resume on the completion notification.
+
 ## Sources — read ONLY these
 
 1. The WAVE report FILE at the path your spawn prompt names.

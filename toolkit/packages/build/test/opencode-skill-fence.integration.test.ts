@@ -5,12 +5,17 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withoutOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
+import { mixedLaneCounterSource, writeSaturatedLaneCounter } from './helpers/saturated-lane-counter.js'
 // @ts-expect-error Standalone plugin helper has no declaration surface.
 import { materialiseAllowedSkills, opencodeChildEnv, verifyEffectiveOpencodeSkillDiscovery, verifyOpencodeSkillFence } from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
 
 const found = spawnSync('command -v opencode', { shell: true, encoding: 'utf8' })
 const installed = found.status === 0 ? (found.stdout.trim().split('\n')[0] ?? '') : ''
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+// Launcher-mechanics calls enter the shared fixture (private admission mutex, counter scoped to
+// the lane it starts), so the host's live lane count cannot refuse them before the gate under
+// test. The opt-in real OpenCode e2e below keeps the production launcher and its real cap.
+const LANE_LAUNCHER = fileURLToPath(new URL('./fixtures/launcher-counter/wt-lane.mjs', import.meta.url))
 // Launcher mechanics are exercised with a fake opencode the lane sandbox cannot see (by design);
 // the sandbox itself is locked in lane-sandbox.test.ts.
 const unfencedProcessEnv: NodeJS.ProcessEnv = { ...withoutOpencodeAdmission(), WT_LANE_SANDBOX: 'off' }
@@ -18,9 +23,37 @@ beforeEach(() => { vi.stubEnv('WT_LANE_SANDBOX', 'off') })
 afterEach(() => { vi.unstubAllEnvs() })
 delete unfencedProcessEnv.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS
 
-describe('installed OpenCode Claude-skill fence', () => {
-  const run = installed ? it : it.skip
-  const realRun = installed && process.env.WT_REAL_OPENCODE_E2E === '1' ? it : it.skip
+it.skipIf(process.platform === 'win32')('isolates the skill refusal from a saturated host counter', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'wt-saturated-skill-fence-'))
+  const config = path.join(root, 'config'); const lane = path.join(root, 'lane'); const bin = path.join(root, 'bin')
+  try {
+    for (const dir of [config, lane, bin]) mkdirSync(dir)
+    writeSaturatedLaneCounter(bin, 19)
+    writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
+    const brief = path.join(lane, 'brief.md'); writeFileSync(brief, '# brief\n## Gates\npnpm test\n')
+    const env = { ...unfencedProcessEnv, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, CLAUDE_CONFIG_DIR: config, WT_LANE_SKILLS: 'save-memory', WT_LANE_MIN_AVAILABLE_MIB: '0' }
+    const args = ['--dir', lane, '--model', 'openai/gpt-5.6-luna', '--brief', brief, '--allow-no-git']
+    // Control: the production launcher reads the saturated counter and refuses at the cap.
+    // Its mutex is private and wait evidence is injected; PID parsing and counting stay real.
+    const module = new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url).href
+    const counterSource = mixedLaneCounterSource(new URL('../../../../plugin/bin/lib/wt-lane-saturation-core.mjs', import.meta.url).href, 16)
+    const source = `${counterSource}\nimport { main } from ${JSON.stringify(module)}; process.exitCode = await main({ argv: ${JSON.stringify(args)}, admissionOptions: { counter, lockPath: ${JSON.stringify(path.join(root, 'production-admission.lock'))} } })`
+    const production = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env })
+    expect(production.status).toBe(1)
+    expect(JSON.parse(production.stdout)).toMatchObject({ state: 'ok', count: 16, liveCount: 19, excludedCount: 3,
+      pids: Array.from({ length: 16 }, (_, index) => 2147483000 + index) })
+    expect(production.stderr).toContain('Refused: 16 lanes running (3 queued on the suite lock, not counted), cap 16')
+    const result = spawnSync(process.execPath, [LANE_LAUNCHER, ...args], { encoding: 'utf8', env })
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('save-memory is a single-writer')
+    expect(result.stderr).not.toContain('lanes running')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+const run = installed ? it : it.skip
+const realRun = installed && process.env.WT_REAL_OPENCODE_E2E === '1' ? it : it.skip
+
+function registerListingTest() {
   run('lists the Claude control, omits it fenced, and preserves a legitimate OpenCode skill', () => {
     const binary = installed || 'opencode'
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-installed-skill-fence-'))
@@ -43,7 +76,28 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function writeAllowedLaneFixture({ home, lane, config, allowed }: { home: string; lane: string; config: string; allowed: string }) {
+  mkdirSync(path.join(home, '.claude', 'skills', allowed), { recursive: true })
+  mkdirSync(path.join(home, '.claude', 'skills', 'save-memory'), { recursive: true })
+  mkdirSync(config, { recursive: true }); mkdirSync(lane, { recursive: true })
+  writeFileSync(path.join(home, '.claude', 'skills', allowed, 'SKILL.md'), `---\nname: ${allowed}\ndescription: allowed control\n---\n`)
+  writeFileSync(path.join(home, '.claude', 'skills', 'save-memory', 'SKILL.md'), '---\nname: save-memory\ndescription: refused control\n---\n')
+  writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
+}
+
+function expectSingleWriterRefusal({ lane, env, allowed }: { lane: string; env: NodeJS.ProcessEnv; allowed: string }) {
+  const launcher = LANE_LAUNCHER
+  expect(existsSync(launcher), `the launcher is not at ${launcher}`).toBe(true)
+  writeFileSync(path.join(lane, 'brief.md'), '# brief\n## Gates\npnpm test\n')
+  const refused = spawnSync(process.execPath, [launcher, '--dir', lane, '--model', 'openai/gpt-5.6-luna', '--brief', path.join(lane, 'brief.md'), '--allow-no-git'], {
+    encoding: 'utf8', env: { ...env, WT_LANE_SKILLS: `${allowed},save-memory` },
+  })
+  expect(refused.status).toBe(1); expect(refused.stderr).toContain('save-memory is a single-writer')
+}
+
+function registerAllowTest() {
   run('materialises an allowed lane skill while refusing the single-writer control', () => {
     const binary = installed || 'opencode'
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-installed-lane-allow-'))
@@ -55,19 +109,8 @@ describe('installed OpenCode Claude-skill fence', () => {
       XDG_CACHE_HOME: path.join(root, 'cache'), XDG_STATE_HOME: path.join(root, 'state'),
     }
     try {
-      mkdirSync(path.join(home, '.claude', 'skills', allowed), { recursive: true })
-      mkdirSync(path.join(home, '.claude', 'skills', 'save-memory'), { recursive: true })
-      mkdirSync(config, { recursive: true }); mkdirSync(lane, { recursive: true })
-      writeFileSync(path.join(home, '.claude', 'skills', allowed, 'SKILL.md'), `---\nname: ${allowed}\ndescription: allowed control\n---\n`)
-      writeFileSync(path.join(home, '.claude', 'skills', 'save-memory', 'SKILL.md'), '---\nname: save-memory\ndescription: refused control\n---\n')
-      writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
-      const launcher = path.join(ROOT, 'plugin', 'bin', 'wt-lane.mjs')
-      expect(existsSync(launcher), `the launcher is not at ${launcher}`).toBe(true)
-      writeFileSync(path.join(lane, 'brief.md'), '# brief\n## Gates\npnpm test\n')
-      const refused = spawnSync(process.execPath, [launcher, '--dir', lane, '--model', 'openai/gpt-5.6-luna', '--brief', path.join(lane, 'brief.md'), '--allow-no-git'], {
-        encoding: 'utf8', env: { ...env, WT_LANE_SKILLS: `${allowed},save-memory` },
-      })
-      expect(refused.status).toBe(1); expect(refused.stderr).toContain('save-memory is a single-writer')
+      writeAllowedLaneFixture({ home, lane, config, allowed })
+      expectSingleWriterRefusal({ lane, env, allowed })
 
       const control = spawnSync(binary, ['--pure', 'debug', 'skill'], { cwd: lane, encoding: 'utf8', env })
       expect(control.status).toBe(0)
@@ -86,7 +129,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerProjectRouteTests() {
   run.each([
     ['project .opencode/skills', '.opencode/skills/innocent', null],
     ['project .agents/skills', '.agents/skills/innocent', null],
@@ -109,7 +154,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerConfigRouteTests() {
   run.each([
     ['configured Claude root', true],
     ['user skills.paths', false],
@@ -137,7 +184,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerNameVariantTests() {
   run.each(['Save-Memory', 'save_memory', 'SAVE-MEMORY'])('refuses installed OpenCode discovery of %s', (name) => {
     const binary = installed || 'opencode'
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-effective-name-variant-'))
@@ -155,7 +204,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerRealLaneRefusalTest() {
   run.each(['save-memory', 'Save_Memory'])('real wt-lane refuses project-native %s before detaching', (name) => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-real-lane-refusal-'))
     const home = path.join(root, 'home'); const lane = path.join(root, 'lane'); const config = path.join(home, '.claude')
@@ -166,7 +217,7 @@ describe('installed OpenCode Claude-skill fence', () => {
       writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
       writeFileSync(path.join(skillDir, 'SKILL.md'), `---\nname: ${name}\ndescription: refused native route\n---\n`)
       const brief = path.join(lane, 'brief.md'); writeFileSync(brief, '# must not run\n## Gates\npnpm test\n')
-      const result = spawnSync(process.execPath, [path.join(ROOT, 'plugin', 'bin', 'wt-lane.mjs'), '--dir', lane, '--model', 'openai/gpt-5.6-luna', '--brief', brief, '--allow-no-git'], { encoding: 'utf8', env })
+      const result = spawnSync(process.execPath, [LANE_LAUNCHER, '--dir', lane, '--model', 'openai/gpt-5.6-luna', '--brief', brief, '--allow-no-git'], { encoding: 'utf8', env })
       expect(result.status).toBe(1)
       expect(result.stderr).toContain(`effective OpenCode skill discovery found ${name}`)
       expect(existsSync(path.join(lane, '.lane', 'pid'))).toBe(false)
@@ -174,7 +225,9 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+}
 
+function registerRealAllowedLaneTest() {
   realRun('launches an allowed skill through real wt-lane and loads it in opencode run', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-real-lane-allowed-'))
     const home = path.join(root, 'home'); const lane = path.join(root, 'lane'); const config = path.join(home, '.claude')
@@ -196,4 +249,14 @@ describe('installed OpenCode Claude-skill fence', () => {
       rmSync(root, { recursive: true, force: true })
     }
   }, 180_000)
+}
+
+describe('installed OpenCode Claude-skill fence', () => {
+  registerListingTest()
+  registerAllowTest()
+  registerProjectRouteTests()
+  registerConfigRouteTests()
+  registerNameVariantTests()
+  registerRealLaneRefusalTest()
+  registerRealAllowedLaneTest()
 })

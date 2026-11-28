@@ -1,14 +1,32 @@
-import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
+import { HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
 import { describe, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { appendSupervisorJournal, classifyLane, inspectProcess, latestWorktreeWrite, processEvidenceStatus, sameIdentity, supervisionUnavailableMessage, terminateLane } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 // @ts-expect-error runtime .mjs launcher helper
 import { inspectLauncherProcess, inspectStartedProcess } from '../../../../plugin/bin/wt-lane.mjs'
 
-describe('lane supervisor safety core', () => {
+// A hang remains a failure; provider selection and budgets are asserted by calls,
+// never by the time this worker happens to receive on a busy host.
+const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+const CONTAINMENT_TEST_BUDGET_MS = CONTAINMENT_CEILING_MS + 5000
+
+function withinContainment<T>(call: () => T): T {
+  // The VM deadline can interrupt synchronous inspection even with a frozen clock.
+  return runInNewContext('call()', { call }, { timeout: CONTAINMENT_CEILING_MS }) as T
+}
+
+function timedOutWindowsRead() {
+  return vi.fn((_program: string, _args: string[], options: { timeout: number }) => {
+    vi.advanceTimersByTime(options.timeout)
+    return { status: null, stdout: '', error: Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }) }
+  })
+}
+
+function registerLaneClassificationCases() {
   it('returns unknown without a readable attributed record', () => {
     expect(classifyLane(null)).toMatchObject({ status: 'unknown', reason: 'invalid-record' })
   })
@@ -48,6 +66,9 @@ describe('lane supervisor safety core', () => {
     expect(classifyLane(record, { platform: 'darwin', inspect, processExists: () => false }).status).toBe('unknown')
   })
 
+}
+
+function registerLaneLaunchClassificationCases() {
   it.each(['exited', 'abandoned'])('keeps a %s lane whose child is still alive out of terminal while its worker is uncertain', (state) => {
     const record = { runId: '40-1', state, workerPid: 40, workerArgv: ['node worker.mjs'], workerStartTime: 400, childPid: 41, childArgv: ['opencode run'], childStartTime: 410 }
     const inspect = (pid: number) => pid === 40 ? { pid, argv: ['(bash)'], startTime: 400 } : pid === 41 ? { pid, argv: ['opencode run'], startTime: 410 } : null
@@ -86,6 +107,9 @@ describe('lane supervisor safety core', () => {
     expect(classifyLane(record, { platform: 'darwin', inspect: () => null, processExists: () => null })).toMatchObject({ status: 'unknown', reason: 'identity-unreadable-ps', worker: 'unknown', child: 'unknown' })
   })
 
+}
+
+function registerDarwinSnapshotAgeCases() {
   it('reuses one complete Darwin process table when inspection switches to another present pid', () => {
     const start = 'Wed Sep 16 12:34:56 2026'
     const execFile = vi.fn((command: string) => command === 'ps'
@@ -118,6 +142,9 @@ describe('lane supervisor safety core', () => {
     expect(classifyLane(record, { platform: 'win32', inspect: () => null, processExists: () => null })).toMatchObject({ status: 'unknown', reason: 'identity-unreadable-powershell', worker: 'unknown', child: 'unknown' })
   })
 
+}
+
+function registerDarwinTranscriptCases() {
   it('reads repeated Darwin ps and lsof transcripts into one stable identity', () => {
     const execFile = vi.fn((command: string) => command === 'ps'
       ? { status: 0, stdout: '  432 Wed Sep 16 12:34:56 2026   431 S /usr/local/bin/node worker.mjs --flag\n' }
@@ -148,6 +175,9 @@ describe('lane supervisor safety core', () => {
     expect(execFile.mock.calls.filter(([program]) => program === 'ps')).toHaveLength(1)
   })
 
+}
+
+function registerDarwinSnapshotRefreshCases() {
   it('bounds Darwin forks by the 500 ms snapshot TTL under a 10 ms identity poll', () => {
     vi.useFakeTimers()
     try {
@@ -181,6 +211,9 @@ describe('lane supervisor safety core', () => {
     } finally { vi.useRealTimers() }
   })
 
+}
+
+function registerDarwinUnavailableCases() {
   it('bounds fresh-on-miss Darwin reads for a dead pid to once per TTL', () => {
     vi.useFakeTimers()
     try {
@@ -200,6 +233,9 @@ describe('lane supervisor safety core', () => {
     expect(inspectProcess(432, { platform: 'darwin', spawnSync: execFile })).toMatchObject({ pid: 432, cwd: null })
   })
 
+}
+
+function registerDarwinCwdAliasCase() {
   it('matches two Darwin lsof cwd spellings only when they resolve to the same directory', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-darwin-cwd-'))
     const canonical = join(root, 'private', 'var', 'lane')
@@ -219,6 +255,9 @@ describe('lane supervisor safety core', () => {
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
+}
+
+function registerWindowsProviderCases() {
   it('reads a Windows Get-Process transcript while retaining spawn-recorded argv', () => {
     const argv = ['node.exe', 'worker.mjs', '--flag']
     const execFile = vi.fn(() => ({ status: 0, stdout: '{"Id":432,"ProcessName":"node","Path":"C:\\\\Program Files\\\\nodejs\\\\node.exe","StartTime":1789587296789}\r\n' }))
@@ -237,34 +276,32 @@ describe('lane supervisor safety core', () => {
     )
   })
 
-  it('captures launcher identity while every injected CIM call stalls', () => {
+  it('captures launcher identity without issuing a CIM call', () => {
     const execFile = vi.fn((_program: string, args: string[]) => {
       const script = args.at(-1) ?? ''
-      if (script.includes('Get-CimInstance')) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3_000)
-        return { status: 0, stdout: '[]' }
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+      if (script.includes('Get-CimInstance')) throw new Error('CIM must not be queried for launcher identity')
       return { status: 0, stdout: JSON.stringify({ Id: 432, ProcessName: 'node', Path: 'C:\\node.exe', StartTime: 1_789_587_296_000 }) }
     })
     const inspect = (pid: number, options: Record<string, unknown>) => inspectProcess(pid, { ...options, spawnSync: execFile })
-    const started = Date.now()
 
-    expect(inspectLauncherProcess(inspect, 432, { platform: 'win32', recordedArgv: ['node.exe', 'wt-lane.mjs'] })).toMatchObject({ pid: 432, argv: ['node.exe', 'wt-lane.mjs'] })
-    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(withinContainment(() => inspectLauncherProcess(inspect, 432, { platform: 'win32', recordedArgv: ['node.exe', 'wt-lane.mjs'] }))).toMatchObject({ pid: 432, argv: ['node.exe', 'wt-lane.mjs'] })
     expect(execFile).toHaveBeenCalledTimes(1)
     expect(String(execFile.mock.calls[0]?.[1]?.at(-1))).toContain('Get-Process -Id 432')
     expect(String(execFile.mock.calls[0]?.[1]?.at(-1))).not.toContain('Get-CimInstance')
-  })
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
-  it('returns unavailable within the configured bound when the full Windows table never answers', () => {
-    const execFile = ((_program: string, _args: string[], options: Parameters<typeof spawnSync>[2]) =>
-      spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], options)) as typeof spawnSync
-    const started = Date.now()
+}
 
-    expect(inspectProcess(432, { platform: 'win32', spawnSync: execFile, timeoutMs: 100 })).toBeNull()
-    expect(Date.now() - started).toBeLessThan(750)
-  })
+function registerWindowsTimeoutCases() {
+  it('returns unavailable when the Windows read consumes its configured timeout budget', () => {
+    vi.useFakeTimers()
+    try {
+      const execFile = timedOutWindowsRead()
+      expect(withinContainment(() => inspectProcess(432, { platform: 'win32', spawnSync: execFile, timeoutMs: 100 }))).toBeNull()
+      expect(execFile).toHaveBeenCalledTimes(1)
+      expect(execFile).toHaveBeenCalledWith('powershell.exe', expect.arrayContaining(['-Command', expect.stringContaining('Get-Process -Id 432')]), expect.objectContaining({ timeout: 100 }))
+    } finally { vi.useRealTimers() }
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
   it('retries a transient empty Windows process read within one total timeout budget', () => {
     const argv = ['node.exe', 'worker.mjs']
@@ -278,6 +315,9 @@ describe('lane supervisor safety core', () => {
     expect(execFile.mock.calls.reduce((total, call) => total + Number(call[2]?.timeout), 0)).toBeLessThanOrEqual(200)
   })
 
+}
+
+function registerWindowsSpawnIdentityCases() {
   it('captures a Windows command shim from one timeout-bounded Get-Process read', () => {
     const argv = ['cmd.exe', '/d', '/s', '/c', String.raw`"C:\Program^ Files\opencode\opencode.CMD run"`]
     const execFile = vi.fn(() => ({ status: 0, stdout: JSON.stringify({ Id: 432, ProcessName: 'cmd', Path: 'C:\\Windows\\System32\\cmd.exe', StartTime: 1_789_587_296_000 }) }))
@@ -297,16 +337,21 @@ describe('lane supervisor safety core', () => {
   })
 
   it('falls back to a flagged spawn-time identity when the bounded Windows read is unavailable', () => {
-    const execFile = ((_program: string, _args: string[], options: Parameters<typeof spawnSync>[2]) =>
-      spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], options)) as typeof spawnSync
-    const inspect = (pid: number, options: Record<string, unknown>) => inspectProcess(pid, { ...options, spawnSync: execFile })
-    const started = Date.now()
+    vi.useFakeTimers()
+    try {
+      const execFile = timedOutWindowsRead()
+      const inspect = (pid: number, options: Record<string, unknown>) => inspectProcess(pid, { ...options, spawnSync: execFile })
+      expect(withinContainment(() => inspectStartedProcess(inspect, 432, { platform: 'win32', timeoutMs: 100, expectedCommand: 'opencode.CMD', expectedArgv: ['opencode.CMD', 'run'], spawnedAt: 123_456 })))
+        .toEqual({ identity: { pid: 432, argv: ['opencode.CMD', 'run'], startTime: 123_456, startTimeApproximate: true, image: { name: 'opencode', path: null }, groupId: null, cwd: null }, unavailable: 'unavailable (powershell); using spawn-time identity' })
+      expect(execFile).toHaveBeenCalledTimes(2)
+      expect(execFile).toHaveBeenCalledWith('powershell.exe', expect.any(Array), expect.objectContaining({ timeout: 50 }))
+      expect(execFile.mock.calls.reduce((total, call) => total + call[2].timeout, 0)).toBe(100)
+    } finally { vi.useRealTimers() }
+  }, CONTAINMENT_TEST_BUDGET_MS)
 
-    expect(inspectStartedProcess(inspect, 432, { platform: 'win32', timeoutMs: 100, expectedCommand: 'opencode.CMD', expectedArgv: ['opencode.CMD', 'run'], spawnedAt: 123_456 }))
-      .toEqual({ identity: { pid: 432, argv: ['opencode.CMD', 'run'], startTime: 123_456, startTimeApproximate: true, image: { name: 'opencode', path: null }, groupId: null, cwd: null }, unavailable: 'unavailable (powershell); using spawn-time identity' })
-    expect(Date.now() - started).toBeLessThan(750)
-  })
+}
 
+function registerWindowsCachedIdentityCases() {
   it('caches one Windows PID read and refreshes after its 500 ms staleness bound', () => {
     vi.useFakeTimers()
     try {
@@ -341,6 +386,9 @@ describe('lane supervisor safety core', () => {
     expect(sameIdentity(expected, { ...expected, image: { name: 'node', path: null } })).toBe(false)
   })
 
+}
+
+function registerPlatformIdentityCases() {
   it('rejects a reused Windows pid outside the exact or explicitly approximate start-time contract', () => {
     const expected = { pid: 432, argv: ['node.exe', 'worker.mjs'], startTime: 1_789_587_296_000, image: { name: 'node', path: 'C:\\node.exe' } }
     expect(sameIdentity(expected, { ...expected, startTime: expected.startTime + 1 })).toBe(false)
@@ -375,6 +423,9 @@ describe('lane supervisor safety core', () => {
     expect(kill).not.toHaveBeenCalled()
   })
 
+}
+
+function registerLaneTerminationCases() {
   it('terminates the verified worker group and journals what it killed without reading host pids', () => {
     const kill = vi.fn()
     const journal = vi.fn()
@@ -409,6 +460,9 @@ describe('lane supervisor safety core', () => {
     expect(kill).not.toHaveBeenCalled()
   })
 
+}
+
+function registerLaneEvidenceCases() {
   it('refuses an external kill when the record origin or child cwd is outside the worktree', () => {
     const kill = vi.fn()
     const journal = vi.fn()
@@ -445,6 +499,9 @@ describe('lane supervisor safety core', () => {
     expect(processEvidenceStatus(77, { platform: 'darwin', inspect: () => null, processExists: () => null })).toBe('unknown')
   })
 
+}
+
+function registerSupervisorJournalCase() {
   it('rotates the 10 MiB journal and keeps one previous file', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lane-journal-'))
     const journal = join(dir, 'lane-supervisor.jsonl')
@@ -454,4 +511,22 @@ describe('lane supervisor safety core', () => {
     expect(readFileSync(journal, 'utf8')).toContain('"event":"test"')
     rmSync(dir, { recursive: true, force: true })
   })
+}
+
+describe('lane supervisor safety core', () => {
+  registerLaneClassificationCases()
+  registerLaneLaunchClassificationCases()
+  registerDarwinSnapshotAgeCases()
+  registerDarwinTranscriptCases()
+  registerDarwinSnapshotRefreshCases()
+  registerDarwinUnavailableCases()
+  registerDarwinCwdAliasCase()
+  registerWindowsProviderCases()
+  registerWindowsTimeoutCases()
+  registerWindowsSpawnIdentityCases()
+  registerWindowsCachedIdentityCases()
+  registerPlatformIdentityCases()
+  registerLaneTerminationCases()
+  registerLaneEvidenceCases()
+  registerSupervisorJournalCase()
 })

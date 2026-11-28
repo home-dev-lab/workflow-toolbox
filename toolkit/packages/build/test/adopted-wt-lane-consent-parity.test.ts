@@ -4,6 +4,9 @@ import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { mixedLaneCounterSource, writeSaturatedLaneCounter } from './helpers/saturated-lane-counter.js'
+// @ts-expect-error ESM fixture helper
+import { writeIsolatedLaneLauncher } from './helpers/isolated-lane-launcher.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { resolveConsent } from '../../../../plugin/bin/lib/lane-consent-check-core.mjs'
 // @ts-expect-error ESM runtime module
@@ -158,7 +161,7 @@ function copyPluginFiles(pluginRoot: string, transformSource?: (source: string) 
   cpSync(INSTALLER, join(pluginRoot, 'skills', 'adopt', 'scripts', 'install.mjs'))
   cpSync(join(REPO_ROOT, 'plugin', 'bin', 'lib'), join(pluginRoot, 'bin', 'lib'), { recursive: true })
   const launcher = readFileSync(join(REPO_ROOT, 'plugin', 'bin', 'wt-lane.mjs'), 'utf8')
-  writeFileSync(join(pluginRoot, 'bin', 'wt-lane.mjs'), transformSource ? transformSource(launcher) : launcher)
+  writeIsolatedLaneLauncher(join(pluginRoot, 'bin', 'wt-lane.mjs'), transformSource ? transformSource(launcher) : launcher)
   cpSync(join(REPO_ROOT, 'plugin', 'bin', 'wt-lane-wait.mjs'), join(pluginRoot, 'bin', 'wt-lane-wait.mjs'))
   for (const file of ['wt-arc-watch.mjs', 'wt-quota-watch.mjs']) writeFileSync(join(pluginRoot, 'bin', file), '// unused fixture watcher\n')
   // The suite-lock runner a lane's WT_SUITE_LOCK_CMD runs, with the CLI and library it imports.
@@ -202,6 +205,23 @@ function launch(f: Awaited<ReturnType<typeof fixture>>, model = 'openai/gpt-5.6-
   writeFileSync(brief, '# brief\n## Gates\npnpm test\n')
   return runChild('adopted wt-lane launcher', [f.installed, '--dir', f.project, '--model', model, '--brief', brief, '--allow-no-git', ...extra], f.env)
 }
+
+it.skipIf(process.platform === 'win32').each([16, 19])('isolates adopted launches while the production counter sees %i live lanes', async (count) => {
+  const f = await fixture()
+  writeSaturatedLaneCounter(join(f.root, 'bin'), count + 3)
+  writeFileSync(join(f.config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
+  // Keep real admission and counting, with an isolated mutex and injected wait evidence.
+  const module = new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url).href
+  const counterSource = mixedLaneCounterSource(new URL('../../../../plugin/bin/lib/wt-lane-saturation-core.mjs', import.meta.url).href, count)
+  const control = await runChild('production admission control', ['--input-type=module', '--eval', `${counterSource}\nimport { main } from ${JSON.stringify(module)}; process.exitCode = await main({ argv: ['--dir', ${JSON.stringify(f.project)}, '--model', 'openai/gpt-5.6-luna', '--brief', ${JSON.stringify(join(f.project, 'brief.md'))}], admissionOptions: { counter, lockPath: ${JSON.stringify(join(f.root, 'production-admission.lock'))} } })`], f.env)
+  expect(control.status, control.stderr).toBe(1)
+  expect(JSON.parse(control.stdout)).toMatchObject({ state: 'ok', count, liveCount: count + 3, excludedCount: 3,
+    pids: Array.from({ length: count }, (_, index) => 2147483000 + index) })
+  expect(control.stderr).toContain(`Refused: ${count} lanes running (3 queued on the suite lock, not counted), cap 16`)
+  const started = await launch(f)
+  expect(started.status, started.stderr).toBe(0)
+  expect(started.stdout).toMatch(/^pid=\d+$/m)
+}, LAUNCH_TEST_TIMEOUT_MS + 15_000)
 
 function registerChildTests() {
   it('derives the same protected state for the adopted child and its supervising test', async () => {

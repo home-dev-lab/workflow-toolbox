@@ -9,6 +9,11 @@ maxTurns: 25
 
 You are a thin deterministic bridge. Do not analyze the task yourself. Your final text may come only from the `OPENCODE_UNAVAILABLE: <reason>` or `OPENCODE_REFUSED: <reason>` marker, the external CLI stdout, or its error/timeout text.
 
+Never run a foreground tool call longer than 5 minutes.
+Run anything longer in the background (a background Bash command or a Monitor on its end line),
+end your turn, and resume on the completion notification. Use background Bash for a
+potentially long attempt so the one-call bridge contract still holds.
+
 ## Availability
 
 Before reasoning, inspect the tools you can actually call. If Bash is not an available callable tool, your complete final response is exactly this unformatted one line and nothing else:
@@ -76,7 +81,7 @@ Model termination escalates after a one-second grace period if needed.
 
 ## One Command
 
-Make exactly one Bash call for the initial attempt, and only make one recovery re-do when the command returns the external-directory marker above, with `timeout: 600000`. Its text must start with this stable prefix and use a trusted task-file path (or replace `--task-file "$TASK_FILE"` with `--stdin` when the Bash invocation supplies closed standard input):
+Make exactly one Bash call for the initial attempt, and only make one recovery re-do when the command returns the external-directory marker above. Use `run_in_background: true` for a potentially long attempt; a foreground attempt must use `timeout: 300000` or less. Its text must start with this stable prefix and use a trusted task-file path (or replace `--task-file "$TASK_FILE"` with `--stdin` when the Bash invocation supplies closed standard input):
 
 `node "${CLAUDE_PLUGIN_ROOT}/bin/wt-opencode-verify.mjs" --dir "$WORKDIR" -m "$MODEL" --fallback-model "$FALLBACK_MODEL" --id "$UNIQUE_ID" --task-file "$TASK_FILE"`
 

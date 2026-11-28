@@ -5,18 +5,80 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Changed
+
+- Bash-capable agent templates cap foreground tool calls at five minutes and use background completion notifications for longer work. Delegation guidance keeps the 55-minute prompt-cache bound for background waits.
+- `quality:changed` explains when an edited over-limit function forfeits its inherited allowance, including its original base values, while preserving regression verdicts and diagnostics for new functions.
+
+### Fixed
+- Lane exit notices, `wt-lane-wait` and lane integration now find a report the brief named under another file name. One resolver serves all three: a `.lane/report.md` written since the run started wins, else the newest `.lane/*report*.md` written since then; notices and the waiter never take a report older than the run for it, while integration still accepts an older `.lane/report.md` as before. A lane with no report now reads `none found among .lane/report.md, .lane/*report*.md` (naming any older report) instead of `absent`, and `LANE DONE` adds `reportPath=<path>` for a non-standard name, prints `report=none older=<path>` for a report older than the run and `report=unknown` when `.lane` cannot be read. When the lane's supervision record cannot be read, no start time applies and integration accepts a named report of any age; that report must still carry a `## Verification` section that matches the git state. A report that is a symbolic link is no longer followed.
+- The GPT-lane bound of 16 now counts only lanes that are working: a lane whose run is queued on the suite lock (its supervision record says queued, its broker holds a fresh ticket behind another live holder, and the lane itself only polls) is no longer counted by the saturation hook or by wt-lane launch admission, and the admission refusal names how many queued lanes it left out. Any lane not proved to be waiting stays counted.
+- Lane-launching tests no longer fail when the machine already runs the maximum number of external lanes: the adopted-launcher consent tests and the skill-fence tests now use the isolated launcher fixture, and a saturated-counter test keeps the real cap refusal covered.
+
+- Delegate-launched lanes now retain an explicit `--launcher-agent` identity (or
+  `WT_LAUNCHER_AGENT`) and route lane exits to that launcher's private event files. The extended
+  `wt-lane-wait --launcher-agent <id>` wakes a delegate's own background command
+  on the first unconsumed event. Main-owned work keeps its session notices;
+  unconsumed events fall back to main with an orphan attribution when their
+  launcher completes, goes missing or stops consuming. Publication reserves each
+  logical key with an exclusive hard link, then consumes a complete staging source
+  by rename; interrupted publication can be finished by a later sweep. Incomplete
+  deduplication scans fail closed. One writer per launcher records claims, completed
+  output and acknowledgements in a length/checksum-framed, fsync'd journal. Unreadable
+  or torn evidence retains the event for retry; only a complete printed record can
+  authorize acknowledgement. Failed done-renames do not replay completed output.
+  Writer takeover requires positive death or comparable birth-identity evidence,
+  never age. Journal compaction is bounded at 64 KiB plus three capped frames.
+  A crash or failed commit between stdout and its durable printed record permits
+  one additional delivery per interruption; exhausted evidence writes report
+  delivery unknown (exit 1). Acknowledgement timestamps precede the done-rename
+  so retention cannot immediately prune newly acknowledged old events. Gate and queue output,
+  supervision notices and recovery WAKEs keep their existing main-owned channels.
+
+- Quota-watcher account-cache test fixtures now pin `USERPROFILE` alongside `HOME` so Windows resolves the fixture's home directory, with regression cases covering competing home variables and `os.homedir()`.
+
+## [0.203.0] - 2026-11-25
+
 ### Added
+
 - Suite lock: resource-reservation admission ships switched off. When the marker file admission-reservation.enabled exists in the lock root, jobs that carry a --job-class (or WT_SUITE_LOCK_JOB_CLASS) reserve the cores and memory their past runs measurably used, and several run at once while the sum fits; without the marker the queue keeps its exclusive behaviour unchanged. See docs/public/suite-lock-admission.md.
 
 ### Changed
+
 - Suite lock journal: the per-job CPU and memory figures changed meaning. CPU of a child that exited is no longer counted a second time when its parent reaps it, and memory is now the sum of each live process's resident high-water mark, so it can read higher than before. A process caught while it exits, after it has released its memory, counts as zero and no longer turns the whole measurement into an unknown. Rows written before and after this release are not directly comparable.
-- Suite lock journal: the per-job CPU and memory figures changed meaning. CPU of a child that exited is no longer counted a second time when its parent reaps it, and memory is now the sum of each live process's resident high-water mark, so it can read higher than before. Rows written before and after this release are not directly comparable.
+
 ### Fixed
 
 - Suite-lock resource reader: when a host's signal table has no SIGCHLD (Windows), parsing a Linux `SigIgn` line now uses Linux's generic SIGCHLD number instead of failing, so the Linux census tests also pass there. Sampling on a Linux host is unchanged, and a Windows host still reports resources as unsupported.
 - The artifact server, its session holder and the Observatory server set distinct runtime process titles
   (`wt-artifact-srv`, `wt-artifact-hol` and `wt-observe-srv`), allowing Linux memory-pressure tools to
   distinguish them from other Node processes without renaming their children.
+
+### Known issues
+
+- Windows: the three `quota-watch-account-cache` cases listed in 0.202.0 still fail on native Windows, and the new `suite-lock-resources` case "a process past its address space release counts zero resident memory" fails there too. Linux is unaffected.
+- macOS (GitHub-hosted runner only): the two `lifecycle-owned-lanes` "pending stop permits extend/abandon of the lifecycle own lane" cases listed in 0.202.0 still fail on the `macos-latest` runner. The full suite passes on a real Mac for the release candidate (0 failures in 19323 tests).
+
+### Quality
+
+Measured on the release tree against the committed baseline (`pnpm quality:delta`). No judge total regressed against that baseline: typecheck, lint, `pnpm quality` and `pnpm quality:delta` exited 0. Against 0.202.0's figures, coverage moved down: lines 84.91 % -> 84.27 %, branches 77.06 % -> 76.28 %, functions 88.42 % -> 87.34 %, statements 83.18 % -> 82.47 %.
+
+| Judge | Total before -> after | Delta | Touched files before -> after | Resorbed files |
+|---|---:|---:|---:|---|
+| Cyclomatic complexity | 126 -> 112 | -14 | - -> - | - |
+| Cognitive complexity | 268 -> 129 | -139 | 84 -> 84 | - |
+| Biggest file (lines) | 2719 -> 2655 | -64 | 2719 -> 2655 | plugin/bin/wt-observe.mjs, toolkit/packages/debugger/src/observe-cli.ts |
+| Longest function (lines) | 700 -> 480 | -220 | 238 -> - | - |
+| Max depth | 7 -> 7 | 0 | 7 -> 7 | - |
+| Max params | 7 -> 7 | 0 | 7 -> 7 | - |
+| ESLint warnings | 684 -> 646 | -38 | 36 -> 35 | plugin/bin/wt-observe.mjs, plugin/bin/wt-artifact-server.mjs |
+| Duplication % | 2.432415513803064 -> 1.8115942028985508 | -0.62 | - -> - | - |
+| Knip issues | 196 -> 183 | -13 | - -> - | - |
+| Dependency cycles | 2 -> 2 | 0 | - -> - | - |
+| Coverage lines % | 78.61 -> 84.27 | +5.66 | 0 -> 0 | plugin/bin/wt-observe.mjs |
+| Coverage branches % | 69.76 -> 76.28 | +6.52 | 0 -> 0 | plugin/bin/wt-observe.mjs |
+| Coverage functions % | 80.86 -> 87.34 | +6.48 | 0 -> 0 | plugin/bin/wt-observe.mjs |
+| Coverage statements % | 76.5 -> 82.47 | +5.97 | 0 -> 0 | plugin/bin/wt-observe.mjs |
 
 ## [0.202.0] - 2026-11-24
 

@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { HOOK_SPAWN_TIMEOUT_MS } from '../../test-support/bounded-hook-spawn.mjs'
 
 import { buildObserverPrompt, observerLaneInputBytes, parseObserverLaneOutput, parseObserverLaneUsage } from '../../../plugin/bin/lib/observer-lane.mjs'
 import { queueSnapshotFileName, resolveQueueSnapshotPath } from '../../../plugin/bin/lib/queue-snapshot-path.mjs'
@@ -13,28 +14,29 @@ const observerScript = fileURLToPath(new URL('../../../plugin/bin/wt-observer.mj
 const fakeOpencodeScript = fileURLToPath(new URL('../../packages/build/test/fixtures/fake-opencode.mjs', import.meta.url))
 const children: ChildProcessWithoutNullStreams[] = []
 const tempDirs: string[] = []
+const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
+// Initial readiness and two poll witnesses for each of the four passes, plus teardown.
+const OBSERVER_INTERVAL_TEST_BUDGET_MS = CONTAINMENT_CEILING_MS * 9 + 5000
 
-function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number) {
+function waitForExit(child: ChildProcessWithoutNullStreams) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
-  return new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), timeoutMs)
-    child.once('exit', () => { clearTimeout(timer); resolve(true) })
+  return new Promise<boolean>((resolve, reject) => {
+    const signal = AbortSignal.timeout(CONTAINMENT_CEILING_MS)
+    const onTimeout = () => reject(new Error(`waiting for observer fixture child ${child.pid} to exit`))
+    signal.addEventListener('abort', onTimeout, { once: true })
+    child.once('close', () => { signal.removeEventListener('abort', onTimeout); resolve(true) })
   })
 }
 
 afterEach(async () => {
   const spawned = children.splice(0)
-  const failures: Error[] = []
   await Promise.all(spawned.map(async (child) => {
     if (child.exitCode !== null || child.signalCode !== null) return
-    child.kill('SIGTERM')
-    if (await waitForExit(child, 5_000)) return
     child.kill('SIGKILL')
-    if (!await waitForExit(child, 2_000)) failures.push(new Error(`observer fixture child ${child.pid} survived SIGKILL`))
+    await waitForExit(child)
   }))
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
-  if (failures.length) throw failures[0]
-})
+}, CONTAINMENT_CEILING_MS + 5000)
 
 function tempRoot(prefix: string) {
   const root = mkdtempSync(path.join(tmpdir(), prefix))
@@ -51,14 +53,30 @@ function writeFake(root: string, action: Record<string, unknown>) {
 }
 
 function waitFor(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 10_000
   return new Promise((resolve, reject) => {
-    const tick = () => {
-      if (predicate()) return resolve()
-      if (Date.now() >= deadline) return reject(new Error('timed out waiting for observer condition'))
-      setTimeout(tick, 10)
+    const watchers = tempDirs.map((dir) => watch(dir, { recursive: true }, check))
+    const signal = AbortSignal.timeout(CONTAINMENT_CEILING_MS)
+    const onTimeout = () => { cleanup(); reject(new Error(`waiting for observer file/output/exit witness: ${predicate.toString()}`)) }
+    signal.addEventListener('abort', onTimeout, { once: true })
+    function cleanup() {
+      signal.removeEventListener('abort', onTimeout)
+      for (const watcher of watchers) watcher.close()
+      for (const child of children) {
+        child.off('close', check)
+        child.stdout.off('data', check)
+        child.stderr.off('data', check)
+      }
     }
-    tick()
+    function check() {
+      try { if (predicate()) { cleanup(); resolve() } }
+      catch (error) { cleanup(); reject(error) }
+    }
+    for (const child of children) {
+      child.on('close', check)
+      child.stdout.on('data', check)
+      child.stderr.on('data', check)
+    }
+    check()
   })
 }
 
@@ -115,6 +133,52 @@ function spawnObserver(env: Record<string, string>, args: string[] = ['--once'])
     stderr += chunk
   })
   return { child, stdout: () => stdout, stderr: () => stderr }
+}
+
+function observerClockPreload(clock: string, poll: string) {
+  return `import fs from 'node:fs';
+    Date.now = () => Number(fs.readFileSync(${JSON.stringify(clock)}, 'utf8'));
+    if (process.argv[1] === ${JSON.stringify(observerScript)}) {
+      const original = globalThis.setTimeout; let count = 0;
+      globalThis.setTimeout = (callback, ms, ...args) => {
+        if (ms !== 1000) return original(callback, ms, ...args);
+        const previous = fs.readFileSync(${JSON.stringify(poll)}, 'utf8');
+        const watcher = fs.watch(${JSON.stringify(poll)}, () => {
+          if (fs.readFileSync(${JSON.stringify(poll)}, 'utf8') === previous) return;
+          watcher.close(); callback(...args);
+        });
+        process.stdout.write('POLL_READY ' + (++count) + '\\n');
+        return watcher;
+      };
+    }`
+}
+
+function virtualObserverPass(root: string, session: ReturnType<typeof setupSession>, fake: ReturnType<typeof writeFake>) {
+  const clock = path.join(root, 'clock')
+  const preload = path.join(root, 'clock.mjs')
+  const poll = path.join(root, 'poll')
+  const now = Date.now()
+  const intervalMinutes = 0.01
+  writeFileSync(clock, String(now))
+  writeFileSync(poll, '0')
+  writeFileSync(preload, observerClockPreload(clock, poll))
+  const env = {
+    CLAUDE_CODE_SESSION_ID: session.sessionId, CLAUDE_CONFIG_DIR: session.configDir,
+    WT_QUEUE_GATE_DIR: session.stateDir, WT_AUTONOMY_WATCH_MANDATE_DIR: session.stateDir,
+    WT_WAKE_SPOOL: session.spoolDir, WT_OBSERVER_BIN: fake.bin,
+    WT_FAKE_OPENCODE_ACTION: fake.action, WT_OBSERVER_LANE_INTERVAL_MINUTES: String(intervalMinutes),
+    NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+  }
+  const run = spawnObserver(env, ['--project', session.projectDir, '--poll', '1'])
+  let passes = 0
+  const pass = async () => {
+    await waitFor(() => run.stdout().includes(`POLL_READY ${passes + 1}\n`))
+    writeFileSync(poll, String(++passes))
+    // Re-arming the poll happens only after triggerPass has finished.
+    await waitFor(() => run.stdout().includes(`POLL_READY ${passes + 1}\n`))
+    expect(run.child.exitCode, run.stderr()).toBeNull()
+  }
+  return { clock, now, pass, intervalMs: intervalMinutes * 60_000 }
 }
 
 describe('wt-observer helpers', () => {
@@ -201,7 +265,7 @@ describe('wt-observer helpers', () => {
   })
 })
 
-describe('wt-observer CLI', () => {
+function registerObserverActiveCase() {
   it('does not report a premature stop while the transcript is freshly written', async () => {
     const root = tempRoot('wt-observer-active-')
     const session = setupSession(root)
@@ -232,6 +296,8 @@ describe('wt-observer CLI', () => {
     expect(readdirSync(session.spoolDir).filter((name) => name.endsWith('.txt'))).toEqual([])
   })
 
+}
+function registerObserverIntervalCase() {
   it.skipIf(process.platform === 'win32')('does not call the model lane twice inside the configured interval [POSIX shell-backed timing fixture]', async () => {
     const root = tempRoot('wt-observer-rate-')
     const session = setupSession(root)
@@ -242,29 +308,27 @@ describe('wt-observer CLI', () => {
       { type: 'user', message: { content: [{ type: 'text', text: 'first change' }] } },
     ])
 
-    spawnObserver({
-      CLAUDE_CODE_SESSION_ID: session.sessionId,
-      CLAUDE_CONFIG_DIR: session.configDir,
-      WT_QUEUE_GATE_DIR: session.stateDir,
-      WT_AUTONOMY_WATCH_MANDATE_DIR: session.stateDir,
-      WT_WAKE_SPOOL: session.spoolDir,
-      WT_OBSERVER_BIN: fake.bin,
-      WT_FAKE_OPENCODE_ACTION: fake.action,
-      WT_OBSERVER_LANE_INTERVAL_MINUTES: '0.01',
-    }, ['--project', session.projectDir, '--poll', '1'])
+    const { clock, now, pass, intervalMs } = virtualObserverPass(root, session, fake)
 
-    await waitFor(() => existsSync(calls) && readFileSync(calls, 'utf8').trim().split('\n').length === 1)
+    await pass()
+    expect(existsSync(calls), 'a completed poll pass must invoke the model lane').toBe(true)
+    expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(['call'])
     const secondRecord = `${JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'second change' }] } })}\n`
     const splitAt = Math.floor(secondRecord.length / 2)
     appendFileSync(session.transcriptPath, secondRecord.slice(0, splitAt))
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    appendFileSync(session.transcriptPath, secondRecord.slice(splitAt))
-    await new Promise((resolve) => setTimeout(resolve, 250))
+    await pass()
     expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(['call'])
-    await waitFor(() => readFileSync(calls, 'utf8').trim().split('\n').length === 2)
+    appendFileSync(session.transcriptPath, secondRecord.slice(splitAt))
+    await pass()
+    expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(['call'])
+    writeFileSync(clock, String(now + intervalMs + 1))
+    await pass()
+    expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(['call', 'call'])
     expect(readFileSync(capture, 'utf8')).toContain('user: second change')
-  })
+  }, OBSERVER_INTERVAL_TEST_BUDGET_MS)
 
+}
+function registerObserverSharedIntervalCase() {
   it('shares the lane interval across observer processes for the same session', async () => {
     const root = tempRoot('wt-observer-shared-rate-')
     const session = setupSession(root)
@@ -290,6 +354,8 @@ describe('wt-observer CLI', () => {
     expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(['call'])
   })
 
+}
+function registerObserverPrematureStopCase() {
   it('emits a premature-stop spool message without consulting the model lane', async () => {
     const root = tempRoot('wt-observer-stop-')
     const session = setupSession(root)
@@ -325,6 +391,8 @@ describe('wt-observer CLI', () => {
     expect(withoutSandboxNotice(run.stderr())).toBe('')
   })
 
+}
+function registerObserverDegradedCase() {
   it('writes stderr when the external lane cannot be measured cleanly', async () => {
     const root = tempRoot('wt-observer-degraded-')
     const session = setupSession(root)
@@ -345,6 +413,8 @@ describe('wt-observer CLI', () => {
     expect(run.stderr()).toContain('WT_OBSERVER DEGRADED: wt-observer: Refused: effective OpenCode skill discovery failed')
   })
 
+}
+function registerObserverMissingIndexCase() {
   it('reports a degraded pass and emits no spool message when the lesson index is absent', async () => {
     const root = tempRoot('wt-observer-no-index-')
     const session = setupSession(root)
@@ -371,6 +441,8 @@ describe('wt-observer CLI', () => {
     expect(existsSync(touched)).toBe(false)
   })
 
+}
+function registerObserverFindingCase() {
   it('emits a lesson finding, includes evidence, and passes only the index plus tool names into the lane task', async () => {
     const root = tempRoot('wt-observer-finding-')
     const session = setupSession(root)
@@ -379,38 +451,25 @@ describe('wt-observer CLI', () => {
 
     writeTranscript(session.transcriptPath, [
       { type: 'user', message: { content: [{ type: 'text', text: 'inspect the repo' }] } },
-      {
-        type: 'assistant',
-        message: {
-          content: [
-            { type: 'text', text: 'I inspected it.' },
-            { type: 'tool_use', name: 'Bash', input: { command: 'git status' } },
-            { type: 'tool_result', tool_use_id: 'toolu_1', content: 'SECRET TOOL OUTPUT' },
-          ],
-        },
-      },
+      { type: 'assistant', message: { content: [
+        { type: 'text', text: 'I inspected it.' },
+        { type: 'tool_use', name: 'Bash', input: { command: 'git status' } },
+        { type: 'tool_result', tool_use_id: 'toolu_1', content: 'SECRET TOOL OUTPUT' },
+      ], }, },
     ])
 
     const run = spawnObserver({
-      CLAUDE_CODE_SESSION_ID: session.sessionId,
-      CLAUDE_CONFIG_DIR: session.configDir,
-      WT_QUEUE_GATE_DIR: session.stateDir,
-      WT_AUTONOMY_WATCH_MANDATE_DIR: session.stateDir,
-      WT_WAKE_SPOOL: session.spoolDir,
-      WT_OBSERVER_BIN: fake.bin,
-      WT_FAKE_OPENCODE_ACTION: fake.action,
-      WT_OBSERVER_MAX_DELTA_BYTES: '30',
+      CLAUDE_CODE_SESSION_ID: session.sessionId, CLAUDE_CONFIG_DIR: session.configDir,
+      WT_QUEUE_GATE_DIR: session.stateDir, WT_AUTONOMY_WATCH_MANDATE_DIR: session.stateDir,
+      WT_WAKE_SPOOL: session.spoolDir, WT_OBSERVER_BIN: fake.bin,
+      WT_FAKE_OPENCODE_ACTION: fake.action, WT_OBSERVER_MAX_DELTA_BYTES: '30',
     }, ['--project', session.projectDir, '--once'])
 
     await waitFor(() => run.child.exitCode !== null)
     const spoolFile = readdirSync(session.spoolDir).find((name) => name.endsWith('.txt'))
     expect(spoolFile).toBeTruthy()
     const body = readFileSync(path.join(session.spoolDir, String(spoolFile)), 'utf8').trim().split('\n')
-    expect(body).toEqual([
-      'Observer: recorded lesson matched',
-      'Fiche: sample-lesson',
-      'Evidence: assistant: [tool Bash] [delta truncated]',
-    ])
+    expect(body).toEqual(['Observer: recorded lesson matched', 'Fiche: sample-lesson', 'Evidence: assistant: [tool Bash] [delta truncated]', ])
     const task = readFileSync(capture, 'utf8')
     expect(task).toContain('assistant: [tool Bash]')
     expect(task).toContain('sample-lesson - Check repository inspection against the recorded lesson.')
@@ -421,9 +480,18 @@ describe('wt-observer CLI', () => {
     expect(cost).toMatchObject({
       inputBytes: observerLaneInputBytes(task),
       tokens: { input: 100, output: 20, reasoning: 5, total: 125, cacheRead: 80, cacheWrite: 10 },
-      outcome: 'finding',
-      trigger: 'once',
+      outcome: 'finding', trigger: 'once',
     })
     expect(withoutSandboxNotice(run.stderr())).toBe('')
   })
+}
+
+describe('wt-observer CLI', { timeout: CONTAINMENT_CEILING_MS + 5000 }, () => {
+  registerObserverActiveCase()
+  registerObserverIntervalCase()
+  registerObserverSharedIntervalCase()
+  registerObserverPrematureStopCase()
+  registerObserverDegradedCase()
+  registerObserverMissingIndexCase()
+  registerObserverFindingCase()
 })
