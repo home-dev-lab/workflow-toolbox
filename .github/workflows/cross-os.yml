@@ -206,6 +206,12 @@ jobs:
       # leaves room for the process table and the artifact upload. Shards 2 and 3 carry only setup, build and the
       # suite: 3 + 8 + 28 = 39. The shards run coverage without thresholds so the custom coverage provider's merge and
       # cleanup path stays exercised on Windows.
+      # By 2026-11-28 shards 2 and 3 sat at the 28-minute cap: over twelve runs (45716355901..46197100174) shard 1 took
+      # at most 1293 s, shard 2 at most 1653 s, and shard 3 was killed at 1681 s on run 46197100174, after every one of
+      # its 195 files had reported (34 s after the last one; the tail is presumably coverage). Shards 2 and 3 carry no
+      # other step, so their suite budget is 45 minutes (2700 s, 1.6x the worst measured), and their job is
+      # 3 + 8 + 45 = 56 minutes, under 75. Shard 1 keeps
+      # 28 (1.3x its worst), because its job sum is already 75. cross-os-workflow.test.ts holds the measured table.
       - name: Test (Windows shard ${{ matrix.shard }}/3)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
         shell: pwsh
@@ -216,7 +222,7 @@ jobs:
           New-Item -ItemType Directory -Force ci-diagnostics | Out-Null
           pnpm test:shard --shard=${{ matrix.shard }}/3 --coverage 2>&1 | Tee-Object ci-diagnostics/vitest-shard-${{ matrix.shard }}-of-3.log
           exit $LASTEXITCODE
-        timeout-minutes: 28
+        timeout-minutes: ${{ matrix.shard == 1 && 28 || 45 }}
       # Dispatcher step contract: names beginning "Diagnose " are diagnostic and never gate the job;
       # every other step is gating. Keep diagnostic
       # step names under that prefix so job logs can distinguish them from blocking failures.
