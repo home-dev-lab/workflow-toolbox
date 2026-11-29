@@ -126,18 +126,27 @@ test('F: Windows sharing retries are bounded and named without escaping', (t) =>
   assert.equal(result.status, 0)
 })
 
+// Windows handle semantics on any host: a directory opens but cannot be fsynced (EPERM, as windows-latest
+// reports at syncJournalDirectory), and an append handle cannot be truncated.
+const windowsHandles = String.raw`const open=fs.openSync,truncate=fs.ftruncateSync,fsync=fs.fsyncSync,flags=new Map(),directories=new Set();
+  fs.openSync=(file,value,...args)=>{const fd=open(file,value,...args);flags.set(fd,value);
+    if(fs.statSync(file,{throwIfNoEntry:false})?.isDirectory())directories.add(fd);return fd};
+  fs.closeSync=((close)=>(fd)=>{directories.delete(fd);return close(fd)})(fs.closeSync);
+  fs.fsyncSync=(fd)=>{
+    if(directories.has(fd))throw Object.assign(new Error('Windows cannot fsync a directory descriptor'),{code:'EPERM'});
+    return fsync(fd)};`
+
 test('Windows partial-write rollback preserves earlier frames at a nonzero offset', (t) => {
   const f = fixture(t)
   mkdirSync(f.box, { recursive: true })
-  fresh(f, String.raw`const open=fs.openSync,truncate=fs.ftruncateSync,flags=new Map();
-    fs.openSync=(file,value,...args)=>{const fd=open(file,value,...args);flags.set(fd,value);return fd};
+  fresh(f, String.raw`${windowsHandles}
     fs.ftruncateSync=(fd,size)=>{
       if(flags.get(fd)&fs.constants.O_APPEND)throw Object.assign(new Error('Windows append handle cannot truncate'),{code:'EPERM'});
       return truncate(fd,size)};
     syncBuiltinESMExports();
     const m=await import(${JSON.stringify(moduleUrl('lib/host/launcher-journal.mjs'))});
     const optionsWin={...options,platform:'win32',reportReason:()=>{}};
-    const paths={box:${JSON.stringify(f.box)}},seed=m.openLauncherJournal(paths,{...optionsWin,platform:'linux'});
+    const paths={box:${JSON.stringify(f.box)}},seed=m.openLauncherJournal(paths,optionsWin);
     const claimRecord={v:1,type:'claim',name:'1-1-simulated.json',token:'11111111-1111-4111-8111-111111111111',at:options.now};
     const earlier=['claim','printed','done'].map(type=>({...claimRecord,type,name:'1-0-earlier.json'}));
     try {for(const record of earlier)m.appendJournalRecord(seed,record,optionsWin)} finally {m.closeLauncherJournal(seed)}

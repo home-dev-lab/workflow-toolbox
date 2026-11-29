@@ -277,6 +277,24 @@ describe('cross-os workflow: Windows is sharded and every gate still runs once (
       expect(total, `Windows shard ${entry.shard}: setup ${SETUP_ALLOWANCE_MINUTES} + suite ${timeoutOf(suite, entry)} + Diagnose ${diagnose.map((step) => timeoutOf(step, entry)).join('+') || 0}`).toBeLessThanOrEqual(jobTimeoutOf(entry))
     }
   })
+
+})
+
+// Worst `Test (Windows shard N/3)` step durations over the twelve cross-os runs 45716355901..46197100174
+// (2026-11-25..28, read from the GitHub jobs API). Shard 3 was killed at its 28-minute cap on run 46197100174,
+// so 1681 s is a lower bound for it. Update this table when the suite grows or the shard layout changes.
+const MEASURED_WORST_SECONDS: Record<number, number> = { 1: 1293, 2: 1653, 3: 1681 }
+const MIN_MARGIN = 1.25
+
+describe('cross-os workflow: Windows suite budget against measured durations', () => {
+  it('gives every Windows suite step at least 1.25x its worst measured duration', () => {
+    for (const entry of windowsEntries()) {
+      const measured = MEASURED_WORST_SECONDS[entry.shard ?? 0]
+      expect(measured, `a measured worst duration for Windows shard ${entry.shard}`).toBeDefined()
+      const budgetSeconds = timeoutOf(windowsTestSteps(entry)[0] as Step, entry) * 60
+      expect(budgetSeconds / (measured as number), `Windows shard ${entry.shard}: ${budgetSeconds} s budget over ${measured} s measured`).toBeGreaterThanOrEqual(MIN_MARGIN)
+    }
+  })
 })
 
 describe('cross-os workflow: Windows is sharded and every gate still runs once (part 4 of 5)', () => {

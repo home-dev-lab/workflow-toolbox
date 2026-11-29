@@ -247,6 +247,18 @@ function spawnChild(command: string, args: string[], options: Parameters<typeof 
   spawnedChildren.push(child)
   return child
 }
+// During execve, the image can be visible before its argv. Like fixtureIdentity in
+// wt-lane-wait.test.ts, wait for arguments before recording a post-spawn identity.
+function settledIdentity(pid: number, ms = 5_000, inspect = inspectProcess): ReturnType<typeof inspectProcess> {
+  const deadline = Date.now() + ms
+  let identity = inspect(pid)
+  while ((!identity || identity.argv.length === 0) && Date.now() < deadline) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+    identity = inspect(pid)
+  }
+  return identity?.argv.length ? identity : null
+}
+
 function installDeterministicOrphan(status: string, cwd: string) {
   const state = JSON.parse(readFileSync(status, 'utf8'))
   const worker = { pid: state.workerPid, argv: state.workerArgv, startTime: state.workerStartTime }
@@ -255,9 +267,7 @@ function installDeterministicOrphan(status: string, cwd: string) {
   const actualOriginal = inspectProcess(originalChild.pid)
   if (sameIdentity(originalChild, actualOriginal)) { killIdentity(originalChild, 'SIGKILL'); waitForIdentityExit(originalChild) }
   const replacement = spawnChild(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd, stdio: 'ignore' })
-  const until = Date.now() + 5000
-  let child = inspectProcess(replacement.pid!)
-  while (!child && Date.now() < until) { spawnSync('sleep', ['0.05']); child = inspectProcess(replacement.pid!) }
+  const child = settledIdentity(replacement.pid!)
   if (!child) throw new Error('replacement orphan identity did not become readable')
   writeFileSync(status, JSON.stringify({ ...state, state: 'abandoned', childPid: child.pid, childArgv: child.argv, childStartTime: child.startTime }))
   return child
@@ -275,13 +285,8 @@ function installDeterministicGroupedOrphan(status: string, cwd: string) {
   spawnedGroups.push(leader.pid!)
   const childPid = Number(waitForContent(childPidFile, PID_COMPLETE))
   const until = Date.now() + 5000
-  let leaderIdentity = inspectProcess(leader.pid!)
-  let child = inspectProcess(childPid)
-  while ((!leaderIdentity || !child) && Date.now() < until) {
-    spawnSync('sleep', ['0.05'])
-    leaderIdentity = inspectProcess(leader.pid!)
-    child = inspectProcess(childPid)
-  }
+  const leaderIdentity = settledIdentity(leader.pid!, Math.max(0, until - Date.now()))
+  const child = settledIdentity(childPid, Math.max(0, until - Date.now()))
   if (!leaderIdentity || !child || child.groupId !== leaderIdentity.pid) throw new Error('grouped orphan identities did not become readable')
   killIdentity(leaderIdentity, 'SIGKILL'); waitForIdentityExit(leaderIdentity)
   writeFileSync(status, JSON.stringify({ ...state, state: 'abandoned', workerPid: leaderIdentity.pid, workerArgv: leaderIdentity.argv, workerStartTime: leaderIdentity.startTime, childPid: child.pid, childArgv: child.argv, childStartTime: child.startTime }))
@@ -524,6 +529,16 @@ describe.skipIf(process.platform === 'win32')('wt-lane deadline visibility and i
   it('records an owner extension receipt through the normal control path', ownerReceiptCase)
 })
 
+describe('wt-lane post-spawn fixture identity', () => {
+  it('retries missing and empty-argv reads while retaining the real start time', () => {
+    const real = { pid: 4242, argv: [process.execPath, '-e', 'fixture'], startTime: 77, groupId: 4242, cwd: null }
+    const reads = [null, { ...real, argv: [], startTime: 76 }, real]
+    const identity = settledIdentity(real.pid, 5_000, () => reads.shift())
+    expect(identity?.argv).toEqual(real.argv)
+    expect(identity?.startTime).toBe(real.startTime)
+  })
+})
+
 describe('wt-lane deadline visibility options', () => {
   it('defaults to a twenty-minute idle window with enforcement off', () => {
     expect(parse(['--dir', '.', '--model', 'test/model', '--brief', 'brief.md'])).toMatchObject({ idleWindow: 1200, idleTimeout: 0 })
@@ -609,12 +624,7 @@ function episodeReplacement(f: ReturnType<typeof fixture>, workerIdentity: Retur
   killIdentity(workerIdentity, 'SIGKILL')
   waitForIdentityExit(workerIdentity)
   const replacement = spawnChild(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: f.dir, stdio: 'ignore' })
-  const replacementDeadline = Date.now() + 5_000
-  let replacementIdentity = inspectProcess(replacement.pid!)
-  while (!replacementIdentity && Date.now() < replacementDeadline) {
-    spawnSync('sleep', ['0.05'])
-    replacementIdentity = inspectProcess(replacement.pid!)
-  }
+  const replacementIdentity = settledIdentity(replacement.pid!)
   if (!replacementIdentity) throw new Error('replacement child identity did not become visible')
   return replacementIdentity
 }
@@ -1407,7 +1417,8 @@ function registerEpisodeDedupCases() {
       stdio: 'ignore',
       env: { ...f.env, CLAUDE_CODE_SESSION_ID: 'watching-session', WT_LANE_STALL_MINUTES: '1', WT_LANE_WATCH_TEST_SWEEP_LOG: sweepLog },
     })
-    const watcherIdentity = inspectProcess(watcher.pid!)
+    const watcherIdentity = settledIdentity(watcher.pid!)
+    if (!watcherIdentity) throw new Error('watcher identity did not become readable')
     waitForContent(journal, new RegExp(`"event":"${event}"`))
     waitForLines(sweepLog, 2)
     killIdentity(watcherIdentity, 'SIGTERM')
@@ -1435,7 +1446,7 @@ function registerRecurrentEpisodeCases() {
     const sweepLog = join(f.root, 'sweeps.log')
     const trace = join(f.root, 'watch-trace.jsonl')
     const watcher = spawnWatcher(['--project', f.dir, '--poll', String(RECURRENT_POLL_SECONDS)], { stdio: 'ignore', env: { ...f.env, WT_LANE_STALL_MINUTES: String(RECURRENT_STALL_MINUTES), WT_LANE_WATCH_TEST_SWEEP_LOG: sweepLog, WT_LANE_WATCH_TRACE: trace } })
-    const watcherIdentity = inspectProcess(watcher.pid!)
+    const watcherIdentity = settledIdentity(watcher.pid!)
     if (!watcherIdentity) throw new Error('watcher identity did not become readable')
     const evidence = { trace, status, journal, dir: f.dir }
     stalledWaitWithEvidence(journal, /"event":"stalled"/, evidence, RECURRENT_EVENT_WAIT_MS)

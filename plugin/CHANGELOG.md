@@ -36,6 +36,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   supervision notices and recovery WAKEs keep their existing main-owned channels.
 
 - Quota-watcher account-cache test fixtures now pin `USERPROFILE` alongside `HOME` so Windows resolves the fixture's home directory, with regression cases covering competing home variables and `os.homedir()`.
+- Suite-lock resource reader: when a host's signal table has no SIGCHLD (Windows), parsing a Linux `SigIgn` line now uses Linux's generic SIGCHLD number instead of failing, so the Linux census tests also pass there. Sampling on a Linux host is unchanged, and a Windows host still reports resources as unsupported.
 
 ## [0.203.0] - 2026-11-25
 
