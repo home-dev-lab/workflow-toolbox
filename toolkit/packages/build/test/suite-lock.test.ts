@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { competitorArgs, POSIX_STALENESS } from './helpers/suite-lock-platform.js'
 import { hermeticPath } from './helpers/hermetic-path.js'
 import { acquireTestSuiteLock as acquireSuiteLock, suiteLockEnv } from './helpers/suite-lock-env.js'
-import { probePty, ptyUnavailableReason, spawnDiagnostics } from './helpers/environment-guards.js'
+import { probePty, PTY_HELPER_SCRIPT, ptyUnavailableReason, spawnDiagnostics } from './helpers/environment-guards.js'
 // @ts-expect-error Plain ESM test-support script has no TypeScript declarations.
 import { spawnHeld, stopHeld } from '../../../test-support/held-processes.mjs'
 // @ts-expect-error Node script under toolkit/scripts/
@@ -49,7 +49,7 @@ describe('PTY capability guard', () => {
     const error = Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })
     const result = { ...ok, status: null, signal: 'SIGTERM' as const, error, stderr: 'probe stderr' }
     const reason = ptyUnavailableReason(result)
-    for (const detail of ['pty.spawn', 'SIGTERM', 'ETIMEDOUT', 'probe stderr']) expect(reason).toContain(detail)
+    for (const detail of ['forkpty', 'SIGTERM', 'ETIMEDOUT', 'probe stderr']) expect(reason).toContain(detail)
   })
 
   it('skips with a diagnostic reason when the probe dies on a signal', () => {
@@ -68,15 +68,38 @@ describe('PTY probe execution', () => {
   it.each(['linux', 'darwin'] as const)('probes one real controlling-terminal child with a deadline on %s', (platform) => {
     const start = vi.fn(() => ({ status: 0, signal: null, stdout: 'PTY READY', stderr: '' }))
     expect(probePty({}, platform, start)).toBeNull()
-    expect(start).toHaveBeenCalledExactlyOnceWith('python3', expect.arrayContaining([
-      expect.stringContaining('pty.spawn'), expect.stringContaining('/dev/tty'),
-    ]), { env: {}, encoding: 'utf8', timeout: 5000 })
+    expect(start).toHaveBeenCalledExactlyOnceWith('python3', [
+      '-c', PTY_HELPER_SCRIPT, process.execPath, '-e', expect.stringContaining('/dev/tty'),
+    ], { env: {}, encoding: 'utf8', timeout: 5000 })
   })
 
   it('declares the missing POSIX capability on Windows without spawning python3', () => {
     const start = vi.fn()
     expect(probePty({}, 'win32', start)).toContain('POSIX PTY')
     expect(start).not.toHaveBeenCalled()
+  })
+})
+
+// Each child exits by itself at once; this cap only stops a helper that never returns, so it sits above
+// the fixed-wait census threshold rather than racing a slow host.
+const HELPER_HANG_CAP_MS = 15_000
+
+describe('PTY helper execution', () => {
+  it.for([
+    { name: 'preserves exit status 3', child: 'process.exit(3)', status: 3, output: '' },
+    { name: 'relays child output', child: 'process.stdout.write("PTY OUTPUT")', status: 0, output: 'PTY OUTPUT' },
+    { name: 'maps a child signal to status 1', child: 'process.kill(process.pid, "SIGTERM")', status: 1, output: '' },
+  ])('$name', { timeout: 2 * HELPER_HANG_CAP_MS + 5000 }, ({ child, status, output }, { skip }) => {
+    if (process.platform === 'win32') skip('POSIX forkpty is unavailable on Windows')
+    const env = { PATH: hermeticPath([]) }
+    const python = spawnSync('python3', ['--version'], { env, encoding: 'utf8', timeout: HELPER_HANG_CAP_MS })
+    if ((python.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') skip('python3 is unavailable: ENOENT')
+    expect(python.status, spawnDiagnostics(python)).toBe(0)
+    const result = spawnSync('python3', ['-c', PTY_HELPER_SCRIPT, process.execPath, '-e', child], {
+      env, encoding: 'utf8', timeout: HELPER_HANG_CAP_MS,
+    })
+    expect(result.status, spawnDiagnostics(result)).toBe(status)
+    expect(result.stdout).toBe(output)
   })
 })
 
@@ -843,9 +866,8 @@ function registerCliNesting() {
   it('preserves /dev/tty for an interactive child (skips: controlling-terminal PTY probe fails)', ({ skip }) => {
     if (PTY_UNAVAILABLE) skip(PTY_UNAVAILABLE)
     const root = tempRoot('controlling-tty')
-    const script = 'import pty,sys;sys.exit(pty.spawn(sys.argv[1:]))'
     const command = 'require("fs").openSync("/dev/tty","r");process.stdout.write("TTY OK")'
-    const result = spawnSync('python3', ['-c', script, process.execPath, CLI, 'run', '--', process.execPath, '-e', command], {
+    const result = spawnSync('python3', ['-c', PTY_HELPER_SCRIPT, process.execPath, CLI, 'run', '--', process.execPath, '-e', command], {
       encoding: 'utf8', timeout: 5000, env: suiteLockEnv(root, { PATH: hermeticPath([]), HOME: root }),
     })
     expect(result.status, spawnDiagnostics(result)).toBe(0)
