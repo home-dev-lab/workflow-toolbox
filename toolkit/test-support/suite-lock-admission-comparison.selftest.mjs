@@ -102,6 +102,7 @@ const helpers = ['holderAgeExpired', 'unpublishedLockDisappeared', 'sameLegacyIn
   'freshWindowsSample', 'exclusiveFallback', 'safeReservationQueue', 'reservationPlan', 'supervise',
   'cliReservationRequested', 'staticAncestorLease', 'replaceableCliRun', 'shouldRetryReservation', 'watchdogIdle',
   'recordCommandSignal', 'recordForwardedCommand', 'retainedCountersRegressed', 'assertPutBackRetryable',
+  'discardUnprotectedAside', 'reportPutBackBlocked',
   'finite', 'age', 'priority', 'leaseIdOrder', 'queueStatusReservation', 'releaseHolderTransaction']
 
 function declarations(text) {

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { foreignNamespaceStale, pidProvesGone } from './suite-lock-liveness.mjs'
-import { readHolderIn, removeTicket } from './suite-lock-queue.mjs'
+import { foreignNamespaceStale, pidProvesGone, savedHolderProvesGone } from './suite-lock-liveness.mjs'
+import { isSavedSuiteLockDirectory, readHolderIn, removeTicket } from './suite-lock-queue.mjs'
 import { suiteJournalEvent } from '../suite-lock-journal.mjs'
 import { claimSuiteSection } from './suite-lock-section.mjs'
 import { abandonedElapsed } from './suite-lock-rank-state.mjs'
+import { readSavedIdentity } from './suite-lock-saved-identity.mjs'
 
 const RESIDUAL_AGE_MS = 600_000
 
@@ -19,7 +20,7 @@ function recoveryOwnerGone(name, prefix) {
   try { process.kill(pid, 0); return false } catch (error) { return error?.code === 'ESRCH' }
 }
 
-export function cleanSuiteRecoveryFiles(directory, prefix) {
+export function cleanSuiteRecoveryFiles(directory, prefix, options = {}) {
   let names
   try { names = readdirSync(directory) } catch (error) {
     if (error?.code === 'ENOENT') return
@@ -27,10 +28,23 @@ export function cleanSuiteRecoveryFiles(directory, prefix) {
   }
   for (const name of names.filter((entry) => entry.startsWith(prefix))) {
     const file = path.join(directory, name)
-    try {
-      if (Date.now() - statSync(file).mtimeMs > RESIDUAL_AGE_MS && recoveryOwnerGone(name, prefix)) rmSync(file, { recursive: true, force: true })
-    } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (savedHolderMustRemain(prefix, file, options)) continue
+    cleanRecoveryFile(file, name, prefix)
   }
+}
+
+function cleanRecoveryFile(file, name, prefix) {
+  try {
+    if (Date.now() - statSync(file).mtimeMs > RESIDUAL_AGE_MS && recoveryOwnerGone(name, prefix)) {
+      rmSync(file, { recursive: true, force: true })
+      if (prefix === 'lock.d.reclaimed-') process.stderr.write(`wt-suite-lock: residual saved entry removed (dead owner, aged) at ${file}\n`)
+    }
+  } catch (error) { if (error?.code !== 'ENOENT') throw error }
+}
+
+function savedHolderMustRemain(prefix, file, options) {
+  if (prefix !== 'lock.d.reclaimed-' || !isSavedSuiteLockDirectory(file)) return false
+  return options.preserveSavedDirectories === true || !savedHolderProvesGone(readSavedIdentity(file), options)
 }
 
 const provenDead = (holder, options) => holder && foreignNamespaceStale({ holder }, options) === null && pidProvesGone(holder, options)

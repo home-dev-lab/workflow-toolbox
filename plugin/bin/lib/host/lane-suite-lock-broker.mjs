@@ -132,7 +132,7 @@ export function createSuiteLockBroker({ label = '', maxHoldS = DEFAULT_LANE_SUIT
   const server = net.createServer((socket) => serveBrokerConnection(socket, broker))
   server.maxConnections = MAX_OPEN_SOCKETS
   // Releases every lock this broker holds (its lease on exit must not wait for its pid to read dead).
-  server.releaseAll = () => { for (const release of [...broker.releases]) release() }
+  server.releaseAll = () => [...broker.releases].map((release) => release()).every((result) => result === true)
   server.queueState = queue.snapshot
   server.decideTimeout = queue.decide
   server.cancelTimeout = queue.cancel
@@ -156,14 +156,25 @@ function serveBrokerConnection(socket, broker) {
   socket.on('data', (chunk) => handleBrokerRequest(state, chunk))
 }
 
-function releaseConnection(state) {
-  if (state.released) return
-  state.released = true
+export function releaseConnection(state, release = releaseSuiteLock) {
+  if (state.released) return true
+  if (state.releasing) return false
+  state.releasing = true
   state.queue?.releasing()
   state.controller.abort()
+  try {
+    if (state.lease && release(state.lease) !== true) return reportReleaseFailure()
+  } catch (error) { return reportReleaseFailure(error) }
+  finally { state.releasing = false }
+  state.released = true
   state.broker.releases.delete(state.release)
-  if (state.lease) releaseSuiteLock(state.lease)
   if (!state.acquiring) state.queue?.done()
+  return true
+}
+
+function reportReleaseFailure(error) {
+  process.stderr.write(`workflow-toolbox: lane suite-lock broker: release failed (${String(error?.code ?? 'busy')}); holder and release callback retained; retry broker releaseAll\n`)
+  return false
 }
 
 function finishConnection(state) {
@@ -217,7 +228,7 @@ async function handleBrokerRequest(state, chunk) {
       onQueuePlace: () => { if (!request.offload) state.queue.waiting() },
       beforePublish: () => state.queue.holding(), afterHandBack: () => { if (!request.offload) state.queue.requeued() },
     }, { config: broker.lockOptions.offload, request, socket, deadlineS: broker.maxHoldS, completed: () => endOffloadConnection(state) })
-    if (state.closed) { releaseSuiteLock(acquired); return }
+    if (state.closed) { state.lease = acquired; state.released = false; broker.releases.add(state.release); state.release(); return }
     state.queue.holding()
     state.lease = acquired
     socket.write(`granted ${state.lease.holder.leaseId}\n`)
@@ -226,7 +237,7 @@ async function handleBrokerRequest(state, chunk) {
   } catch (cause) { reportBrokerRequestError(state, cause, request) }
   finally {
     state.acquiring = false
-    if (state.closed) state.queue?.done()
+    if (state.closed && state.released) state.queue?.done()
   }
 }
 

@@ -11,7 +11,7 @@ import { currentPidNamespace, processStartTime } from './pid-namespace.mjs'
 import { readSuiteLockRankState, recordSuiteLockService } from './suite-lock-rank-state.mjs'
 import { claimSuiteSection, RECLAIM_BUSY } from './suite-lock-section.mjs'
 import { claimOwnedSuiteSection, retryReservationSection } from './suite-lock-owned-section.mjs'
-import { abandonEmptyLockDir, reclaimInFlight, readHolderIn, readLightCounter, readP0Counter, readQueueSnapshot, recordAdmissionGrant, recordLightGrant, recordP0Grant } from './suite-lock-queue.mjs'
+import { abandonEmptyLockDir, reclaimInFlight, savedSuiteLockInFlight, readHolderIn, readLightCounter, readP0Counter, readQueueSnapshot, recordAdmissionGrant, recordLightGrant, recordP0Grant } from './suite-lock-queue.mjs'
 import { staticSemaphoreRoot } from './suite-lock-static-semaphore.mjs'
 import { ticketIsStale } from './suite-lock-liveness.mjs'
 import { readSuiteMachine } from './suite-lock-machine.mjs'
@@ -164,6 +164,7 @@ function needsReservationEpoch(state, holders) {
 }
 
 function compatibilityHolders(root) {
+  if (savedSuiteLockInFlight(root) || savedSuiteLockInFlight(staticSemaphoreRoot(root))) return null
   const main = readHolderIn(path.join(root, 'lock.d'))
   const analysis = readHolderIn(path.join(staticSemaphoreRoot(root), 'lock.d'))
   if ((main && !isFence(main)) || (analysis && !isFence(analysis))) return null

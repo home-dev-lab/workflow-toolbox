@@ -50,6 +50,11 @@ const USAGE = `Usage:
   node wt-suite-lock.mjs light-scope [--json]
   node wt-suite-lock.mjs status [--json] [--resources]
   node wt-suite-lock.mjs release [--force] [--stale-s ${DEFAULT_SUITE_LOCK_STALE_S}]
+  For saved lock barriers, release --force uses the identity recorded at rename, not holder.json.
+  Each removal reports its path and reason (malformed or dead) on stderr.
+  --force asserts the holder is gone: forcing an unreadable live holder can break exclusion.
+  Saved barriers refuse only a recorded live PID with matching process start time; no restoration.
+  Missing/legacy identity, unknown liveness or start-time mismatch is removed as malformed.
   node wt-suite-lock.mjs precedence set --project NAME --until ISO --source ID | clear --project NAME | list
   --wait-s / WT_SUITE_LOCK_WAIT_S bounds the wait without non-release queue progress; the head waits up to max(--wait-s, --stale-s).
   WT_SUITE_LOCK_PRIORITY declares P0, P1 (non-lane default), or P2 (routine lane default).
@@ -455,6 +460,7 @@ function release(args) {
   const unknown = args.filter((arg) => arg !== '--force')
   if (unknown.length > 0) throw new Error(`unknown argument: ${unknown[0]}`)
   const result = operatorReleaseSuiteLock({ force, staleS })
+  if (result.barriers) return printSavedRelease(result)
   if (result.reason === 'live') {
     if (result.holder?.reservationProtocol) {
       process.stderr.write('wt-suite-lock: reservation fence retained; inspect wt-suite-lock status --json and allow owned holders to finish\n')
@@ -469,6 +475,14 @@ function release(args) {
   }
   process.stdout.write(result.released ? `suite lock released (${result.reason})\n` : 'suite lock already free\n')
   return 0
+}
+
+function printSavedRelease(result) {
+  const output = result.released ? process.stdout : process.stderr
+  for (const barrier of result.barriers) process.stderr.write(`wt-suite-lock: ${displayText(barrier.path)}: ${barrier.detail}; ${formatSuiteLockHolder(barrier.holder)}\n`)
+  if (result.released) output.write(`suite lock released (${result.reason})\n`)
+  else output.write(`wt-suite-lock: release refused; ${formatSuiteLockHolder(result.holder)} retained\n`)
+  return result.released ? 0 : 1
 }
 
 const SUBCOMMANDS = {

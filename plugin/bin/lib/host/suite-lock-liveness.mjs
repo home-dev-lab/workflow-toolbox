@@ -29,6 +29,12 @@ export function pidProvesGone(holder, options) {
   return start !== null && start !== holder.startTime
 }
 
+/** Malformed saved metadata is never positive evidence that its holder died. */
+export function savedHolderProvesGone(holder, options = {}) {
+  if (!Number.isSafeInteger(holder?.pid) || holder.pid <= 0) return false
+  return foreignNamespaceStale({ holder }, options) ?? pidProvesGone(holder, options)
+}
+
 const UNREADABLE_TICKET_GRACE_MS = 10_000
 export const TICKET_SILENCE_MS = 120_000
 
