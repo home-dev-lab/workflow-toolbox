@@ -46,7 +46,28 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Known issues
 
-- Suite lock, Windows and macOS: the saved-directory identity check reads a process start time through Linux procfs only. On Windows and macOS that start time is unavailable, so `wt-suite-lock release --force` treats every saved lock directory as malformed and removes it, even when its recorded holder may still be running. Use `--force` there only after confirming the holder is gone.
+- Suite lock, Windows and macOS: the saved-directory identity check reads a process start time through Linux procfs only. That start time is unavailable on Windows and macOS. A saved lock directory whose recorded holder is still running is therefore classed as malformed rather than live, and `wt-suite-lock release --force` removes it. Use `--force` there only after confirming the holder is gone.
+
+### Quality
+
+Measured on the release tree against the committed baseline (`pnpm quality:delta`). No judge total regressed against that baseline: typecheck, lint, `pnpm quality` and `pnpm quality:delta` exited 0. Against 0.203.0's figures, ESLint warnings rose from 646 to 651, still under the ratchet. Cognitive complexity fell from 129 to 101 and knip issues from 183 to 182. Coverage moved up slightly: lines 84.27 % -> 84.54 %, branches 76.28 % -> 76.51 %, functions 87.34 % -> 87.65 %, statements 82.47 % -> 82.7 %.
+
+| Judge | Total before -> after | Delta | Touched files before -> after | Resorbed files |
+|---|---:|---:|---:|---|
+| Cyclomatic complexity | 126 -> 112 | -14 | 114 -> 63 | - |
+| Cognitive complexity | 268 -> 101 | -167 | 151 -> 73 | - |
+| Biggest file (lines) | 2719 -> 2655 | -64 | 836 -> 1185 | - |
+| Longest function (lines) | 700 -> 480 | -220 | 477 -> - | - |
+| Max depth | 7 -> 7 | 0 | 6 -> 6 | - |
+| Max params | 7 -> 7 | 0 | 6 -> 7 | - |
+| ESLint warnings | 684 -> 651 | -33 | 18 -> 18 | - |
+| Duplication % | 2.432415513803064 -> 1.7908652203037636 | -0.64 | - -> - | - |
+| Knip issues | 196 -> 182 | -14 | 5 -> 4 | - |
+| Dependency cycles | 2 -> 2 | 0 | - -> - | - |
+| Coverage lines % | 78.61 -> 84.54 | +5.93 | 11.52 -> - | - |
+| Coverage branches % | 69.76 -> 76.51 | +6.75 | 5.57 -> - | - |
+| Coverage functions % | 80.86 -> 87.65 | +6.79 | 9.09 -> - | - |
+| Coverage statements % | 76.5 -> 82.7 | +6.2 | 10.02 -> - | - |
 
 ## [0.203.0] - 2026-11-25
 
