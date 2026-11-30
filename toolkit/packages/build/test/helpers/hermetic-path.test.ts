@@ -12,7 +12,7 @@ const KEPT_HOST_PATH_LINES: Record<string, readonly string[]> = {
     "try { trustedSystemExecutable('bwrap', process.env.PATH); return null } catch (error) {",
   ],
   'sdk-pilot-lifecycle-server.test.ts': [
-    'const oldPath = process.env.PATH; const oldConfig = process.env.CLAUDE_CONFIG_DIR; const oldState = process.env.XDG_STATE_HOME; const oldNodeOptions = process.env.NODE_OPTIONS; const oldMinimum = process.env.WT_LANE_MIN_AVAILABLE_MIB',
+    'const oldPath = process.env.PATH; const oldConfig = process.env.CLAUDE_CONFIG_DIR; const oldState = process.env.XDG_STATE_HOME; const oldNodeOptions = process.env.NODE_OPTIONS; const oldMinimum = process.env.WT_LANE_MIN_AVAILABLE_MIB; const oldModels = process.env.WT_LANE_MODELS',
     'process.env.PATH = oldPath',
   ],
   'wt-lane-launcher.test.ts': [
