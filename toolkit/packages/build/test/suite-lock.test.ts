@@ -80,19 +80,23 @@ describe('PTY probe execution', () => {
   })
 })
 
+// Each child exits by itself at once; this cap only stops a helper that never returns, so it sits above
+// the fixed-wait census threshold rather than racing a slow host.
+const HELPER_HANG_CAP_MS = 15_000
+
 describe('PTY helper execution', () => {
   it.for([
     { name: 'preserves exit status 3', child: 'process.exit(3)', status: 3, output: '' },
     { name: 'relays child output', child: 'process.stdout.write("PTY OUTPUT")', status: 0, output: 'PTY OUTPUT' },
     { name: 'maps a child signal to status 1', child: 'process.kill(process.pid, "SIGTERM")', status: 1, output: '' },
-  ])('$name', { timeout: 8000 }, ({ child, status, output }, { skip }) => {
+  ])('$name', { timeout: 2 * HELPER_HANG_CAP_MS + 5000 }, ({ child, status, output }, { skip }) => {
     if (process.platform === 'win32') skip('POSIX forkpty is unavailable on Windows')
     const env = { PATH: hermeticPath([]) }
-    const python = spawnSync('python3', ['--version'], { env, encoding: 'utf8', timeout: 5000 })
+    const python = spawnSync('python3', ['--version'], { env, encoding: 'utf8', timeout: HELPER_HANG_CAP_MS })
     if ((python.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') skip('python3 is unavailable: ENOENT')
     expect(python.status, spawnDiagnostics(python)).toBe(0)
     const result = spawnSync('python3', ['-c', PTY_HELPER_SCRIPT, process.execPath, '-e', child], {
-      env, encoding: 'utf8', timeout: 5000,
+      env, encoding: 'utf8', timeout: HELPER_HANG_CAP_MS,
     })
     expect(result.status, spawnDiagnostics(result)).toBe(status)
     expect(result.stdout).toBe(output)
