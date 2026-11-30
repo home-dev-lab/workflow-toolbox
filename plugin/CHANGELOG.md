@@ -5,16 +5,9 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
-### Changed
+## [0.204.0] - 2026-11-30
 
-- Bash-capable agent templates cap foreground tool calls at five minutes and use background completion notifications for longer work. Delegation guidance keeps the 55-minute prompt-cache bound for background waits.
-- `quality:changed` explains when an edited over-limit function forfeits its inherited allowance, including its original base values, while preserving regression verdicts and diagnostics for new functions.
-
-### Fixed
-- The suite lock no longer wedges on Windows when renaming its lock directory aside fails with `EPERM`. A directory set aside during recovery now records the holder's PID, process start time and PID namespace in its own name, written in the same atomic rename. That record is bounded and canonical: a name the encoder could not have produced is treated as malformed. `wt-suite-lock release` keeps such saved directories and reports them with a non-zero exit. `release --force` removes them unless the recorded holder is provably still alive with a matching start time. See the known-issues entry for its limits on Windows and macOS.
-- Lane exit notices, `wt-lane-wait` and lane integration now find a report the brief named under another file name. One resolver serves all three: a `.lane/report.md` written since the run started wins, else the newest `.lane/*report*.md` written since then; notices and the waiter never take a report older than the run for it, while integration still accepts an older `.lane/report.md` as before. A lane with no report now reads `none found among .lane/report.md, .lane/*report*.md` (naming any older report) instead of `absent`, and `LANE DONE` adds `reportPath=<path>` for a non-standard name, prints `report=none older=<path>` for a report older than the run and `report=unknown` when `.lane` cannot be read. When the lane's supervision record cannot be read, no start time applies and integration accepts a named report of any age; that report must still carry a `## Verification` section that matches the git state. A report that is a symbolic link is no longer followed.
-- The GPT-lane bound of 16 now counts only lanes that are working: a lane whose run is queued on the suite lock (its supervision record says queued, its broker holds a fresh ticket behind another live holder, and the lane itself only polls) is no longer counted by the saturation hook or by wt-lane launch admission, and the admission refusal names how many queued lanes it left out. Any lane not proved to be waiting stays counted.
-- Lane-launching tests no longer fail when the machine already runs the maximum number of external lanes: the adopted-launcher consent tests and the skill-fence tests now use the isolated launcher fixture, and a saturated-counter test keeps the real cap refusal covered.
+### Added
 
 - Delegate-launched lanes now retain an explicit `--launcher-agent` identity (or
   `WT_LAUNCHER_AGENT`) and route lane exits to that launcher's private event files. The extended
@@ -36,8 +29,24 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   so retention cannot immediately prune newly acknowledged old events. Gate and queue output,
   supervision notices and recovery WAKEs keep their existing main-owned channels.
 
+### Changed
+
+- Bash-capable agent templates cap foreground tool calls at five minutes and use background completion notifications for longer work. Delegation guidance keeps the 55-minute prompt-cache bound for background waits.
+- `quality:changed` explains when an edited over-limit function forfeits its inherited allowance, including its original base values, while preserving regression verdicts and diagnostics for new functions.
+
+### Fixed
+
+- The suite lock no longer wedges on Windows when renaming its lock directory aside fails with `EPERM`. A directory set aside during recovery now records the holder's PID, process start time and PID namespace in its own name, written in the same atomic rename. That record is bounded and canonical: a name the encoder could not have produced is treated as malformed. `wt-suite-lock release` keeps such saved directories and reports them with a non-zero exit. `release --force` removes them unless the recorded holder is provably still alive with a matching start time. See the known-issues entry for its limits on Windows and macOS.
+- Lane exit notices, `wt-lane-wait` and lane integration now find a report the brief named under another file name. One resolver serves all three: a `.lane/report.md` written since the run started wins, else the newest `.lane/*report*.md` written since then; notices and the waiter never take a report older than the run for it, while integration still accepts an older `.lane/report.md` as before. A lane with no report now reads `none found among .lane/report.md, .lane/*report*.md` (naming any older report) instead of `absent`, and `LANE DONE` adds `reportPath=<path>` for a non-standard name, prints `report=none older=<path>` for a report older than the run and `report=unknown` when `.lane` cannot be read. When the lane's supervision record cannot be read, no start time applies and integration accepts a named report of any age; that report must still carry a `## Verification` section that matches the git state. A report that is a symbolic link is no longer followed.
+- The GPT-lane bound of 16 now counts only lanes that are working: a lane whose run is queued on the suite lock (its supervision record says queued, its broker holds a fresh ticket behind another live holder, and the lane itself only polls) is no longer counted by the saturation hook or by wt-lane launch admission, and the admission refusal names how many queued lanes it left out. Any lane not proved to be waiting stays counted.
+- Lane-launching tests no longer fail when the machine already runs the maximum number of external lanes: the adopted-launcher consent tests and the skill-fence tests now use the isolated launcher fixture, and a saturated-counter test keeps the real cap refusal covered.
+
 - Quota-watcher account-cache test fixtures now pin `USERPROFILE` alongside `HOME` so Windows resolves the fixture's home directory, with regression cases covering competing home variables and `os.homedir()`.
 - Suite-lock resource reader: when a host's signal table has no SIGCHLD (Windows), parsing a Linux `SigIgn` line now uses Linux's generic SIGCHLD number instead of failing, so the Linux census tests also pass there. Sampling on a Linux host is unchanged, and a Windows host still reports resources as unsupported.
+
+### Known issues
+
+- Suite lock, Windows and macOS: the saved-directory identity check reads a process start time through Linux procfs only. On Windows and macOS that start time is unavailable, so `wt-suite-lock release --force` treats every saved lock directory as malformed and removes it, even when its recorded holder may still be running. Use `--force` there only after confirming the holder is gone.
 
 ## [0.203.0] - 2026-11-25
 
