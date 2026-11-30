@@ -18,7 +18,7 @@ const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const LANE_LAUNCHER = fileURLToPath(new URL('./fixtures/launcher-counter/wt-lane.mjs', import.meta.url))
 // Launcher mechanics are exercised with a fake opencode the lane sandbox cannot see (by design);
 // the sandbox itself is locked in lane-sandbox.test.ts.
-const unfencedProcessEnv: NodeJS.ProcessEnv = { ...withoutOpencodeAdmission(), WT_LANE_SANDBOX: 'off' }
+const unfencedProcessEnv: NodeJS.ProcessEnv = { ...withoutOpencodeAdmission(), WT_LANE_SANDBOX: 'off', WT_LANE_MODELS: undefined }
 beforeEach(() => { vi.stubEnv('WT_LANE_SANDBOX', 'off') })
 afterEach(() => { vi.unstubAllEnvs() })
 delete unfencedProcessEnv.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS
