@@ -19,7 +19,7 @@ function rotationOwnerGone(claim, holder) {
   return Number.isFinite(holder.startTime) && start !== null && start !== holder.startTime
 }
 
-function reclaimRotation(root, claim) {
+function reclaimRotation(root, claim, options) {
   if (!rotationOwnerGone(claim, readHolderIn(claim))) return
   const guard = path.join(root, 'journal-reclaim.d')
   try { mkdirSync(guard) } catch (error) {
@@ -30,19 +30,23 @@ function reclaimRotation(root, claim) {
   try {
     const holder = readHolderIn(claim)
     if (!rotationOwnerGone(claim, holder)) return
-    const aside = setLockAside(claim)
-    if (!aside) return
+    const aside = setLockAside(claim, options)
+    if (rotationAsideUnavailable(aside)) return
     if (readHolderIn(aside)?.leaseId === holder?.leaseId) discardDirectory(aside)
     else renameSync(aside, claim) // One attempt only: telemetry never waits for restoration.
   } finally { rmSync(guard, { recursive: true, force: true }) }
 }
 
+function rotationAsideUnavailable(aside) {
+  return aside === null || aside.busy
+}
+
 /** Non-blocking, identity-guarded rotation mutex. Busy rotation degrades telemetry, never admission. */
-export function claimJournalRotation(root) {
+export function claimJournalRotation(root, options = {}) {
   const claim = path.join(root, 'journal-rotate.d')
   try { mkdirSync(claim) } catch (error) {
     if (error?.code !== 'EEXIST') throw error
-    reclaimRotation(root, claim)
+    reclaimRotation(root, claim, options)
     try { mkdirSync(claim) } catch { return null }
   }
   removeDirectoryOlderThan(path.join(root, 'journal-reclaim.d'), GRACE_MS)

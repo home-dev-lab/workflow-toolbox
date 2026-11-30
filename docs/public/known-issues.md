@@ -299,6 +299,23 @@ Release priority has **no per-waiter bypass bound**. It is intended only for the
 
 A lane's suite-lock level comes from its **host launcher**: use `wt-lane --lock-priority P0|P1|P2`, or set `WT_SUITE_LOCK_PRIORITY` in the launcher's environment (default P1). The host broker inherits that level and applies it to the lane's holder and queued tickets; text and JSON `status` through the broker show it. The sandbox client cannot raise its own level: a client `run --priority P0` is ignored, and broker requests accept no priority field. The `release` subcommand is refused inside a lane sandbox with exit 2: `release is not available inside a lane sandbox; the host operator releases the lock`.
 
+`wt-suite-lock release` retains saved lock directories (`lock.d.reclaimed-*`) and reports their paths,
+recorded holder PIDs when available, and the recovery obstacle with a non-zero exit. A saved
+directory's name records the holder PID, process start time and PID namespace in the same atomic
+rename that sets it aside; subsequent recovery decisions use this record, not `holder.json`.
+For these barriers,
+`wt-suite-lock release --force` means the operator asserts that the holder is gone. It refuses a
+recorded valid live PID only when its process start time also matches, names that PID and leaves
+the saved directory in place without restoring it. Otherwise it removes the saved directory directly.
+Missing/unreadable identity records (including saved directories from older releases), invalid or
+out-of-range PIDs, unknown liveness, unavailable start times and start-time mismatches are `malformed`;
+a proven-gone process is `dead`. Each removal prints its path and reason on stderr. The current
+start-time reader uses Linux procfs; on Windows and macOS, an unavailable start time makes the record
+malformed under force. Automatic recovery remains conservative about missing identity records.
+**Forcing an unreadable live holder can break exclusion**, because its identity cannot be verified.
+The final identity check and filesystem removal are separate operations on every platform; force
+does not make process observation and deletion atomic.
+
 Light leases still hold the same exclusive mutex. A static-lane grant is not one of them: a `run --light` granted on the static lane (`--static`, or a static gate command while `WT_SUITE_LOCK_STATIC_LANE` is on) holds no exclusive lock and receives no light-class notice, whereas a static request that queues on the exclusive mutex instead (static lane off, or a broker that does not classify the command as static) queues as light and is flagged like any light lease. Above `WT_SUITE_LOCK_LIGHT_HOLD_S` (default **600 seconds**, non-negative; invalid values warn and use the default), text `status` flags a holder as **light lease past its class**, naming its pid, age and command. JSON exposes `lightPastClass` and `lightHoldBoundS`, including through a lane broker. The owning `run --light` process also writes one stderr line when the bound passes while its command runs, on direct and broker routes. Short commands cancel the unrefed timer on exit. These notices are warn-only: the lease remains held and nobody is pre-empted. Exclusive leases receive no light-class notice; a light holder above both this bound and `WT_SUITE_LOCK_LONG_HOLD_S` receives both status notices. The bound is read from the environment of whoever prints it: the holder's own CLI for the stderr warning, and the broker's environment (the host's) for `status` through a lane.
 
 For a non-static, non-park `run --light`, a plain `node --test <file>` or `node <file>` runs directly when it selects one existing, test-shaped regular file using only letters, digits, `_ . / -`, optionally prefixed by `nice`; only the closed built-in test-option list and non-code-loading `NODE_OPTIONS` are accepted, and Vitest still takes its lease. After inherited-lease validation, this path takes no ticket, wait, journal entry, light-scope record or broker call, skips acquisition-time rank/client-currency checks, and installs no new lease marker: nested locked work takes its own ticket unless an existing applicable marker covers it, while signals reach the immediate child without broker lease-loss supervision. A direct run still running after **60 seconds** prints one elapsed-time warning recommending `wt-suite-lock run -- <command> [args...]` to keep long work queued; it is never stopped by that warning, its timer is cleared on exit, and `WT_SUITE_LOCK_DIRECT_WARN_S` accepts a positive finite seconds override (invalid values use 60).

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { savedIdentitySuffix } from './suite-lock-saved-identity.mjs'
 
 // The file layer of the suite lock's FIFO queue (policy: ../suite-lock.mjs). Two files per ticket,
 // both created with an exclusive `wx` open, which is atomic on every platform and needs no flock:
@@ -125,14 +126,35 @@ export function removeDirectoryOlderThan(directory, ageMs) {
 // (atomic; nobody can acquire into a renamed directory), reads the holder that actually moved, and
 // deletes it only if it is the instance it judged stale. Otherwise the directory is put back.
 
-/** Renames `lockDir` to a unique sibling; returns that path, or null when lock.d is already gone. */
-export function setLockAside(lockDir) {
-  const aside = `${lockDir}.reclaimed-${process.pid}-${randomUUID()}`
+// Windows sharing violations leave the source untouched. Retry briefly without replacing the
+// source or destination; callers decide whether exhaustion is a busy lock or a failed publication.
+const RENAME_ATTEMPTS = 4
+const RENAME_PAUSE_MS = 10
+const RENAME_BLOCKING_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+function renameWithRetry(source, destination, rename = renameSync) {
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  for (let attempt = 1; ; attempt += 1) {
+    try { rename(source, destination); return } catch (error) {
+      if (!RENAME_BLOCKING_CODES.has(error?.code) || attempt >= RENAME_ATTEMPTS) throw error
+      Atomics.wait(pause, 0, 0, RENAME_PAUSE_MS)
+    }
+  }
+}
+
+/**
+ * Renames `lockDir` to a unique sibling; returns that path, null only when already gone, or
+ * `{ busy: true, code, attempts }` when sharing violations exhaust the bound. A busy source is intact.
+ * `options.rename` injects the rename for tests.
+ */
+export function setLockAside(lockDir, options = {}) {
+  const aside = `${lockDir}.reclaimed-${process.pid}-${randomUUID()}${savedIdentitySuffix(readHolderIn(lockDir), options)}`
   try {
-    renameSync(lockDir, aside)
+    renameWithRetry(lockDir, aside, options.rename)
     return aside
   } catch (error) {
     if (error?.code === 'ENOENT') return null
+    if (RENAME_BLOCKING_CODES.has(error?.code)) return { busy: true, code: error.code, attempts: RENAME_ATTEMPTS }
     throw error
   }
 }
@@ -154,7 +176,7 @@ const PUT_BACK_STEP_MS = 5
  */
 export function putLockBack(aside, lockDir, options = {}) {
   const rename = options.rename ?? renameSync
-  const blocking = ['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES']
+  const blocking = ['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY']
   const deadline = Date.now() + (options.maxMs ?? PUT_BACK_MAX_MS)
   const pause = new Int32Array(new SharedArrayBuffer(4))
   while (true) {
@@ -164,17 +186,26 @@ export function putLockBack(aside, lockDir, options = {}) {
     } catch (error) {
       assertPutBackRetryable(error, blocking)
       if (readHolderIn(lockDir) !== null) {
-        rmSync(aside, { recursive: true, force: true })
+        discardUnprotectedAside(aside, options)
         return false
       }
       try { rmdirSync(lockDir) } catch { /* not empty yet (an acquirer mid-publication) or already gone */ }
       if (Date.now() >= deadline) {
-        process.stderr.write(`wt-suite-lock: could not put the saved lock directory back; left in place at ${aside}\n`)
+        reportPutBackBlocked(aside, error, options)
         return false
       }
       Atomics.wait(pause, 0, 0, PUT_BACK_STEP_MS)
     }
   }
+}
+
+function discardUnprotectedAside(aside, options) {
+  if (!('preserveAside' in options && options.preserveAside)) rmSync(aside, { recursive: true, force: true })
+}
+
+function reportPutBackBlocked(aside, error, options) {
+  if ('onBlocked' in options) options.onBlocked?.(error)
+  process.stderr.write(`wt-suite-lock: could not put the saved lock directory back; left in place at ${aside}\n`)
 }
 
 function assertPutBackRetryable(error, blocking) {
@@ -226,10 +257,10 @@ function readCounter(root, file, read = readFileSync) {
   return { generation: null, grants: 0 }
 }
 
-function writeCounter(root, file, state) {
+function writeCounter(root, file, state, options = {}) {
   const temporary = path.join(root, `${file}.${process.pid}.tmp`)
   writeFileSync(temporary, `${JSON.stringify(state)}\n`, { mode: 0o600 })
-  renameSync(temporary, path.join(root, file))
+  renameWithRetry(temporary, path.join(root, file), options.rename)
 }
 
 /** The counter an exclusive waiter records against; creates it (new generation) when there is none. */
@@ -287,14 +318,14 @@ export function recordP0Grant(root, seams = {}) {
 
 const removeCounterFile = (file) => rmSync(file, { force: true })
 
-/** Counts one light grant. Called by the light holder once it is admitted: the sole holder, so no writer race. */
-export function recordLightGrant(root) {
-  recordGrant(root, LIGHT_GRANTS_FILE)
+/** Counts one light grant. The sole holder writes atomically; `options.rename` is a test seam. */
+export function recordLightGrant(root, options = {}) {
+  recordGrant(root, LIGHT_GRANTS_FILE, options)
 }
 
-function recordGrant(root, file) {
+function recordGrant(root, file, options) {
   const current = readCounter(root, file)
-  writeCounter(root, file, current.generation === null ? { generation: randomUUID(), grants: 1 } : { generation: current.generation, grants: current.grants + 1 })
+  writeCounter(root, file, current.generation === null ? { generation: randomUUID(), grants: 1 } : { generation: current.generation, grants: current.grants + 1 }, options)
 }
 
 /** Service evidence only: this counter never participates in queue ordering. */
@@ -307,9 +338,25 @@ export function recordAdmissionGrant(root) {
   try { recordGrant(root, ADMISSIONS_FILE) } catch { /* liveness evidence may be unavailable */ }
 }
 
-/** True while a reclaimer holds reclaim.d: no acquisition may complete then. */
+/** Saved directories remain admission barriers even after their reclaim section ends or ages out. */
 export function reclaimInFlight(root) {
-  try { return statSync(path.join(root, 'reclaim.d')).isDirectory() } catch { return false }
+  try {
+    if (statSync(path.join(root, 'reclaim.d')).isDirectory()) return true
+  } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  return savedSuiteLockInFlight(root)
+}
+
+/** Unlike reclaim.d, a saved-holder barrier has no age-based expiry. */
+export function savedSuiteLockInFlight(root) {
+  try { return readdirSync(root).some((name) => name.startsWith('lock.d.reclaimed-') && isSavedSuiteLockDirectory(path.join(root, name))) } catch (error) {
+    if (error?.code === 'ENOENT') return false
+    throw error
+  }
+}
+
+/** Only actual directories can retain a saved holder; vanished entries are not barriers. */
+export function isSavedSuiteLockDirectory(directory) {
+  return lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() === true
 }
 
 /** Removes a lock.d this process just created and has not published into; never removes a directory with content. */

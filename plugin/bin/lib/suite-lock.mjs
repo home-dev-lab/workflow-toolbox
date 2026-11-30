@@ -5,7 +5,8 @@ import { foreignNamespaceStale, pidProvesGone, platformOf, ticketIsStale, TICKET
 import { suiteLockDir } from './host/suite-lock-dir.mjs'
 import { assertCurrentSuiteLockClient } from './host/suite-lock-client-currency.mjs'
 import { currentPidNamespace, processStartTime } from './host/pid-namespace.mjs'
-import { discardDirectory, heartbeatTicket, abandonEmptyLockDir, ensureLightCounter, ensureP0Counter, readAdmissionCounter, readLightCounter, readP0Counter, readQueueSnapshot, reclaimInFlight, recordAdmissionGrant, recordLightGrant, recordP0Grant, putLockBack, readHolderIn, removeDirectoryOlderThan, removeTicket, setLockAside } from './host/suite-lock-queue.mjs'
+import { discardDirectory, heartbeatTicket, abandonEmptyLockDir, ensureLightCounter, ensureP0Counter, readAdmissionCounter, readLightCounter, readP0Counter, readQueueSnapshot, reclaimInFlight, savedSuiteLockInFlight, recordAdmissionGrant, recordLightGrant, recordP0Grant, readHolderIn, removeDirectoryOlderThan, removeTicket, setLockAside } from './host/suite-lock-queue.mjs'
+import { operatorReleaseSavedSuiteLocks, recoverSavedSuiteLocks, restoreSavedSuiteLock } from './host/suite-lock-restoration.mjs'
 import { connectSuiteLockBroker } from './host/suite-lock-host.mjs'
 import { displayArgv } from './suite-lock-display.mjs'
 import * as suiteLockOrder from './suite-lock-order.mjs'
@@ -249,24 +250,40 @@ const sameLegacyInstance = (left, right) => left?.pid === right?.pid && left?.st
 // put back. `options.beforeReclaimRemoval` is a test seam that runs between judgment and removal.
 function removeJudgedInstance(lockDir, judged, options, removed) {
   options.beforeReclaimRemoval?.()
-  const aside = setLockAside(lockDir)
+  const aside = setLockAside(lockDir, { rename: options.reclaimRename, processStartTime: options.processStartTime })
+  if (aside?.busy) return reportReclaimBusy(aside, options)
   options.afterLockAside?.()
   if (aside === null) return true
   const holder = readHolderIn(aside)
   if (sameInstance(holder, judged)) {
     try { removeLeaseTickets(path.dirname(lockDir), holder?.leaseId) } catch (error) {
-      putLockBack(aside, lockDir)
-      throw error
+      return restoreAfterCleanupError(aside, lockDir, options, error)
     }
-    if (removed) removed()
-    else {
-      const elapsedMs = recordAbandonedSuiteLock(path.dirname(lockDir), judged, options)
-      journalReclaimedHolder(holder, options, elapsedMs)
-    }
+    recordRemovedInstance(removed, lockDir, judged, options, holder)
     discardDirectory(aside)
     return true
   }
-  putLockBack(aside, lockDir)
+  if (!restoreSavedSuiteLock(aside, lockDir, options)) return false
+  return false
+}
+
+function recordRemovedInstance(removed, lockDir, judged, options, holder) {
+  if (removed) removed()
+  else {
+    const elapsedMs = recordAbandonedSuiteLock(path.dirname(lockDir), judged, options)
+    journalReclaimedHolder(holder, options, elapsedMs)
+  }
+}
+
+function restoreAfterCleanupError(aside, lockDir, options, error) {
+  if (!restoreSavedSuiteLock(aside, lockDir, options)) return false
+  throw error
+}
+
+function reportReclaimBusy(outcome, options) {
+  const line = `wt-suite-lock: reclamation busy (${outcome.code} after ${outcome.attempts} attempts); lock directory retained`
+  if (options.onWait) options.onWait(line)
+  else process.stderr.write(`${line}\n`)
   return false
 }
 
@@ -381,6 +398,7 @@ function confirmAdmission(state, holder, place, options) {
 // `{ place, current }` to wait.
 function pollQueue(state, options) {
   const { root, lockDir, queueDir, ticket, record } = state
+  recoverSavedSuiteLocks(root, options)
   assertParkClaim(state)
   heartbeatTicket(queueDir, ticket, record, !state.resumed)
   const place = queuePlace(queueDir, ticket, record, readLightCounter(root), options)
@@ -410,6 +428,7 @@ function pollQueue(state, options) {
 
 function pollManagedReservation(state, place, options) {
   for (const root of [state.root, staticLeaseRoot(state.root)]) {
+    recoverSavedSuiteLocks(root, options)
     const current = readSuiteLock({ root })
     if (headReclaimed(place, current, root, current.lockDir, options)) return { again: true, place }
   }
@@ -627,28 +646,35 @@ function requestBrokerSuiteLock(socketPath, options) {
     waiterBudget, isOlderBrokerRefusal, staleS: DEFAULT_SUITE_LOCK_STALE_S })
 }
 
-export function releaseSuiteLock(lease, outcome = {}) {
+export function releaseSuiteLock(lease, outcome = {}, options = {}) {
   if (lease?.inherited) return true
   outcome = finishSuiteResourceSample(lease, outcome)
   if (lease?.broker) {
     return finishBrokerLease(lease, outcome)
   }
   if (lease?.reservationLease) return releaseReservationLease(lease, suiteResourceReleaseOutcome(suiteLockReleaseOutcome(lease, outcome)))
+  return releaseFilesystemSuiteLock(lease, outcome, options)
+}
+
+function releaseFilesystemSuiteLock(lease, outcome, options) {
+  if (!recoverSavedSuiteLocks(lease.root, options)) return reportReclaimBusy({ code: 'RESTORATION', attempts: 1 }, options)
   const current = readSuiteLock({ root: lease.root })
   if (!current.held) return true
   if (!sameInstance(current.holder, lease.holder)) return false
   outcome = suiteLockReleaseOutcome(lease, outcome)
   outcome = suiteResourceReleaseOutcome(outcome)
   return retrySuiteSection(lease.root, () => {
+    if (savedSuiteLockInFlight(lease.root)) return RECLAIM_BUSY
     const confirmed = readSuiteLock({ root: lease.root })
     if (!confirmed.held) return true
     if (!sameInstance(confirmed.holder, lease.holder)) return false
     cleanSuiteRecoveryFiles(lease.root, 'lock.d.reclaimed-')
     recordSuiteLockService(lease, outcome)
-    return removeJudgedInstance(lease.lockDir, confirmed.holder, {}, () => {
+    const removed = removeJudgedInstance(lease.lockDir, confirmed.holder, options, () => {
       suiteJournalEvent(lease.journal, 'release', outcome)
     })
-  })
+    return removed ? true : RECLAIM_BUSY
+  }, options)
 }
 
 function queryBroker(socketPath, request) {
@@ -720,12 +746,15 @@ export async function hasSuiteLeaseAsync(env = process.env, options = {}) {
 
 export function operatorReleaseSuiteLock(options = {}) {
   const current = readSuiteLock(options)
-  if (!current.held) return { released: false, reason: 'free', holder: null }
-  if (current.holder?.reservationProtocol) return { released: false, reason: 'live', holder: current.holder }
-  if (!options.force && !holderIsStale(current, options)) return { released: false, reason: 'live', holder: current.holder }
+  const saved = savedSuiteLockInFlight(current.root)
+  if (!current.held && !saved) return { released: false, reason: 'free', holder: null }
+  if (operatorHolderRetained(current, saved, options)) return { released: false, reason: 'live', holder: current.holder }
   options.beforeOperatorReclaim?.()
   // The same guarded critical section as a waiter's reclaim; busy when another holds it.
-  const outcome = withReclaimSection(path.dirname(current.lockDir), () => {
+  const outcome = claimSuiteSection(path.dirname(current.lockDir), () => {
+    const recovery = operatorReleaseSavedSuiteLocks(current.root, options)
+    cleanSuiteRecoveryFiles(current.root, 'lock.d.reclaimed-', { ...options, preserveSavedDirectories: true })
+    if (recovery) return recovery
     const confirmed = readSuiteLock(options)
     if (!confirmed.held) return { released: false, reason: 'free', holder: null }
     if (!operatorMayRemove(current, confirmed, options)) return { released: false, reason: 'live', holder: confirmed.holder }
@@ -733,6 +762,10 @@ export function operatorReleaseSuiteLock(options = {}) {
     return removed ? { released: true, reason: options.force ? 'forced' : 'stale', holder: confirmed.holder } : { released: false, reason: 'live', holder: readSuiteLock(options).holder }
   })
   return outcome === RECLAIM_BUSY ? { released: false, reason: 'busy', holder: current.holder } : outcome
+}
+
+function operatorHolderRetained(current, saved, options) {
+  return current.holder?.reservationProtocol || (!saved && !options.force && !holderIsStale(current, options))
 }
 
 function operatorMayRemove(current, confirmed, options) {

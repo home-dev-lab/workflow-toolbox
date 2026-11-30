@@ -21,14 +21,18 @@ export function claimSuiteSection(root, critical) {
 
 // Synchronous callers retry briefly. At the bound nothing is removed: the
 // caller gets false and can retry; a dead client's holder remains recoverable.
-export function retrySuiteSection(root, critical) {
-  const deadline = performance.now() + 3000
+export function retrySuiteSection(root, critical, options = {}) {
+  const deadline = performance.now() + (options.releaseMaxMs ?? 3000)
   const pause = new Int32Array(new SharedArrayBuffer(4))
   while (true) {
     const result = claimSuiteSection(root, critical)
     if (result !== RECLAIM_BUSY) return result
     if (performance.now() >= deadline) {
-      process.stderr.write('wt-suite-lock: release section busy after 3 s; holder retained, retry release\n')
+      const line = options.releaseMaxMs === undefined
+        ? 'wt-suite-lock: release section busy after 3 s; holder retained, retry release'
+        : 'wt-suite-lock: release section busy at deadline; holder retained, retry release'
+      if (options.onWait) options.onWait(line)
+      else process.stderr.write(`${line}\n`)
       return false
     }
     Atomics.wait(pause, 0, 0, 20)
