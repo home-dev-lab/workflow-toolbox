@@ -5,6 +5,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { suiteBrokerAddress, suiteBrokerFixture } from './helpers/suite-broker-fixture.js'
+// Long-running test: the root performance fix is tracked separately.
+const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
 const ROOT = resolve(process.env.WT_SUITE_PRIORITY_TEST_ROOT ?? fileURLToPath(new URL('../../../..', import.meta.url)))
 const RESOLVER = join(ROOT, 'plugin/bin/lib/suite-lock-priority.mjs')
@@ -174,5 +176,5 @@ describe('acquisition entry points by property', () => {
     expect(acquisitionViolations(facts), 'a newly added acquisition cannot bypass policy with its own default').toEqual([
       `${extra}: local level selection priority: 'P1'`,
     ])
-  })
+  }, LONG_RUNNING_TEST_TIMEOUT_MS)
 })

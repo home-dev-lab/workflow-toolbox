@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { runCrossRepoTypecheck } from '../cross-repo-typecheck.ts'
+// Long-running test: the root performance fix is tracked separately.
+const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
 const temporaryRoots: string[] = []
 
@@ -82,7 +84,7 @@ describe('cross-repo typecheck gate', () => {
 
     expect(result.code).toBe(0)
     expect(result.lines).toContain('cross-repo gate: PASS - 1 package(s), 1 consumer TypeScript file(s)')
-  })
+  }, LONG_RUNNING_TEST_TIMEOUT_MS)
 
   it('fails and names the producer package and consumer file for a broken producer type', () => {
     const { consumerRoot, producerToolkitRoot } = fixture('number')

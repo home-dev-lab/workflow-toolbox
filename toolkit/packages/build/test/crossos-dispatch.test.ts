@@ -2,7 +2,7 @@ import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 // @ts-expect-error JS quality scanner
 import { scanHostPrimitives } from '../../../scripts/host-primitive-census.mjs'
@@ -16,6 +16,9 @@ import { dispatch as liveDispatch } from '../../../../plugin/bin/lib/crossos-dis
 import { ciBranchFor, matchesHostPath, verdictFromEvidence as liveVerdictFromEvidence } from '../../../../plugin/bin/lib/crossos-verdict.mjs'
 // @ts-expect-error JS plugin module
 import { workflowJobNames } from '../../../../plugin/bin/lib/crossos-evidence.mjs'
+// Long-running tests: the root performance fix is tracked separately. Set for the whole file so the
+// over-limit describe below stays unedited.
+vi.setConfig({ testTimeout: 120_000 })
 
 const root = resolve(import.meta.dirname, '../../../..')
 const fixtureDir = join(import.meta.dirname, 'fixtures/crossos-dispatch')

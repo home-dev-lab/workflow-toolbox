@@ -20,6 +20,14 @@ const NESTED_VITEST_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + 5000
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(ROOT, 'plugin/bin/wt-suite-lock.mjs')
 const roots: string[] = []
+// The ticket name becomes visible before its content is written (created with flag 'wx'): an empty or partial file is not yet a ticket.
+function readQueuedTicket(directory: string): { light?: boolean } | null {
+  const queueDirectory = join(directory, 'queue.d')
+  if (!existsSync(queueDirectory)) return null
+  const name = readdirSync(queueDirectory).find((entry) => entry.endsWith('.json'))
+  if (name === undefined) return null
+  try { return JSON.parse(readFileSync(join(queueDirectory, name), 'utf8')) as { light?: boolean } } catch { return null }
+}
 const root = () => { const name = mkdtempSync(join(tmpdir(), 'wt-exclusive-')); roots.push(name); return name }
 function envFor(directory: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, WT_SUITE_LOCK_PRIORITY: undefined, WT_SUITE_LOCK_LONG_HOLD_S: undefined }
@@ -293,8 +301,8 @@ it.each([
     cwd: join(ROOT, 'toolkit'), env: { ...envFor(directory), CI: '1', WT_VITEST_MAX_WORKERS: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
   })
   try {
-    await waitFor(() => queued().length === 1, 15_000)
-    const record = JSON.parse(readFileSync(join(directory, 'queue.d', queued()[0]!), 'utf8')) as { light?: boolean }
+    await waitFor(() => queued().length === 1 && readQueuedTicket(directory) !== null, 15_000)
+    const record = readQueuedTicket(directory)!
     expect(record.light === true, 'the queue ticket of the Vitest global setup').toBe(light)
     expect(existsSync(sentinel), 'the nested run left the enclosing coverage directory alone').toBe(true)
   } finally {
@@ -303,6 +311,19 @@ it.each([
     rmSync(sentinel, { force: true })
   }
 }, CONTAINMENT_TEST_BUDGET_MS)
+
+it('reads a queue ticket only once its content is written: an empty file is not yet a ticket', () => {
+  const directory = root()
+  mkdirSync(join(directory, 'queue.d'))
+  const file = join(directory, 'queue.d', '1.json')
+  writeFileSync(file, '')
+  const names = () => readdirSync(join(directory, 'queue.d')).filter((entry) => entry.endsWith('.json'))
+  // The old shape: parse as soon as the name is visible.
+  expect(() => JSON.parse(readFileSync(join(directory, 'queue.d', names()[0]!), 'utf8'))).toThrow(SyntaxError)
+  expect(readQueuedTicket(directory)).toBeNull()
+  writeFileSync(file, '{"light":true}')
+  expect(readQueuedTicket(directory)).toEqual({ light: true })
+})
 
 it('keeps the lease through the ordinary chain: a package manager waiting on a test runner waiting on its worker', async () => {
   // Stand-ins for `pnpm test` -> vitest -> worker: each parent waits for its child, so the direct

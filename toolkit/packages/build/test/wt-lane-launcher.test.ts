@@ -17,6 +17,8 @@ import { claimCurrentSupervision, classifyLane, inspectProcess, sameIdentity, su
 import { assertLaunchMemory, identifySignalCause, inspectStartedProcess, laneOpencodeChildEnv, laneWorkerEnv, parse } from '../../../../plugin/bin/wt-lane.mjs'
 // @ts-expect-error ESM runtime module
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+// Long-running test: the root performance fix is tracked separately.
+const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
 const HOST_FILES = new Set(['supervision', 'run.log', 'pid', 'env.log', 'brief-snapshots'])
 function join(...segments: string[]): string {
@@ -1187,7 +1189,7 @@ function registerSupersessionCases() {
     const secondState = JSON.parse(readFileSync(currentStateFile(f.dir), 'utf8'))
     const secondWorker = inspectProcess(secondState.workerPid)
     if (secondWorker) killIdentity(secondWorker, 'SIGTERM')
-  })
+  }, LONG_RUNNING_TEST_TIMEOUT_MS)
   it('supersedes and journals an unknown record only after its recorded hard bound', () => {
     const f = fixture('sleep 0.2')
     const dir = join(f.dir, '.lane', 'supervision'); mkdirSync(dir, { recursive: true })

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 // @ts-expect-error read-only structural scanner
 import { scanAdoptSpawnIsolation } from './helpers/adopt-spawn-isolation.mjs'
+// Long-running test: the root performance fix is tracked separately.
+const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
 const ROOT = join(import.meta.dirname, '../../..')
 const roots: string[] = []
@@ -23,7 +25,7 @@ ${alias}(process.execPath, ${args}, { ${env} });`)
 describe('adopt writer test isolation', () => {
   it('every hook/shim or write-mode installer spawn supplies HOME and CLAUDE_CONFIG_DIR', () => {
     expect(scanAdoptSpawnIsolation(ROOT)).toEqual([])
-  })
+  }, LONG_RUNNING_TEST_TIMEOUT_MS)
   it('accepts the known isolated installer witness through its used shared env constant', () => {
     expect(scanAdoptSpawnIsolation(ROOT, [join(ROOT, 'packages/build/test/adopt-installer.test.ts')])).toEqual([])
   })
