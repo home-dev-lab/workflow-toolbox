@@ -1,5 +1,5 @@
 import { spawnSync } from '../../../../test-support/bounded-hook-spawn.mjs'
-import { appendFileSync, chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, copyFileSync, existsSync, readFileSync, watch, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -14,6 +14,23 @@ function skills() {
   if (process.env.WT_IGNORE_FENCE === '1') return [{ name: 'workflow-toolbox-fence-sentinel' }]
   if (process.env.WT_INVISIBLE_ALLOW === '1') return []
   return [{ name: 'workflow-toolbox-allowed-sentinel' }]
+}
+
+async function stdinEofUntilRelease() {
+  let input = ''
+  for await (const chunk of process.stdin) input += chunk
+  if (input !== '') throw new Error('fixture expected empty stdin')
+  await new Promise((resolve) => {
+    const release = () => {
+      if (!existsSync(path.join(cwd, 'release-worker'))) return
+      watcher.close()
+      resolve()
+    }
+    const watcher = watch(cwd, release)
+    process.stdout.write('STDIN_EOF\n')
+    release()
+  })
+  process.stdout.write('done\n')
 }
 
 async function runAction() {
@@ -105,11 +122,7 @@ async function runAction() {
     write('opencode.pid', `${process.pid}\n`)
     return sleep(Number(longWorker[1]) * 1000)
   }
-  if (action.includes('IFS= read -r x')) {
-    await sleep(200)
-    process.stdout.write('done\n')
-    return
-  }
+  if (action === 'stdin-eof-until-release') return stdinEofUntilRelease()
   if (action.includes('printf spawned > "$PWD/spawned"') || action.includes('echo spawned > "$PWD/spawned"')) {
     write('spawned', 'spawned')
     return

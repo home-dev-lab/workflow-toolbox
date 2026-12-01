@@ -828,6 +828,31 @@ function registerRoleAndMemoryCases() {
     expect(existsSync(join(f.dir, 'spawned'))).toBe(false)
   })
 }
+function controlledWorkerLaunchCase() {
+  const f = fixture('stdin-eof-until-release')
+  const res = run(f)
+  const log = join(f.dir, '.lane', 'run.log')
+  expect(res.status, res.stderr).toBe(0)
+  expect(res.stdout).toMatch(/pid=\d+\nrun=\d+-\d+\nlog=/)
+  const pid = Number(/pid=(\d+)/.exec(res.stdout)?.[1])
+  spawnedGroups.push(pid)
+  try {
+    // An early terminal receipt wakes the wait too, so premature exit fails by evidence.
+    const ready = waitForContent(log, /^STDIN_EOF$|^EXIT=/m)
+    expect(ready).toMatch(/^STDIN_EOF$/m)
+    expect(ready).not.toMatch(/^EXIT=/m)
+    expect(() => process.kill(pid, 0)).not.toThrow()
+    expect(readFileSync(join(f.dir, '.lane', 'pid'), 'utf8').trim()).toBe(String(pid))
+  } finally {
+    writeFileSync(join(f.dir, 'release-worker'), 'release\n')
+  }
+  waitForContent(log, /^EXIT=0$/m)
+  expect(readFileSync(log, 'utf8')).toMatch(/done\n[\s\S]*EXIT=0\n$/)
+  const journal = join(f.root, 'state', 'workflow-toolbox', 'lane-supervisor', 'lane-supervisor.jsonl')
+  waitForContent(journal, /"event":"terminated"/)
+  expect(journalEvents(journal, 'terminated')).toHaveLength(1)
+}
+
 function registerWorkerLaunchCases() {
   it('honours a comma- or whitespace-separated WT_LANE_MODELS override with exact matching', () => {
     const f = fixture('printf spawned > "$PWD/spawned"')
@@ -837,17 +862,7 @@ function registerWorkerLaunchCases() {
     waitFor(join(f.dir, '.lane', 'run.log'))
     expect(readFileSync(join(f.dir, 'spawned'), 'utf8')).toBe('spawned')
   })
-  it('returns immediately, leaves the worker alive, closes stdin, and writes EXIT=0', () => {
-    const f = fixture('IFS= read -r x; test -z "$x"; sleep 0.2; echo done')
-    const res = run(f); const log = join(f.dir, '.lane', 'run.log')
-    expect(res.status).toBe(0); expect(res.stdout).toMatch(/pid=\d+\nrun=\d+-\d+\nlog=/)
-     const pid = Number(/pid=(\d+)/.exec(res.stdout)?.[1]); expect(() => process.kill(pid, 0)).not.toThrow()
-     expect(readFileSync(join(f.dir, '.lane', 'pid'), 'utf8').trim()).toBe(String(pid))
-    waitFor(log); expect(readFileSync(log, 'utf8')).toMatch(/EXIT=0\n$/)
-    const journal = join(f.root, 'state', 'workflow-toolbox', 'lane-supervisor', 'lane-supervisor.jsonl')
-    waitForContent(journal, /"event":"terminated"/)
-    expect(journalEvents(journal, 'terminated')).toHaveLength(1)
-  })
+  it('returns immediately, leaves the worker alive, closes stdin, and writes EXIT=0', controlledWorkerLaunchCase)
   it('preserves worker identity and reports terminal failure to the waiter when real opencode spawn errors', () => {
     const f = fixture('true')
     f.env.WT_DISABLE_SPAWN_AT_COUNT = '2'
