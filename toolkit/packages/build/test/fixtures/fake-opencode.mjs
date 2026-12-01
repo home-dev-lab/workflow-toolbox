@@ -122,7 +122,11 @@ async function runAction() {
     write('opencode.pid', `${process.pid}\n`)
     return sleep(Number(longWorker[1]) * 1000)
   }
-  if (action === 'stdin-eof-until-release') return stdinEofUntilRelease()
+  if (action.includes('IFS= read -r x')) {
+    await sleep(200)
+    process.stdout.write('done\n')
+    return
+  }
   if (action.includes('printf spawned > "$PWD/spawned"') || action.includes('echo spawned > "$PWD/spawned"')) {
     write('spawned', 'spawned')
     return
@@ -142,4 +146,5 @@ else if (argv[0] === 'debug' && argv[1] === 'skill') {
   if (String(count) === process.env.WT_FAIL_PREFLIGHT_AT_COUNT) process.exitCode = 7
   else process.stdout.write(`${process.env.WT_EFFECTIVE_SKILLS || '[]'}\n`)
 } else if (action === 'pnpm-verify-deps-env') write('pnpm-verify-deps-env', process.env.pnpm_config_verify_deps_before_run ?? 'unset')
+else if (action === 'stdin-eof-until-release') await stdinEofUntilRelease()
 else await runAction()
