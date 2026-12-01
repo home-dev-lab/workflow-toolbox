@@ -5,7 +5,12 @@ import { isInvokedDirectly } from '../../plugin/bin/lib/host/entry-guard.mjs'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const TEST_ROOTS = ['packages', 'examples/test', 'scripts/test']
-const CHILD_PROCESS_MODULES = new Set(['child_process', 'node:child_process', '../../../test-support/bounded-hook-spawn.mjs', '../../test-support/bounded-hook-spawn.mjs'])
+// Relative entries are shared spawning helpers: a test that calls one still starts child processes.
+const CHILD_PROCESS_MODULES = new Set([
+  'child_process', 'node:child_process',
+  '../../../test-support/bounded-hook-spawn.mjs', '../../test-support/bounded-hook-spawn.mjs',
+  '../../../test-support/suite-lock-admission-fixtures.mjs',
+])
 const PROCESS_FUNCTIONS = new Set([
   'exec',
   'execFile',
@@ -14,6 +19,8 @@ const PROCESS_FUNCTIONS = new Set([
   'fork',
   'spawn',
   'spawnSync',
+  // suite-lock-admission-fixtures.mjs: runs an admission selftest file under node --test.
+  'runAdmissionSelftest',
 ])
 
 // This is the scheduling-policy boundary. `--check` makes additions fail until

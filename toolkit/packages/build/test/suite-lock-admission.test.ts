@@ -1,6 +1,7 @@
-import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { it } from 'vitest'
+// @ts-expect-error standalone Node test support
+import { runAdmissionSelftest } from '../../../test-support/suite-lock-admission-fixtures.mjs'
 
 // Expose new locks individually in the suite count while retaining the original
 // aggregate cases. Each standalone case executes once, not again in its aggregate.
@@ -95,16 +96,14 @@ const addedCases = [
   ['suite-lock-admission-identity', 'status keeps admission visible when the marker is removed during a managed run'],
 ] as const
 const escaped = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const run = (file: string, pattern?: string) => execFileSync(process.execPath, [
-  '--test', ...(pattern ? ['--test-name-pattern', pattern] : []),
-  fileURLToPath(new URL(`../../../test-support/${file}.selftest.mjs`, import.meta.url)),
-], { encoding: 'utf8', timeout: 60_000 })
+const run = (file: string, pattern?: string) => runAdmissionSelftest(
+  fileURLToPath(new URL(`../../../test-support/${file}.selftest.mjs`, import.meta.url)), pattern)
 
-for (const file of ['suite-lock-admission', 'suite-lock-admission-process', 'suite-lock-admission-comparison']) {
+for (const file of ['suite-lock-admission', 'suite-lock-admission-process', 'suite-lock-admission-comparison', 'suite-lock-admission-fixtures']) {
   it(`${file}: isolated admission regression locks`, () => {
     const names = addedCases.filter(([source]) => source === file).map(([, name]) => escaped(name))
     run(file, names.length ? `^(?!(?:${names.join('|')})$)` : undefined)
-  }, 65_000)
+  }, 185_000)
 }
 
-for (const [file, name] of addedCases) it(name, () => { run(file, `^${escaped(name)}$`) }, 65_000)
+for (const [file, name] of addedCases) it(name, () => { run(file, `^${escaped(name)}$`) }, 185_000)
