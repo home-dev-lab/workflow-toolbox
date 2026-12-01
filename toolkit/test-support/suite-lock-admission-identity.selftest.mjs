@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { pathToFileURL } from 'node:url'
+import { childClosed } from './suite-lock-admission-fixtures.mjs'
 
 const scratch = mkdtempSync(path.join(os.tmpdir(), 'suite-identity-'))
 const source = process.env.WT_ADMISSION_BIN ?? path.resolve(import.meta.dirname, '../../plugin/bin')
@@ -87,7 +88,7 @@ const t=setInterval(()=>{if(fs.existsSync(p+'/done')){clearInterval(t)}},20)`
   let stdout = ''
   child.stderr.on('data', (chunk) => { stderr += chunk })
   child.stdout.on('data', (chunk) => { stdout += chunk })
-  return { child, stderr: () => stderr, stdout: () => stdout, ended: new Promise((resolve) => child.once('exit', resolve)) }
+  return { child, stderr: () => stderr, stdout: () => stdout, ended: childClosed(child) }
 }
 
 async function finish(run, root) {

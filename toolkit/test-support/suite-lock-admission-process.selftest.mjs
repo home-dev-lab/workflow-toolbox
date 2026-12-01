@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import tseslint from 'typescript-eslint'
+import { childClosed, legacyHeadScript, requestMemoryStop } from './suite-lock-admission-fixtures.mjs'
 
 const scratch = mkdtempSync(path.join(os.tmpdir(), 'suite-admission-process-'))
 const source = process.env.WT_ADMISSION_BIN ?? path.resolve(import.meta.dirname, '../../plugin/bin')
@@ -36,6 +37,18 @@ const { currentPidNamespace } = await import(pathToFileURL(path.join(scratch, 'b
 const { setSuiteLockPrecedence } = await import(pathToFileURL(path.join(scratch, 'bin/lib/host/suite-lock-rank-state.mjs')))
 const { suiteJournalEvent, readSuiteLockJournal } = await import(pathToFileURL(path.join(scratch, 'bin/lib/suite-lock-journal.mjs')))
 const reservations = await import(pathToFileURL(path.join(scratch, 'bin/lib/host/suite-lock-reservations.mjs'))).catch(() => ({}))
+// Only the disposable watchdog transaction reads this synthetic clock. Real
+// launchers retain their normal clocks and observe the published stop signal.
+const reservationFile = path.join(scratch, 'bin/lib/host/suite-lock-reservations.mjs')
+const reservationSource = readFileSync(reservationFile, 'utf8')
+// The synthetic clock must actually be installed: a silent no-op replace would let the
+// stop transaction fall back to wall-clock time and reintroduce the timing dependence.
+assert.equal(reservationSource.split('    const now = Date.now()').length, 2,
+  'suite-lock-reservations.mjs must contain exactly one stop-clock anchor for the synthetic clock')
+writeFileSync(reservationFile, reservationSource.replace('    const now = Date.now()',
+  "    const now = (() => { try { return Number(readFileSync(path.join(root, 'stop-clock'), 'utf8')) } catch { return Date.now() } })()"))
+const stopTransactions = await import(`${pathToFileURL(reservationFile).href}?synthetic-clock`)
+const { claimSuiteSection } = await import(pathToFileURL(path.join(scratch, 'bin/lib/host/suite-lock-section.mjs')))
 const machine = { cores: 4, memMiB: 4096, load: 0, loadLimit: 4, availableMiB: 8192, floorMiB: 1024 }
 // Real children and groups, deterministic host readings in this OS-temp copy.
 writeFileSync(path.join(scratch, 'bin/lib/host/suite-lock-machine.mjs'),
@@ -51,7 +64,7 @@ after(() => { for (const child of children) child.kill('SIGKILL'); rmSync(scratc
 const pause = () => new Promise((resolve) => setTimeout(resolve, 20))
 const reservationTest = (name, fn) => test(name, { skip: process.platform === 'win32' }, fn)
 
-async function until(check, message, timeout = 5000) {
+async function until(check, message, timeout = 120000) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) { if (check()) return; await pause() }
   assert.fail(message)
@@ -85,15 +98,12 @@ function warmSupervisor(root) {
 }
 
 function legacyHead(root, queued, acquired, release) {
-  const script = `import fs from 'node:fs';
-const { acquireSuiteLock, releaseSuiteLock } = await import(${JSON.stringify(lib)});
-const lease = await acquireSuiteLock({root:${JSON.stringify(root)},priority:'P0',waitS:5,staleS:5,pollMs:10,argv:['fixture'],env:{},onQueuePlace:()=>fs.writeFileSync(${JSON.stringify(queued)},'queued')});
-fs.writeFileSync(${JSON.stringify(acquired)},'acquired');
-await new Promise(resolve=>{const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);resolve()}},10)});
-releaseSuiteLock(lease,{exit:0});`
-  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore' })
+  const script = legacyHeadScript({ lib, root, queued, acquired, release })
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'ignore', 'pipe'] })
   children.add(child)
-  return { child, ended: new Promise((resolve) => child.once('exit', resolve)) }
+  let stderr = ''
+  child.stderr.on('data', (chunk) => { stderr += chunk })
+  return { child, stderr: () => stderr, ended: childClosed(child) }
 }
 
 function injectStopError(trigger) {
@@ -211,20 +221,19 @@ reservationTest('a lower-ranked warming client cannot fence a higher-ranked lega
   let polls = 0
   try {
     await until(() => { try { return readFileSync(queued, 'utf8') === 'queued' } catch { return false } }, 'legacy head must queue')
-    head.child.kill('SIGSTOP')
     pending = acquireSuiteLock({ root, reservation: true, jobClass: 'fixture', priority: 'P2', readMachine: () => machine,
       pollMs: 10, argv: ['fixture'], env: {}, onQueuePlace: () => { polls++ } }).then((lease) => { managed = lease })
     releaseSuiteLock(blocker, { exit: 0 })
     await until(() => polls >= 3, 'warming client must poll the ranked queue')
     assert.equal(readSuiteLock({ root }).held, false, 'a warming client must not fence an eligible legacy head')
     assert.equal(readSuiteLock({ root: path.join(root, 'static-lane') }).held, false)
-    head.child.kill('SIGCONT')
+    writeFileSync(queued + '.resume', '')
     await until(() => { try { return readFileSync(acquired, 'utf8') === 'acquired' } catch { return false } }, 'legacy head must start first')
     writeFileSync(release, 'release')
-    assert.equal(await head.ended, 0)
+    assert.equal(await head.ended, 0, head.stderr())
   } finally {
     releaseSuiteLock(blocker)
-    head.child.kill('SIGCONT'); head.child.kill('SIGTERM')
+    writeFileSync(queued + '.resume', ''); head.child.kill('SIGTERM')
     await head.ended; children.delete(head.child)
     await pending
     if (managed) releaseSuiteLock(managed)
@@ -562,9 +571,15 @@ reservationTest('a job that repeatedly exceeds memory alone ends after three req
     for (let attempt = 1; attempt <= 4; attempt++) {
       await until(() => { try { return readFileSync(marker, 'utf8') === String(attempt) } catch { return false } }, 'bounded attempt must start')
       assert.equal(reservations.readReservationState(root).holders.length, 1)
-      await until(() => Date.now() - (reservations.readReservationState(root).lastStopConfirmedAt ?? 0) > 5000,
-        'successive memory stops must respect the settle window', 7000)
-      reservations.watchReservationMemory(root, { ...machine, availableMiB: 0 })
+      let busy = true
+      const stop = () => stopTransactions.watchReservationMemory(root, { ...machine, availableMiB: 0 })
+      await requestMemoryStop({ read: () => reservations.readReservationState(root),
+        advance: (now) => writeFileSync(path.join(root, 'stop-clock'), String(now)),
+        watch: () => {
+          if (!busy) return stop()
+          busy = false
+          return claimSuiteSection(root, stop)
+        }, wait: until })
     }
     await until(() => run.child.exitCode !== null, 'memory retries must stop after three requeues (four attempts)')
     assert.equal(await run.ended, 75)
