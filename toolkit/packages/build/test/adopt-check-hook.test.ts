@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { adoptHookClock } from './helpers/adopt-hook-clock.js'
 // @ts-expect-error read-only JS plugin renderer has no TypeScript declaration
 import { frontmatter } from '../../../../plugins/wt-rules-on-demand/scripts/rule-lifecycle-lib.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -78,11 +79,14 @@ function installOnDemand(dir: string, script = INSTALL_RULES): void {
 const DESTRUCTIVE_REMEDY = /\brm\s+(?:-\S+\s+)*--?\s|\bremove (?:one|the misplaced) copy|\bremoving the misplaced/i
 
 function runHook(cwd: string, env: NodeJS.ProcessEnv, hook = HOOK): { stdout: string; context: string } {
-  const res = spawnSync(process.execPath, [hook], {
+  const source = `${adoptHookClock()} const { main } = await import(${JSON.stringify(pathToFileURL(hook).href)}); main()`
+  const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], {
     input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd }),
     encoding: 'utf8',
     env,
+    timeout: 120_000,
   })
+  expect(res.status, res.stderr).toBe(0)
   const stdout = (res.stdout ?? '').trim()
   // Invariant over EVERY hook run: a partial scan cannot prove a delete safe, so no remedy deletes.
   expect(stdout).not.toMatch(DESTRUCTIVE_REMEDY)
@@ -455,7 +459,7 @@ describe('wt-adopt-check-hook — elapsed budget', () => {
     installInto(dir)
     ageManagedRule(join(dir, RULE))
     const before = readFileSync(join(dir, RULE), 'utf8')
-    const source = `const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); let ticks = 0; Date.now = () => ticks++ === 0 ? 0 : 8001; main()`
+    const source = `${adoptHookClock()} const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); let ticks = 0; Date.now = () => ticks++ === 0 ? 0 : 8001; main()`
     const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], {
       input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env,
     })
@@ -470,7 +474,7 @@ describe('wt-adopt-check-hook — recheck reserve', () => {
     const dir = join(f.cfg, 'rules', 'wt')
     installInto(dir)
     ageManagedRule(join(dir, RULE))
-    const source = `import cp from 'node:child_process'; import assert from 'node:assert/strict'; import { syncBuiltinESMExports } from 'node:module'; const original = cp.spawnSync; let now = 0; const timeouts = []; Date.now = () => now; cp.spawnSync = function(command, args, options) { if (args.includes('--refresh-only')) { timeouts.push(options.timeout); now = 6000; } else if (timeouts.length && args.includes('--check')) assert.ok(options.timeout >= 2000, 'recheck receives reserved two seconds'); return original.call(this, command, args, options) }; syncBuiltinESMExports(); const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); main(); assert.deepEqual(timeouts, [6000], 'refresh timeout reserves two seconds for recheck')`
+    const source = `${adoptHookClock()} import assert from 'node:assert/strict'; const original = cp.spawnSync; let now = 0; const timeouts = []; Date.now = () => now; cp.spawnSync = function(command, args, options) { if (args.includes('--refresh-only')) { timeouts.push(options.timeout); now = 6000; } else if (timeouts.length && args.includes('--check')) assert.ok(options.timeout >= 2000, 'recheck receives reserved two seconds'); return original.call(this, command, args, options) }; syncBuiltinESMExports(); const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); main(); assert.deepEqual(timeouts, [6000], 'refresh timeout reserves two seconds for recheck')`
     const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env })
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('refreshed 1 unedited stale copy')
@@ -483,7 +487,7 @@ describe('wt-adopt-check-hook — start reserve', () => {
     installInto(dir)
     ageManagedRule(join(dir, RULE))
     const before = readFileSync(join(dir, RULE), 'utf8')
-    const source = `import cp from 'node:child_process'; import assert from 'node:assert/strict'; import { syncBuiltinESMExports } from 'node:module'; const original = cp.spawnSync; let ticks = 0; let refreshes = 0; Date.now = () => ticks++ === 0 ? 0 : 6001; cp.spawnSync = function(command, args, options) { if (args.includes('--refresh-only')) refreshes++; return original.call(this, command, args, options) }; syncBuiltinESMExports(); const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); main(); assert.equal(refreshes, 0, 'no refresh starts without a two-second recheck reserve')`
+    const source = `${adoptHookClock()} import assert from 'node:assert/strict'; const original = cp.spawnSync; let ticks = 0; let refreshes = 0; Date.now = () => ticks++ === 0 ? 0 : 6001; cp.spawnSync = function(command, args, options) { if (args.includes('--refresh-only')) refreshes++; return original.call(this, command, args, options) }; syncBuiltinESMExports(); const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); main(); assert.equal(refreshes, 0, 'no refresh starts without a two-second recheck reserve')`
     const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env })
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('SESSION ACTION: run')
