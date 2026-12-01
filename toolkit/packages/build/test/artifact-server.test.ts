@@ -46,6 +46,13 @@ const STOP_DETACHED_WAIT_MS = HOOK_SPAWN_TIMEOUT_MS
 // One monitor and up to four spawned servers (initial attempt plus three retries) stop sequentially.
 const MONITORED_SERVER_TEARDOWN_BOUND_MS = STOP_CHILD_WAIT_MS + 4 * STOP_DETACHED_WAIT_MS + FALLBACK_DISCOVERY_MARGIN_MS
 const MONITORED_SERVER_TEST_BOUND_MS = MONITORED_SERVER_STARTUP_CAP_MS + MONITORED_SERVER_TEARDOWN_BOUND_MS
+// Mirrors the production retry policy in plugin/bin/wt-artifact-server-ensure.mjs when test mode is off:
+// RETRY_ATTEMPTS spawns, each after SERVER_READINESS_MS of readiness wait, a 2 s monitor tick and up to
+// 3 s of attached-server exit wait. The former 30 s bound was first exceeded on a Windows runner.
+const PRODUCTION_RETRY_ATTEMPTS = 3
+const MONITOR_RETRY_TICK_MS = 2_000
+const ATTACHED_EXIT_WAIT_MS = 3_000
+const PRODUCTION_RETRY_SPAWNS_BOUND_MS = PRODUCTION_RETRY_ATTEMPTS * (FALLBACK_READINESS_MS + MONITOR_RETRY_TICK_MS + ATTACHED_EXIT_WAIT_MS) + HOOK_SPAWN_TIMEOUT_MS
 // The selftest includes three deliberate 5 s command timeouts; its worst isolated run was ~21 s.
 // A 75 s bound exceeds three times the full-precision measured total plus 12 s of startup/cleanup margin.
 const TAILNET_SELFTEST_BOUND_MS = 75_000
@@ -1581,7 +1588,7 @@ function registerDiscovery8() {
     const receipts = await waitFor(() => {
       const values = jsonReceipts<{ pid: number, argv: string[] }>(frozenLog)
       return values.length >= 3 ? values : null
-    }, HOOK_SPAWN_TIMEOUT_MS)
+    }, PRODUCTION_RETRY_SPAWNS_BOUND_MS)
     for (const receipt of receipts) {
       expect(receipt.argv).toEqual([process.execPath, SERVER, 'serve'])
       trackDetached(receipt.pid)
