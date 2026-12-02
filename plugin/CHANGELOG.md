@@ -5,6 +5,15 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Added
+
+- `wt-lane` now stops a lane whose model relay refuses every request with HTTP 429, instead of
+  letting it retry until its timeout. After three complete refusals with no upload byte still
+  queued, the lane exits with code 123 and writes a receipt naming the refusals it saw. A 200
+  response, a reject sent before the request body was read, or an upload still in flight keeps
+  the lane running. The observed model helper no longer inherits `NODE_DEBUG`,
+  `NODE_DEBUG_NATIVE` or `NODE_OPTIONS` from its parent.
+
 ## [0.204.0] - 2026-11-30
 
 ### Added

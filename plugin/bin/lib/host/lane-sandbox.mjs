@@ -289,7 +289,7 @@ function opencodeModelNetwork({ configDir, model, authFile, configFile, trustedR
   const provider = typeof chosen === 'string' && chosen.includes('/') ? chosen.slice(0, chosen.indexOf('/')) : null
   if (!provider) return { provider: null, endpoints: [], hosts: [], unreadable }
   const baseURL = lastDefined(configs, (config) => config?.provider?.[provider]?.options?.baseURL)
-  if (baseURL) return { ...endpointsFromBaseURL(provider, baseURL), unreadable }
+  if (baseURL) return { ...endpointsFromBaseURL(provider, baseURL), baseURL, unreadable }
   const hosts = opencodeAuthHosts(authFile, provider, trustedRead)
   return { provider, endpoints: [], hosts, unreadable }
 }
@@ -955,7 +955,7 @@ function bridgeName(bridge) {
   return bridge.proxy ? 'egress proxy' : `relay to ${bridge.host}:${bridge.port}`
 }
 
-function bridgeStdio(bridge, diagnostics) { return ['ignore', 'ignore', typeof diagnostics === 'number' ? diagnostics : 'inherit', ...(bridge.hostOnly ? ['ipc'] : [])] }
+function bridgeStdio(bridge, diagnostics) { return ['ignore', 'ignore', typeof diagnostics === 'number' ? diagnostics : 'inherit', ...(bridge.hostOnly || bridge.observe ? ['ipc'] : [])] }
 
 function observeBridgeExit(relay, bridge, diagnostics, state) {
   if (typeof relay?.once === 'function') relay.once('exit', (code, signal) => {
@@ -969,6 +969,7 @@ function startBridges({ bridges, fs, spawnFn, socat, diagnostics, state }) {
     for (const bridge of bridges) {
       const relay = spawnFn(bridge.command, bridge.args, { stdio: bridgeStdio(bridge, diagnostics), detached: false, ...(bridge.env ? { env: bridge.env } : {}) })
       relays.push(relay)
+      observeModelBridge(relay, bridge)
       observeBridgeExit(relay, bridge, diagnostics, state)
     }
     const insideCommands = bridges.filter((bridge) => !bridge.hostOnly).map((bridge) => `${shPosix(socat)} TCP4-LISTEN:${bridge.port},bind=${bridge.host},fork,reuseaddr UNIX-CONNECT:${shPosix(bridge.sock)} >/dev/null 2>&1 &`)
@@ -991,6 +992,12 @@ function startBridges({ bridges, fs, spawnFn, socat, diagnostics, state }) {
     for (const relay of relays) { try { relay.kill('SIGKILL') } catch { /* already gone */ } }
     throw error
   }
+}
+
+function observeModelBridge(relay, bridge) {
+  if (!bridge.observe) return
+  relay.on('message', (event) => bridge.observe(event?.type === 'model-status' ? event.status : null))
+  relay.on('exit', () => bridge.observe(null))
 }
 
 // Inside the namespace, HTTP(S)_PROXY name the bridged proxy; loopback stays direct so a relayed
@@ -1056,8 +1063,8 @@ function sandboxLaunchOptions(options = {}) {
 }
 
 function sandboxLaunchTail(options) {
-  const { bwrap, socat, find, probe = probeBwrap, fs = realFs, spawnFn = spawn, runtimeParent, readonlyCwd = false, diagnostics, hideGitHistory = false } = options
-  return { bwrap, socat, find, probe, fs, spawnFn, runtimeParent, readonlyCwd, diagnostics, hideGitHistory }
+  const { bwrap, socat, find, probe = probeBwrap, fs = realFs, spawnFn = spawn, runtimeParent, readonlyCwd = false, diagnostics, hideGitHistory = false, modelObservation } = options
+  return { bwrap, socat, find, probe, fs, spawnFn, runtimeParent, readonlyCwd, diagnostics, hideGitHistory, modelObservation }
 }
 
 function prepareSandboxLaunch(state) {
@@ -1162,7 +1169,12 @@ function planSandboxNetwork(state) {
   const otherOverlays = [...(selected.readOnlyOverlays ?? []), ...git.overlaysRo, ...(selected.readOnlyOverlaysRemap ?? []).map(({ inside }) => inside)]
   const guarded = [...writable, ...(selected.writableRemap ?? []).map(({ inside }) => inside), ...(selected.protectedPaths ?? []), lockRoot, lockDir, lockEmpty, ...(socketDir ? [socketDir] : [])]
   Object.assign(state, { network, endpoints, socketDir, otherOverlays, guarded })
+  planModelObservation(state, network)
   verifyCodexOverlayCollision(state)
+}
+
+function planModelObservation(state, network) {
+  state.modelObservation?.plan(network, state.env)
 }
 
 function verifyCodexOverlayCollision({ codexReal, guarded, keptReadable, otherOverlays, fs }) {
@@ -1218,6 +1230,14 @@ function prepareSandboxBridges(state) {
     .concat(selected.writableRemap ?? [], selected.readOnlyOverlaysRemap ?? [])
   const masks = socketMasks(bindings, socketDir, fs, optionEnv.PATH, find)
   const bridges = socketDir ? networkBridges({ network: state.network, socketDir, execPath, egressLog: canonicalLog }) : []
+  if (state.modelObservation?.active) for (const bridge of bridges) {
+    bridge.observe = state.modelObservation.observe
+    bridge.env = { ...process.env, WT_LANE_MODEL_BASE_PATH: state.modelObservation.basePath,
+      WT_LANE_MODEL_MINIMUM: String(state.modelObservation.minimum) }
+    delete bridge.env.NODE_DEBUG
+    delete bridge.env.NODE_DEBUG_NATIVE
+    delete bridge.env.NODE_OPTIONS
+  }
   const parentStart = processStartTime(process.pid)
   bridges.push({ sock: path.join(lockDir, 'broker.sock'), hostOnly: true, command: execPath, args: [SUITE_LOCK_BROKER, '--socket', path.join(lockDir, 'broker.sock'), '--root', String(base), '--parent', String(process.pid), ...(parentStart === null ? [] : ['--parent-start', String(parentStart)]), '--label', path.basename(base ?? profile)], env: { ...process.env, WT_SUITE_LOCK_DIR: lockRoot, WT_SUITE_LOCK_LANE_TOKEN: state.bridgeState.laneToken } })
   Object.assign(state, { readable, masks, bridges, executableOverlays })
@@ -1271,6 +1291,7 @@ function sandboxPlanResult(state, authSnapshot, line) {
   const dispose = () => {
     if (disposed) return
     disposed = true
+    state.modelObservation?.end()
     bridgeState.disposed = true
     for (const relay of bridge.relays) { try { relay.kill('SIGKILL') } catch { /* already gone */ } }
     try { rmSync(runtimeDir, { recursive: true, force: true }) } catch { /* best effort */ }

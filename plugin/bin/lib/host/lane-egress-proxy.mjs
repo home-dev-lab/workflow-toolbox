@@ -2,6 +2,9 @@
 import { lookup } from 'node:dns'
 import { closeSync, constants, fstatSync, openSync, realpathSync, statSync, writeSync } from 'node:fs'
 import net from 'node:net'
+import { responseObserver } from './lane-http-observer.mjs'
+import { nodeResponseObserver } from './lane-node-response.mjs'
+import { createAll429Stop } from './lane-all-429.mjs'
 import { isInvokedDirectly } from './entry-guard.mjs'
 import { parseHelperArguments, runLaneHelper } from './lane-helper-process.mjs'
 
@@ -303,9 +306,16 @@ export function egressLogWriter(file, { limit = EGRESS_LOG_LIMIT_BYTES, now = ()
  * watchdog can destroy them all before exiting: nothing relayed outlives the lane's launcher, unlike
  * a host `socat ... fork`, whose forked children survived it.
  */
-export function createEndpointRelay({ host, port, connect = net.connect, connections = new Set() } = {}) {
+export function createEndpointRelay({ host, port, connect = net.connect, connections = new Set(), observe, basePath = '/v1', minimum } = {}) {
+  const verdict = observe ? createRelayVerdict(observe, minimum) : null
   return net.createServer({ allowHalfOpen: true }, (client) => {
     const upstream = connect({ host, port, allowHalfOpen: true })
+    const observer = observe ? relayObserver(client, verdict.observe, basePath) : null
+    upstream.on('data', (bytes) => observer?.data(bytes))
+    upstream.on('end', () => observer?.end())
+    upstream.on('close', () => observer?.end())
+    upstream.on('error', () => observer?.fail())
+    client.on('error', () => observer?.fail())
     const destroyBoth = () => { client.destroy(); upstream.destroy() }
     for (const socket of [client, upstream]) {
       connections.add(socket)
@@ -314,9 +324,79 @@ export function createEndpointRelay({ host, port, connect = net.connect, connect
       // other side, which may still be flushing, so it is left to finish rather than destroyed.
       socket.on('close', () => connections.delete(socket))
     }
-    client.pipe(upstream)
+    forwardClient(client, upstream, observer, verdict)
     upstream.pipe(client)
   })
+}
+
+export function createRelayVerdict(observe, minimum) {
+  let count = 0
+  const verdict = createAll429Stop({ minimum, relay: '',
+    unavailable: (reason) => observe({ phase: 'unavailable', reason }),
+    stop: () => observe({ phase: 'stop', count }),
+  })
+  return {
+    get stopped() { return verdict.stopped },
+    observe(event) {
+      if (event.phase !== 'unavailable') observe(event)
+      if (event.phase === 'unavailable') verdict.unavailable(event.reason)
+      else {
+        if (event.phase === 'complete') count += 1
+        verdict.observe(event)
+      }
+    },
+  }
+}
+
+function forwardClient(client, upstream, observer, verdict) {
+  client.on('data', (bytes) => {
+    if (verdict?.stopped || !bytes.length) return
+    observer?.admit(bytes)
+    if (!upstream.write(bytes, (error) => { if (error) observer?.fail(); else observer?.flushed() })) client.pause()
+  })
+  upstream.on('drain', () => client.resume())
+  client.on('end', () => upstream.end())
+}
+
+export function relayObserver(client, observe, basePath) {
+  let pending = false, uploaded = false, admitted = false, writes = 0, disabled = false
+  const fail = (reason = 'model HTTP transport became incomplete') => {
+    if (!disabled) observe({ phase: 'unavailable', reason })
+    disabled = true
+  }
+  const request = responseObserver(() => {
+    admitted = false
+  }, true, { basePath, singleExchange: true, failure: fail, complete() { admitted = true } })
+  const admit = (bytes) => {
+    if (!bytes.length) return
+    writes += 1; uploaded = false
+    if (pending && admitted && bytes.length) fail('pipelined model requests are unsupported')
+    if (!pending) {
+      pending = true; admitted = false
+      response = makeResponse()
+      if (!disabled) observe({ phase: 'request' })
+    }
+    request.data(bytes)
+  }
+  client.on('end', () => request.end())
+  client.on('close', () => request.end())
+  const statusLine = (status) => {
+    if (!pending) fail('response without a model request')
+    else if (!uploaded) fail('response before upload completed')
+    else if (!disabled) observe({ phase: 'status', status })
+  }
+  const makeResponse = () => nodeResponseObserver({
+    status: statusLine, failure: fail,
+    complete(status) { pending = false; if (!disabled) observe({ phase: 'complete', status }) },
+  })
+  let response = makeResponse()
+  return {
+    admit,
+    flushed() { writes -= 1; uploaded = admitted && writes === 0 },
+    data: (bytes) => response.data(bytes),
+    fail,
+    end() { response.end(); if (pending) fail() },
+  }
 }
 
 // `<host>:<port>`, the host possibly an IPv6 literal (bare or bracketed); null when malformed.
@@ -351,8 +431,20 @@ function main() {
   const target = relayTarget(options.relay)
   if (!target) refuseArguments('--relay needs <host>:<port>')
   const connections = new Set()
-  const server = createEndpointRelay({ ...target, connections })
+  const observe = process.send ? helperModelDelivery(process) : undefined
+  const server = createEndpointRelay({ ...target, connections, observe, basePath: process.env.WT_LANE_MODEL_BASE_PATH,
+    minimum: Number(process.env.WT_LANE_MODEL_MINIMUM ?? 3) })
   runLaneHelper({ server, options, name: 'endpoint relay', stoppedSuffix: `; the sandboxed lane has lost its route to ${target.host}:${target.port}`, beforeExit: () => { for (const socket of connections) socket.destroy() } })
+}
+
+export function helperModelDelivery(channel) {
+  return (status) => {
+    if (!['stop', 'unavailable'].includes(status.phase)) return
+    // IPC failure leaves the ordinary child-exit/deadline supervisor in charge.
+    // Never throw or print the error, which may contain transport data.
+    if (!channel.connected) return
+    try { channel.send({ type: 'model-status', status }, () => {}) } catch { /* normal deadline remains armed */ }
+  }
 }
 
 if (isInvokedDirectly(import.meta.url)) main()
