@@ -9,7 +9,7 @@ it('locks the model bridge observation and all-429 worker verdict', () => {
 })
 
 it('locks cross-connection accounting and the actual worker shutdown wiring', () => {
-  const script = fileURLToPath(new URL('./wt-lane-all-429-review.test.mjs', import.meta.url))
+  const script = fileURLToPath(new URL('./wt-lane-all-429-review.node.test.mjs', import.meta.url))
   const output = execFileSync(process.execPath, ['--test', script], { encoding: 'utf8', timeout: 20_000 })
   expect(output).toMatch(/pass 32/)
 })
