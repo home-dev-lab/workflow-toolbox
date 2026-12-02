@@ -79,12 +79,13 @@ const suiteContextNames = (names) => names.includes('WT_SUITE_LOCK_PRIORITY') ? 
 export function spawnOpencode(spawnFn, bin, args, options = {}, platform = process.platform, extraNames = []) {
   const modelIndex = args.indexOf('--model')
   const modelNames = modelIndex >= 0 ? providerCredentialNames(args[modelIndex + 1]) : []
-  const { sandboxPaths, readonlyCwd, usageReceipt, usageReader, ...rest } = options
+  const { sandboxPaths, readonlyCwd, usageReceipt, usageReader, modelObservation, ...rest } = options
   const childOptions = { ...rest, env: externalModelEnv(options.env ?? process.env, [...suiteContextNames(extraNames), ...modelNames], platform) }
   Object.assign(childOptions.env, OPENCODE_CHILD_FENCE)
   // A bridge that dies mid-run reports on the same stream as the lane's own stderr (its run log).
   const diagnostics = Array.isArray(rest.stdio) ? rest.stdio[2] : undefined
-  const sandbox = resolveLaneSandbox({ profile: 'opencode', bin, args, cwd: childOptions.cwd, env: childOptions.env, paths: sandboxPaths, platform, readonlyCwd, diagnostics })
+  const sandbox = resolveLaneSandbox({ profile: 'opencode', bin, args, cwd: childOptions.cwd, env: childOptions.env, paths: sandboxPaths, platform, readonlyCwd, diagnostics, modelObservation })
+  if (sandbox.kind === 'none') modelObservation?.unavailable('unsandboxed launch')
   announceUnsandboxedLane(sandbox, diagnostics)
   announceDroppedBinds(sandbox, diagnostics)
   const [command, commandArgs] = sandbox.wrap(bin, args)
