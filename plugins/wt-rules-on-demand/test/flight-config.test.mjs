@@ -20,6 +20,16 @@ function host() {
   return { $, call, env, writes };
 }
 
+async function promptResult(t, work, ms) {
+  let timer;
+  const result = Promise.race([work.then(() => true),
+    new Promise(resolve => { timer = setTimeout(() => resolve(false), ms); })]);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(ms);
+  try { return await result; }
+  finally { clearTimeout(timer); }
+}
+
 test('recorder adds no environment reads beside one engine load', async () => {
   const s = host();
   await s.call('tool.call');
@@ -43,16 +53,14 @@ test('the first engine load is unrecorded and the next hook records in phase ord
   assert.deepEqual(s.env, ['CLAUDE_CONFIG_DIR', 'HOME', 'USERPROFILE']);
 });
 
-test('a stalled recorder environment read cannot hold concurrent serving work', async () => {
+test('a stalled recorder environment read cannot hold concurrent serving work', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const s = host();
   s.$.env.get = () => new Promise(() => {});
-  const first = s.call('session.compact');
+  void s.call('session.compact');
   const second = s.call('session.compact');
-  let timer;
-  try {
-    const result = await Promise.race([second.then(() => true), new Promise((resolve) => { timer = setTimeout(() => resolve(false), 200); })]);
-    assert.equal(result, true, 'concurrent serving work must not wait for a recorder environment read');
-  } finally { clearTimeout(timer); await first; }
+  const result = await promptResult(t, second, 200);
+  assert.equal(result, true, 'concurrent serving work must not wait for a recorder environment read');
 });
 
 test('missing fs.write disables recorder attempts for the load', async () => {
@@ -71,24 +79,19 @@ test('missing fs.write disables recorder attempts for the load', async () => {
   assert.equal(attempts, 1, 'a host without fs.write must be checked once and switched off for that load');
 });
 
-test('a pending recorder scan never makes a concurrent hook join its wait', async () => {
+test('a pending recorder scan never makes a concurrent hook join its wait', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const s = host();
-  let entered;
-  const listed = new Promise((resolve) => { entered = resolve; });
   const list = s.$.fs.list;
   s.$.fs.list = async (path) => {
-    if (path.endsWith('/inflight')) { entered(); return new Promise(() => {}); }
+    if (path.endsWith('/inflight')) return new Promise(() => {});
     return list(path);
   };
   await s.call('tool.call');
-  const first = s.call('session.compact');
-  await listed;
-  let timer;
-  try {
-    const second = s.call('session.compact');
-    const result = await Promise.race([second.then(() => true), new Promise((resolve) => { timer = setTimeout(() => resolve(false), 200); })]);
-    assert.equal(result, true, 'a concurrent hook must not join another call\'s pending recorder scan');
-  } finally { clearTimeout(timer); await first; }
+  void s.call('session.compact');
+  await new Promise(setImmediate);
+  const result = await promptResult(t, s.call('session.compact'), 200);
+  assert.equal(result, true, 'a concurrent hook must not join another call\'s pending recorder scan');
 });
 
 test('recorder entry adds no suspension or host read before serving admission', async () => {
@@ -111,26 +114,24 @@ test('recorder entry adds no suspension or host read before serving admission', 
   assert.equal(entered, true);
 });
 
-test('a cold scan never holds serving', async () => {
+test('a cold scan never holds serving', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const s = host();
   const list = s.$.fs.list;
   s.$.fs.list = async (path) => path.endsWith('/inflight') ? new Promise(() => {}) : list(path);
   await s.call('tool.call');
-  const began = performance.now();
-  await s.call('session.compact');
-  assert.ok(performance.now() - began < 100, 'a cold recorder scan must add no serving wait');
+  assert.equal(await promptResult(t, s.call('session.compact'), 100), true, 'a cold recorder scan must add no serving wait');
   assert.deepEqual(s.writes, [], 'calls before setup finishes must dispatch no breadcrumb');
 });
 
-test('a dispatched but stalled breadcrumb adds no serving wait', async () => {
+test('a dispatched but stalled breadcrumb adds no serving wait', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const s = host();
   await s.call('tool.call');
-  await s.call('session.compact');
+  assert.equal(await promptResult(t, s.call('session.compact'), 100), true, 'a dispatched entry write must add no serving wait');
   await new Promise(setImmediate);
   s.$.fs.write = () => new Promise(() => {});
-  const began = performance.now();
-  await s.call('session.compact');
-  assert.ok(performance.now() - began < 100, 'a dispatched entry write must add no serving wait');
+  assert.equal(await promptResult(t, s.call('session.compact'), 100), true, 'a dispatched entry write must add no serving wait');
 });
 
 test('recorder setup reuses session identity already resolved by journaling', async () => {
