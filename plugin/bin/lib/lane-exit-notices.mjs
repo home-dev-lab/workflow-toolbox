@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { laneHostStateRoot } from './host/lane-host-dir.mjs'
-import { exitNoticeStore } from './host/lane-exit-store.mjs'
+import { createExitNoticeStore } from './host/lane-exit-store.mjs'
 import { laneRunStartMs } from './host/lane-report.mjs'
 import { classifyLane as defaultClassifyLane, writeJsonAtomic } from './lane-supervisor-core.mjs'
 import { deliverLauncherRoute, routeLauncherEvent, storedLauncherRoute } from './launcher-routing.mjs'
@@ -100,7 +100,7 @@ function noticeSettings(options) {
     monotonicClock: options.monotonicClock, observations: options.observations, reportReason: options.reportReason,
     clock: options.clock ?? Date.now, classifyLane: options.classifyLane ?? defaultClassifyLane,
     lookbackMs: options.lookbackMs ?? EXIT_NOTICE_LOOKBACK_MS, maxEntries: options.maxEntries ?? EXIT_NOTICE_MAX_ENTRIES,
-    store: options.store ?? exitNoticeStore, write: options.write ?? writeJsonAtomic,
+    store: options.store ?? createExitNoticeStore(), write: options.write ?? writeJsonAtomic,
     stdout: options.stdout ?? writeLauncherLine, reportSkip: options.reportSkip }
 }
 
