@@ -484,7 +484,9 @@ describe('brief gate section: line-specific refusals', () => {
     expect(refusal).not.toContain('has no gate section')
   })
   it.each(['Tests: pytest --help', 'bash gate-chain.sh --help', 'node run-quality.mjs --help', 'node --test --help'])('diagnoses the recognized non-executing family: %s', (line) => {
-    expect(briefGateSectionRefusal(`## Gates\n${line}`)).toContain('line 2: informational or non-executing gate option')
+    expect(gateModule.briefGateLineScan(line).reason).toBe('informational or non-executing gate option')
+    if (line === 'Tests: pytest --help') expect(briefGateSectionRefusal(`## Gates\n${line}`)).toContain('line 2: informational or non-executing gate option')
+    else expect(briefGateSectionRefusal(`## Gates\n${line}`)).toBeNull()
   })
 })
 
@@ -544,7 +546,10 @@ describe('brief gate section: tool-level and value-taking options', () => {
     'npm --prefix test build', 'pnpm -C test build', 'node --import test/foo.test.ts app.js',
     'node --test-reporter test/foo.test.mjs app.js', 'pytest -n', 'pytest --cov-report',
     'pytest --fixtures', 'pytest --markers'])('does not borrow an option value as a runnable: %s', (command) => {
-    expect(briefGateSectionRefusal(`## Gates\n${command}`)).toContain('no runnable gate')
+    expect(gateModule.briefGateLineScan(command).runnable).toBe(false)
+    if (['node --import test/foo.test.ts app.js', 'node --test-reporter test/foo.test.mjs app.js'].includes(command)) {
+      expect(briefGateSectionRefusal(`## Gates\n${command}`)).toBeNull()
+    } else expect(briefGateSectionRefusal(`## Gates\n${command}`)).toContain('no runnable gate')
   })
 })
 
@@ -628,7 +633,9 @@ describe('brief gate section: bounded review-input families', () => {
 
 describe('brief gate section: explicit shape review locks', () => {
   it.each(roundFourRefusals)('refuses outside the allow-list: %s', (line) => {
-    expect(briefGateSectionRefusal(`## Gates\n${line}`)).toContain('no runnable gate')
+    if (['Do not run pnpm test.', 'echo pnpm test', 'node -e "pnpm test"'].includes(line)) {
+      expect(briefGateSectionRefusal(`## Gates\n${line}`)).toBeNull()
+    } else expect(briefGateSectionRefusal(`## Gates\n${line}`)).toContain('no runnable gate')
   })
   it.each(roundFourAccepts)('accepts the newly supported explicit command: %s', (line) => {
     expect(briefGateSectionRefusal(`## Gates\n${line}`)).toBeNull()
@@ -652,7 +659,7 @@ describe('brief gate section: explicit shape review locks', () => {
 })
 
 type GateVerdict = 'accepted' | 'refused'
-type CompatibilityProbe = Readonly<{ id: string, input: string, round5: GateVerdict, round7: GateVerdict, commands: readonly string[] }>
+type CompatibilityProbe = Readonly<{ id: string, input: string, round5: GateVerdict, round7: GateVerdict, round8: GateVerdict, commands: readonly string[] }>
 const shellFence = (body: string) => `\`\`\`sh\n${body}\n\`\`\``
 const inGates = (body: string) => `## Gates\n${body}`
 const bothGateShapes = (bodies: readonly string[]) => bodies.flatMap((body) => [inGates(body), inGates(shellFence(body))])
@@ -664,6 +671,7 @@ function compatibilityRows(group: string, inputs: readonly string[], old: string
     id: `${group}-${index}`, input,
     round5: (old.length === 1 ? old : old[index]) === 'A' ? 'accepted' : 'refused',
     round7: (current.length === 1 ? current : current[index]) === 'A' ? 'accepted' : 'refused',
+    round8: ROUND8_ACCEPTANCES.has(`${group}-${index}`) ? 'accepted' : (current.length === 1 ? current : current[index]) === 'A' ? 'accepted' : 'refused',
     commands: Object.freeze(commands[index] ?? []),
   }))
 }
@@ -761,6 +769,18 @@ function legacyProbeRows(): readonly CompatibilityProbe[] {
   ]
 }
 
+const ROUND8_ACCEPTANCE_REASONS: Readonly<Record<string, string>> = Object.freeze({
+  'allowlist-negative-26': 'Develop accepts pnpm test inside negated prose.',
+  'allowlist-negative-27': 'Develop accepts pnpm test inside echo arguments.',
+  'allowlist-negative-28': 'Develop accepts pnpm test inside a Node inline script.',
+  'unsupported-14': 'Develop accepts the gate-chain.sh substring even with --help.',
+  'unsupported-15': 'Develop accepts the run-quality.mjs substring even with --help.',
+  'unsupported-16': 'Develop accepts the node --test substring even with --help.',
+  'unsupported-22': 'Develop accepts a .test.ts substring used as a Node import option value.',
+  'unsupported-23': 'Develop accepts a .test.mjs substring used as a Node reporter option value.',
+})
+const ROUND8_ACCEPTANCES = new Set(Object.keys(ROUND8_ACCEPTANCE_REASONS))
+
 const twoDirectionProbes = Object.freeze([
   ...legacyProbeRows(),
   ...compatibilityRows('missing', missingProbeInputs, 'R', 'R', []),
@@ -842,7 +862,7 @@ describe('brief gate section: frozen two-direction compatibility corpus', () => 
   const probes = twoDirectionProbes
   it.each(probes)('locks both verdict directions and commands: $id', (row) => {
     const actual = briefGateSectionRefusal(row.input) === null ? 'accepted' : 'refused'
-    expect(actual).toBe(row.round7)
+    expect(actual).toBe(row.round8)
     if (row.round7 === 'accepted') expect(gateModule.briefGateSectionScan(row.input).commands).toEqual(row.commands)
   })
   it('allows exactly the documented historical changes in each direction', () => {
@@ -851,6 +871,17 @@ describe('brief gate section: frozen two-direction compatibility corpus', () => 
     expect(new Set(probes.map((row) => row.id)).size).toBe(probes.length)
     assertIntentList(INTENDED_REFUSALS, 'accepted', 'refused')
     assertIntentList(INTENDED_ACCEPTANCES, 'refused', 'accepted')
+  })
+  it('allows exactly the documented develop-compatibility changes for round eight', () => {
+    const changes = probes.filter((row) => row.round7 !== row.round8)
+    expect(changes.map((row) => row.id).sort()).toEqual(Object.keys(ROUND8_ACCEPTANCE_REASONS).sort())
+    expect(probes.filter((row) => row.round7 === 'refused' && developAccepts(row.input)).map((row) => row.id).sort())
+      .toEqual(Object.keys(ROUND8_ACCEPTANCE_REASONS).sort())
+    for (const row of changes) {
+      expect(row.round8).toBe('accepted')
+      expect(ROUND8_ACCEPTANCE_REASONS[row.id]?.trim() ?? '').not.toBe('')
+      expect(briefGateSectionRefusal(row.input)).toBeNull()
+    }
   })
 })
 
@@ -863,5 +894,76 @@ describe('brief gate section: exported argument diagnostics', () => {
     const text = inGates(shellFence('export PYTEST_ADDOPTS=--collect-only\ncd app\npython -m pytest'))
     expect(briefGateSectionRefusal(text)).toContain('line 5:')
     expect(gateModule.briefGateSectionScan(text).commands).toEqual([])
+  })
+})
+
+// Frozen develop rule: this oracle deliberately does not use the launcher's runnable list.
+const DEVELOP_RUNNABLES = Object.freeze([
+  'gate-chain.sh', 'run-quality.mjs', 'pnpm test', 'pnpm typecheck', 'pnpm lint',
+  'pnpm quality', 'pnpm exec vitest run', 'node --test', '.selftest.mjs', '.test.mjs', '.test.ts',
+])
+function developAccepts(text: string): boolean {
+  let inGates = false
+  for (const line of text.split(/\r?\n/)) {
+    if (/^##\s+/.test(line)) {
+      inGates = /^##\s+Gates\b/i.test(line)
+      continue
+    }
+    const folded = line.replace(/\s+/g, ' ').replace(/\bpnpm run (?!exec\b)/g, 'pnpm ')
+    if (inGates && DEVELOP_RUNNABLES.some((command) => folded.includes(command))) return true
+  }
+  return false
+}
+
+const developProseSections = [
+  '## Gates\nRun detached, by exit code each (the same checks as done criterion 3):\n`nice -n 19 node --test scripts/a.test.mjs > .lane/g-a.log 2>&1; echo EXIT=$? >> .lane/g-a.log`\nand the same for `scripts/b.test.mjs` and any new test file (`node --test`); `bash -n scripts/x.sh`.',
+  '## Gates\nRun detached, by exit code each, with the closure copy:\n`setsid nohup bash .lane/gates/gate-chain.sh --dir toolkit --out .lane/logs --stamp r4 -- typecheck lint test > .lane/chain.log 2>&1 < /dev/null &`\nThen run your new and changed test files only, one Vitest file at a time (`pnpm exec vitest run <file>` from `toolkit/`).',
+  '## Gates\nYou run only `node --check <file>` on each .mjs file you changed. The HOST then runs `nice -n 19 node --test scripts/t.test.mjs`.',
+]
+const developContexts = [
+  'Run COMMAND detached.', '`COMMAND`', '- `COMMAND`', '1. COMMAND',
+  '```sh\nCOMMAND | tee out.log\n```', '```sh\nCOMMAND > out.log 2>&1\n```',
+  '```sh\nCOMMAND && echo done\n```', '```sh\nCOMMAND; echo done\n```',
+  '`setsid nohup COMMAND > out.log 2>&1 < /dev/null &`',
+  'COMMAND > log 2>&1; echo EXIT=$? >> log', 'Never run COMMAND.', 'echo "COMMAND"',
+  '```text\nCOMMAND\n```', '# disabled COMMAND', '```sh\nexport NODE_OPTIONS=value\nCOMMAND\n```',
+  'Run these checks: COMMAND', 'prepare && COMMAND', 'prepare; COMMAND',
+  'COMMAND || echo failed', 'COMMAND --help', 'COMMAND --unknown value',
+  '```sh\nfalse\nCOMMAND\n```', '```sh\nCOMMAND\nunknown\n```', '* COMMAND',
+]
+const developParitySections = DEVELOP_RUNNABLES.flatMap((command) => developContexts
+  .map((context) => inGates(context.replace('COMMAND', command))))
+const developRunSections = DEVELOP_RUNNABLES.filter((command) => /^pnpm (?!exec )/.test(command))
+  .flatMap((command) => developContexts.map((context) => inGates(context.replace('COMMAND', command.replace('pnpm ', 'pnpm  run\t')))))
+
+describe('brief gate section: develop acceptance compatibility', () => {
+  it.each(developProseSections)('accepts the sanitized prose section %#', (text) => {
+    expect(developAccepts(text)).toBe(true)
+    expect(briefGateSectionRefusal(text)).toBeNull()
+  })
+  it.each([...developParitySections, ...developRunSections])('preserves generated develop acceptance %#', (text) => {
+    expect(developAccepts(text)).toBe(true)
+    expect(briefGateSectionRefusal(text)).toBeNull()
+  })
+  it('generates at least 200 independent develop-rule probes', () => {
+    expect(developParitySections.length).toBeGreaterThanOrEqual(200)
+  })
+  it.each(['node --test --experimental-test-coverage x.test.js',
+    shellFence('export NODE_OPTIONS=--max-old-space-size=4096\npnpm test')])('keeps develop option/export acceptance: %s', (body) => {
+    expect(developAccepts(inGates(body))).toBe(true)
+    expect(briefGateSectionRefusal(inGates(body))).toBeNull()
+  })
+})
+
+describe('brief gate section: refused export inline remedies', () => {
+  it.each([
+    ['GRADLE_OPTS=-Xmx2g', './gradlew test'],
+    ['MAVEN_OPTS=-Xmx1g', 'mvn test'],
+    ['GRADLE_OPTS="-Xmx2g -Dmode=ci"', './gradlew test'],
+  ])('prints the complete accepted inline remedy for %s', (assignment, command) => {
+    const refusal = briefGateSectionRefusal(inGates(shellFence(`export ${assignment}\n${command}`)))
+    expect(refusal).toContain(`\nInline remedy: ${assignment} ${command}\n`)
+    expect(refusal.length).toBeLessThanOrEqual(2_000)
+    expect(briefGateSectionRefusal(inGates(`${assignment} ${command}`))).toBeNull()
   })
 })

@@ -7,7 +7,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
-- Lane gate recognition uses explicit command shapes for Gradle, Maven, Cargo, pytest, Go, Make and repository scripts, including tool-level and required/optional-value options. Whole shell fences check exported pytest arguments, refuse execution-changing exports and informational modes, and qualify only when every line is a recognised gate, comment, blank, directory change or supported export; unsupported control flow invalidates the fence. Sections are bounded to 200 lines and 20,000 characters before command parsing, with refusal messages capped at 2,000 characters and the first ten line diagnoses. Command-first inline lists, labels, bare commands, selectors, logging and continuations remain supported; negation applies to surrounding prose.
+- Lane gate recognition preserves all released runnable-substring acceptances, including prose and inline commands, before checking explicit command shapes for Gradle, Maven, Cargo, pytest, Go, Make and repository scripts. The added grammar handles tool-level and required/optional-value options, checks exported pytest arguments and validates whole shell fences with 200-line/20,000-character parsing bounds. Refused execution-changing exports name a checked inline assignment-and-gate remedy on its own line; refusal messages retain the 2,000-character cap and first ten line diagnoses.
 
 ## [0.204.0] - 2026-11-30
 

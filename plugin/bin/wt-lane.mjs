@@ -112,10 +112,11 @@ const BRIEF_GATE_FAMILIES = Object.freeze([
     dryRun: /^(?:-[nqt]|--just-print|--dry-run|--recon|--question|--touch)$/,
   },
 ])
-// Public spellings remain available; recognition uses the same explicit grammar for every family.
+// Preserve the released substring rule before applying the added families' explicit grammar.
 export const BRIEF_GATE_RUNNABLES = Object.freeze(BRIEF_GATE_FAMILIES.flatMap((family) => family.legacy ?? []))
 // `pnpm run <script>` runs the same script as `pnpm <script>`, so a gate line is matched with `run` folded away.
 // A script named `exec` is not folded: `pnpm run exec vitest` runs that script, not the pnpm exec command.
+const PNPM_RUN_FORM = /\bpnpm run (?!exec\b)/g
 const GATE_TIMEOUT_OPTION = /^(?:--(?:foreground|preserve-status|verbose)|--(?:signal|kill-after)=.+|-[sk].+)$/
 const GATE_TIMEOUT_VALUE_OPTION = /^(?:--signal|--kill-after|-[sk])$/
 const GATE_TIMEOUT_DURATION = /^(?:\d+(?:\.\d+)?|\.\d+)[smhd]?$/
@@ -129,6 +130,23 @@ const PNPM_VERIFY_DEPS_SPELLINGS = Object.freeze([PNPM_VERIFY_DEPS_ENV, PNPM_VER
 const NPM_VERIFY_DEPS_BRIEF = /\b(?:npm_config_verify_deps_before_run|NPM_CONFIG_VERIFY_DEPS_BEFORE_RUN)\b/
 const PNPM_VERIFY_DEPS_BRIEF = /\b(?:pnpm_config_verify_deps_before_run|PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN)\b/
 const callerVerifyDeps = (env) => PNPM_VERIFY_DEPS_SPELLINGS.filter((name) => env[name] !== undefined).map((name) => [name, env[name]])
+
+function isRunnableGateLine(line) {
+  const folded = line.replace(/\s+/g, ' ').replace(PNPM_RUN_FORM, 'pnpm ')
+  return BRIEF_GATE_RUNNABLES.some((command) => folded.includes(command))
+}
+
+function hasBriefGateSection(text) {
+  let inGates = false
+  for (const line of text.split(/\r?\n/)) {
+    if (/^##\s+/.test(line)) {
+      inGates = /^##\s+Gates\b/i.test(line)
+      continue
+    }
+    if (inGates && isRunnableGateLine(line)) return true
+  }
+  return false
+}
 
 function gateOptionWidth(args, i, family) {
   const arg = args[i]
@@ -561,6 +579,7 @@ function applyGateFenceSetup(words, metrics) {
   const equals = words[1].indexOf('=')
   const name = words[1].slice(0, equals)
   if (GATE_UNSUPPORTED_EXPORTS.has(name)) {
+    metrics.unsupportedExport = name
     metrics.reason = `export ${name} can change gate execution; pass checked gate arguments directly instead`
     return false
   }
@@ -706,9 +725,11 @@ function scanGateBlockLines(lines, fence, metrics) {
   let refused = false
   const commands = []
   const environment = {}
+  const exports = []
   for (const entry of gateJoinedLines(lines, metrics, !!fence)) {
     if (gateFenceLineIgnored(entry, fence)) continue
     const scan = briefGateLineScan(entry.text, { bare: !!fence, strict: !!fence, environment })
+    recordGateInlineRemedies(entry, scan, exports, metrics)
     metrics.lineSteps += scan.steps
     runnable ||= scan.runnable
     commands.push(...scan.commands)
@@ -720,6 +741,15 @@ function scanGateBlockLines(lines, fence, metrics) {
   if (fence && refused) return
   metrics.runnable ||= runnable
   metrics.commands.push(...commands)
+}
+
+function recordGateInlineRemedies(entry, scan, exports, metrics) {
+  if (scan.unsupportedExport) exports.push(entry.text.trim().replace(/^export\s+/, ''))
+  if (!scan.runnable) return
+  for (const assignment of exports) {
+    const remedy = `${assignment} ${entry.text.trim()}`
+    if (briefGateLineScan(remedy).runnable) metrics.remedies.push(`Inline remedy: ${remedy}`)
+  }
 }
 
 const gateFenceLineIgnored = (entry, fence) => !entry.text.trim() || fence && entry.text.trimStart().startsWith('#')
@@ -813,7 +843,7 @@ function gateSectionOverBound(state) {
 }
 
 export function briefGateSectionScan(text) {
-  const metrics = { found: false, runnable: false, commands: [], refusals: [], steps: text.length,
+  const metrics = { found: false, runnable: false, commands: [], refusals: [], remedies: [], steps: text.length,
     fenceSteps: 0, joinSteps: 0, structureSteps: 0, lineSteps: 0 }
   const lines = text.split(/\r?\n/)
   const reason = gateSectionSizeReason(lines)
@@ -824,15 +854,17 @@ export function briefGateSectionScan(text) {
 }
 
 export function briefGateSectionRefusal(text, { owner, role, noGateSectionReason, brief = '<path>' } = {}) {
-  if (owner === 'pilot' || ['critic', 'review', 'refutation'].includes(role) || noGateSectionReason?.trim()) return null
+  if (gateSectionExempt(owner, role, noGateSectionReason) || hasBriefGateSection(text)) return null
   const scan = briefGateSectionScan(text)
   if (scan.runnable) return null
   if (scan.sizeReason) return `wt-lane: Refused: ${scan.sizeReason}. Shorten the Gates section before launching.`
-  const diagnosis = scan.found ? `has a gate section but no runnable gate.\n${gateRefusalDetails(scan.refusals)}` : 'has no gate section.'
+  const diagnosis = scan.found ? `has a gate section but no runnable gate.\n${[...scan.remedies, gateRefusalDetails(scan.refusals)].join('\n')}` : 'has no gate section.'
   const runnables = BRIEF_GATE_FAMILIES.flatMap((family) => family.legacy ?? [family.example]).join(', ')
   const message = `wt-lane: Refused: brief ${brief.slice(0, 120)} ${diagnosis}\nAdd a repository gate:\n## Gates\nAccepted shapes:\n- \`./gradlew test\`\nTests: ./gradlew test\n./gradlew test\n\`\`\`sh\n./gradlew test\n\`\`\`\nFences: sh, bash, shell or untagged; every line must be a gate, comment, blank, cd <dir> or export NAME=value.\nRecognised runnable gates: ${runnables}, npm test (each pnpm script also as pnpm run <script>).\nPrefixes: nice, timeout, env, VAR=value, groups, bash/sh -c; example: nice -n 19 ./gradlew test. cmd /c and PowerShell prefixes are not recognised.\nGradle tasks: test, check, build (also :module:task). For another Gradle task, include a recognised gate command in Gates.\nExemptions: ${GATE_SECTION_EXEMPTIONS}.`
   return message.slice(0, GATE_REFUSAL_MAX_CHARS)
 }
+
+const gateSectionExempt = (owner, role, reason) => owner === 'pilot' || ['critic', 'review', 'refutation'].includes(role) || reason?.trim()
 
 function gateRefusalDetails(refusals) {
   const shown = refusals.slice(0, 10).map((reason) => reason.length > 85 ? `${reason.slice(0, 82)}...` : reason)
