@@ -58,6 +58,37 @@ describe('childJson settles a race child only once its output is complete', () =
   })
 })
 
+// Children block on the start gate until every ready marker exists, so a child that settles first
+// died or gave up; stop polling at once and name it instead of waiting out the test timeout.
+async function awaitMarkers(markersReady: () => boolean, children: Promise<unknown>[], pause: () => Promise<unknown>): Promise<void> {
+  let early: Error | undefined
+  children.forEach((child, index) => child.then(
+    () => { early ??= new Error(`child ${index} settled before every ready marker existed`) },
+    (error: Error) => { early ??= new Error(`child ${index} failed before every ready marker existed: ${error.message}`, { cause: error }) },
+  ))
+  while (!markersReady()) {
+    await pause()
+    if (early) throw early
+  }
+}
+
+describe('awaitMarkers stops waiting for ready markers once a child has settled', () => {
+  const boundedPause = () => {
+    let polls = 0
+    return async () => { if (++polls > 100) throw new Error('still polling after 100 polls') }
+  }
+
+  it('names a child that failed before every marker existed', async () => {
+    await expect(awaitMarkers(() => false, [new Promise(() => {}), Promise.reject(new Error('spawn ENOENT'))], boundedPause()))
+      .rejects.toThrow('child 1 failed before every ready marker existed: spawn ENOENT')
+  })
+
+  it('names a child that exited cleanly before every marker existed', async () => {
+    await expect(awaitMarkers(() => false, [Promise.resolve({ source: undefined, loser: true })], boundedPause()))
+      .rejects.toThrow('child 0 settled before every ready marker existed')
+  })
+})
+
 it('rejects a repeated decide for the same request and leaves binding bytes unchanged', () => {
   const decide = decidePilotRun
   const root = mkdtempSync(join(tmpdir(), 'wt-decide-repeat-'))
@@ -270,8 +301,9 @@ describe('pilot parent decision store', () => {
         const label = String(index)
         return childJson(spawn(process.execPath, [PROCESS, file, root, runId, index === 16 ? 'fallback' : 'parent', gate, label, process.env.WT_DECISION_MUTANT || '']), label)
       })
-      while (Array.from({ length: 17 }, (_, index) => existsSync(`${gate}.${index}.ready`)).some((ready) => !ready)) await new Promise((resolve) => setTimeout(resolve, 5))
-      writeFileSync(gate, '')
+      const markersReady = () => Array.from({ length: 17 }, (_, index) => existsSync(`${gate}.${index}.ready`)).every(Boolean)
+      // Opening the gate in finally releases the children still blocked on it when the wait fails.
+      try { await awaitMarkers(markersReady, children, () => new Promise((resolve) => setTimeout(resolve, 5))) } finally { writeFileSync(gate, '') }
       const results = await Promise.all(children)
       const winners = results.filter((result) => !result.loser)
       expect(winners, `iteration ${iteration}`).toHaveLength(1)
