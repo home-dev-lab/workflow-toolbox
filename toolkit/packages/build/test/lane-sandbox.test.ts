@@ -2690,55 +2690,111 @@ describe('host-side git hardening (H1)', () => {
 // SIGKILLed, no host process tied to its runtime directory survives, and a connection the lane held
 // open through the relay is closed. Real processes, real unix sockets, a real TCP upstream; no bwrap
 // is needed because only the host half of the bridge is exercised (the probe is injected).
-describe('host relays die with their launcher (card 1872293505129252765)', () => {
-  const SOCAT = process.platform === 'linux' ? spawnSync('sh', ['-c', 'command -v socat'], { encoding: 'utf8' }).stdout.trim() : ''
-  const survivorsOf = (needle: string) => readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
+function relaySurvivors(needle: string) {
+  return readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
     try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(needle) ? [Number(pid)] : [] } catch { return [] }
   })
+}
 
-  it.runIf(process.platform === 'linux')('SIGKILL of the launcher closes a held relayed connection and leaves no relay process (Linux-only: reads /proc)', async () => {
-    const root = tempRoot('relay-death')
-    const home = join(root, 'home'); const work = join(root, 'w'); const runtime = join(root, 'rt')
-    mkdirSync(join(home, '.config/opencode'), { recursive: true }); mkdirSync(work); mkdirSync(runtime)
-    let upstreamConnected = false
-    const upstream = net.createServer((c) => { upstreamConnected = true; c.on('error', () => {}) }) // answers "slowly": never within the test
-    servers.push(upstream)
-    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r))
-    const port = (upstream.address() as net.AddressInfo).port
-    writeFileSync(join(home, '.config/opencode/opencode.jsonc'), JSON.stringify({ provider: { x: { options: { baseURL: `http://127.0.0.1:${port}/v1` } } } }))
-    const modulePath = sandboxLib ? join(sandboxLib, 'host/lane-sandbox.mjs') : join(LIB, 'host/lane-sandbox.mjs')
-    // The host relay needs no socat after the fix; a placeholder stands in where socat is absent, only
-    // to keep the plan's "inside half exists" branch (it is never executed here).
-    const request = { profile: 'opencode', bin: process.execPath, args: ['run', '--model', 'x/m'], cwd: work, env: { HOME: home, PATH: hermeticPath([]) }, optionEnv: { PATH: hermeticPath([]) }, platform: 'linux', bwrap: process.execPath, socat: SOCAT || '/bin/sh', find: '/usr/bin/find', runtimeParent: runtime }
-    const launcherScript = `const { resolveLaneSandbox } = await import(process.env.WT_TEST_SANDBOX_URL)
-      const plan = resolveLaneSandbox({ ...JSON.parse(process.env.WT_TEST_REQUEST), probe: () => ({ ok: true }) })
-      console.log('ready ' + plan.endpoints.length)
-      setInterval(() => {}, 1000)`
-    const launcher = spawn(process.execPath, ['--input-type=module', '-e', launcherScript], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, PATH: hermeticPath([]), HOME: home, XDG_STATE_HOME: join(home, '.local/state'), CLAUDE_CONFIG_DIR: join(home, '.claude'), WT_TEST_SANDBOX_URL: pathToFileURL(modulePath).href, WT_TEST_REQUEST: JSON.stringify(request) } })
-    children.push(launcher)
-    const ready = await new Promise<string>((resolve) => launcher.stdout.once('data', (d) => resolve(String(d).trim())))
-    expect(ready).toBe('ready 1')
-    const [planDir] = readdirSync(runtime).filter((name) => name.startsWith('wt-lane-sandbox-'))
-    const sock = join(runtime, planDir!, 'net', 'ep-0.sock')
-    let clientClosed = false
-    const client = net.connect(sock, () => client.write('held request'))
-    client.on('error', () => {})
-    client.on('close', () => { clientClosed = true })
-    const connected = Date.now() + 15_000
-    while (!upstreamConnected && Date.now() < connected) await new Promise((r) => setTimeout(r, 50))
-    expect(upstreamConnected).toBe(true)
-    expect(survivorsOf(runtime).length).toBeGreaterThan(0) // control: the relay IS running before the kill
+async function relayFixture() {
+  const root = tempRoot('relay-death')
+  const home = join(root, 'home'); const work = join(root, 'w')
+  // Keep the socket parent independent of the verbose home/work fixture names.
+  const runtime = realpathSync(mkdtempSync(join(tmpdir(), 'r')))
+  roots.push(runtime)
+  mkdirSync(join(home, '.config/opencode'), { recursive: true }); mkdirSync(work)
+  let upstreamConnected = false
+  const upstream = net.createServer((c) => { upstreamConnected = true; c.on('error', () => {}) })
+  servers.push(upstream)
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r))
+  const port = (upstream.address() as net.AddressInfo).port
+  writeFileSync(join(home, '.config/opencode/opencode.jsonc'), JSON.stringify({ provider: { x: { options: { baseURL: `http://127.0.0.1:${port}/v1` } } } }))
+  return { home, work, runtime, connected: () => upstreamConnected }
+}
+
+const relayLauncherScript = `const { resolveLaneSandbox } = await import(process.env.WT_TEST_SANDBOX_URL)
+  const request = JSON.parse(process.env.WT_TEST_REQUEST)
+  const dir = request.runtimeParent + '/wt-lane-sandbox-' + process.pid + '-00000000'
+  const sockets = [dir + '/net/ep-0.sock', dir + '/lock/broker.sock']
+  const longest = Math.max(...sockets.map(p => Buffer.byteLength(p)))
+  if (longest > 107) throw new Error('Unix socket path too long: longest=' + longest +
+    ' bytes, limit=107, TMPDIR length=' + Buffer.byteLength(process.env.TMPDIR || '/tmp'))
+  const plan = resolveLaneSandbox({ ...request, probe: () => ({ ok: true }) })
+  console.log('ready ' + plan.endpoints.length)
+  setInterval(() => {}, 1000)`
+
+function startRelayLauncher({ home, work, runtime }: Awaited<ReturnType<typeof relayFixture>>) {
+  const socat = spawnSync('sh', ['-c', 'command -v socat'], { encoding: 'utf8' }).stdout.trim()
+  // The inside half is never executed here; a placeholder keeps that plan branch present.
+  const request = { profile: 'opencode', bin: process.execPath, args: ['run', '--model', 'x/m'], cwd: work, env: { HOME: home, PATH: hermeticPath([]) }, optionEnv: { PATH: hermeticPath([]) }, platform: 'linux', bwrap: process.execPath, socat: socat || '/bin/sh', find: '/usr/bin/find', runtimeParent: runtime }
+  const modulePath = join(sandboxLib || LIB, 'host/lane-sandbox.mjs')
+  const launcher = spawn(process.execPath, ['--input-type=module', '-e', relayLauncherScript], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PATH: hermeticPath([]), HOME: home, XDG_STATE_HOME: join(home, '.local/state'), CLAUDE_CONFIG_DIR: join(home, '.claude'), WT_TEST_SANDBOX_URL: pathToFileURL(modulePath).href, WT_TEST_REQUEST: JSON.stringify(request) } })
+  children.push(launcher)
+  return launcher
+}
+
+function relayReady(launcher: ReturnType<typeof startRelayLauncher>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let stdout = ''; let stderr = ''
+    const onData = (data: Buffer) => {
+      stdout += String(data)
+      if (stdout.includes('\n')) { cleanup(); resolve(stdout.trim()) }
+    }
+    const onStderr = (data: Buffer) => { stderr += String(data) }
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup(); reject(new Error(`Launcher exited before ready: code=${code} signal=${signal}\n${stderr}`))
+    }
+    const onError = (error: Error) => { cleanup(); reject(error) }
+    const cleanup = () => {
+      launcher.stdout.off('data', onData); launcher.off('exit', onExit); launcher.off('error', onError)
+    }
+    launcher.stderr.on('data', onStderr)
+    launcher.stdout.on('data', onData); launcher.once('exit', onExit); launcher.once('error', onError)
+  })
+}
+
+async function assertRelayDeath(runtime: string, launcher: ReturnType<typeof startRelayLauncher>, connected: () => boolean) {
+  const [planDir] = readdirSync(runtime).filter((name) => name.startsWith('wt-lane-sandbox-'))
+  let clientClosed = false
+  const client = net.connect(join(runtime, planDir!, 'net', 'ep-0.sock'), () => client.write('held request'))
+  client.on('error', () => {})
+  client.on('close', () => { clientClosed = true })
+  try {
+    const connectionDeadline = Date.now() + 15_000
+    while (!connected() && Date.now() < connectionDeadline) await new Promise((r) => setTimeout(r, 50))
+    expect(connected()).toBe(true)
+    expect(relaySurvivors(runtime).length).toBeGreaterThan(0)
     launcher.kill('SIGKILL')
     const deadline = Date.now() + 15_000
-    let survivors = survivorsOf(runtime)
+    let survivors = relaySurvivors(runtime)
     while ((survivors.length || !clientClosed) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 100))
-      survivors = survivorsOf(runtime)
+      survivors = relaySurvivors(runtime)
     }
     const closedInTime = clientClosed
     for (const pid of survivors) { try { process.kill(pid, 'SIGKILL') } catch { /* gone */ } }
-    client.destroy()
     expect(survivors).toEqual([])
     expect(closedInTime).toBe(true)
+  } finally { client.destroy() }
+}
+
+describe('host relays die with their launcher (card 1872293505129252765)', () => {
+  it('launcher readiness rejects an exit before stdout with its exit code', async () => {
+    const launcher = spawn(process.execPath, ['-e', 'process.exit(7)'], { stdio: ['ignore', 'pipe', 'pipe'] })
+    children.push(launcher)
+    await expect(relayReady(launcher)).rejects.toThrow('Launcher exited before ready: code=7 signal=null')
+  })
+
+  it.runIf(process.platform === 'linux')('launcher readiness rejects a signal before stdout with its signal', async () => {
+    const launcher = spawn(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], { stdio: ['ignore', 'pipe', 'pipe'] })
+    children.push(launcher)
+    await expect(relayReady(launcher)).rejects.toThrow('Launcher exited before ready: code=null signal=SIGTERM')
+  })
+
+  it.runIf(process.platform === 'linux')('SIGKILL of the launcher closes a held relayed connection and leaves no relay process (Linux-only: reads /proc)', async () => {
+    const fixture = await relayFixture()
+    const launcher = startRelayLauncher(fixture)
+    expect(await relayReady(launcher)).toBe('ready 1')
+    await assertRelayDeath(fixture.runtime, launcher, fixture.connected)
   }, 20_000)
 })

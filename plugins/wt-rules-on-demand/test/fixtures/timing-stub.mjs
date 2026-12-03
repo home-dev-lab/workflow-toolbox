@@ -1,6 +1,10 @@
 import { parentPort, workerData } from 'node:worker_threads';
 
-const block = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function startupBarrier(shared) {
+  const signal = new Int32Array(shared);
+  Atomics.store(signal, 0, 1); Atomics.notify(signal, 0);
+  while (Atomics.load(signal, 0) !== 2) Atomics.wait(signal, 0, 1);
+}
 function postWhileParentHeld(shared, answer) {
   const signal = new Int32Array(shared);
   while (Atomics.load(signal, 0) === 0) Atomics.wait(signal, 0, 0);
@@ -13,7 +17,7 @@ function holdAfterQueuedReady(resultPort, shared) {
   Atomics.store(signal, 0, 1); Atomics.notify(signal, 0);
   while (Atomics.load(signal, 0) !== 2) Atomics.wait(signal, 0, 1);
 }
-const keepAlive = () => setInterval(() => {}, 1_000);
+const keepAlive = () => parentPort.on('message', () => {});
 const nothing = () => { /* Deliberately exit without a further protocol message. */ };
 if (workerData) runStub(workerData);
 function runStub({ mode, resultPort, shared }) {
@@ -23,7 +27,7 @@ function runStub({ mode, resultPort, shared }) {
   // slow-start already answered before ready: worker scheduling after ready cannot spend the test's work allowance.
   const afterReady = { 'no-result': keepAlive, 'exit-after-ready': nothing, 'slow-start': nothing,
     'posted-result': () => postWhileParentHeld(shared, answer) };
-  if (mode === 'slow-start') { block(1_000); answer(); }
+  if (mode === 'slow-start') { startupBarrier(shared); answer(); }
   if (Object.hasOwn(beforeReady, mode)) beforeReady[mode]();
   else {
     if (mode === 'queued-ready') holdAfterQueuedReady(resultPort, shared);

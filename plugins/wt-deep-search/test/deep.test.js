@@ -708,10 +708,9 @@ test('opencode timeout keeps a worker that returns immediately alive until the r
   await new Promise((resolveExit) => workerProcess.once('exit', resolveExit));
   let childPid = 0;
   try {
-    assert.equal(await waitFor(async () => {
-      try { childPid = Number(await readFile(pidFile, 'utf8')); return childPid > 0; } catch { return false; }
-    }), true);
-    assert.equal(await waitFor(async () => (await readFile(logPath, 'utf8')).includes('EXIT=124'), 2_000), true);
+    childPid = Number(await readFile(pidFile, 'utf8'));
+    assert.ok(childPid > 0);
+    assert.match(await readFile(logPath, 'utf8'), /EXIT=124/);
     assert.throws(() => process.kill(childPid, 0), { code: 'ESRCH' });
   } finally {
     if (childPid) try { process.kill(-childPid, 'SIGKILL'); } catch {}

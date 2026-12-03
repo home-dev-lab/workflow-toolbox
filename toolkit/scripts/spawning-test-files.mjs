@@ -272,6 +272,8 @@ export const spawningTestFiles = [
   'packages/build/test/worktree-sweep-hooks.test.ts',
   'packages/build/test/worktree-sweep-report.test.ts',
   'packages/build/test/wt-config.test.ts',
+  'packages/build/test/wt-lane-all-429-review.node.test.mjs',
+  'packages/build/test/wt-lane-all-429.test.ts',
   'packages/build/test/wt-lane-helpers.test.ts',
   'packages/build/test/wt-lane-integrate.test.ts',
   'packages/build/test/wt-lane-launcher.test.ts',

@@ -29,6 +29,7 @@ import { createLaneDeadline } from './lib/host/lane-deadline-worker.mjs'
 import { appendLaneReceipt } from './lib/host/lane-diagnostics.mjs'
 import { withLaneLaunchAdmission } from './lib/host/lane-launch-admission.mjs'
 import { launcherEnvIdentity, launcherId } from './lib/launcher-routing.mjs'
+import { createModelObservation } from './lib/host/lane-all-429.mjs'
 
 const DEFAULT_TIMEOUT = 5400
 const GRACE_MS = 250
@@ -900,7 +901,12 @@ function launchRecoveryCondition(reason) {
 }
 
 function usage() {
+  return baseUsage() + '\n       WT_LANE_ALL_429_MIN_CALLS: positive integer (default 3); stop an observable all-429 lane with exit 123 (reason all-model-calls-429); the stop only works when the lane\'s traffic is model POSTs only.'
+}
+
+function baseUsage() {
   return 'Usage: node wt-lane.mjs --dir <project-root>/.claude/worktrees/<name> --model <provider/model> --brief <file> [--max-brief-age 600] [--acknowledge-stale-brief] [--no-gate-section <reason>] [--timeout 5400] [--decision-grace 300] [--max-extensions 3] [--idle-window 1200] [--idle-timeout 0] [--min-available-mib 1024] [--owner session|pilot] [--owner-token <token>] [--log <path>] [--role <role>] [--variant <name>] [--allow-unknown-variant] [--allow-no-git] [--allow-missing-install] [--priority low|normal] [--lock-priority P0|P1|P2]\n       --launcher-agent <id> (fallback WT_LAUNCHER_AGENT) records the delegate recipient; omitted means main. IDs use letters, digits, underscore or hyphen.\n       --lock-priority sets the suite-lock level of every lane gate, with or without a host broker (default: ambient WT_SUITE_LOCK_PRIORITY, else P2).\n       Unattended maximum: (max-extensions + 1) x (timeout + decision-grace) seconds; 22800 s (6 h 20 min) at defaults, plus startup and termination overhead. EXPERIMENTAL: idle enforcement is off unless --idle-timeout is positive.\n       --owner pilot requires --owner-token. The launch refuses a lane dir (or an immediate subdirectory) whose pnpm-lock.yaml, package-lock.json, yarn.lock or bun.lock/bun.lockb has no matching install (pnpm and npm: the install marker; yarn and bun: a node_modules holding a non-dot entry, or for yarn a Plug\'n\'Play .pnp.cjs/.pnp.js); --allow-missing-install skips that check (a docs-only lane, or one that must install inside its sandbox).\n       node wt-lane.mjs integrate --dir <lane-worktree> --into <integration-worktree> --message <file> [--merge-subject <subject>] [--archive-root <dir>] [--pre-remove-check <command...>] [--keep-worktree] [--ci-branch <name> [--remote public] [--authorize-file <path>] [--dispatch <workflow> [--wait]]] [--dry-run] [--force]' + `\n       Gate-section exemptions: ${GATE_SECTION_EXEMPTIONS}.`
+  // The threshold applies only to a pinned, sandboxed plain-HTTP loopback model bridge.
 }
 
 // The suite-lock level a lane's host broker queues its gates at. Release stays reserved to the main session.
@@ -1935,15 +1941,21 @@ function prepareWorkerSession(launch, configuration, consentModules) {
   appendFileSync(fd, `${new Date().toISOString()} stage=opencode-spawn-start ${progress}\n`)
   writeLaneStage(opts.log, applyLanePriority(opts.priority))
   const childSpawnedAt = Date.now()
+  const modelObservation = workerModelObservation(fd, (code, line) => sessionStop(code, line))
+  let sessionStop = (code, line) => { pendingTermination = { code, line } }
   const spawnOptions = {
-    spawnOpencode: () => consentModules.spawnOpencode(spawn, opencodeBinary, args, { cwd: opts.dir, env: childEnv, usageReceipt: `${opts.log}.usage.json`, stdio: ['ignore', fd, fd], sandboxPaths: { ...suiteLockSandboxPaths, readable: [...suiteLockSandboxPaths.readable, transientBriefDir] } }, process.platform, ownedNames),
+    spawnOpencode: () => consentModules.spawnOpencode(spawn, opencodeBinary, args, { cwd: opts.dir, env: childEnv, modelObservation, usageReceipt: `${opts.log}.usage.json`, stdio: ['ignore', fd, fd], sandboxPaths: { ...suiteLockSandboxPaths, readable: [...suiteLockSandboxPaths.readable, transientBriefDir] } }, process.platform, ownedNames),
     onChild: (child) => child.once('close', (code, signal) => { earlyChildClose = [code, signal] }),
     onSpawn: () => launch.markWorkerSpawned(),
-    cleanup: () => removeReadableLaneBrief(transientBriefDir),
+    cleanup: () => { modelObservation.end(); removeReadableLaneBrief(transientBriefDir) },
     writeFailure: (reason) => consentModules.writeJsonAtomic(statePaths.record, { ...readSupervisionRecord(statePaths.record), version: 1, runId, state: 'launch-failed', exit: 1, worktree: opts.dir, reason }),
     log: opts.log,
   }
-  return { runId, statePaths, fd, transientBriefDir, args, childSpawnedAt, spawnOptions, earlyChildClose: () => earlyChildClose, pendingTermination: () => pendingTermination, installTermination: (callback) => { terminateWorker = callback } }
+  return { runId, statePaths, fd, transientBriefDir, args, childSpawnedAt, spawnOptions, endObservation: modelObservation.end, earlyChildClose: () => earlyChildClose, pendingTermination: () => pendingTermination, installTermination: (callback) => { terminateWorker = callback }, installModelStop: (callback) => { sessionStop = callback } }
+}
+
+function workerModelObservation(fd, onStop) {
+  return createModelObservation({ appendLine: (line) => appendLaneReceipt(fd, line), onStop })
 }
 
 function superviseLaneWorker(launch, configuration, consentModules, session, child) {
@@ -2052,11 +2064,19 @@ function createWorkerLifecycle(launch, consentModules, session, child, state, de
   }
   session.installTermination(terminateWorker)
   const cleanupBrief = () => {
+    session.endObservation?.()
     removeReadableLaneBrief(transientBriefDir)
     if (opts.briefReceipt) rmSync(opts.brief, { force: true })
     if (opts.briefCleanupDir && briefEvidence.path.startsWith(`${opts.briefCleanupDir}${path.sep}`)) rmSync(opts.briefCleanupDir, { recursive: true, force: true })
   }
-  if (session.pendingTermination() !== null) terminateWorker(session.pendingTermination())
+  const modelStop = (code, line) => {
+    clearDeadline(); cleanupBrief()
+    endGroup(code, { receiptLines: [line], terminal: { state: 'abandoned', decision: 'abandon', decisionSource: 'all-429', reason: 'all-model-calls-429', decidedAt: new Date().toISOString() } })
+  }
+  session.installModelStop(modelStop)
+  const pending = session.pendingTermination()
+  if (pending?.line) modelStop(pending.code, pending.line)
+  else if (pending !== null) terminateWorker(pending)
   else deadline = createLaneDeadline({ opts, runId, child, args, childPid: child.pid, launchedAtMs: Date.parse(baseState.launchedAt), firstTimeoutAt, transitionBoundMs: DECISION_TRANSITION_BOUND_MS, decisionFile, modules: consentModules, current: state.current, writeState, journal, cleanupBrief, endGroup, appendLine: (line) => !completion.isFinished() && appendLaneReceipt(fd, line) })
   return { clearDeadline, cleanupBrief, finish, endGroup }
 }

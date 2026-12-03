@@ -8,6 +8,14 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 ### Fixed
 
 - Lane gate recognition preserves all released runnable-substring acceptances, including prose and inline commands, before checking explicit command shapes for Gradle, Maven, Cargo, pytest, Go, Make and repository scripts. The added grammar handles tool-level and required/optional-value options, checks exported pytest arguments and validates whole shell fences with 200-line/20,000-character parsing bounds. Refused execution-changing exports name a checked inline assignment-and-gate remedy on its own line; refusal messages retain the 2,000-character cap and first ten line diagnoses.
+### Added
+
+- `wt-lane` now stops a lane whose model relay refuses every request with HTTP 429, instead of
+  letting it retry until its timeout. After three complete refusals with no upload byte still
+  queued, the lane exits with code 123 and writes a receipt naming the refusals it saw. A 200
+  response, a reject sent before the request body was read, or an upload still in flight keeps
+  the lane running. The observed model helper no longer inherits `NODE_DEBUG`,
+  `NODE_DEBUG_NATIVE` or `NODE_OPTIONS` from its parent.
 
 ## [0.204.0] - 2026-11-30
 
