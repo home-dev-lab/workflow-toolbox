@@ -66,7 +66,7 @@ it('reuses parsed records, skips only proven terminal children, and invalidates 
   expect(reads, 'unchanged JSON is not read or parsed again').toBe(firstReads)
   expect(reader.read([f.worktree], { includeSettled: true })).toEqual([record])
   writeFileSync(f.file, JSON.stringify({ ...record, state: 'running' }))
-  const future = new Date(Date.now() + 2000); utimesSync(f.file, future, future)
+  const rewritten = new Date(2_000_000_000_000); utimesSync(f.file, rewritten, rewritten)
   expect(reader.read([f.worktree])[0].state).toBe('running')
 })
 

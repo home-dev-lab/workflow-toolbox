@@ -2,6 +2,7 @@ import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 // @ts-expect-error runtime module
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
@@ -51,7 +52,7 @@ function deletedRegistration(f: ReturnType<typeof fixture>) {
 function sweep(hostCount: number, deleted = false) {
   const f = fixture(hostCount), seal = preload(f)
   if (deleted) deletedRegistration(f)
-  const child = spawnSync(process.execPath, ['--import', seal.file, watcher, '--project', f.work, '--once'], {
+  const child = spawnSync(process.execPath, ['--import', pathToFileURL(seal.file).href, watcher, '--project', f.work, '--once'], {
     encoding: 'utf8', env: { ...process.env, WT_LANE_HOST_STATE: f.state, HOME: f.root, USERPROFILE: f.root,
       CLAUDE_CONFIG_DIR: join(f.root, 'config'), CLAUDE_PLUGIN_DATA: join(f.root, 'data'), CLAUDE_CODE_SESSION_ID: '', WT_LANE_WATCH_TEST_HELPERS: f.helpers },
   })
