@@ -64,13 +64,66 @@ async function awaitMarkers(markersReady: () => boolean, children: Promise<unkno
   let early: Error | undefined
   children.forEach((child, index) => child.then(
     () => { early ??= new Error(`child ${index} settled before every ready marker existed`) },
-    (error: Error) => { early ??= new Error(`child ${index} failed before every ready marker existed: ${error.message}`, { cause: error }) },
+    (error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error)
+      early ??= new Error(`child ${index} failed before every ready marker existed: ${reason}`, { cause: error })
+    },
   ))
   while (!markersReady()) {
     await pause()
     if (early) throw early
   }
 }
+
+// Open the start gate once the markers exist. On a failed wait, open it too and let every surviving
+// child finish before failing, so none of them is still writing after the test has ended.
+async function startWhenReady(markersReady: () => boolean, children: Promise<unknown>[], pause: () => Promise<unknown>, openGate: () => void): Promise<void> {
+  try {
+    await awaitMarkers(markersReady, children, pause)
+  } catch (error) {
+    openGate()
+    await Promise.allSettled(children)
+    throw error
+  }
+  openGate()
+}
+
+describe('awaitMarkers polls until the markers exist or a child settles', () => {
+  it('keeps waiting across pauses while every child is pending and markers are missing', async () => {
+    let pauses = 0
+    await awaitMarkers(() => pauses >= 3, [new Promise(() => {})], async () => { pauses++ })
+    expect(pauses).toBe(3)
+  })
+
+  it('names a child that fails while polling is under way', async () => {
+    let fail!: (error: Error) => void
+    const child = new Promise((_, reject) => { fail = reject })
+    let pauses = 0
+    const pause = async () => {
+      if (++pauses === 3) fail(new Error('killed'))
+      if (pauses > 100) throw new Error('still polling after 100 polls')
+    }
+    await expect(awaitMarkers(() => false, [child], pause)).rejects.toThrow('child 0 failed before every ready marker existed: killed')
+  })
+})
+
+describe('startWhenReady opens the gate and drains survivors on a failed wait', () => {
+  it('lets a surviving child exit before reporting the failure', async () => {
+    const order: string[] = []
+    let release!: () => void
+    const survivor = new Promise<void>((resolve) => { release = () => setImmediate(() => { order.push('survivor exited'); resolve() }) })
+    const openGate = () => { order.push('gate opened'); release() }
+    await expect(startWhenReady(() => false, [Promise.reject(new Error('spawn ENOENT')), survivor], async () => {}, openGate))
+      .rejects.toThrow('child 0 failed before every ready marker existed: spawn ENOENT')
+    expect(order).toEqual(['gate opened', 'survivor exited'])
+  })
+
+  it('opens the gate once when every marker exists', async () => {
+    let opened = 0
+    await startWhenReady(() => true, [new Promise(() => {})], async () => {}, () => { opened++ })
+    expect(opened).toBe(1)
+  })
+})
 
 describe('awaitMarkers stops waiting for ready markers once a child has settled', () => {
   const boundedPause = () => {
@@ -302,8 +355,7 @@ describe('pilot parent decision store', () => {
         return childJson(spawn(process.execPath, [PROCESS, file, root, runId, index === 16 ? 'fallback' : 'parent', gate, label, process.env.WT_DECISION_MUTANT || '']), label)
       })
       const markersReady = () => Array.from({ length: 17 }, (_, index) => existsSync(`${gate}.${index}.ready`)).every(Boolean)
-      // Opening the gate in finally releases the children still blocked on it when the wait fails.
-      try { await awaitMarkers(markersReady, children, () => new Promise((resolve) => setTimeout(resolve, 5))) } finally { writeFileSync(gate, '') }
+      await startWhenReady(markersReady, children, () => new Promise((resolve) => setTimeout(resolve, 5)), () => writeFileSync(gate, ''))
       const results = await Promise.all(children)
       const winners = results.filter((result) => !result.loser)
       expect(winners, `iteration ${iteration}`).toHaveLength(1)
