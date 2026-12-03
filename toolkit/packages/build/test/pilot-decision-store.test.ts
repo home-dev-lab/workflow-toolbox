@@ -35,22 +35,26 @@ function childJson(child: JsonChild, label: string): Promise<RaceResult> {
 describe('childJson settles a race child only once its output is complete', () => {
   const fakeChild = (): JsonChild => Object.assign(new EventEmitter(), { stdout: new EventEmitter() })
 
-  it('reads the whole stdout when exit arrives before the last data chunk', async () => {
+  it('stays pending at exit and reads the whole stdout when the last chunk arrives after exit', async () => {
     const child = fakeChild()
+    let settled = false
     const result = childJson(child, '0')
+    void result.then(() => { settled = true }, () => { settled = true })
+    child.stdout!.emit('data', '{"source":"parent",')
     child.emit('exit', 0, null)
-    child.stdout!.emit('data', '{"source":"parent","winner":"0"}')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(settled).toBe(false)
+    child.stdout!.emit('data', '"winner":"0"}')
     child.emit('close', 0, null)
     await expect(result).resolves.toEqual({ source: 'parent', winner: '0' })
   })
 
-  it('rejects, rather than hangs, when a child that exited 0 wrote no JSON', async () => {
+  it('rejects, rather than hangs, when a child that exited 0 wrote nothing', async () => {
     const child = fakeChild()
     const result = childJson(child, '3')
-    child.stdout!.emit('data', 'not json')
     child.emit('exit', 0, null)
     child.emit('close', 0, null)
-    await expect(result).rejects.toThrow('child 3 wrote unparseable output "not json"')
+    await expect(result).rejects.toThrow('child 3 wrote unparseable output ""')
   })
 })
 
