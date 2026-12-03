@@ -80,7 +80,8 @@ function readWorktreeMarker(marker) {
   return recorded && path.isAbsolute(recorded) ? recorded : null
 }
 
-function currentMarker(marker) {
+// The worktree a host directory's marker names, or null when it is absent or invalid.
+export function currentMarker(marker) {
   try { return readWorktreeMarker(marker) } catch { return null }
 }
 
