@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { appendFileSync, existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { appendSupervisorJournal, argvSummary, classifyLane, inspectProcess, latestWorktreeWrite, readLogTail, shellQuote, supervisionPaths, supervisionSlots, terminateLane } from './lib/lane-supervisor-core.mjs'
+import { appendSupervisorJournal, argvSummary, classifyLane, inspectProcess, latestWorktreeWrite, readLogTail, shellQuote, terminateLane } from './lib/lane-supervisor-core.mjs'
 import { isLiveSandboxedLane, laneDescendantPids, posixCommandArgs, registeredWorktrees, reportableOpencodeArgv, stagingLaneDirs, suiteUmbrellaWorktrees } from './lib/lane-live-scan.mjs'
 import { terminateOrphanWatchers as terminateWatchers } from './lib/lane-watcher-orphans.mjs'
 import { ancestorPids, isOpencodeCommand, ownedOpencodePids, reportUnattributed } from './lib/lane-opencode-attribution.mjs'
@@ -14,6 +14,7 @@ import { resolveWorkflowToolboxOption } from './lib/plugin-options.mjs'
 import { createLaneExitNotices } from './lib/lane-exit-notices.mjs'
 import { launcherRestartFlag, sessionLauncherNotice } from './lib/launcher-routing.mjs'
 import { writeLauncherLine } from './lib/host/launcher-event-io.mjs'
+import { createWatcherRecordReader } from './lib/host/lane-watch-records.mjs'
 
 const CONTROL = fileURLToPath(new URL('./wt-lane-control.mjs', import.meta.url))
 const LAUNCHER = fileURLToPath(new URL('./wt-lane.mjs', import.meta.url))
@@ -65,30 +66,11 @@ function parse(argv) {
   return out
 }
 
-function records(project, staging = stagingLaneDirs(project)) {
+function records(project, reader, staging = stagingLaneDirs(project), includeSettled = false) {
   const git = registeredWorktrees(project)
   const umbrella = suiteUmbrellaWorktrees(project)
   const worktrees = new Set([project, ...(git.status === 'known' ? git.worktrees : []), ...(umbrella.status === 'known' ? umbrella.worktrees : []), ...staging])
-  const out = []
-  for (const worktree of worktrees) {
-    for (const slot of supervisionSlots(worktree)) {
-      const paths = supervisionPaths(worktree, null, slot)
-      let currentRunId = null
-      try { currentRunId = JSON.parse(readFileSync(paths.pointer, 'utf8')).runId } catch {}
-      let names = []
-      try { names = readdirSync(paths.dir).filter((name) => /^\d+-\d+\.json$/.test(name)) } catch {}
-      if (currentRunId) names.sort((a, b) => Number(b === `${currentRunId}.json`) - Number(a === `${currentRunId}.json`))
-      for (const name of names) try {
-        const record = JSON.parse(readFileSync(path.join(paths.dir, name), 'utf8'))
-        Object.defineProperties(record, {
-          __recordWorktree: { value: worktree },
-          __supervisionSlot: { value: slot },
-        })
-        out.push(record)
-      } catch {}
-    }
-  }
-  return out
+  return reader.read(worktrees, { includeSettled })
 }
 
 async function continueSweeping(sweep, pollSeconds) {
@@ -207,7 +189,8 @@ function createWatcherState(options, stallMinutes, cleanupMode, dataDir) {
     notified.add(key)
   }
   const journal = createWatcherJournal(dataDir)
-  return { options, stallMinutes, cleanupMode, notified, exitNotices, journaled, episodeStarts, tracePath, notice, journal }
+  const recordReader = createWatcherRecordReader()
+  return { options, stallMinutes, cleanupMode, notified, exitNotices, journaled, episodeStarts, tracePath, notice, journal, recordReader }
 }
 
 function reportWatcherOrphans(watcherOrphans, { notified, notice, journal }) {
@@ -377,6 +360,7 @@ function inspectWatcherRecord(record, state, liveChildren, verifiedChildren) {
   reportRecordDecision(record, recordNotice, state)
   inspectRecordStall(record, verdict, processRecord, recordNotice, state)
   inspectRecordCleanup(record, verdict, processRecord, recordNotice, state)
+  state.recordReader.settle(record, verdict)
 }
 
 function reportBrokers(table, { notified, journal }) {
@@ -395,7 +379,7 @@ function sweepWatcher(state) {
   const helperFixture = readHelperFixture()
   const table = helperFixture === null ? listProcessTable(hostAdapter) : { supported: true, processes: helperFixture.map(helperFixtureRow) }
   reportIdleHelpers(table, helperFixture, state)
-  const known = records(options.project, [...staging, ...processRecordDirs(options.project, table)])
+  const known = records(options.project, state.recordReader, [...staging, ...processRecordDirs(options.project, table)], Boolean(state.tracePath))
   disableWatchedTrace(state, known)
   const liveChildren = []
   const verifiedChildren = new Set()
