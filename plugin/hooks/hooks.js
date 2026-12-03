@@ -45,6 +45,7 @@ export const WORKFLOW_TOOLBOX_LAYOUT = Object.freeze({
     pilotRunner: ['wt-pilot-runner.mjs', 'wt-pilot-runner'],
     companion: 'codex-companion.mjs',
     artifactServer: 'wt-artifact-server.mjs',
+    suiteLock: ['wt-suite-lock.mjs', 'wt-suite-lock'],
   },
   executables: { opencode: 'opencode', codex: 'codex', bun: 'bun', pythonPattern: '^python(?:\\d+(?:\\.\\d+)*)?$' },
   services: { brokerPackage: 'atrium', brokerPathPattern: '(?:^|/)atrium(?:/|$)', brokerLabel: 'Atrium broker' },
@@ -227,6 +228,12 @@ function knownDetails(row) {
   if (gates.length) details.push(`gates | ${gates.map(([name, value]) => `${name}: ${value}`).join(' | ')}`);
   if (review.length) details.push(`review | ${review.map(([name, value]) => `${name}: ${value}`).join(' | ')}`);
   return details;
+}
+
+// Detail limits are muted notes, never part of the "could not be listed" warning.
+function detailLimitLines(Text, snapshot) {
+  if (snapshot.discovery === 'unknown' || !Array.isArray(snapshot.detailLimits)) return [];
+  return snapshot.detailLimits.map(limit => node(Text, { dimColor: true, wrap: 'wrap' }, limit));
 }
 
 export function renderPane(ui, snapshot, expanded, selected, currentProject, allProjects, actions) {
@@ -705,7 +712,7 @@ export function renderPane(ui, snapshot, expanded, selected, currentProject, all
       control({ key: 'close', plain: true, onPress: actions.close }, 'Close', COLORS.close),
     ),
     snapshot.discovery !== 'unknown' ? node(Text, { dimColor: true }, updateText) : null,
-    ...lines,
+    ...detailLimitLines(Text, snapshot), ...lines,
   );
   const visibleKeys = new Set();
   const sanitized = sanitizePaneTree(tree, '$', repairs, visibleKeys);

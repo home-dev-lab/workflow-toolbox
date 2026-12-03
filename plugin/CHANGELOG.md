@@ -14,6 +14,25 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   the lane running. The observed model helper no longer inherits `NODE_DEBUG`,
   `NODE_DEBUG_NATIVE` or `NODE_OPTIONS` from its parent.
 
+### Fixed
+
+- The What is running pane no longer misses live worktrees when the worktrees directory holds
+  thousands of idle entries. The collector now finds live work first, from processes whose
+  working directory is inside a worktree and from liveness, lane and suite-lock records. Only
+  after that does it walk the directory. Its caps now limit how much detail it reads, never
+  which live entries it finds. A detail cut shows as a muted note naming what was cut, not as
+  the "could not be listed" warning. A worktree without a lane directory no longer makes
+  discovery partial.
+- Command lines shown in the pane are redacted per argument. Secret flags and the value that
+  follows them, `key=value` pairs with secret names, credentials in URLs and authorization
+  headers are all redacted.
+
+### Changed
+
+- In a project-scoped view, the pane no longer shows the suite-lock holder line from another
+  project. A liveness record without a worktree is shown only when a lifecycle, lane or spawn
+  record ties it to the project.
+
 ## [0.204.0] - 2026-11-30
 
 ### Added
