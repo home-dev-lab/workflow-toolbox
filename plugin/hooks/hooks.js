@@ -805,14 +805,230 @@ function sessionIdentity(session, name, project) {
   return name && (!project || name.toLowerCase() !== project.toLowerCase()) ? name : session.sessionId?.slice(0, 8) || null;
 }
 
+// The host gives the pane's window height as props.scroll.bodyRows; there is no props.bodyRows.
+function paneBodyRows(event) {
+  return event.props?.scroll?.bodyRows;
+}
+
+function boundedPaneRows(rows) {
+  return Number.isFinite(rows) && rows > 0;
+}
+
+export function compactSessionHeader({ Box, Text, fixedText }, session, columns, bounded) {
+  const label = sessionLabelOf(session);
+  if (bounded) return [node(Box, { key: `session-header:${session.id}` }, fixedText({ bold: true, wrap: 'wrap' }, `═ ${label}`))];
+  return [
+    node(Box, { key: `session-rule:${session.id}`, flexDirection: 'column' }, node(Text, {}, ''), node(Text, { dimColor: true }, '═'.repeat(Math.min(40, columns - 12)))),
+    node(Box, { key: `session-header:${session.id}` }, fixedText({ bold: true, wrap: 'wrap' }, label)),
+  ];
+}
+
+function paneNodeChildren(tree) {
+  return [tree?.props?.children].flat().filter((child) => child !== null && child !== undefined);
+}
+
+function paneNodeText(tree) {
+  if (typeof tree === 'string') return tree;
+  return paneNodeChildren(tree).map(paneNodeText).join('');
+}
+
+function paneNodeWidth(tree) {
+  if (typeof tree === 'string') return cellWidth(tree);
+  const props = tree.props || {};
+  if (Number.isFinite(props.width)) return props.width;
+  const children = paneNodeChildren(tree);
+  return paneContentWidth(props, children) + (props.paddingLeft || 0) + (props.paddingRight || 0);
+}
+
+function paneColumnGap(props) {
+  return props.columnGap ?? props.gap ?? 0;
+}
+
+function paneContentWidth(props, children) {
+  if (!children.length && typeof props.label === 'string') return cellWidth(props.label);
+  const widths = children.map(paneNodeWidth);
+  return props.flexDirection === 'row'
+    ? widths.reduce((sum, width) => sum + width, 0) + Math.max(0, children.length - 1) * paneColumnGap(props)
+    : Math.max(0, ...widths);
+}
+
+function paneLeafText(tree, children) {
+  if (!children.length && typeof tree.props?.label === 'string') return tree.props.label;
+  return children.some((child) => typeof child === 'string') ? paneNodeText(tree) : null;
+}
+
+function paneRowRows(children, props, width) {
+  let rows = 0, lineWidth = 0, lineHeight = 0, items = 0;
+  for (const child of children) {
+    const childWidth = paneNodeWidth(child);
+    const gap = items ? paneColumnGap(props) : 0;
+    if (items && lineWidth + gap + childWidth > width) {
+      rows += lineHeight;
+      lineWidth = 0;
+      lineHeight = 0;
+      items = 0;
+    }
+    lineWidth += (items ? gap : 0) + Math.min(childWidth, width);
+    lineHeight = Math.max(lineHeight, paneNodeRows(child, Math.max(1, Math.min(childWidth, width))));
+    items += 1;
+  }
+  return rows + lineHeight;
+}
+
+function paneAvailableWidth(props, columns) {
+  return Math.max(1, Math.min(columns, props.width || columns) - (props.paddingLeft || 0) - (props.paddingRight || 0));
+}
+
+const paneGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const paneTextRowsMemo = new Map();
+
+function paneClusterWidths(value) {
+  if (/^[\x20-\x7e]*$/.test(value)) return Array.from(value, () => 1);
+  return [...paneGraphemes.segment(value)].map(({ segment }) => paneClusterWidth(segment));
+}
+
+function paneClusterWidth(cluster) {
+  const cells = cellWidth(cluster);
+  return /[\ufe0f\u20e3\u200d\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}]|\p{Extended_Pictographic}/u.test(cluster)
+    ? Math.max(cells, 2) : cells;
+}
+
+function paneWrapClusters(state, widths, width) {
+  for (const size of widths) {
+    if (size > 0 && state.used > 0 && state.used + size > width) {
+      state.rows += 1;
+      state.used = 0;
+    }
+    state.used += size;
+  }
+}
+
+function paneLineRows(line, width) {
+  const glyph = { rows: 1, used: 0 }, word = { rows: 1, used: 0 };
+  paneWrapClusters(glyph, paneClusterWidths(line), width);
+  for (const [index, value] of line.split(' ').entries()) {
+    const widths = paneClusterWidths(value);
+    const size = widths.reduce((sum, cells) => sum + cells, 0);
+    let space = index > 0 ? 1 : 0;
+    if (word.used > 0 && word.used + space + size > width) {
+      word.rows += 1;
+      word.used = 0;
+      space = 0;
+    }
+    paneWrapClusters(word, space ? [space, ...widths] : widths, width);
+  }
+  // Word breaks drop spaces; hard wrapping can still spend rows displaying those cells.
+  return Math.max(glyph.rows, word.rows);
+}
+
+export function paneTextRows(text, columns) {
+  const width = Math.max(1, columns);
+  const key = text.length <= 512 ? `${width}:${text}` : null;
+  if (key !== null && paneTextRowsMemo.has(key)) return paneTextRowsMemo.get(key);
+  const rows = text.split('\n').reduce((sum, line) => sum + paneLineRows(line, width), 0);
+  if (key === null) return rows;
+  if (paneTextRowsMemo.size >= 2000) paneTextRowsMemo.clear();
+  paneTextRowsMemo.set(key, rows);
+  return rows;
+}
+
+function paneNodeRows(tree, columns) {
+  if (typeof tree === 'string') return paneTextRows(tree, columns);
+  const props = tree.props || {};
+  const children = paneNodeChildren(tree);
+  const width = paneAvailableWidth(props, columns);
+  const text = paneLeafText(tree, children);
+  if (text !== null) return Math.max(props.height || 0, paneTextRows(text, width));
+  const height = props.flexDirection === 'row'
+    ? paneRowRows(children, props, width)
+    : children.reduce((sum, child) => sum + paneNodeRows(child, width), 0);
+  return Math.max(props.height || 0, height);
+}
+
+function cutPaneMarker(sessions, kept, marker) {
+  const names = sessions.slice(kept).flatMap((entry) => entry.names);
+  return { kind: 'fixed', node: marker(`${names.length} more not shown: ${names.join(', ')}`) };
+}
+
+function insertPaneMarker(entries, kept, marker) {
+  const output = [];
+  let remaining = kept;
+  let inserted = false;
+  for (const entry of entries) {
+    if (entry.kind !== 'session') { output.push(entry); continue; }
+    if (remaining > 0) output.push(entry);
+    if (!inserted && remaining === 0) { output.push(marker); inserted = true; }
+    remaining = Math.max(0, remaining - 1);
+  }
+  return output;
+}
+
+function exhaustedPaneEntries(entries, sessions, marker) {
+  const named = entries.filter((entry) => entry.names?.length);
+  if (!named.length) return entries;
+  const cut = cutPaneMarker(named, 0, marker);
+  return [cut, ...entries.filter((entry) => entry.kind !== 'session'), ...sessions];
+}
+
+export function fitPaneEntries(entries, bodyRows, columns, marker) {
+  if (!boundedPaneRows(bodyRows)) return entries;
+  const sessions = entries.filter((entry) => entry.kind === 'session');
+  const heights = sessions.map((entry) => paneNodeRows(entry.node, columns));
+  const fixedRows = entries.filter((entry) => entry.kind !== 'session').reduce((sum, entry) => sum + paneNodeRows(entry.node, columns), 0);
+  let height = heights.reduce((sum, rows) => sum + rows, fixedRows);
+  if (height <= bodyRows) return entries;
+  if (!sessions.length) return exhaustedPaneEntries(entries, sessions, marker);
+  let kept = sessions.length;
+  let cut;
+  do {
+    kept -= 1;
+    height -= heights[kept];
+    cut = cutPaneMarker(sessions, kept, marker);
+  } while (kept > 0 && height + paneNodeRows(cut.node, columns) > bodyRows);
+  // If fixed/opened content exhausts the budget, discovery names take the first rows.
+  // The supported window must still be tall enough for the marker itself.
+  if (!kept && height + paneNodeRows(cut.node, columns) > bodyRows) return exhaustedPaneEntries(entries, sessions, marker);
+  // Cut sessions stay below every entry, so the host can still scroll to them and open them.
+  return [...insertPaneMarker(entries, kept, cut), ...sessions.slice(kept)];
+}
+
+function sessionActorNames(actor) {
+  const worktree = String(actor.worktree || '').replaceAll('\\', '/');
+  const name = worktree.includes('/worktrees/') ? worktree.slice(worktree.lastIndexOf('/worktrees/') + 11) : pathBase(worktree);
+  return [name || actor.label, ...(actor.lanes || []).flatMap(sessionActorNames), ...(actor.children || []).flatMap(sessionActorNames)].filter(Boolean);
+}
+
+function sessionPaneNames(session) {
+  const actors = [...(session.actors || []), ...(session.cards || []).flatMap((card) => card.actors || [])];
+  const names = actors.flatMap(sessionActorNames);
+  return names.length ? names : [sessionLabelOf(session)];
+}
+
+// A session the person opened a detail in is never dropped: it counts as a fixed entry.
+function holdsOpenDetail(tree) {
+  if (!tree || typeof tree !== 'object') return false;
+  return String(tree.props?.key || '').startsWith('open-') || paneNodeChildren(tree).some(holdsOpenDetail);
+}
+
+function fitPaneTree(tree, sessions, bodyRows, columns, Text) {
+  if (!boundedPaneRows(bodyRows) || !Array.isArray(sessions)) return tree;
+  const byKey = new Map(sessions.map((session) => [session.id, session]));
+  const entries = paneNodeChildren(tree).map((child) => {
+    const session = byKey.get(child.props?.key);
+    if (!session) return { kind: 'fixed', node: child };
+    return { kind: holdsOpenDetail(child) ? 'fixed' : 'session', node: child, names: sessionPaneNames(session) };
+  });
+  const fitted = fitPaneEntries(entries, bodyRows, columns, (label) => node(Text, { dimColor: true, wrap: 'wrap' }, label));
+  return { ...tree, props: { ...tree.props, children: fitted.map((entry) => entry.node) } };
+}
+
+
 function groupPaneWork(ctx) {
-  const { snapshot, grouped, Box, Text, columns, fixedText } = ctx;
+  const { snapshot, grouped, Box, Text, columns, fixedText, actions } = ctx;
   if (Array.isArray(snapshot.sessions)) for (const session of snapshot.sessions) {
     const cards = (session.cards || []).flatMap((card, index) => sessionCard(ctx, session, card, index)).filter(Boolean);
-    const sessionLabel = sessionLabelOf(session);
     grouped.push(node(Box, { key: session.id, flexDirection: 'column' },
-      node(Box, { key: `session-rule:${session.id}`, flexDirection: 'column' }, node(Text, {}, ''), node(Text, { dimColor: true }, '═'.repeat(Math.min(40, columns - 12)))),
-      node(Box, { key: `session-header:${session.id}` }, fixedText({ bold: true, wrap: 'wrap' }, sessionLabel)),
+      ...compactSessionHeader({ Box, Text, fixedText }, session, columns, boundedPaneRows(actions.bodyRows)),
       ...cards,
       ...(session.actors || []).map((actor) => renderHierarchyActor(ctx, actor, 1)),
     ));
@@ -999,9 +1215,9 @@ function paneTree(ctx, lines) {
 }
 
 function finishPaneTree(ctx, tree) {
-  const { repairs, actions } = ctx;
+  const { repairs, actions, snapshot, columns, Text } = ctx;
   const visibleKeys = new Set();
-  const sanitized = sanitizePaneTree(tree, '$', repairs, visibleKeys);
+  const sanitized = sanitizePaneTree(fitPaneTree(tree, snapshot.sessions, actions.bodyRows, columns, Text), '$', repairs, visibleKeys);
   for (const key of actions.buttonHandlers?.keys() || []) if (!visibleKeys.has(key)) actions.buttonHandlers.delete(key);
   if (repairs.length) actions.onRepair?.(repairs);
   return sanitized;
@@ -1255,7 +1471,7 @@ function paneActions(state, clientButton, $, event, close) {
     toggle: (id) => { state.expanded.has(id) ? state.expanded.delete(id) : state.expanded.add(id); $.ui.invalidate('ui.render'); },
     select: (id, phase) => { state.selected.get(id) === phase ? state.selected.delete(id) : state.selected.set(id, phase); $.ui.invalidate('ui.render'); },
     closeView: (id) => { state.selected.delete(id); $.ui.invalidate('ui.render'); },
-    bodyColumns: event.props?.bodyColumns,
+    bodyColumns: event.props?.bodyColumns, bodyRows: paneBodyRows(event),
     onRepair: (repairs) => recordRenderEvent(state, 'repaired-tree', `${repairs.length} string(s); first ${repairs[0].path}`, event.props),
   };
 }

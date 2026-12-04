@@ -23,6 +23,12 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   which live entries it finds. A detail cut shows as a muted note naming what was cut, not as
   the "could not be listed" warning. A worktree without a lane directory no longer makes
   discovery partial.
+- When the host gives the pane's height, session headers wrap their full labels. Sessions
+  that do not fit are named in a "N more not shown" marker and move below every other entry,
+  where scrolling still reaches them. A session whose detail you opened is never moved.
+  If fixed or opened content leaves no room for the marker, it goes first and also names
+  the opened sessions. Every worktree remains named in the visible rows when the window
+  can hold the marker itself.
 - Command lines shown in the pane are redacted per argument. Secret flags and the value that
   follows them, `key=value` pairs with secret names, credentials in URLs and authorization
   headers are all redacted.
