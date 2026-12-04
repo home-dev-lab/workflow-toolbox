@@ -141,6 +141,7 @@ export const spawningTestFiles = [
   'packages/build/test/model-fallback.test.ts',
   'packages/build/test/no-committed-conflict-markers.test.ts',
   'packages/build/test/no-progress-md-on-shipped-surfaces.test.ts',
+  'packages/build/test/no-real-deps.test.ts',
   'packages/build/test/node-import-flag-url.test.ts',
   'packages/build/test/observer-pairing-check.test.ts',
   'packages/build/test/observer-pairing-guard-hook.test.ts',

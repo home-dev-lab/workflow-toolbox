@@ -9,6 +9,9 @@ import { createHash } from 'node:crypto'
 import { constants as osConstants } from 'node:os'
 import { applyLanePriority } from './lib/host/lane-priority.mjs'
 import { laneSuiteLockPriority } from './lib/suite-lock-priority.mjs'
+import { callerVerifyDeps, laneWorkerEnv, PNPM_VERIFY_DEPS_SPELLINGS } from './lib/lane-worker-env.mjs'
+export { laneWorkerEnv } from './lib/lane-worker-env.mjs'
+import { createLaneWorkerState } from './lib/lane-worker-state.mjs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveConsent } from './lib/lane-consent-check-core.mjs'
@@ -125,12 +128,8 @@ const GATE_ASSIGNMENT = /^[A-Za-z_]\w*=/
 const GATE_SECTION_EXEMPTIONS = '--owner pilot; --role critic|review|refutation; --no-gate-section <reason> (read-only work; reason recorded in the run log)'
 const LANE_VALUE_OPTIONS = { '--brief-receipt': 'briefReceipt', '--no-gate-section': 'noGateSectionReason', '--launcher-agent': 'launcherAgentId' }
 const laneOptionValue = (arg, value) => value ?? (arg === '--launcher-agent' ? '' : null)
-const PNPM_VERIFY_DEPS_ENV = 'pnpm_config_verify_deps_before_run'
-// The spellings pnpm reads on Linux; the launcher honours exactly these, in the environment and in a brief.
-const PNPM_VERIFY_DEPS_SPELLINGS = Object.freeze([PNPM_VERIFY_DEPS_ENV, PNPM_VERIFY_DEPS_ENV.toUpperCase()])
 const NPM_VERIFY_DEPS_BRIEF = /\b(?:npm_config_verify_deps_before_run|NPM_CONFIG_VERIFY_DEPS_BEFORE_RUN)\b/
 const PNPM_VERIFY_DEPS_BRIEF = /\b(?:pnpm_config_verify_deps_before_run|PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN)\b/
-const callerVerifyDeps = (env) => PNPM_VERIFY_DEPS_SPELLINGS.filter((name) => env[name] !== undefined).map((name) => [name, env[name]])
 
 function isRunnableGateLine(line) {
   const folded = line.replace(/\s+/g, ' ').replace(PNPM_RUN_FORM, 'pnpm ')
@@ -916,18 +915,6 @@ function laneLockPriority(value) {
     const level = laneSuiteLockPriority({ priority: value })
     return level === 'release' ? LOCK_PRIORITY_REFUSED : level
   } catch { return LOCK_PRIORITY_REFUSED }
-}
-
-/**
- * An env carrying the effective lane priority. Used twice: for the worker, which hands its env to the host-side
- * suite-lock broker (lane-sandbox.mjs, the broker bridge, which reads WT_SUITE_LOCK_PRIORITY); and for the opencode
- * child, whose env filter would otherwise drop it. A declaration wins over the ambient level, else P2.
- * Dependency verification defaults off so pnpm cannot recreate an offline lane's install before running a gate;
- * a caller's own value, in either spelling pnpm reads, is kept and gains no default beside it.
- */
-export function laneWorkerEnv(env, lockPriority, launcherAgentId = env.WT_LAUNCHER_AGENT) {
-  const verifyDeps = callerVerifyDeps(env).length ? {} : { [PNPM_VERIFY_DEPS_ENV]: 'false' }
-  return { ...env, ...verifyDeps, ...(launcherAgentId ? { WT_LAUNCHER_AGENT: launcherId(launcherAgentId) } : {}), WT_SUITE_LOCK_CONTEXT: 'lane', WT_SUITE_LOCK_PRIORITY: laneSuiteLockPriority({ priority: lockPriority ?? undefined }, env) }
 }
 
 // Preserve only this caller-owned pnpm choice across the model environment filter; the default stays in laneWorkerEnv.
@@ -2032,19 +2019,15 @@ function initialiseWorkerState(opts, consentModules, session, child, captures, {
   const { runId, fd, statePaths, args } = session
   const { workerIdentity, workerCapture, childIdentity, childCapture } = captures
   const baseState = { version: 1, runId, state: 'running', owner: opts.owner, ownerSessionId: process.env.CLAUDE_CODE_SESSION_ID ?? null, launcherAgentId: opts.launcherAgentId, ownerToken: opts.ownerToken, ...runningWorkerIdentity(workerIdentity, workerCapture), ...runningChildIdentity(child, childIdentity, childCapture), worktree: opts.dir, log: opts.log, sandbox: child.laneSandbox?.line ?? null, launchedAt: new Date().toISOString(), timeoutSeconds: opts.timeout, decisionGraceSeconds: opts.decisionGrace, decisionTransitionBoundMs: DECISION_TRANSITION_BOUND_MS, maxExtensions: opts.maxExtensions, extensionCount: 0, defaultDecision: 'extend' }
-  let currentState = baseState
-  const writeState = (extra) => {
-    currentState = { ...currentState, ...extra }
-    consentModules.writeJsonAtomic(stateFile, currentState)
-    return true
-  }
+  const state = createLaneWorkerState(baseState, stateFile, (file, value) => consentModules.writeJsonAtomic(file, value))
+  const { writeState } = state
   rmSync(decisionFile, { force: true })
   const firstTimeoutAt = new Date(Date.now() + opts.timeout * 1000).toISOString()
   writeState({ timeoutAt: firstTimeoutAt, decisionTransitionDueAt: new Date(Date.parse(firstTimeoutAt) + DECISION_TRANSITION_BOUND_MS).toISOString(), unattendedMaxSeconds: unattendedMaxSeconds(opts), idleWindowSeconds: opts.idleWindow, idleTimeoutSeconds: opts.idleTimeout, extensions: [] })
-  appendLaneReceipt(fd, laneBoundLine(opts, currentState.unattendedMaxSeconds))
+  appendLaneReceipt(fd, laneBoundLine(opts, state.current().unattendedMaxSeconds))
   consentModules.writeJsonAtomic(statePaths.pointer, { version: 1, runId })
   journal({ event: 'launched', pid: child.pid, argv: consentModules.argvSummary(['opencode', ...args]), worktree: opts.dir, owner: opts.owner })
-  return { baseState, current: () => currentState, writeState, firstTimeoutAt }
+  return { baseState, ...state, firstTimeoutAt }
 }
 
 function createWorkerLifecycle(launch, consentModules, session, child, state, decisionFile, journal) {

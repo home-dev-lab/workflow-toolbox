@@ -77,11 +77,11 @@ function readInput() {
  *  per-file status lines (`  <file>: <status>`) into a Map<file, {status, location}>. Never throws —
  *  a missing/failed child (broken install, no such dir handled fine by install-rules
  *  itself) just yields an empty map, which contributes nothing to the merge. */
-function checkDir(dir, set = 'rules', locationKind = 'static', project = null, onFailure = () => {}, timeout = 5_000) {
+function checkDir(dir, set = 'rules', locationKind = 'static', project = null, onFailure = () => {}, timeout = 5_000, dependencies = {}) {
   const map = new Map()
   map.orphans = []
   map.complete = false
-  const checked = spawnCheck(dir, set, project, onFailure, timeout)
+  const checked = spawnCheck(dir, set, project, onFailure, timeout, dependencies.spawnSync ?? spawnSync)
   if (!checked) return map
   const stdout = checkStdout(checked.response, onFailure)
   for (const line of stdout.split('\n')) parseStatusLine(map, line, dir, locationKind)
@@ -93,11 +93,11 @@ function checkCompleted(checked) {
   return !checked.response?.error && checked.response?.status === 0 && !checked.response?.signal
 }
 
-function spawnCheck(dir, set, project, onFailure, timeout) {
+function spawnCheck(dir, set, project, onFailure, timeout, spawn) {
   try {
     // The installer takes its project on-demand root from its cwd: run it from the hook's project.
     // A project that no longer exists fails the spawn, which reads as nothing checked (silence).
-    const response = spawnSync(process.execPath, [INSTALL_RULES, '--check', '--set', set, '--dir', dir], {
+    const response = spawn(process.execPath, [INSTALL_RULES, '--check', '--set', set, '--dir', dir], {
       encoding: 'utf8',
       timeout,
       ...(project ? { cwd: project } : {}),
@@ -142,20 +142,21 @@ function stalePhysicalCopies(map, merged) {
     !['duplicate', 'misplaced', 'unverified'].includes(merged.get(file)?.bucket))
 }
 
-function refreshLocation(map, copies, set, project, started) {
-  const remaining = REFRESH_BUDGET_MS - RECHECK_RESERVE_MS - (Date.now() - started)
+function refreshLocation(map, copies, set, project, started, dependencies) {
+  const remaining = REFRESH_BUDGET_MS - RECHECK_RESERVE_MS - (dependencies.now() - started)
   if (remaining <= 0) return { map, refreshed: [] }
   const { location, locationKind } = copies[0][1]
   try {
     const selection = copies.flatMap(([file]) => ['--refresh-file', file])
-    spawnRefreshInstaller(process.execPath, [INSTALL_RULES, '--set', set, '--install', '--refresh-only', '--dir', location, ...selection], {
+    const spawn = dependencies.spawnSync ?? spawnRefreshInstaller
+    spawn(process.execPath, [INSTALL_RULES, '--set', set, '--install', '--refresh-only', '--dir', location, ...selection], {
       encoding: 'utf8', cwd: project, timeout: remaining,
     })
   } catch {
     // A failed child still needs a check: publication may have preceded a journal failure.
   }
   const checked = checkDir(location, set, locationKind, project, () => {},
-    Math.max(1, REFRESH_BUDGET_MS - (Date.now() - started)))
+    Math.max(1, REFRESH_BUDGET_MS - (dependencies.now() - started)), dependencies)
   if (!checked.size) return { map, refreshed: [] }
   const refreshed = copies.filter(([file]) => /^UP-TO-DATE\b/.test(checked.get(file)?.status ?? ''))
     .map(([file, finding]) => ({ file, ...finding, afterStatus: checked.get(file).status }))
@@ -170,12 +171,12 @@ function overlayRecheck(prior, checked) {
   return combined
 }
 
-function refreshSet(maps, set, project, started, refreshed) {
+function refreshSet(maps, set, project, started, refreshed, dependencies) {
   const merged = mergedFiles(maps)
   for (let index = 0; index < maps.length; index++) {
     const copies = stalePhysicalCopies(maps[index], merged)
     if (!copies.length) continue
-    const result = refreshLocation(maps[index], copies, set, project, started)
+    const result = refreshLocation(maps[index], copies, set, project, started, dependencies)
     maps[index] = result.map
     refreshed.push(...result.refreshed)
   }
@@ -428,11 +429,11 @@ function triggerLines(file, finding, installCmd, event) {
 }
 
 /** Scripts live only in the active config. Compare the rendered shim, never its canonical body. */
-function scriptDriftMessage(configDir, project, installCmd, rootState, skipped) {
+function scriptDriftMessage(configDir, project, installCmd, rootState, skipped, dependencies) {
   const dir = path.join(configDir, 'scripts')
   const lines = []
   let failed = false
-  const findings = checkDir(dir, 'scripts', 'static', project, () => { failed = true })
+  const findings = checkDir(dir, 'scripts', 'static', project, () => { failed = true }, 5_000, dependencies)
   if ((failed || !findings.size) && hasAdoptedScripts(dir)) {
     return `workflow-toolbox scripts drift check could not run in ${dir}; restore the installed plugin and re-check with \`${checkRemedy(installCmd, 'scripts', dir)} --fail-on-drift\`.`
   }
@@ -594,9 +595,9 @@ function resolveEvent(input) {
 }
 
 function addSetUpdates(maps, set, context) {
-  const { root, event, explicitSessionStart, noticeOnly, rootState, started, sections, refreshed } = context
+  const { root, event, explicitSessionStart, noticeOnly, rootState, started, sections, refreshed, dependencies } = context
   if (event !== 'SessionStart' || rootState.kind === 'stale') return
-  if (explicitSessionStart && !noticeOnly) refreshSet(maps, set, root, started, refreshed)
+  if (explicitSessionStart && !noticeOnly) refreshSet(maps, set, root, started, refreshed, dependencies)
   sections.push(...orphanMessages(maps))
 }
 
@@ -613,13 +614,13 @@ function versionFilteredFindings(maps, rootState, skipped) {
 }
 
 function appendAdoptionSections(context) {
-  const { sets, root, configDir, roots, event, noticeOnly, rootState, sections, skipped } = context
+  const { sets, root, configDir, roots, event, noticeOnly, rootState, sections, skipped, dependencies } = context
   for (const { set, subdirs } of sets) {
     const maps = []
     for (const subdir of subdirs) {
       const locationKind = subdir === 'rules-on-demand' ? 'on-demand' : 'static'
-      maps.push(checkDir(path.join(root, '.claude', subdir), set, locationKind, root))
-      maps.push(checkDir(path.join(configDir, subdir), set, locationKind, root))
+      maps.push(checkDir(path.join(root, '.claude', subdir), set, locationKind, root, undefined, undefined, dependencies))
+      maps.push(checkDir(path.join(configDir, subdir), set, locationKind, root, undefined, undefined, dependencies))
     }
     if (maps.every((m) => m.size === 0)) continue
     addSetUpdates(maps, set, context)
@@ -632,16 +633,25 @@ function appendAdoptionSections(context) {
   }
 }
 
-export function main() {
-  const started = Date.now()
-  const input = readInput()
+function hookProjectRoot(input) {
+  return typeof input.cwd === 'string' && input.cwd ? input.cwd : null
+}
+
+function hookInput(suppliedInput) {
+  return suppliedInput === undefined ? readInput() : suppliedInput
+}
+
+export function main({ input: suppliedInput, spawnSync: spawn, now = () => Date.now() } = {}) {
+  const started = now()
+  const input = hookInput(suppliedInput)
+  const dependencies = { spawnSync: spawn, now }
   if (typeof input?.agent_id === 'string' && input.agent_id) return
   const event = resolveEvent(input)
   if (!event) return
   // Adopted-copy drift does not change across a compaction: the session start already reported it.
   if (isCompactSource(input)) return
 
-  const root = typeof input.cwd === 'string' && input.cwd ? input.cwd : null
+  const root = hookProjectRoot(input)
   if (!root) return // no cwd in payload → can't locate the project; stay silent
   const rootState = pluginRootState({ ownRoot: path.join(HERE, '..'), projectDir: root, event })
 
@@ -666,13 +676,18 @@ export function main() {
     { set: 'agents', subdirs: ['agents'] },
   ]
 
+  emitAdoptionOutput({ sets: SETS, root, configDir, roots, event, explicitSessionStart: input.hook_event_name === 'SessionStart', noticeOnly, rootState, started, dependencies })
+}
+
+function emitAdoptionOutput(context) {
+  const { configDir, root, rootState, event, dependencies } = context
   const sections = []
   const skipped = []
   const refreshed = []
-  appendAdoptionSections({ sets: SETS, root, configDir, roots, event, explicitSessionStart: input.hook_event_name === 'SessionStart', noticeOnly, rootState, started, sections, skipped, refreshed })
+  appendAdoptionSections({ ...context, sections, skipped, refreshed })
   appendRefreshSummary(refreshed, sections)
 
-  const scriptsMessage = scriptDriftMessage(configDir, root, INSTALL_RULES, rootState, skipped)
+  const scriptsMessage = scriptDriftMessage(configDir, root, INSTALL_RULES, rootState, skipped, dependencies)
   if (scriptsMessage) sections.push(scriptsMessage)
   if (skipped.length) sections.push(`Comparison skipped for ${skipped.sort().join(', ')}: this session runs v${rootState.runningVersion} from ${rootState.runningRoot} while v${rootState.installedVersion} is installed at ${rootState.installedRoot}; a comparison against the running version is not reliable until /reload-plugins or a restart loads the installed one.`)
   const message = sections.filter(Boolean).join('\n')

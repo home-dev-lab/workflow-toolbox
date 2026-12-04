@@ -89,7 +89,7 @@ function freshQueueRecord(record, transitMs) {
 }
 
 export function accountQueueTime(ctx, queue) {
-  const now = Date.now(), monotonic = ctx.monotonicNow()
+  const now = (ctx.wallNow ?? Date.now)(), monotonic = ctx.monotonicNow()
   ctx.deadlineAtMs += confirmedQueueMs(ctx, queue, monotonic)
   // Keep a live grace decision's identity stable until its work budget resumes.
   if (ctx.phase === 'running' || ctx.deadlineAtMs > monotonic) ctx.timeoutAt = new Date(now + ctx.deadlineAtMs - monotonic).toISOString()

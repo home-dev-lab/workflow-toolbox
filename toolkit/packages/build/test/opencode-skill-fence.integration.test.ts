@@ -98,7 +98,7 @@ function expectSingleWriterRefusal({ lane, env, allowed }: { lane: string; env: 
 }
 
 function registerAllowTest() {
-  run('materialises an allowed lane skill while refusing the single-writer control', () => {
+  realRun('materialises an allowed lane skill while refusing the single-writer control', () => {
     const binary = installed || 'opencode'
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-installed-lane-allow-'))
     const home = path.join(root, 'home'); const lane = path.join(root, 'lane'); const config = path.join(home, '.claude')
@@ -128,7 +128,7 @@ function registerAllowTest() {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
-  })
+  }, 120_000)
 }
 
 function registerProjectRouteTests() {
@@ -207,7 +207,7 @@ function registerNameVariantTests() {
 }
 
 function registerRealLaneRefusalTest() {
-  run.each(['save-memory', 'Save_Memory'])('real wt-lane refuses project-native %s before detaching', (name) => {
+  realRun.each(['save-memory', 'Save_Memory'])('real wt-lane refuses project-native %s before detaching', (name) => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-real-lane-refusal-'))
     const home = path.join(root, 'home'); const lane = path.join(root, 'lane'); const config = path.join(home, '.claude')
     const skillDir = path.join(lane, '.opencode', 'skills', name)
@@ -224,7 +224,7 @@ function registerRealLaneRefusalTest() {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
-  })
+  }, 120_000)
 }
 
 function registerRealAllowedLaneTest() {
