@@ -6,14 +6,14 @@ import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { suiteBrokerAddress, suiteBrokerFixture } from './helpers/suite-broker-fixture.js'
 import { withoutRealDeps } from './helpers/no-real-deps.js'
-// @ts-expect-error standalone plugin module
-import { laneWorkerEnv } from '../../../../plugin/bin/lib/lane-worker-env.mjs'
 // Long-running test: the root performance fix is tracked separately.
 const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
 const ROOT = resolve(process.env.WT_SUITE_PRIORITY_TEST_ROOT ?? fileURLToPath(new URL('../../../..', import.meta.url)))
 const RESOLVER = join(ROOT, 'plugin/bin/lib/suite-lock-priority.mjs')
 const load = (file: string) => import(pathToFileURL(join(ROOT, file)).href)
+// The small worker-env module, loaded from ROOT like every other module here, so the root override still applies.
+const { laneWorkerEnv } = await load('plugin/bin/lib/lane-worker-env.mjs')
 const roots: string[] = []
 const temp = () => { const root = mkdtempSync(join(tmpdir(), 'wt-lane-priority-')); roots.push(root); return root }
 afterEach(() => {
