@@ -187,9 +187,9 @@ function reviewFixture(names: string[], project = 'project') {
   }
 }
 
-function reviewRender(snapshot: ReturnType<typeof reviewFixture>, bodyRows: number, expanded = new Set<string>(), components = ui) {
+function reviewRender(snapshot: ReturnType<typeof reviewFixture>, bodyRows: number, expanded = new Set<string>(), components: object = ui, bodyColumns = 40, extra: object = {}) {
   return hooks.renderPane(components, snapshot, expanded, new Map(), snapshot.sessions[0]!.project, false, {
-    bodyColumns: 40, bodyRows, now, toggle: noop, select: noop, closeView: noop, switchScope: noop, close: noop,
+    ...extra, bodyColumns, bodyRows, now, toggle: noop, select: noop, closeView: noop, switchScope: noop, close: noop,
   }) as Tree
 }
 
@@ -482,4 +482,148 @@ it('never drops a session the person opened a detail in, even past the window', 
   expect(rows(tree).slice(0, 22).join(''), 'the opened session stays inside the window').toContain(target)
   const marker = tree.props.children!.map(plain).find(line => line.includes('more not shown:')) || ''
   expect(marker).not.toContain(target)
+})
+
+it('does not claim a fully visible opened session is not shown in the exhausted branch', () => {
+  const opened: Entry = { kind: 'fixed', names: ['opened'], node: text('opened') }
+  const oversized: Entry = { kind: 'fixed', node: ui.Box({ height: 20, children: [text('fixed')] }) }
+  const fitted = fit([opened, oversized, session('hidden')], 4)
+  const visible = fitted.flatMap(entry => rows(entry.node)).slice(0, 4).join(' ')
+  expect(visible).toContain('opened')
+  expect(plain(fitted[0]!.node), 'the not-shown marker must exclude the visible opened entry').toBe('1 more not shown: hidden')
+})
+
+it('recomputes the exhausted marker until removing visible names stops freeing rows', () => {
+  const opened = (name: string): Entry => ({ kind: 'fixed', names: [name], node: text(name) })
+  const first = opened('first-opened-with-a-long-name')
+  const second = opened('second')
+  const oversized: Entry = { kind: 'fixed', node: ui.Box({ height: 20, children: [text('fixed')] }) }
+  const fitted = fit([first, second, oversized, session('hidden')], 4)
+  expect(plain(fitted[0]!.node)).toBe('1 more not shown: hidden')
+  expect(fitted.flatMap(entry => rows(entry.node)).slice(0, 4).join(' ')).toContain('second')
+})
+
+it('excludes an opened session below a real exhausted marker but keeps cut sessions named', () => {
+  const snapshot = reviewFixture(['opened', 'oversized', 'hidden'])
+  snapshot.sessions[0]!.actors[0]!.activity = 'short detail'
+  snapshot.sessions[1]!.actors[0]!.activity = 'oversized detail '.repeat(100)
+  const tree = reviewRender(snapshot, 18, new Set(['actor:0', 'actor:1']), hostUi)
+  const marker = tree.children!.find(child => rows(child).join('').includes('more not shown:'))!
+  expect(rows(marker).join(''), 'the opened session is visible, not missing').not.toContain('opened')
+  expect(rows(marker).join('')).toContain('hidden')
+  expect(rows(tree).slice(0, 18).map((row: string) => row.trim()).join('')).toContain('opened details')
+})
+
+const clientHost = { ...hostUi, Client: hostUi.Text }
+const clientButton = (_ui: unknown, key: string, label: string) => hostUi.Text({ key, children: [label] })
+
+function externalRowText(snapshot: ReturnType<typeof reviewFixture>, columns = 40, client = false, expanded = new Set<string>(), separator = '') {
+  const tree = client ? reviewRender(snapshot, 200, expanded, clientHost, columns, { clientButton }) : reviewRender(snapshot, 200, expanded, hostUi, columns)
+  const row = hostElements(tree).find(element => element.props.key === 'actor:0')!
+  return rows(row, columns).map((line: string) => line.trim()).join(separator)
+}
+
+it('names the worktree in an external row whose title is a brief heading', () => {
+  const snapshot = reviewFixture(['unique-worktree'])
+  snapshot.sessions[0]!.actors[0]!.label = 'Running in worktree'
+  snapshot.sessions[0]!.actors[0]!.title = 'host-only (pilot and main session, never a lane): the absolute path'
+  const text = externalRowText(snapshot)
+  expect(text, 'external row must name its worktree').toContain('unique-worktree')
+  expect(text).toContain('Running in worktree')
+})
+
+it('names a long worktree in full when the toggle elides it', () => {
+  const name = 'worktree-with-a-long-and-unique-discovery-name'
+  for (const title of [name, 'Different task title']) {
+    const snapshot = reviewFixture([name])
+    snapshot.sessions[0]!.actors[0]!.label = 'Lane'
+    snapshot.sessions[0]!.actors[0]!.title = title
+    for (const columns of [30, 40, 160]) expect(externalRowText(snapshot, columns), `title ${title} at ${columns}`).toContain(name)
+  }
+})
+
+it('keeps a meaningful lane label in the toggle and adds no worktree line when the title names it', () => {
+  const snapshot = reviewFixture(['unique-worktree'])
+  snapshot.sessions[0]!.actors[0]!.label = 'Distinct lane role'
+  const text = externalRowText(snapshot)
+  expect(text).toContain('Distinct lane role')
+  expect(text.split('unique-worktree').length - 1, 'the title line already names the worktree').toBe(1)
+})
+
+it('names every nested lane worktree, the pilot row does not show it', () => {
+  const snapshot = reviewFixture(['session-name'])
+  const lane = (id: string, label: string, tree: string) => ({ id, kind: 'external', label, activity: '', worktree: `/synthetic/worktrees/${tree}`, title: `${label} task`, outcome: 'running' })
+  snapshot.sessions[0]!.actors = [{ id: 'actor:0', kind: 'pilot', title: 'Pilot card', activity: '', worktree: '/synthetic/worktrees/pilot-tree', outcome: 'running',
+    lanes: [lane('lane:same', 'Critic A', 'pilot-tree'), lane('lane:other', 'Critic B', 'other-tree')] } as never]
+  const elements = hostElements(reviewRender(snapshot, 200, new Set(), hostUi))
+  const laneText = (key: string) => rows(elements.find(element => element.props.key === key)!, 40).join('')
+  expect(laneText('lane:same')).toContain('Critic A')
+  expect(laneText('lane:same'), 'a lane in its pilot worktree still names it').toContain('pilot-tree')
+  expect(laneText('lane:other'), 'a lane in another worktree names it').toContain('other-tree')
+})
+
+it('names the worktree once when the fitted toggle still shows it', () => {
+  const name = 'sixteen-chars-ab'
+  for (const columns of [30, 40, 70, 160]) {
+    for (const roleInferred of [false, true]) {
+      const snapshot = reviewFixture([name])
+      Object.assign(snapshot.sessions[0]!.actors[0]!, { label: 'Lane', title: 'Different task title', roleInferred })
+      const text = externalRowText(snapshot, columns)
+      expect(text.split(name).length - 1, `${columns} columns, inferred ${roleInferred}`).toBe(1)
+    }
+  }
+})
+
+it('names a wide-pane worktree that only the 48-cell button cap elides', () => {
+  const name = 'w'.repeat(46)
+  const snapshot = reviewFixture([name])
+  Object.assign(snapshot.sessions[0]!.actors[0]!, { label: 'Lane', title: 'Different task title' })
+  expect(externalRowText(snapshot, 160).split(name).length - 1).toBe(1)
+})
+
+it('names the worktree exactly once on both button paths, expanded or not', () => {
+  const long = 'abcdefghijklmnopqrstuvwxyz'
+  const cases: Array<[string, Record<string, unknown>]> = [
+    [long, { label: 'Lane', title: 'Other task', roleInferred: true }],
+    [long, { label: 'Lane', title: 'Other task' }],
+    ['oak', { label: 'Review oak', title: 'Other task' }],
+    ['oak', { label: 'Reviewer', title: 'Fix oak' }],
+    ['oak', { label: 'Lane', title: 'Cloak room' }],
+  ]
+  for (const [name, fields] of cases) {
+    for (const client of [false, true]) {
+      for (const expanded of [new Set<string>(), new Set(['actor:0'])]) {
+        const snapshot = reviewFixture([name])
+        Object.assign(snapshot.sessions[0]!.actors[0]!, fields)
+        const words: string[] = externalRowText(snapshot, 40, client, expanded, '\n').split(/[^\w.-]+/)
+        expect(words.filter(word => word === name).length, `${name} ${JSON.stringify(fields)} client ${client} expanded ${expanded.size}`).toBeGreaterThanOrEqual(1)
+        if (!expanded.size) expect(words.filter(word => word === name).length, `${name} ${JSON.stringify(fields)} client ${client}`).toBe(1)
+      }
+    }
+  }
+})
+
+it('names the worktree as the pane renders it: control sequences, list titles, accented neighbours', () => {
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    ['oak', { label: 'Review x\u001b]0;t\u0007oak', title: 'Other task' }, 'oak'],
+    ['oak,tree', { label: 'Reviewer', title: ['oak', 'tree'] }, 'oak,tree'],
+    ['oak', { label: 'Review éoak', title: 'Other task' }, 'oak'],
+  ]
+  for (const [name, fields, line] of cases) {
+    for (const client of [false, true]) {
+      const snapshot = reviewFixture([name])
+      Object.assign(snapshot.sessions[0]!.actors[0]!, fields)
+      const lines: string[] = externalRowText(snapshot, 40, client, new Set(), '\n').split('\n')
+      expect(lines, `${name} ${JSON.stringify(fields)} client ${client}`).toContain(line)
+    }
+  }
+})
+
+it('shows a long worktree name whole in the client toggle, without a second line', () => {
+  const name = 'abcdefghijklmnopqrstuvwxyz'
+  const snapshot = reviewFixture([name])
+  Object.assign(snapshot.sessions[0]!.actors[0]!, { title: 'Other task' })
+  const lines: string[] = externalRowText(snapshot, 40, true, new Set(), '\n').split('\n')
+  expect(lines[0]).toContain(name)
+  expect(lines.filter(row => row.includes(name))).toHaveLength(1)
 })

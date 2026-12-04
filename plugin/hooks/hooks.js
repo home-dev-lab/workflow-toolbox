@@ -1,7 +1,7 @@
 import { LOOP_BOUNDS, PHASES } from './lifecycle-phases.js';
 import { SNAPSHOT_PROGRAM } from './snapshot-program.js';
 import { stripAnsiAndControl } from './text-sanitize.js';
-import { COLORS, cellWidth, drawControl, elementKey, evidenceLines, paneColumns, snapshotClock, stageColumns, stateWords, textStyle } from './pane-design.js';
+import { COLORS, cellWidth, drawControl, fitControlLabel, elementKey, evidenceLines, paneColumns, snapshotClock, stageColumns, stateWords, textStyle } from './pane-design.js';
 
 const PANE_ID = 'wt-what-is-running';
 let paneSequence = 0;
@@ -249,7 +249,8 @@ function panePrimitives(ui, actions) {
   const fixedText = (props, text) => node(Box, { flexShrink: 0, width: Math.min(cellWidth(text), columns) }, node(Text, props, text));
   const control = (props, label, _color = COLORS.action) => drawControl(ui, props, sanitizeRenderedText(label, repairs, `$.control[${props.key}].label`), actions);
   const linked = (props, color = COLORS.link) => node(Box, { flexShrink: 0, backgroundColor: color }, node(Link, props));
-  return { Link, columns, Box, repairs, Text, fixed, fixedText, control, linked };
+  const controlShows = (label) => fitControlLabel(ui, sanitizeRenderedText(label, null), actions).label;
+  return { Link, columns, Box, repairs, Text, fixed, fixedText, control, controlShows, linked };
 }
 
 const projectOf = (item) => typeof item?.project === 'string' && item.project.trim() && item.project !== 'unknown' ? item.project.trim() : null;
@@ -450,6 +451,22 @@ function externalHeader(ctx, row, data, showCard, treeGlyph) {
   );
 }
 
+function showsWord(text, word) {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}_.-])${escaped}(?:$|[^\\p{L}\\p{N}_.-])`, 'u').test(text);
+}
+
+// An external row shows its worktree name at least once, as the pane renders it: no extra line when the fitted
+// toggle or a plain-text title line already shows the name as a whole word.
+function externalWorktreeLine(ctx, row, data) {
+  const base = pathBase(row.worktree);
+  if (!base) return null;
+  const shown = sanitizeRenderedText(base, null);
+  const title = typeof row.title === 'string' && row.title !== data.label ? sanitizeRenderedText(row.title, null) : '';
+  if (showsWord(title, shown) || showsWord(ctx.controlShows(`${data.isExpanded ? '▼' : '▶'} ${data.label}`), shown)) return null;
+  return node(ctx.Text, { color: COLORS.external, wrap: 'wrap' }, base);
+}
+
 function renderExternal(ctx, row, indent = 0, showCard = true, treeGlyph = null) {
     const { Box, Text } = ctx;
     const data = { ...externalIdentity(ctx, row), ...externalStatus(row) };
@@ -458,6 +475,7 @@ function renderExternal(ctx, row, indent = 0, showCard = true, treeGlyph = null)
       externalHeader(ctx, row, data, showCard, treeGlyph),
       node(Text, { color: failed ? COLORS.error : COLORS.external, bold: failed || row.outcome === 'running' }, `◇ external · ${outcomeLabel.padEnd(9)}${duration}`),
       row.title && row.title !== label ? node(Text, { color: COLORS.external, wrap: 'wrap' }, row.title) : null,
+      externalWorktreeLine(ctx, row, data),
       externalOpenDetail(ctx, row, data, showCard),
     );
 }
@@ -963,11 +981,20 @@ function insertPaneMarker(entries, kept, marker) {
   return output;
 }
 
-function exhaustedPaneEntries(entries, sessions, marker) {
-  const named = entries.filter((entry) => entry.names?.length);
+function exhaustedPaneEntries(entries, sessions, marker, bodyRows, columns) {
+  let named = entries.filter((entry) => entry.names?.length);
   if (!named.length) return entries;
-  const cut = cutPaneMarker(named, 0, marker);
-  return [cut, ...entries.filter((entry) => entry.kind !== 'session'), ...sessions];
+  let cut, previous;
+  do {
+    previous = named.length;
+    cut = cutPaneMarker(named, 0, marker);
+    let used = paneNodeRows(cut.node, columns);
+    for (const entry of entries.filter((entry) => entry.kind !== 'session')) {
+      used += paneNodeRows(entry.node, columns);
+      if (used <= bodyRows) named = named.filter((item) => item !== entry);
+    }
+  } while (named.length !== previous);
+  return [...(named.length ? [cut] : []), ...entries.filter((entry) => entry.kind !== 'session'), ...sessions];
 }
 
 export function fitPaneEntries(entries, bodyRows, columns, marker) {
@@ -977,7 +1004,7 @@ export function fitPaneEntries(entries, bodyRows, columns, marker) {
   const fixedRows = entries.filter((entry) => entry.kind !== 'session').reduce((sum, entry) => sum + paneNodeRows(entry.node, columns), 0);
   let height = heights.reduce((sum, rows) => sum + rows, fixedRows);
   if (height <= bodyRows) return entries;
-  if (!sessions.length) return exhaustedPaneEntries(entries, sessions, marker);
+  if (!sessions.length) return exhaustedPaneEntries(entries, sessions, marker, bodyRows, columns);
   let kept = sessions.length;
   let cut;
   do {
@@ -987,7 +1014,7 @@ export function fitPaneEntries(entries, bodyRows, columns, marker) {
   } while (kept > 0 && height + paneNodeRows(cut.node, columns) > bodyRows);
   // If fixed/opened content exhausts the budget, discovery names take the first rows.
   // The supported window must still be tall enough for the marker itself.
-  if (!kept && height + paneNodeRows(cut.node, columns) > bodyRows) return exhaustedPaneEntries(entries, sessions, marker);
+  if (!kept && height + paneNodeRows(cut.node, columns) > bodyRows) return exhaustedPaneEntries(entries, sessions, marker, bodyRows, columns);
   // Cut sessions stay below every entry, so the host can still scroll to them and open them.
   return [...insertPaneMarker(entries, kept, cut), ...sessions.slice(kept)];
 }
