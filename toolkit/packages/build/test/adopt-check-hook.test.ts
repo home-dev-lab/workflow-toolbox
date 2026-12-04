@@ -11,7 +11,11 @@ import { cpSync, mkdtempSync, mkdirSync, realpathSync, rmSync, readFileSync, rea
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { withoutRealDeps } from './helpers/no-real-deps.js'
+// @ts-expect-error standalone plugin hook
+import { main as adoptCheckMain } from '../../../../plugin/bin/wt-adopt-check-hook.mjs'
+import { isCompactSource } from '../../../../plugin/bin/lib/session-start-source.mjs'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { adoptHookClock } from './helpers/adopt-hook-clock.js'
 // @ts-expect-error read-only JS plugin renderer has no TypeScript declaration
@@ -1404,15 +1408,46 @@ describe('wt-adopt-check-hook — silent after a compaction', () => {
     expect(runHookWithSource(stale.proj, staleEnv, 'compact')).toBe('')
   })
 
+})
+
+describe('wt-adopt-check-hook — source equality without processes', () => {
   it('keeps startup, resume, clear and absent-source output byte-for-byte', () => {
-    const f = busyFixture('compact-others')
-    const env = { ...f.env, WT_ADOPT_REFRESH: 'notice-only' }
+    const f = fixture('compact-unit')
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+    vi.stubEnv('CLAUDE_CONFIG_DIR', f.cfg)
+    vi.stubEnv('WT_ADOPT_REFRESH', 'notice-only')
+    const before = directorySnapshot([f.proj, f.cfg])
+    try {
+      withoutRealDeps(() => {
+        const outputs = ['startup', 'resume', 'clear', undefined, 'unknown'].map((source) => {
+          const input = { hook_event_name: 'SessionStart', source, cwd: f.proj }
+          expect(isCompactSource(input)).toBe(false)
+          output.mockClear()
+          const spawnSync = vi.fn(() => ({ status: 0, stdout: '  rule.md: ABSENT\n  edited.md: EDITED\n  stale.md: STALE\n' }))
+          adoptCheckMain({ input, spawnSync, now: () => 0 })
+          expect(spawnSync).toHaveBeenCalledTimes(9)
+          return output.mock.calls.map(([bytes]) => String(bytes)).join('')
+        })
+        for (const finding of ['rules NOT installed here', 'edited.md', 'stale.md']) expect(outputs[0]).toContain(finding)
+        for (const bytes of outputs) expect(bytes).toBe(outputs[0])
+        output.mockClear()
+        const compactSpawn = vi.fn()
+        adoptCheckMain({ input: { hook_event_name: 'SessionStart', source: 'compact', cwd: f.proj }, spawnSync: compactSpawn, now: () => 0 })
+        expect(compactSpawn).not.toHaveBeenCalled()
+        expect(output).not.toHaveBeenCalled()
+      })
+      expect(directorySnapshot([f.proj, f.cfg])).toEqual(before)
+    } finally { output.mockRestore(); vi.unstubAllEnvs() }
+  })
+})
+
+describe('wt-adopt-check-hook — real installer startup', () => {
+  it('reports real installed drift on one startup without changing notice-only copies', () => {
+    const f = busyFixture('startup-installer')
     const before = directorySnapshot([join(f.proj, '.claude', 'rules')])
-    const startup = runHookWithSource(f.proj, env, 'startup')
-    expect(startup.length).toBeGreaterThan(3000)
-    for (const source of ['resume', 'clear', undefined, 'unknown']) {
-      expect(runHookWithSource(f.proj, env, source)).toBe(startup)
-    }
+    const context = runHookWithSource(f.proj, { ...f.env, WT_ADOPT_REFRESH: 'notice-only' }, 'startup')
+    expect(context.length).toBeGreaterThan(3000)
+    expect(context).toContain('NOTICE ONLY:')
     expect(directorySnapshot([join(f.proj, '.claude', 'rules')])).toEqual(before)
   })
 })

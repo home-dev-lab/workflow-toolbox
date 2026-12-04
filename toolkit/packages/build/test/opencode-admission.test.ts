@@ -488,7 +488,8 @@ it('preserves the original setup error when fallback cleanup throws', () => {
 
 function parallelFixture(hang: boolean) {
   const f = fixture('fan-out', recordingPolicy)
-  f.args.push('--concurrency', '2', '--timeout-sec', '1')
+  f.args.push('--concurrency', '2')
+  if (hang) f.args.push('--timeout-sec', '1')
   writeFileSync(join(f.root, 'input.json'), JSON.stringify([...f.prompts, 'queued task', 'another queued task'].map((prompt, i) => ({ id: `task-${i}`, prompt }))))
   writeFileSync(join(f.root, 'fake-opencode.mjs'), `import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
     import { spawn } from 'node:child_process';
