@@ -11,6 +11,7 @@ const CHILD_PROCESS_MODULES = new Set([
   '../../../test-support/bounded-hook-spawn.mjs', '../../test-support/bounded-hook-spawn.mjs',
   '../../../test-support/suite-lock-admission-fixtures.mjs',
   '../../../test-support/quality-changed-runner.mjs',
+  './helpers/launcher-gate-fixtures.mjs',
 ])
 const PROCESS_FUNCTIONS = new Set([
   'exec',
@@ -24,6 +25,7 @@ const PROCESS_FUNCTIONS = new Set([
   'runAdmissionSelftest',
   // quality-changed-runner.mjs: the real CLI invokes Git inside the current process.
   'runQualityFixture',
+  'runCli',
 ])
 
 // This is the scheduling-policy boundary. `--check` makes additions fail until
@@ -117,8 +119,10 @@ export const spawningTestFiles = [
   'packages/build/test/lane-sandbox-git-history.test.ts',
   'packages/build/test/lane-sandbox.test.ts',
   'packages/build/test/lane-saturation-hook.test.ts',
+  'packages/build/test/launcher-completion-helper.node.test.mjs',
   'packages/build/test/launcher-delivery.node.test.mjs',
   'packages/build/test/launcher-emitters.node.test.mjs',
+  'packages/build/test/launcher-gates.node.test.mjs',
   'packages/build/test/launcher-journal-append.node.test.mjs',
   'packages/build/test/launcher-journal.node.test.mjs',
   'packages/build/test/launcher-maildir.node.test.mjs',

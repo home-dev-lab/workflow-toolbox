@@ -37,6 +37,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { handleHelpFlag } from './lib/cli-help.mjs'
+import { publishLauncherCompletion } from './lib/launcher-routing.mjs'
 import { diffTreeEntryDigests, readGateRecord, recordPath, repoRoot, treeEntryDigests, treeSignature, writeGateRecord } from './lib/gate-evidence.mjs'
 
 const HELP = `wt-run-gate — run ONE gate command and make its exit code non-bypassable: writes
@@ -100,9 +101,36 @@ function recordedTreeIsDirty(root) {
   return result.error || result.status !== 0 ? null : (result.stdout ?? '').trim() !== ''
 }
 
+const completionEnv = { ...process.env }
+const completionNonce = `${process.pid}-${Date.now()}`
+let completionResult
+let finalExitFile
+const checking = process.argv.slice(2, process.argv.indexOf('--') < 0 ? undefined : process.argv.indexOf('--')).includes('--check')
+const writeGateArtifact = (file, text) => fs.writeFileSync(file, text)
+
+function finish(code) {
+  if (!checking) {
+    try {
+      if (completionEnv.WT_LAUNCHER_AGENT && finalExitFile) {
+        writeGateArtifact(finalExitFile, `${code}\n`)
+        completionResult = path.resolve(finalExitFile)
+      }
+    } catch (error) { process.stderr.write(`wt-run-gate: ${error.message}\n`); code = 1 }
+    publishLauncherCompletion({ emitter: 'wt-run-gate', exit: code, cwd: process.cwd(), result: completionResult, nonce: completionNonce },
+      completionEnv, { reportReason: (line) => process.stderr.write(`${line}\n`) })
+  }
+  process.exit(code)
+}
+
+function spawnGate(cmd, args) {
+  const env = { ...process.env }
+  delete env.WT_LAUNCHER_AGENT
+  return spawnSync(cmd, args, { shell: false, encoding: 'utf8', env })
+}
+
 function fail(msg) {
   process.stderr.write(`wt-run-gate: ${msg}\n`)
-  process.exit(2)
+  finish(2)
 }
 
 // Names WHAT changed, for the stderr line a `--record` gate prints when the tree it certified
@@ -213,9 +241,7 @@ function checkGateRecords(treeDir, gates) {
   process.exit(allGreen ? 0 : 1)
 }
 
-function main() {
-  const args = parseArgs(process.argv.slice(2))
-  if (args.check) checkGateRecords(args.check, args.gates)
+function startGate(args) {
   // Record-mode artifacts must not become untracked files in the checked tree: a later gate
   // would otherwise make an earlier record stale merely by writing its own log.
   const root = args.record ? repoRoot(process.cwd()) : null
@@ -232,11 +258,15 @@ function main() {
   fs.mkdirSync(outDir, { recursive: true })
   const exitFile = path.join(outDir, `${args.name}.exit`)
   const logFile = path.join(outDir, `${args.name}.log`)
-
   const identity = treeIdentity(process.cwd())
+  return { root, startedTree, startedEntries, startedHead, outDir, exitFile, logFile, identity }
+}
 
+function executeGate(args, context) {
+  const { outDir, exitFile, logFile } = context
   const [cmd, ...cmdArgs] = args.cmd
-  const res = spawnSync(cmd, cmdArgs, { shell: false, encoding: 'utf8' })
+  finalExitFile = path.join(outDir, `${args.name}.final-exit`)
+  const res = spawnGate(cmd, cmdArgs)
   // The line that matters: NOTHING runs between the gate returning and its code being written.
   // Three distinct outcomes, recorded as three distinct markers rather than coerced into one
   // number (cross-family review finding: a signal-killed process has `status === null` AND
@@ -251,7 +281,7 @@ function main() {
     : res.signal
       ? `SIGNAL ${res.signal}\n`
       : `${realExitCode}\n`
-  fs.writeFileSync(exitFile, exitFileText)
+  writeGateArtifact(exitFile, exitFileText)
 
   // stdout and stderr are captured and concatenated separately (spawnSync gives no single
   // interleaved stream without a pty/shell) — a --fail-pattern that spans the boundary
@@ -259,8 +289,12 @@ function main() {
   // most gate tools (test/typecheck/lint runners) emit their diagnostic text on ONE of the
   // two streams, which this still catches correctly.
   const combined = (res.stdout ?? '') + (res.stderr ?? '')
-  fs.writeFileSync(logFile, combined)
+  writeGateArtifact(logFile, combined)
+  return { res, realExitCode, combined }
+}
 
+function recordGate(args, context, realExitCode) {
+  const { root, startedTree, startedHead, startedEntries } = context
   let changedDuringGate = false
   if (args.record) {
     // Compute after the child exits: an edit during a gate must invalidate its evidence.
@@ -288,19 +322,26 @@ function main() {
     }
     process.stdout.write(`GATE ${args.record}: record=${recordFile}\n`)
   }
+  return changedDuringGate
+}
 
+function checkCommandResult(args, context, result) {
+  const { identity, logFile, exitFile } = context
+  const { res, realExitCode } = result
   if (res.signal) {
     process.stderr.write(`wt-run-gate: ${args.name}: killed by signal ${res.signal} — no exit code was ever returned (${identity} dir=${process.cwd()})\n`)
-    process.exit(1)
+    finish(1)
   }
 
   if (res.error) {
     process.stderr.write(`wt-run-gate: ${args.name}: failed to launch — ${res.error.message} (${identity} dir=${process.cwd()})\n`)
-    process.exit(2)
+    finish(2)
   }
 
   process.stdout.write(`GATE ${args.name}: exit=${realExitCode} ${identity} dir=${process.cwd()} log=${logFile} exit-file=${exitFile}\n`)
+}
 
+function checkFailPattern(args, combined, realExitCode, logFile) {
   let forceFail = false
   if (args.failPattern) {
     let re
@@ -311,7 +352,7 @@ function main() {
       // already correct ground truth for the gate itself; don't let this crash obscure that
       // or masquerade as the gate's own failure.
       process.stderr.write(`wt-run-gate: ${args.name}: --fail-pattern is not a valid regex — ${err.message}\n`)
-      process.exit(2)
+      finish(2)
     }
     const patternFound = re.test(combined)
     process.stdout.write(`GATE ${args.name}: pattern=${patternFound ? 'FOUND' : 'absent'} (/${args.failPattern}/)\n`)
@@ -323,7 +364,11 @@ function main() {
       )
     }
   }
+  return forceFail
+}
 
+function checkRecordTarget(args, context, changedDuringGate) {
+  const { root, startedTree, startedHead, startedEntries } = context
   // Recomputed here, separately from the check above: something can still write into the
   // certified tree between that check and this one (measured 2026-09-26 — a certification whose
   // own report files landed in the tree after the record was already written), and that window
@@ -345,7 +390,22 @@ function main() {
       )
     }
   }
-  process.exit(forceFail || recordTargetChanged ? 1 : (realExitCode ?? 1))
+  return recordTargetChanged
 }
 
-main()
+function main() {
+  const args = parseArgs(process.argv.slice(2))
+  if (args.check) checkGateRecords(args.check, args.gates)
+  const context = startGate(args)
+  const { res, realExitCode, combined } = executeGate(args, context)
+  const changedDuringGate = recordGate(args, context, realExitCode)
+  checkCommandResult(args, context, { res, realExitCode })
+  const forceFail = checkFailPattern(args, combined, realExitCode, context.logFile)
+  const recordTargetChanged = checkRecordTarget(args, context, changedDuringGate)
+  finish(forceFail || recordTargetChanged ? 1 : (realExitCode ?? 1))
+}
+
+try { main() } catch (error) {
+  process.stderr.write(`${error.stack ?? error}\n`)
+  finish(1)
+}

@@ -40,6 +40,10 @@ import { suiteSignalExit, watchSuiteWaitSignals } from './lib/host/suite-lock-si
 import { commandEnvironment, maintainReservationWatchdog, reservationAdmissionSwitch, reservationEnvironment, reservationStopReason } from './lib/host/suite-lock-reservations.mjs'
 import { reservationHostSupported } from './lib/host/suite-lock-machine.mjs'
 import { reservationRetryOutcome } from './lib/host/suite-lock-memory-retry.mjs'
+import { publishLauncherCompletion } from './lib/launcher-routing.mjs'
+
+const completionNonce = `${process.pid}-${Date.now()}`
+let completionParkAttempt
 
 const USAGE = `Usage:
   node wt-suite-lock.mjs run [--job-class NAME] [--light] [--static] [--priority <release|P0|P1|P2>] [--size S|M|L] [--project NAME] [--wait-s ${DEFAULT_SUITE_LOCK_WAIT_S}] [--stale-s ${DEFAULT_SUITE_LOCK_STALE_S}] -- <command> [args...]
@@ -110,6 +114,7 @@ async function run(args) {
   const { command, staticRun, waitS, staleS, light, priority, park, project, size } = parseSuiteRunOptions(args,
     { parseSeconds, parsePriority: parseRunPriority, waitSeconds: suiteLockWaitSeconds, defaultStaleS: DEFAULT_SUITE_LOCK_STALE_S })
   const attempt = { outcome: 'not-parked\n' }
+  completionParkAttempt = attempt
   const releaseAttempt = claimParkAttempt(park, parkAttemptIsGone)
   try {
     clearParkRequest(park)
@@ -502,16 +507,29 @@ export async function runSuiteLockCli(argv = process.argv.slice(2)) {
 }
 
 export async function runSuiteLockCliEntrypoint(argv = process.argv.slice(2)) {
+  const env = { ...process.env }
+  completionParkAttempt = undefined
+  let exit
   try {
-    return await runSuiteLockCli(argv)
+    exit = await runSuiteLockCli(argv)
   } catch (error) {
-    if (error?.code === 'WT_SUITE_LOCK_STALE_CLIENT') {
-      process.stderr.write(`wt-suite-lock: ${error.message}\n`)
-      return 78
-    }
-    process.stderr.write(`wt-suite-lock: ${error instanceof Error ? error.message : String(error)}\n${USAGE}\n`)
-    return error.exitCode === 64 ? 64 : 2
+    exit = suiteCliFailure(error)
   }
+  const flags = argv.slice(1, argv.indexOf('--') < 0 ? argv.length : argv.indexOf('--'))
+  if (argv[0] === 'run' && !flags.includes('--replace') && !completionParkAttempt?.outcome.startsWith('parked ')) {
+    publishLauncherCompletion({ emitter: 'wt-suite-lock', exit, cwd: process.cwd(), nonce: completionNonce,
+      cmd: argv[argv.indexOf('--') + 1] ?? '' }, env, { reportReason: (line) => process.stderr.write(`${line}\n`) })
+  }
+  return exit
+}
+
+function suiteCliFailure(error) {
+  if (error?.code === 'WT_SUITE_LOCK_STALE_CLIENT') {
+    process.stderr.write(`wt-suite-lock: ${error.message}\n`)
+    return 78
+  }
+  process.stderr.write(`wt-suite-lock: ${error instanceof Error ? error.message : String(error)}\n${USAGE}\n`)
+  return error.exitCode === 64 ? 64 : 2
 }
 
 if (isInvokedDirectly(import.meta.url)) process.exitCode = await runSuiteLockCliEntrypoint()

@@ -51,7 +51,7 @@ export function reservationStateVisible(root) {
 // Windows environment names are case-insensitive.
 export function commandEnvironment(reservation, source = process.env, platform = process.platform) {
   const env = { ...source }
-  const managed = new Set(['WT_SUITE_LOCK_JOB_CLASS', ...(reservation ? ['WT_SUITE_LEASE_MODE', 'WT_SUITE_LEASE_RESERVATION',
+  const managed = new Set(['WT_LAUNCHER_AGENT', 'WT_SUITE_LOCK_JOB_CLASS', ...(reservation ? ['WT_SUITE_LEASE_MODE', 'WT_SUITE_LEASE_RESERVATION',
     'WT_SUITE_LEASE_RESERVATION_CORES', 'WT_SUITE_LEASE_RESERVATION_MEM_MIB'] : [])])
   for (const name of Object.keys(env)) {
     if (managed.has(platform === 'win32' ? name.toUpperCase() : name)) delete env[name]

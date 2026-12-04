@@ -9,6 +9,38 @@ const singleLine = (value) => String(value).replace(/[\r\n\u2028\u2029]/g, ' ')
 export const launcherEnvIdentity = (env = process.env) => env.WT_LAUNCHER_AGENT ?? null
 export const launcherRestartFlag = (record, quote) => record.launcherAgentId ? ` --launcher-agent ${quote(record.launcherAgentId)}` : ''
 
+function completionEvent({ emitter, exit, cwd, result, nonce, cmd }, env, id) {
+  const command = cmd === undefined ? '' : ` cmd=${singleLine(cmd).slice(0, 80)}`
+  const owner = env.CLAUDE_CODE_SESSION_ID ? '' : ' owner-session=none'
+  return { key: `${emitter}:${cwd}:${nonce}`, ownerSessionId: env.CLAUDE_CODE_SESSION_ID,
+    line: singleLine(`GATE finished emitter=${emitter} exit=${exit} cwd=${cwd} result=${result ?? 'none'} launcher-agent=${id}${command}${owner}`) }
+}
+
+function retryCompletion(id, event, options) {
+  let reason
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const stored = appendLauncherEvent(id, event, { ...options, reportReason: () => {} })
+    if (stored.ok !== false) return { status: 'published' }
+    reason = stored.reason
+    if (attempt < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+  }
+  return { status: 'failed', reason }
+}
+
+export function publishLauncherCompletion(completion, env = process.env, options = {}) {
+  let reason
+  try {
+    const id = env.WT_LAUNCHER_AGENT
+    if (!id || env.WT_SUITE_LOCK_CONTEXT === 'lane') return { status: 'skipped' }
+    const event = completionEvent(completion, env, id)
+    const outcome = retryCompletion(id, event, options)
+    if (outcome.status === 'published') return outcome
+    reason = outcome.reason
+  } catch (error) { reason = singleLine(error instanceof Error ? error.message : error) }
+  try { options.reportReason?.(reason) } catch { /* routing never changes the caller's outcome */ }
+  return { status: 'failed', reason }
+}
+
 // Supervision remains on main's notice channel; only lane completions are routed.
 export function sessionLauncherNotice(record, readSessionId, notice) {
   return record.owner === 'session' && Boolean(record.ownerSessionId) && record.ownerSessionId === readSessionId() ? notice : null
