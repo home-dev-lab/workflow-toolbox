@@ -5,6 +5,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { suiteBrokerAddress, suiteBrokerFixture } from './helpers/suite-broker-fixture.js'
+import { withoutRealDeps } from './helpers/no-real-deps.js'
+// @ts-expect-error standalone plugin module
+import { laneWorkerEnv } from '../../../../plugin/bin/lib/lane-worker-env.mjs'
 // Long-running test: the root performance fix is tracked separately.
 const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
@@ -28,18 +31,19 @@ describe('one lane priority policy', () => {
   })
 
   it.each([undefined, '', '   ', 'invalid\n\u001b[31m', 'release'])('invalid lane ambient %j warns and resolves below P1', async (ambient) => {
-    const { laneWorkerEnv } = await load('plugin/bin/wt-lane.mjs')
     const { suiteLockPriority } = await load('plugin/bin/lib/suite-lock-priority.mjs')
     const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
-    const env = laneWorkerEnv({ WT_SUITE_LOCK_PRIORITY: ambient }, null)
-    expect(env.WT_SUITE_LOCK_PRIORITY, 'invalid lane ambient must resolve to P2').toBe('P2')
-    expect(warning).toHaveBeenCalled()
-    expect(warning.mock.calls.map(([line]) => String(line)).join('')).toContain('using P2')
-    for (const context of [{ WT_SUITE_LOCK_CONTEXT: 'lane' }, { WT_SUITE_LOCK_BROKER: 'broker.sock' }]) {
-      expect(suiteLockPriority({}, { ...context, WT_SUITE_LOCK_PRIORITY: ambient })).toBe('P2')
-    }
-    // The context survives a child losing or corrupting its ambient declaration.
-    expect(suiteLockPriority({}, { ...env, WT_SUITE_LOCK_PRIORITY: ambient })).toBe('P2')
+    withoutRealDeps(() => {
+      const env = laneWorkerEnv({ WT_SUITE_LOCK_PRIORITY: ambient }, null)
+      expect(env.WT_SUITE_LOCK_PRIORITY, 'invalid lane ambient must resolve to P2').toBe('P2')
+      expect(warning).toHaveBeenCalled()
+      expect(warning.mock.calls.map(([line]) => String(line)).join('')).toContain('using P2')
+      for (const context of [{ WT_SUITE_LOCK_CONTEXT: 'lane' }, { WT_SUITE_LOCK_BROKER: 'broker.sock' }]) {
+        expect(suiteLockPriority({}, { ...context, WT_SUITE_LOCK_PRIORITY: ambient })).toBe('P2')
+      }
+      // The context survives a child losing or corrupting its ambient declaration.
+      expect(suiteLockPriority({}, { ...env, WT_SUITE_LOCK_PRIORITY: ambient })).toBe('P2')
+    })
   })
 
   it.each(['P0', 'P1', 'P2'])('valid lane declaration %s wins on every resolver route', async (priority) => {

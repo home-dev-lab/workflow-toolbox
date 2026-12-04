@@ -94,7 +94,7 @@ function refreshIdle(ctx) {
   // Unknown time cannot establish continuous silence; recovery starts a fresh known window.
   if (changed || ((ctx.baseTimeoutMode || ctx.opts.idleTimeout > 0) && evidence.descendants?.length) || evidence.status === 'unknown' || ctx.status === 'unknown') {
     ctx.lastActivityMs = nowMs
-    ctx.lastActivityWallMs = Date.now()
+    ctx.lastActivityWallMs = ctx.wallNow()
     ctx.warned = false
   }
   ctx.status = evidence.status
@@ -134,7 +134,7 @@ function tickIdle(ctx) {
 
 export function createIdleWatch(options) {
   const monotonicNow = options.monotonicNow ?? (() => performance.now())
-  const ctx = { ...options, monotonicNow, lastActivityMs: monotonicNow(), lastActivityWallMs: options.launchedAtMs, size: logSize(options.opts.log), maxSilentSeconds: 0, warned: false, unknownWarned: false, closed: false }
+  const ctx = { ...options, wallNow: options.wallNow ?? (() => Date.now()), monotonicNow, lastActivityMs: monotonicNow(), lastActivityWallMs: options.launchedAtMs, size: logSize(options.opts.log), maxSilentSeconds: 0, warned: false, unknownWarned: false, closed: false }
   // Account only for our own bytes. Child output between ticks is still detected, while receipts
   // cannot turn their own silent stretch into activity or postpone an enforced idle stop.
   const emit = (line) => {
@@ -192,7 +192,7 @@ function refreshBaseIdle(ctx) {
   // Unknown time cannot establish continuous silence; recovery starts a fresh known window.
   if (changed || evidence.descendants?.length || evidence.status === 'unknown' || ctx.status === 'unknown') {
     ctx.lastActivityMs = nowMs
-    ctx.lastActivityWallMs = Date.now()
+    ctx.lastActivityWallMs = ctx.wallNow()
     ctx.warned = false
   }
   ctx.status = evidence.status
@@ -213,7 +213,7 @@ function tickBaseIdle(ctx) {
 
 export function createBaseIdleWatch(options) {
   const monotonicNow = options.monotonicNow ?? (() => performance.now())
-  const ctx = { ...options, monotonicNow, lastActivityMs: monotonicNow(), lastActivityWallMs: options.launchedAtMs, size: logSize(options.opts.log), maxSilentSeconds: 0, warned: false, unknownWarned: false, closed: false }
+  const ctx = { ...options, wallNow: options.wallNow ?? (() => Date.now()), monotonicNow, lastActivityMs: monotonicNow(), lastActivityWallMs: options.launchedAtMs, size: logSize(options.opts.log), maxSilentSeconds: 0, warned: false, unknownWarned: false, closed: false }
   // Account only for our own bytes. Child output between ticks is still detected, while receipts
   // cannot turn their own silent stretch into activity or postpone an enforced idle stop.
   const emit = (line) => {
