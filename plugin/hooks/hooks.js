@@ -824,7 +824,7 @@ export function compactSessionHeader({ Box, Text, fixedText }, session, columns,
 }
 
 function paneNodeChildren(tree) {
-  return [tree?.props?.children].flat().filter((child) => child !== null && child !== undefined);
+  return [Array.isArray(tree?.children) ? tree.children : tree?.props?.children].flat().filter((child) => child !== null && child !== undefined);
 }
 
 function paneNodeText(tree) {
@@ -1019,7 +1019,8 @@ function fitPaneTree(tree, sessions, bodyRows, columns, Text) {
     return { kind: holdsOpenDetail(child) ? 'fixed' : 'session', node: child, names: sessionPaneNames(session) };
   });
   const fitted = fitPaneEntries(entries, bodyRows, columns, (label) => node(Text, { dimColor: true, wrap: 'wrap' }, label));
-  return { ...tree, props: { ...tree.props, children: fitted.map((entry) => entry.node) } };
+  const children = fitted.map((entry) => entry.node);
+  return Array.isArray(tree.children) ? { ...tree, children } : { ...tree, props: { ...tree.props, children } };
 }
 
 

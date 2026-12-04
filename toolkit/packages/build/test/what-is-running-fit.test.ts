@@ -4,10 +4,15 @@ import * as hooks from '../../../../plugin/hooks/hooks.js'
 // @ts-expect-error Independent JavaScript layout fixture.
 import { layout as rows } from './fixtures/what-is-running/viewport-model.mjs'
 
-type Tree = { name: string; props: { children?: Array<Tree | string>; [key: string]: unknown } }
+type Tree = { name?: string; type?: string; children?: Array<Tree | string>; props: { children?: Array<Tree | string>; [key: string]: unknown } }
 type Entry = { kind: 'fixed' | 'session'; node: Tree | string; names?: string[] }
 const component = (name: string) => (props: Tree['props'] = {}): Tree => ({ name, props })
 const ui = { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') }
+const hostComponent = (type: string) => (props: Tree['props'] = {}): Tree => {
+  const { children = [], ...elementProps } = props
+  return { type, props: elementProps, children }
+}
+const hostUi = { Box: hostComponent('Box'), Text: hostComponent('Text'), Button: hostComponent('Button'), Link: hostComponent('Link') }
 const text = (value: string) => ui.Text({ children: [value] })
 const noop = () => undefined
 const now = Date.parse('2026-09-12T12:30:00Z')
@@ -182,11 +187,39 @@ function reviewFixture(names: string[], project = 'project') {
   }
 }
 
-function reviewRender(snapshot: ReturnType<typeof reviewFixture>, bodyRows: number, expanded = new Set<string>()) {
-  return hooks.renderPane(ui, snapshot, expanded, new Map(), snapshot.sessions[0]!.project, false, {
+function reviewRender(snapshot: ReturnType<typeof reviewFixture>, bodyRows: number, expanded = new Set<string>(), components = ui) {
+  return hooks.renderPane(components, snapshot, expanded, new Map(), snapshot.sessions[0]!.project, false, {
     bodyColumns: 40, bodyRows, now, toggle: noop, select: noop, closeView: noop, switchScope: noop, close: noop,
   }) as Tree
 }
+
+function hostElements(tree: Tree | string): Tree[] {
+  if (typeof tree === 'string') return []
+  return [tree, ...(tree.children || []).flatMap(hostElements)]
+}
+
+it('models host factories with own children and keys retained in props', () => {
+  const label = hostUi.Text({ key: 'label', children: ['host text'] })
+  expect(label).toEqual({ type: 'Text', props: { key: 'label' }, children: ['host text'] })
+  expect(hostUi.Box({ key: 'root', children: [label] })).toEqual({ type: 'Box', props: { key: 'root' }, children: [label] })
+})
+
+it('fits a bounded host-shaped pane without adding props.children anywhere', () => {
+  const tree = reviewRender(reviewFixture(names), 22, new Set(), hostUi)
+  expect(tree.type).toBe('Box')
+  expect(hostElements(tree).length).toBeGreaterThan(1)
+  for (const element of hostElements(tree)) {
+    expect(Object.hasOwn(element.props, 'children'), 'host elements must never have props.children').toBe(false)
+  }
+  expect(tree.children!.filter(isSessionChild), 'cut sessions remain scrollable in the host child slot').toHaveLength(names.length)
+})
+
+it.each(['glyph', 'word'])('names every live session and the cut marker in the host-shaped %s viewport', (mode) => {
+  const tree = reviewRender(reviewFixture(names), 22, new Set(), hostUi)
+  const visible = rows(tree, 40, mode).slice(0, 22).join('')
+  expect(visible, 'the host-shaped viewport must contain the cut marker').toContain('more not shown:')
+  for (const name of names) expect(visible, `${name} must be named inside the host-shaped viewport`).toContain(name)
+})
 
 function taskFixture(project = 'project') {
   const snapshot = reviewFixture(['one', 'two'], project)

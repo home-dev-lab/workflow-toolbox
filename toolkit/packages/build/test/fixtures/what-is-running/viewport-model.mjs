@@ -1,5 +1,5 @@
 // Independent terminal layout: semantic leaf labels and whole-item flex wrapping.
-const children = tree => [tree?.props?.children].flat().filter(item => item != null);
+const children = tree => [Array.isArray(tree?.children) ? tree.children : tree?.props?.children].flat().filter(item => item != null);
 const plain = tree => typeof tree === 'string' ? tree : children(tree).map(plain).join('');
 const gapOf = props => props.columnGap ?? props.gap ?? 0;
 
@@ -87,7 +87,7 @@ function rowLayout(tree, available, mode) {
 }
 
 function contentLayout(tree, props, available, mode) {
-  if (['Text', 'Button', 'Link'].includes(tree.name)) return wrapText(props.label ?? plain(tree), available, mode);
+  if (['Text', 'Button', 'Link'].includes(tree.type ?? tree.name)) return wrapText(props.label ?? plain(tree), available, mode);
   if (props.flexDirection === 'row') return rowLayout(tree, available, mode);
   return children(tree).flatMap(child => layout(child, available, mode));
 }
