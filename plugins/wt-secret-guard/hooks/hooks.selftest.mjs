@@ -14,6 +14,7 @@ import { locateReplacements } from './prompt-storage.js';
 import { rewriteReferences } from './reference-runtime.js';
 import { verdictForBash, verdictForPath } from './secret-read-policy.js';
 import { classifyOutbound } from './outbound-tools.js';
+import { bulkFixtureCounts, runSelftestCase } from './selftest-isolation.mjs';
 
 const corpus = JSON.parse(readFileSync(new URL('./fixtures/secret-guard-corpus.json', import.meta.url), 'utf8'));
 
@@ -187,7 +188,7 @@ const attachment = hooks.find((hook) => hook.event === 'prompt.attachment')?.hoo
 const call = (command, output) => bash($, { tool: 'Bash', command }, async (event) => ({ result: { stdout: output ?? event.command, stderr: '' }, text: output ?? event.command }));
 let failures = 0;
 class SkipTest extends Error {}
-async function test(name, fn) { try { await fn(); console.log(`PASS ${name}`); } catch (error) { if (error instanceof SkipTest) console.log(`SKIP ${name}: ${error.message}`); else { failures += 1; console.log(`FAIL ${name}: ${error.message}`); } } }
+async function test(name, fn) { try { await runSelftestCase(name, fn); console.log(`PASS ${name}`); } catch (error) { if (error instanceof SkipTest) console.log(`SKIP ${name}: ${error.message}`); else { failures += 1; console.log(`FAIL ${name}: ${error.message}`); } } }
 
 const github = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 const aws = 'AKIA1234567890ABCDEF';
@@ -1568,7 +1569,7 @@ await test('V23 the failure memory is a per-reference bound under concurrency an
   const slow = { ...$, process: { run: async (argv) => { if (argv[0] === 'op') { concurrent.push(argv); await gate; return { exitCode: 1, stdout: '' }; } return $.process.run(argv); } } };
   const pending = [];
   for (let round = 0; round < 40; round += 1) pending.push(bash(slow, { tool: 'Bash', command: "printf %s 'op://vault/concurrent/password'" }, async () => ({ text: 'leaked' })));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setImmediate(resolve));
   release();
   const results = await Promise.all(pending);
   assert(results.every((result) => /refused/i.test(result.deny ?? '')), 'a concurrent request was not refused');
@@ -3323,7 +3324,7 @@ await test('V29 the failure memory has an absolute bound: size, concurrency and 
   const gated = { ...$, process: { run: async (argv) => { spawned.push(argv.at(-1)); await gate; return { exitCode: 1, stdout: '' }; } } };
   const burst = [];
   for (let at = 0; at < 10000; at += 1) burst.push(resolveReference(gated, `op://vault/burst-${at}/password`, ''));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setImmediate(resolve));
   const simultaneous = spawned.length;
   release();
   const results = await Promise.all(burst);
@@ -3357,7 +3358,7 @@ await test('V36 the failure memory never exceeds its bound, in-flight resolution
   const gated = { ...$, process: { run: async () => { await gate; return { exitCode: 1, stdout: '' }; } } };
   const burst = [];
   for (let at = 0; at < 16; at += 1) burst.push(resolveReference(gated, `op://vault/v36-burst-${at}/password`, ''));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setImmediate(resolve));
   const during = referenceMemoryStats();
   release();
   await Promise.all(burst);
@@ -3376,14 +3377,11 @@ await test('V54 5,000 vault entries do not cause per-call vault scans', async ()
   for (const value of values) tokenize('assignment', value);
   testResetVaultWork();
   for (const value of values) tokenize('assignment', value);
-  const started = Date.now();
   for (let callIndex = 0; callIndex < 1000; callIndex += 1) scrub(`ordinary output ${callIndex}`, '', false);
-  const elapsed = Date.now() - started;
   const work = testVaultWork();
   assert(work.valueLookupSteps <= 5000, `5,000 existing-value lookups inspected ${work.valueLookupSteps} vault entries`);
   assert.equal(work.scrubEntryScans, 0, `1,000 scrub calls scanned ${work.scrubEntryScans} vault entries`);
   assert(work.prefixLookups <= 25_000, `1,000 short outputs caused ${work.prefixLookups} prefix lookups`);
-  assert(elapsed < 5_000, `5,000 entries and 1,000 scrub calls exceeded 5,000 ms: ${elapsed} ms`);
 });
 await test('V59 empty values are never indexed and cannot hang scrubbing', async () => {
   const scrubUrl = new URL('./scrub.js', import.meta.url).href;
@@ -3426,24 +3424,21 @@ await test('V62 prefix matching stays within the old per-entry bound for shared 
   for (let index = 0; index < 20; index += 1) tokenize('assignment', `${shared}b${index.toString().padStart(9, '0')}`);
   const text = 'a'.repeat(10_000);
   testResetVaultWork();
-  const started = Date.now();
   assert.equal(scrub(text, '', false).value, text, 'non-matching shared-prefix values changed output');
-  const elapsed = Date.now() - started;
   assert(testVaultWork().prefixCandidateChecks <= text.length * 20, `shared-prefix matcher tried ${testVaultWork().prefixCandidateChecks} candidates for ${text.length} text positions`);
   assert(testVaultWork().prefixCandidateSearches <= 20, `shared-prefix matcher made ${testVaultWork().prefixCandidateSearches} verification searches for 20 candidate values`);
-  assert(elapsed < 10_000, `shared-prefix scrub exceeded 10,000 ms: ${elapsed} ms`);
 });
 await test('V68 long shared prefixes use one forward search per candidate value', async () => {
   const vaultUrl = new URL('./token-vault.js', import.meta.url).href;
-  const source = `import { knownValueOccurrences, testResetVaultWork, testVaultWork, tokenize } from ${JSON.stringify(vaultUrl)}; const value = 'a'.repeat(32767) + 'b'; const text = 'a'.repeat(65536); tokenize('file', value); const oldStarted = performance.now(); for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {} const oldElapsed = performance.now() - oldStarted; testResetVaultWork(); const started = performance.now(); const matches = knownValueOccurrences(text); const elapsed = performance.now() - started; console.log(JSON.stringify({ elapsed, matches: matches.length, oldElapsed, work: testVaultWork() }));`;
+  const source = `import { knownValueOccurrences, testResetVaultWork, testVaultWork, tokenize } from ${JSON.stringify(vaultUrl)}; const value = 'a'.repeat(32767) + 'b'; const text = 'a'.repeat(65536); tokenize('file', value); testResetVaultWork(); const matches = knownValueOccurrences(text); console.log(JSON.stringify({ matches: matches.length, work: testVaultWork() }));`;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], { timeout: 15_000, encoding: 'utf8' });
   assert.equal(child.error?.code, undefined, 'long shared-prefix reproduction exceeded 15,000 ms');
   assert.equal(child.status, 0, child.stderr.trim() || `long shared-prefix reproduction failed (status ${child.status})`);
-  const { elapsed, matches, oldElapsed, work } = JSON.parse(child.stdout.trim());
+  const { matches, work } = JSON.parse(child.stdout.trim());
   const regressions = [];
   if (matches !== 0) regressions.push(`non-matching candidate emitted ${matches} matches`);
   if (work.prefixCandidateChecks > 1) regressions.push(`one candidate caused ${work.prefixCandidateChecks} verification checks`);
-  if (elapsed > Math.max(250, oldElapsed * 50)) regressions.push(`indexed verification took ${elapsed.toFixed(1)} ms versus ${oldElapsed.toFixed(1)} ms for the old indexOf scan`);
+  if (work.prefixCandidateSearches > 1) regressions.push(`one candidate caused ${work.prefixCandidateSearches} verification searches`);
   assert.deepEqual(regressions, [], `long shared-prefix verification regressions: ${regressions.join('; ')}`);
 });
 await test('V69 impossible-length candidates are rejected before prefix traversal', async () => {
@@ -3470,20 +3465,22 @@ await test('V63 excluded 4 KiB values complete under a 64 MB heap', async () => 
 });
 await test('V64 duplicate values are filtered once before occurrence scanning', async () => {
   const vaultUrl = new URL('./token-vault.js', import.meta.url).href;
-  const source = `import { knownTokens, knownValueOccurrences, tokenize } from ${JSON.stringify(vaultUrl)}; let latest; for (let index = 0; index < 2048; index += 1) { if (latest) tokenize('credential-uuid', latest); latest = tokenize('credential-uuid', 'a'); } let eligibilityChecks = 0; const text = 'a'.repeat(10000); const started = Date.now(); knownValueOccurrences(text, (entry) => { eligibilityChecks += 1; return entry.token === latest; }, new Set()); const elapsed = Date.now() - started; const oldStarted = Date.now(); const eligible = [...knownTokens()].filter(([token]) => token === latest); for (const [, entry] of eligible) for (let at = text.indexOf(entry.value); at >= 0; at = text.indexOf(entry.value, at + 1)) {} const oldElapsed = Date.now() - oldStarted; console.log(JSON.stringify({ eligibilityChecks, elapsed, oldElapsed }));`;
+  const source = `import { knownValueOccurrences, testResetVaultWork, testVaultWork, tokenize } from ${JSON.stringify(vaultUrl)}; const value = 'a9Q7'; let latest; for (let index = 0; index < 2048; index += 1) { if (latest) tokenize('credential-uuid', latest); latest = tokenize('credential-uuid', value); } let eligibilityChecks = 0; const text = value.repeat(10000); testResetVaultWork(); const matches = knownValueOccurrences(text, (entry) => { eligibilityChecks += 1; return entry.token === latest; }, new Set()); console.log(JSON.stringify({ eligibilityChecks, matches: matches.length, work: testVaultWork() }));`;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], { timeout: 10_000, encoding: 'utf8' });
   assert.equal(child.error?.code, undefined, 'duplicate-value reproduction exceeded 10,000 ms');
   assert.equal(child.status, 0, child.stderr.trim() || `duplicate-value reproduction failed (status ${child.status})`);
-  const { eligibilityChecks, elapsed, oldElapsed } = JSON.parse(child.stdout.trim());
+  const { eligibilityChecks, matches, work } = JSON.parse(child.stdout.trim());
   assert(eligibilityChecks <= 4096, `2,048 duplicate values caused ${eligibilityChecks} eligibility checks`);
-  assert(elapsed <= oldElapsed * 10 + 100, `duplicate scrub took ${elapsed} ms versus ${oldElapsed} ms for the old scan`);
+  assert.equal(work.shortValueScans, 1, 'duplicate values caused repeated occurrence scans');
+  assert.equal(matches, 10000, 'eligible duplicate lost occurrences');
 });
 await test('V65 excluded absent prefixes do not scan a 16 million character output', async () => {
   const vaultUrl = new URL('./token-vault.js', import.meta.url).href;
-  const source = `import { knownValueOccurrences, tokenize } from ${JSON.stringify(vaultUrl)}; for (let index = 0; index < 1024; index += 1) tokenize('credential-uuid', 'Z' + String(index).padStart(7, '0') + 'b'.repeat(4089)); const text = 'a'.repeat(16000000); const oldStarted = Date.now(); for (let index = 0; index < 1024; index += 1) void index; const oldElapsed = Date.now() - oldStarted; const started = Date.now(); if (knownValueOccurrences(text, () => false, new Set(['unconditional'])).length) process.exit(2); const elapsed = Date.now() - started; if (elapsed > Math.max(250, oldElapsed * 20)) { console.error('excluded prefix scrub took ' + elapsed + ' ms versus ' + oldElapsed + ' ms for the old eligibility pass'); process.exit(3); }`;
+  const source = `import { knownValueOccurrences, testResetVaultWork, testVaultWork, tokenize } from ${JSON.stringify(vaultUrl)}; for (let index = 0; index < 1024; index += 1) tokenize('credential-uuid', 'Z' + String(index).padStart(7, '0') + 'b'.repeat(4089)); const text = 'a'.repeat(16000000); testResetVaultWork(); if (knownValueOccurrences(text, () => false, new Set(['unconditional'])).length) process.exit(2); console.log(JSON.stringify(testVaultWork()));`;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], { timeout: 5_000, encoding: 'utf8' });
   assert.equal(child.error?.code, undefined, 'excluded absent-prefix reproduction exceeded 5,000 ms');
   assert.equal(child.status, 0, child.stderr.trim() || `excluded absent-prefix reproduction failed (status ${child.status})`);
+  assert.equal(JSON.parse(child.stdout).prefixLookups, 0, 'excluded values caused prefix traversal');
 });
 await test('V66 the prefix index retains one entry reference and no per-character nodes', async () => {
   const { testRestoreVault, testVaultSnapshot, testVaultWork } = await import('./token-vault.js');
@@ -4683,6 +4680,9 @@ const RECOGNIZER_CHILD = String.raw`
       }
     }
     console.log('RECOGNIZER_OK ' + JSON.stringify(result));`;
+// Real-process watchdogs contain deliberately pathological recognizers (a
+// regression can block Node's event loop). Durations are never a speed verdict;
+// matching/operation-count assertions carry that contract, with no elapsed oracle.
 function recognizerWatchdog(operation, value, expected) {
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', RECOGNIZER_CHILD, recognizerRoot.href], {
     input: JSON.stringify({ operation, value }), encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL',
@@ -5163,4 +5163,8 @@ await test('every tool.call hook finalizes its own early refusal', () => freshVa
   }
   assert.deepEqual(leaks, [], `tool.call hooks whose early refusal is not finalized: ${leaks.join('; ')}`);
 }));
+await test('bulk vault fixtures restore their entry count before later hook tests', () => {
+  assert.equal(bulkFixtureCounts.length, 6, 'all bulk vault fixtures must exercise isolation');
+  for (const { name, before, after } of bulkFixtureCounts) assert.equal(after, before, `${name} leaked bulk vault entries`);
+});
 process.exit(failures ? 1 : 0);
