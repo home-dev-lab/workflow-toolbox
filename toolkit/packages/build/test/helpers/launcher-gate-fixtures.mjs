@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { laneHostStateRoot } from '../../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
 export const plugin = fileURLToPath(new URL('../../../../../plugin/', import.meta.url))
@@ -15,7 +15,7 @@ export function gateFixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'launcher-gate-'))
   const id = `fake_${randomUUID()}`, stateRoot = path.join(root, 'state/x')
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root }
-  Object.assign(env, { NODE_OPTIONS: `--import=${JSON.stringify(preload)}`, WT_LANE_HOST_STATE: stateRoot,
+  Object.assign(env, { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, WT_LANE_HOST_STATE: stateRoot,
     WT_LAUNCHER_AGENT: id, CLAUDE_CODE_SESSION_ID: 'fake_session', WT_SUITE_LOCK_DIR: path.join(root, 'queue'),
     WT_SUITE_LOCK_BROKER: '', WT_SUITE_LOCK: '0' })
   mkdirSync(stateRoot, { recursive: true })
