@@ -45,8 +45,37 @@ it('resolves the admitted Opus SDK from the original repository and executes its
 const roots: string[] = []
 afterEach(() => {
   vi.restoreAllMocks()
+  reapFixtureProcesses()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
+
+// The CLI resolves an admission policy from these variables BEFORE the fixture's settings.json
+// (plugin/bin/lib/plugin-options.mjs, resolveWorkflowToolboxOption -> admissionResolution), so a host that
+// exports one (a Claude Code settings `env` block does) would run the fixture companion in a read-only
+// snapshot. They are deleted, never blanked: a defined empty value refuses (wt-second-opinion.mjs usage).
+const { ADMISSION_OPTIONS } = await import(pathToFileURL(resolve(__dirname, '../../../../plugin/bin/lib/host/admission-options.mjs')).href) as { ADMISSION_OPTIONS: Record<string, string> }
+const HOST_ADMISSION_KEYS = Object.keys(ADMISSION_OPTIONS).flatMap((key) => [key, `${key}_TIMEOUT_MS`])
+
+function cliEnv(fixtureEnv: Record<string, string>) {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  for (const key of HOST_ADMISSION_KEYS) delete env[key]
+  return { ...env, ...fixtureEnv }
+}
+
+// Every process a detached-broker fixture starts names its fixture root on its command line (the fake
+// app-server carries it as an argument), so teardown can stop them even when the test failed before it
+// learned their PIDs. A host without a process table fails the teardown legibly instead of leaking.
+const fixtureMarkers: string[] = []
+function reapFixtureProcesses() {
+  const markers = fixtureMarkers.splice(0)
+  if (markers.length === 0) return
+  const table = listProcessTable(createHostAdapter({ platform: process.platform }))
+  if (!table.supported) throw new Error(`cannot stop fixture processes: ${table.reason}`)
+  for (const entry of table.processes as { pid: number, command: string }[]) {
+    if (entry.pid === process.pid || !markers.some((marker) => entry.command.includes(marker))) continue
+    try { process.kill(entry.pid, 'SIGKILL') } catch (error) { if (errorCode(error) !== 'ESRCH') throw error }
+  }
+}
 
 function fixture(consented: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'wt-second-opinion-'))
@@ -114,12 +143,14 @@ function detachedBrokerFixture(mode: 'hang' | 'normal' | 'error' | 'fast' = 'han
   const companionDir = join(f.env.CLAUDE_CONFIG_DIR, 'plugins', 'cache', 'openai-codex', 'codex', '1.0.0', 'scripts')
   const appPidFile = join(f.repo, 'app-server.pid')
   const brokerPidFile = join(f.repo, 'broker.pid')
+  const marker = join(f.repo, '..')
+  fixtureMarkers.push(marker)
   mkdirSync(companionDir, { recursive: true })
   writeFileSync(join(companionDir, 'app-server-broker.mjs'), [
     "import { spawn } from 'node:child_process'",
     "import { writeFileSync } from 'node:fs'",
     "import { join } from 'node:path'",
-    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'app-server'], { stdio: 'ignore' })",
+    `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'app-server', ${JSON.stringify(marker)}], { stdio: 'ignore' })`,
     "writeFileSync(join(process.cwd(), 'app-server.pid'), String(child.pid))",
     "process.on('SIGTERM', () => { child.kill('SIGTERM'); process.exit(0) })",
     'setInterval(() => {}, 1000)',
@@ -778,7 +809,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
 
   it('refuses an invalid --route value at the CLI before any collaborator runs', () => {
     const f = fixture(true)
-    const result = spawnSync(process.execPath, [CLI, '--request', f.request, '--out', f.out, '--repo', f.repo, '--route', 'fabel'], { encoding: 'utf8', env: { ...process.env, ...f.env } })
+    const result = spawnSync(process.execPath, [CLI, '--request', f.request, '--out', f.out, '--repo', f.repo, '--route', 'fabel'], { encoding: 'utf8', env: cliEnv(f.env) })
 
     expect(result.status).toBe(2)
     expect(lines(f.out)).toEqual(['REFUSED: --route must be auto, astra, or opus', 'EXIT=2'])
@@ -786,7 +817,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
 
   it('accepts --route as a CLI flag rather than reporting an unknown argument', () => {
     const f = fixture(true)
-    const result = spawnSync(process.execPath, [CLI, '--out', f.out, '--route', 'opus'], { encoding: 'utf8', env: { ...process.env, ...f.env } })
+    const result = spawnSync(process.execPath, [CLI, '--out', f.out, '--route', 'opus'], { encoding: 'utf8', env: cliEnv(f.env) })
 
     expect(result.status).toBe(2)
     expect(lines(f.out)).toEqual(['REFUSED: --request is required', 'EXIT=2'])
@@ -1042,7 +1073,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     async (signal, expectedExit, descheduled) => {
     const f = detachedBrokerFixture()
     const wrapper = spawn(process.execPath, [CLI, '--request', f.request, '--out', f.out, '--repo', f.repo, '--route', 'astra'], {
-      env: { ...process.env, ...f.env, HOME: f.home },
+      env: { ...cliEnv(f.env), HOME: f.home },
       stdio: 'ignore',
     })
     const exited = once(wrapper, 'exit', { signal: AbortSignal.timeout(15_000) })
@@ -1095,7 +1126,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     const adapterUrl = pathToFileURL(resolve(__dirname, '../../../../plugin/bin/lib/host/adapter.mjs')).href
     writeFileSync(harness, finishingHarnessSource(f, coreUrl, adapterUrl, adapterPlatform))
     const result = spawnSync(process.execPath, [harness], {
-      env: { ...process.env, ...f.env, HOME: f.home },
+      env: { ...cliEnv(f.env), HOME: f.home },
       encoding: 'utf8',
       timeout: 20_000,
     })
@@ -1129,7 +1160,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     const adapterUrl = pathToFileURL(resolve(__dirname, '../../../../plugin/bin/lib/host/adapter.mjs')).href
     writeFileSync(harness, fastHarnessSource(f, coreUrl, adapterUrl, adapterPlatform))
     const result = spawnSync(process.execPath, [harness], {
-      env: { ...process.env, ...f.env, HOME: f.home },
+      env: { ...cliEnv(f.env), HOME: f.home },
       encoding: 'utf8',
       timeout: 20_000,
     })
@@ -1162,7 +1193,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
       'setTimeout(() => process.exit(19), 300)',
     ].join('\n'))
     const result = spawnSync(process.execPath, [harness], {
-      env: { ...process.env, ...f.env, HOME: f.home },
+      env: { ...cliEnv(f.env), HOME: f.home },
       encoding: 'utf8',
       timeout: 15_000,
     })
