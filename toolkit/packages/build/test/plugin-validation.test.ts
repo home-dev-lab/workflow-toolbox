@@ -35,3 +35,68 @@ it('rejects missing verdicts and diagnostics without a classified section', () =
   expect(validationProblems(0, '')).not.toEqual([])
   expect(validationProblems(0, '❯ unknown\nValidation passed')).toContain('unclassified diagnostic: unknown')
 })
+
+// Path-free, verbatim excerpts from the Claude Code 2.1.337 host capture.
+const pluginInformation = `  ❯ ./hooks.js hooks: session.start, command.run{command=wir}, ui.render{component=Pane} (default matcher key: plugin), ui.render{component=PromptHint}, ui.message
+  ❯ ./hooks.js answers its own command: command.run{command=wir}
+  ❯ ./hooks.js calls: $.clock.every, $.command.register, $.env.get, $.process.run, $.ui.close, $.ui.invalidate, $.ui.log, $.ui.open, $.ui.resolve
+  ❯ ./hooks.js spelled at $.command.register: wir
+  ❯ ./hooks.js may use terminal on $.process
+  ❯ ./hooks.js may use sandbox on $.process
+  ❯ ./hooks.js env writes: nothing
+  ❯ ./hooks.js env reads: CLAUDE_CONFIG_DIR, HOME, USERPROFILE, WT_SUITE_LOCK_DIR, WT_WHAT_IS_RUNNING_SNAPSHOT_FILE, XDG_STATE_HOME`
+const pluginProvides = `Provides:
+
+  ❯ modules: hooks/hooks.js
+  ❯ hooks: PreToolUse Write|Edit|MultiEdit command "node \\"\${CLAUDE_PLUGIN_ROOT}/bin/wt-stray-tool-markup-guard-hook.mjs\\""`
+const smallInformation = `  ❯ ./hooks.js hooks: tool.call{tool=WebSearch}
+  ❯ ./hooks.js gating hook without .catch: tool.call{tool=WebSearch}
+  ❯ ./hooks.js calls: $.clock.now, $.clock.sleep, $.env.get, $.fs.exists (via providersFor), $.fs.read (via bestPages, readPages, searchablePages), $.http.fetch (via engineFetch), $.mcp.call, $.session.id (via exaRefusalNotice), $.store.get (via exaRefusalNotice), $.store.set (via exaRefusalNotice), $.tool.list, $.ui.log
+  ❯ ./hooks.js env writes: nothing
+  ❯ ./hooks.js env reads: BRAVE_API_KEY, BRAVE_SEARCH_API_KEY, EXA_API_KEY, HOME, HOMEDRIVE, HOMEPATH, USERPROFILE`
+const smallProvides = `Provides:
+
+  ❯ modules: hooks/hooks.js
+  ❯ skills: wt-deep-search:deep-search
+  ❯ bin: ask.mjs
+  ❯ bin: deep.mjs`
+const aboutChecks = 'About these checks:\n\n  ❯ hooks/hooks.json names a hooks module (a code file listed under `modules`). The plugin directory has rules of its own for such code, and these checks apply none of them, so passing here does not mean the directory accepts the plugin. The developer portal\'s own validation applies those rules.'
+
+it.each([
+  ['plugin/', pluginInformation, pluginProvides],
+  ['plugins/wt-deep-search', smallInformation, smallProvides],
+])('accepts captured informational sections for %s', (_name, information, provides) => {
+  const output = `Validating hooks: hooks/hooks.json\n\n${information}\n\n${warnings([bin])}\n\n${provides}\n\n${warnings([icon], 'plugin directory ')}\n\n${aboutChecks}\n\n${failed}`
+  expect(validationProblems(1, output)).toEqual([])
+})
+
+it('accepts future informational headings and capability lines without an allow-list', () => {
+  const output = `${warnings([bin])}\nFuture capabilities:\n  ❯ a new capability\nℹ Advice (does not change the verdict):\n  ❯ new advice\n${failed}`
+  expect(validationProblems(1, output)).toEqual([])
+})
+
+it.each(['new warning', './hooks.js may use terminal on $.process', 'modules: hooks/hooks.js'])(
+  'rejects any unpinned diagnostic inside a counted section: %s', (diagnostic) => {
+    const output = `Provides:\n  ❯ informational\n${warnings([bin, diagnostic])}\n${failed}`
+    expect(validationProblems(1, output)).toContain(diagnostic)
+  },
+)
+
+it.each(['Provides:', 'Validating hooks: hooks/hooks.json', 'About these checks:'])(
+  'does not let %s fill an incomplete diagnostic section', (heading) => {
+    const output = `⚠ Found 2 warnings:\n  ❯ ${bin}\n${heading}\n  ❯ ${bin}\n${failed}`
+    expect(validationProblems(1, output)).toContain('incomplete diagnostic section')
+  },
+)
+
+it('rejects excess diagnostic bullets until an informational heading begins', () => {
+  expect(validationProblems(1, `${warnings([bin])}\n  ❯ extra warning\n${failed}`))
+    .toContain('unclassified diagnostic: extra warning')
+})
+
+it('rejects errors and unexpected verdicts after informational sections', () => {
+  expect(validationProblems(1, `${smallProvides}\n✘ Found 1 error:\n  ❯ broken module\n${failed}`))
+    .toContain('broken module')
+  expect(validationProblems(1, `${warnings([bin])}\n${smallProvides}\n✘ Validation failed (other reason)`))
+    .toContain('unexpected validator result (exit 1)')
+})

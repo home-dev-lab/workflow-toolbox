@@ -4,11 +4,36 @@ const BIN_WARNING = 'bin: claude.ai refuses a plugin with files in its bin/ fold
 const ICON_WARNING = /^\.claude-plugin\/plugin\.json icon: No icon \(ICON_MISSING\)\./
 
 function diagnosticProblem(state, diagnostic) {
+  if (state.section === 'information') return
   if (!state.remaining) return `unclassified diagnostic: ${diagnostic}`
   state.remaining -= 1
   if (state.section === 'warning' && diagnostic === BIN_WARNING) { state.strictWarnings += 1; return }
   if (state.section === 'directory-warning' && ICON_WARNING.test(diagnostic)) return
   return diagnostic
+}
+
+function startSection(state, problems, section, remaining = 0) {
+  if (state.remaining) problems.push('incomplete diagnostic section')
+  state.section = section
+  state.remaining = remaining
+}
+
+function consumeLine(state, problems, raw) {
+  const line = raw.trim()
+  const heading = line.match(/^(?:[⚠✘]\s*)?Found (\d+) (plugin directory )?(warning|error)s?:/i)
+  if (heading) {
+    startSection(state, problems, `${heading[2] ? 'directory-' : ''}${heading[3].toLowerCase()}`, Number(heading[1]))
+    return
+  }
+  // The host puts section headings at column zero and their bullets beneath
+  // them. Classify headings before bullets, never by a capability's wording.
+  if (!line.startsWith('❯') && /^\S.*:/.test(raw)) {
+    startSection(state, problems, 'information')
+    return
+  }
+  if (!line.startsWith('❯')) return
+  const problem = diagnosticProblem(state, line.slice(1).trim())
+  if (problem) problems.push(problem)
 }
 
 function expectedResult(status, text, strictWarnings) {
@@ -23,18 +48,7 @@ function expectedResult(status, text, strictWarnings) {
 export function validationProblems(status, output) {
   const text = stripVTControlCharacters(output)
   const problems = [], state = { section: '', remaining: 0, strictWarnings: 0 }
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim()
-    const heading = line.match(/Found (\d+) (plugin directory )?(warning|error)s?:/i)
-    if (heading) {
-      if (state.remaining) problems.push('incomplete diagnostic section')
-      state.remaining = Number(heading[1]); state.section = `${heading[2] ? 'directory-' : ''}${heading[3].toLowerCase()}`
-      continue
-    }
-    if (!line.startsWith('❯')) continue
-    const problem = diagnosticProblem(state, line.slice(1).trim())
-    if (problem) problems.push(problem)
-  }
+  for (const raw of text.split(/\r?\n/)) consumeLine(state, problems, raw)
   if (state.remaining) problems.push('incomplete diagnostic section')
   if (!expectedResult(status, text, state.strictWarnings)) problems.push(`unexpected validator result (exit ${status})`)
   return problems
