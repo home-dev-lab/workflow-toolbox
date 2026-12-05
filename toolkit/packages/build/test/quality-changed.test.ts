@@ -310,14 +310,20 @@ it('rejects an option-like subject revision', async () => {
   const result = await run(fixture(), ['--base', 'HEAD', '--subject-ref', '-s'])
   expect(result.status, result.stdout).toBe(2)
 })
-it.skipIf(process.platform === 'win32')('skips a code symlink pointing to an unwritten FIFO without hanging', async () => {
+it.skipIf(process.platform === 'win32')('skips a code symlink pointing to an unwritten FIFO without hanging', () => {
   const root = fixture()
   expect(spawnSync('mkfifo', [join(root, 'pipe')]).status).toBe(0)
   mkdirSync(join(root, 'plugin')); symlinkSync('../pipe', join(root, 'plugin/new.mjs'))
-  const result = await run(root)
+  // A synchronous FIFO read would block this worker's timers; contain it in a killable child.
+  const result = spawnSync(process.execPath, [join(root, 'toolkit/scripts/quality-changed.mjs')], {
+    cwd: join(root, 'toolkit'), encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL',
+    env: { ...fixtureEnv(root), WT_QUALITY_BASE: undefined, WT_QUALITY_CHANGED: undefined },
+  })
+  expect(result.error, 'FIFO watchdog killed a blocked quality CLI').toBe(undefined)
+  expect(result.signal, 'quality CLI was killed').toBe(null)
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout).toContain('0 files checked')
-})
+}, 90_000)
 it.skipIf(process.platform === 'win32')('skips code symlinks in subject trees (POSIX symlink fixture)', async () => {
   const root = fixture(), base = git(root, 'rev-parse', 'HEAD')
   mkdirSync(join(root, 'plugin')); symlinkSync('missing', join(root, 'plugin/new.mjs'))

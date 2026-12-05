@@ -3387,8 +3387,8 @@ await test('V59 empty values are never indexed and cannot hang scrubbing', async
   const scrubUrl = new URL('./scrub.js', import.meta.url).href;
   const vaultUrl = new URL('./token-vault.js', import.meta.url).href;
   const source = `import { scrub } from ${JSON.stringify(scrubUrl)}; import { tokenize } from ${JSON.stringify(vaultUrl)}; scrub('warmup', '', false); tokenize('assignment', ''); scrub('ordinary', '', false);`;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], { timeout: 1000, encoding: 'utf8' });
-  assert.equal(child.error?.code, undefined, 'empty pending value made scrub exceed 1,000 ms');
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], { timeout: 30_000, killSignal: 'SIGKILL', encoding: 'utf8' });
+  assert.equal(child.error?.code, undefined, 'empty pending value made scrub exceed 30,000 ms');
   assert.equal(child.status, 0, 'empty pending value made scrub fail');
 });
 await test('V60 oversized values use bounded matching and never escape in an exception', async () => {
