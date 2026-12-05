@@ -1,6 +1,6 @@
 import { classifyIdleHelper, executableName, IDLE_HELPER_SAFE_TO_STOP_SECONDS, resolvedBinary } from '../bin/lib/resolved-binary.mjs';
 import { PHASES as LIFECYCLE_PHASES } from './lifecycle-phases.js';
-import { stripAnsiAndControl } from './text-sanitize.js';
+import { redactCommand, stripAnsiAndControl } from './text-sanitize.js';
 
 // These pure helpers are also embedded in the out-of-process collector below.
 export function detectArtifactUrl(file, platform, env = {}, linkBase = '', suiteRoot = '') {
@@ -88,6 +88,7 @@ const detectArtifactUrl = ${detectArtifactUrl.toString()};
 const markdownToHtml = ${markdownToHtml.toString()};
 const currentPhaseModel = ${currentPhaseModel.toString()};
 const stripAnsiAndControl = ${stripAnsiAndControl.toString()};
+const redactCommand = ${redactCommand.toString()};
 const executableName = ${executableName.toString()};
 const resolvedBinary = ${resolvedBinary.toString()};
 const classifyIdleHelper = ${classifyIdleHelper.toString()};
@@ -169,8 +170,12 @@ const PHASES = ${JSON.stringify([...LIFECYCLE_PHASES, 'awaiting_fidelity'])};
 const LITE_SKIPS = new Set(['plan', 'critic', 'review', 'refutation']);
 const DIR_SCAN_CAP = Number.isSafeInteger(config.scanEntryCap) && config.scanEntryCap > 0 ? config.scanEntryCap : 1000;
 const WORKTREE_DETAIL_CAP = Number.isSafeInteger(config.worktreeDetailCap) && config.worktreeDetailCap > 0 ? config.worktreeDetailCap : 48;
+const PROC_LISTING_CEILING = 1_000_000;
 const cappedScans = [];
 const scanLimits = [];
+const detailLimits = [];
+let detailWorktrees = null;
+const freshestWriteCache = new Map();
 const unreadableScans = [];
 const approximateWalkRoots = new Set();
 const processReadFailures = [];
@@ -202,6 +207,20 @@ function canonicalDirectory(root) {
 const actorRootEntries = configuredActorRoots.map(input => ({ input, real: canonicalDirectory(input) })).filter(entry => entry.real);
 const allowedRoots = [...new Set(actorRootEntries.map(entry => entry.real))];
 const suiteWorktreeRoot = canonicalDirectory(suiteWorktreeInput) || suiteWorktreeInput;
+const projectRoot = path.dirname(path.resolve(config.suiteRoot));
+function inProject(candidate) {
+  if (typeof candidate !== 'string' || !path.isAbsolute(candidate)) return false;
+  const resolved = canonicalDirectory(candidate) || path.resolve(candidate);
+  return [canonicalDirectory(projectRoot) || projectRoot, ...allowedRoots].some(root => under(root, resolved));
+}
+function topLevelWorktree(candidate) {
+  if (typeof candidate !== 'string' || candidate.endsWith(' (deleted)')) return null;
+  const root = actorRootEntries.find(entry => entry.real === suiteWorktreeRoot);
+  const prefix = [suiteWorktreeRoot, root?.input].find(base => base && under(base, candidate));
+  if (!prefix) return null;
+  const name = path.relative(prefix, candidate).split(path.sep)[0];
+  return name ? resolveActorPath(path.join(prefix, name), 'worktree discovery') : null;
+}
 function refusal(source, reason) {
   const message = source + ' live actor ' + reason;
   if (!pathRefusals.includes(message)) pathRefusals.push(message);
@@ -259,7 +278,8 @@ function listed(dir, maxEntries = DIR_SCAN_CAP, reportCap = true) {
 }
 function list(dir) {
   const result = listed(dir);
-  if (!result.readable && !unreadableScans.includes(dir)) unreadableScans.push(dir);
+  // A directory that does not exist is empty, not unreadable: a worktree need not have a lane.
+  if (!result.readable && infoUnrestricted(dir) !== null && !unreadableScans.includes(dir)) unreadableScans.push(dir);
   return result.entries;
 }
 function slice(file, maxBytes, fromEnd = false, rejectOverflow = false) {
@@ -543,11 +563,14 @@ function walk(root, accept, maxDepth = 5, maxEntries = 5000) {
   return found;
 }
 function freshestWrite(root) {
+  if (!worktreeDetailAllowed(root)) return null;
+  if (freshestWriteCache.has(root)) return freshestWriteCache.get(root);
   let latest = null;
   for (const file of walk(root, () => true, 4, 4000)) {
     if (/\.md\.html$/i.test(file)) continue;
     const stat = info(file); if (stat && (latest === null || stat.mtimeMs > latest)) latest = stat.mtimeMs;
   }
+  freshestWriteCache.set(root, latest);
   return latest;
 }
 function toolActivity(value) {
@@ -620,7 +643,7 @@ function readSuiteLockSnapshot() {
   try { process.kill(holder.pid, 0); live = true; }
   catch (error) { live = error?.code === 'EPERM' ? true : error?.code === 'ESRCH' ? false : null; }
   if (live === null) return { status: UNKNOWN };
-  const recorded = stripAnsiAndControl(holder.argv.map(value => String(value)).join(' '));
+  const recorded = redactCommand(holder.argv.map(value => String(value)));
   const command = recorded.length > 72 ? recorded.slice(0, 69) + '...' : recorded || UNKNOWN;
   // An elapsed age, never a clock time: the pane has no reliable time zone, and a UTC clock reads wrong locally.
   return {
@@ -692,7 +715,7 @@ function usage(worktree, model) {
     }
   }
   if (/\bgpt\b|^gpt-/i.test(model || '')) return { value: 'not counted', totals: null, source: null };
-  const files = walk(worktree, (_file, name) => name === 'usage.json', 5, 2000);
+  const files = detailWalk(worktree, (_file, name) => name === 'usage.json', 5, 2000);
   if (!files.length) return { value: UNKNOWN, totals: null, source: null };
   let total = 0; let measured = false; let source = null;
   const visit = value => {
@@ -883,16 +906,29 @@ timingsMs.lifecycleRecords = Date.now() - lifecycleStartedAt;
 
 const livenessStartedAt = Date.now();
 const liveness = new Map();
-const livenessFiles = listed(config.livenessDir);
-for (const file of livenessFiles.entries.filter(name => name.endsWith('.json'))) {
-  const livenessFile = path.join(config.livenessDir, file);
-  if (linkInfo(livenessFile)?.isSymbolicLink()) continue;
+const livenessFiles = listed(config.livenessDir, Infinity);
+function freshLivenessFiles() {
+  const cutoff = Math.min(now, Date.now()) - ACTIVE_WINDOW_MS;
+  const records = [];
+  for (const name of livenessFiles.entries.filter(item => item.endsWith('.json'))) {
+    const file = path.join(config.livenessDir, name);
+    let stat;
+    try { stat = fs.lstatSync(file); } catch { continue; }
+    if (!stat.isFile() || stat.mtimeMs < cutoff) continue;
+    records.push({ file, mtimeMs: stat.mtimeMs });
+  }
+  return records.sort((left, right) => right.mtimeMs - left.mtimeMs || left.file.localeCompare(right.file));
+}
+const freshLiveness = freshLivenessFiles();
+if (freshLiveness.length > DIR_SCAN_CAP) detailLimits.push('liveness detail cap reached: ' + DIR_SCAN_CAP + ' of ' + freshLiveness.length + ' fresh records');
+for (const [index, { file: livenessFile }] of freshLiveness.entries()) {
   const value = json(livenessFile);
   if (!value || lifecycleComplete(value) || !freshTime(Date.parse(value.updatedAt || ''))) continue;
   const rawWorktree = value.worktree || value.cwd || null;
   const worktree = rawWorktree ? resolveActorPath(rawWorktree, 'liveness', true) : null;
   if (rawWorktree && !worktree) continue;
-  for (const id of cardIds(value.scope)) liveness.set(id, { ...value, ...(worktree ? { worktree } : {}), sourcePath: livenessFile });
+  const detail = index < DIR_SCAN_CAP ? value : { updatedAt: value.updatedAt };
+  for (const id of cardIds(value.scope)) if (!liveness.has(id)) liveness.set(id, { ...detail, worktree, sourcePath: livenessFile });
 }
 timingsMs.livenessRecords = Date.now() - livenessStartedAt;
 
@@ -934,6 +970,95 @@ const sdkRunnerByWorktree = new Map();
 const laneWorkerByWorktree = new Map();
 const worktreeByProcess = new Map();
 const processes = new Map();
+let companionTasks = null;
+const liveProcessesByWorktree = new Map();
+function shellChainRoot(args) {
+  const options = new Set(['--rcfile', '--init-file']);
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i];
+    if (options.has(arg)) { i += 1; continue; }
+    if (arg === '--command' || /^-[^-]*c/.test(arg)) return Boolean(args[i + 1]);
+    if (!arg.startsWith('-')) return true;
+  }
+  return false;
+}
+function shellProcess(record) {
+  return /^(?:bash|zsh|sh|dash|ksh|fish)$/.test(executableOf(record.args[0]).replace(/^-/, ''));
+}
+function chainRoot(record) {
+  const args = record.args;
+  const executable = executableOf(args[0]).replace(/^-/, '');
+  if (suiteLockClient(record)) return true;
+  if (executable === executables.opencode) return args[1] === 'run';
+  if (executable === executables.codex) return args[1] === 'exec';
+  if (shellProcess(record)) return shellChainRoot(args);
+  return /^(?:node|pnpm|npm|npx|tsx|bun|python(?:\d+(?:\.\d+)*)?)$/.test(executable) && args.slice(1).some(arg => !arg.startsWith('-'));
+}
+function processNames(record) {
+  return record.args.slice(0, 3).map(arg => path.basename(arg).replace(/\.(?:js|mjs|cjs)$/, ''));
+}
+// The program a process runs: its executable, or the script a runtime was given. Later
+// arguments are data, so a task called with "tmux" or "less" as an operand is not one of those.
+function programNames(record) {
+  const names = processNames(record);
+  const runtime = /^(?:node|bun|deno|tsx|python(?:\d+(?:\.\d+)*)?)$/.test(names[0] || '');
+  return runtime && record.args[1] && !record.args[1].startsWith('-') ? names.slice(0, 2) : names.slice(0, 1);
+}
+// A host (a Claude session, a terminal multiplexer, an editor) starts helpers of its own and
+// shells for its user. Below a host, only work started through a shell chain root counts.
+function hostProcess(record) {
+  // The executable itself must be the host: a script merely named claude-*.mjs is work.
+  const executable = executableOf(record.args[0]);
+  return /^claude$/i.test(executable) || /^claude$/i.test(record.processName || '')
+    || programNames(record).some(name => /^(?:vscode-server|code-server|nvim|vim|emacs|tmux|screen)$/.test(name));
+}
+function claimedProcess(record) {
+  const args = record.args, executable = executableOf(args[0]);
+  const helper = classifyIdleHelper({ argv: [executable, ...args.slice(1)], relatedToTask: processTaskRelated(record.pid) });
+  return helper.helper || serviceLabel(record) !== null;
+}
+function excludedWorkProcess(record) {
+  if (collectorLineage(record) || pagerOrLanguageServer(record)) return true;
+  const command = record.args.join(' ');
+  const names = processNames(record);
+  // Tokens only: a shell -c script is one argument whose text may mention --watch=false or grep -w.
+  if (record.args.slice(1).some(arg => /^(?:--watch(?:=true)?|-w)$/.test(arg))) return true;
+  if (names.includes('vite') && !record.args.includes('build')) return true;
+  if (names.includes('esbuild') && command.includes('--service')) return true;
+  return claimedProcess(record);
+}
+function collectorLineage(record) {
+  return record.pid === process.pid || ancestryDistance(process.pid, record.pid) !== null;
+}
+function pagerOrLanguageServer(record) {
+  return programNames(record).some(name => /^(?:tsserver|typescript-language-server|eslint_d|less|more)$/.test(name));
+}
+// Below the chain root every exclusion applies; above it only language servers and pagers veto,
+// because init, services and the collector's own lineage are ancestors of detached chains too.
+function liveWorkProcess(record) {
+  if (hostProcess(record)) return false;
+  const seen = new Set();
+  let current = record, rooted = false, shellSeen = false;
+  while (current && !seen.has(current.pid)) {
+    seen.add(current.pid);
+    if (rooted ? pagerOrLanguageServer(current) : excludedWorkProcess(current)) return false;
+    // Below a host, work counts once a shell (scripted or a terminal's interactive one) started it.
+    if (hostProcess(current)) return rooted && shellSeen;
+    rooted = rooted || chainRoot(current);
+    shellSeen = shellSeen || shellProcess(current);
+    current = processes.get(current.ppid);
+  }
+  return rooted;
+}
+function discoverProcessWorktree(record) {
+  let cwd;
+  try { cwd = procfs.readWorkingDirectory(record.pid); } catch { return; }
+  const worktree = topLevelWorktree(cwd);
+  if (!worktree || !liveWorkProcess(record)) return;
+  const entries = liveProcessesByWorktree.get(worktree) || [];
+  entries.push(record);
+  liveProcessesByWorktree.set(worktree, entries);
+}
 function briefFromArgs(args) {
   const briefAt = args.findIndex(arg => arg === '--brief');
   if (briefAt >= 0 && args[briefAt + 1]) return args[briefAt + 1];
@@ -946,7 +1071,7 @@ function briefFromArgs(args) {
   return null;
 }
 const processScanStartedAt = Date.now();
-const processListing = processScanAvailable ? procfs.listProcesses() : { entries: [], readable: false, capped: false };
+const processListing = processScanAvailable ? procfs.listProcesses(PROC_LISTING_CEILING) : { entries: [], readable: false, capped: false };
 const listedPids = processScanAvailable ? processListing.entries.filter(name => /^\d+$/.test(name)) : [];
 if (processScanAvailable) for (const pid of listedPids) {
   try {
@@ -958,7 +1083,8 @@ if (processScanAvailable) for (const pid of listedPids) {
     if (status === null) { if (processGone(pid)) continue; processReadFailures.push(pid + '/status'); continue; }
     const ppid = Number(status.match(/^PPid:\s*(\d+)/m)?.[1]);
     const processName = status.match(/^Name:\s*([^\n]+)/m)?.[1]?.trim() || '';
-    processes.set(Number(pid), { pid: Number(pid), ppid: Number.isSafeInteger(ppid) ? ppid : null, args, processName });
+    const record = { pid: Number(pid), ppid: Number.isSafeInteger(ppid) ? ppid : null, args, processName };
+    processes.set(Number(pid), record);
     const executable = executableOf(args[0]);
     const runner = (executable === executables.opencode && args[1] === 'run') || (executable === executables.codex && args[1] === 'exec');
     const laneWorker = args.some(arg => scriptIs(arg, 'laneWorker')) && args.includes('--worker');
@@ -972,7 +1098,7 @@ if (processScanAvailable) for (const pid of listedPids) {
     if (!rawWorktree) continue;
     // The machine-wide process list normally contains runners for other projects. Ignore them
     // without degrading discovery for the configured roots.
-    const worktree = resolveActorPath(rawWorktree, 'process');
+    const worktree = topLevelWorktree(rawWorktree) || resolveActorPath(rawWorktree, 'process');
     if (!worktree) continue;
     const model = modelAt >= 0 && args[modelAt + 1] ? args[modelAt + 1] : UNKNOWN;
     const brief = resolveActorFile(briefFromArgs(args));
@@ -987,12 +1113,16 @@ if (processScanAvailable) for (const pid of listedPids) {
     }
   } catch {}
 }
+for (const record of processes.values()) discoverProcessWorktree(record);
 timingsMs.processScan = Date.now() - processScanStartedAt;
+function claudeProcess(record) {
+  return /^claude(?:$|-)/i.test(record.processName) || record.args.slice(0, 2).some(arg => /(?:^|[/\\])claude(?:$|[.-])/i.test(arg));
+}
 function sessionPidFor(pid) {
   const seen = new Set(); let current = processes.get(pid);
   while (current && !seen.has(current.pid)) {
     seen.add(current.pid);
-    if (/^claude(?:$|-)/i.test(current.processName) || current.args.slice(0, 2).some(arg => /(?:^|[/\\])claude(?:$|[.-])/i.test(arg))) return current.pid;
+    if (claudeProcess(current)) return current.pid;
     current = processes.get(current.ppid);
   }
   return null;
@@ -1023,14 +1153,44 @@ function pidState(worktree) {
 }
 
 const worktreeEnumerationStartedAt = Date.now();
-const worktreeListing = listed(suiteWorktreeRoot);
-const listedWorktrees = worktreeListing.entries.map(name => resolveActorPath(path.join(suiteWorktreeRoot, name), 'suite scan')).filter(Boolean);
-const priorityWorktrees = [
+const worktreeListing = listed(suiteWorktreeRoot, Infinity);
+const priorityWorktrees = [...new Set([
   ...processByWorktree.keys(), ...sdkRunnerByWorktree.keys(), ...laneWorkerByWorktree.keys(),
-].filter(worktree => under(suiteWorktreeRoot, worktree));
-const worktreeCandidates = [...new Set([...priorityWorktrees, ...listedWorktrees])];
-const scannedWorktrees = worktreeCandidates.slice(0, WORKTREE_DETAIL_CAP);
-if (worktreeCandidates.length > scannedWorktrees.length) scanLimits.push('worktree detail cap reached: ' + scannedWorktrees.length + ' of ' + worktreeCandidates.length + ' at ' + suiteWorktreeRoot);
+  ...liveProcessesByWorktree.keys(), ...[...liveness.values()].map(value => value.worktree),
+].map(topLevelWorktree).filter(Boolean))];
+function idleWorktreeFill() {
+  const selected = new Set(priorityWorktrees);
+  const idle = [];
+  for (const name of worktreeListing.entries) {
+    const file = path.join(suiteWorktreeRoot, name);
+    if (selected.has(file)) continue;
+    let stat;
+    try { stat = fs.lstatSync(file); } catch { continue; }
+    if (stat.isDirectory() || stat.isSymbolicLink()) idle.push({ file, mtimeMs: stat.mtimeMs });
+  }
+  idle.sort((left, right) => right.mtimeMs - left.mtimeMs || left.file.localeCompare(right.file));
+  const slots = Math.max(0, WORKTREE_DETAIL_CAP - selected.size);
+  const fill = idle.slice(0, slots).map(item => resolveActorPath(item.file, 'suite scan')).filter(Boolean);
+  const cut = idle.length - Math.min(slots, idle.length);
+  if (cut) detailLimits.push('Idle worktrees not inspected: ' + cut + ' of ' + idle.length);
+  return fill;
+}
+const scannedWorktrees = [...priorityWorktrees, ...idleWorktreeFill()];
+detailWorktrees = new Set([...scannedWorktrees].sort((left, right) => Number(liveProcessesByWorktree.has(right)) - Number(liveProcessesByWorktree.has(left))).slice(0, WORKTREE_DETAIL_CAP));
+if (priorityWorktrees.length > WORKTREE_DETAIL_CAP) detailLimits.push('Priority worktree detail not inspected: ' + (priorityWorktrees.length - WORKTREE_DETAIL_CAP) + ' of ' + priorityWorktrees.length);
+function worktreeDetailAllowed(candidate) {
+  if (!detailWorktrees || typeof candidate !== 'string' || !under(suiteWorktreeRoot, candidate)) return true;
+  // Discovery reads named records directly; recursive detail and git probes share this budget.
+  const name = path.relative(suiteWorktreeRoot, candidate).split(path.sep)[0];
+  return !name || detailWorktrees.has(path.join(suiteWorktreeRoot, name));
+}
+function detailWalk(root, accept, maxDepth, maxEntries) {
+  return worktreeDetailAllowed(root) ? walk(root, accept, maxDepth, maxEntries) : [];
+}
+function detailBranchMerged(worktree, id) {
+  return worktreeDetailAllowed(worktree) ? branchMerged(worktree, id)
+    : { value: false, availability: { status: UNKNOWN, reason: 'worktree detail budget' } };
+}
 timingsMs.worktreeEnumeration = Date.now() - worktreeEnumerationStartedAt;
 const worktreeReadsStartedAt = Date.now();
 const laneByCard = new Map();
@@ -1163,6 +1323,14 @@ function externalLane(lane, id) {
   const processPid = processByWorktree.get(lane.worktree)?.pid || null;
   return running ? { id: 'lane:' + lane.worktree, cardId: id, cardUrl: cardUrl(id), kind: 'external', label: lane.label || 'Lane', phaseAvailability: (processByWorktree.get(lane.worktree)?.laneKind || 'plain') + ' lane', parentCardId: id, title: cleanCardTitle(lane.title, id), outcome: lane.outcome || 'running', ...(lane.model ? { model: lane.model } : {}), activity: lane.terminalReport ? 'report written' : laneActivity(lane.worktree, lastWrite), elapsed: actorElapsed(lane.worktree, processPid), worktree: lane.worktree, processPid, sessionPid: sessionPidFor(processPid), launcherSessionId: lane.launcherSessionId || laneSessionId(lane.worktree) } : null;
 }
+function currentExternalLane(lane, id) {
+  if (liveProcessesByWorktree.has(lane.worktree) && !processByWorktree.has(lane.worktree) && !freshLaneRecord(lane.worktree)) return null;
+  return externalLane(lane, id);
+}
+function freshLaneRecord(worktree) {
+  return [path.join(laneHostDir(worktree), 'run.log'), lanePath(worktree, 'run.log'), lanePath(worktree, 'brief.md')]
+    .some(file => freshTime(info(file)?.mtimeMs));
+}
 function nestedLane(lane, id) {
   if (!lane || pidState(lane.worktree) !== 'alive') return null;
   const lastWrite = freshestWrite(lane.worktree);
@@ -1217,7 +1385,14 @@ function lifecycleLaneRows(worktree, timeline, id) {
 }
 
 const activeLifecycleIds = [...lifecycle].filter(([, value]) => value?.phase).map(([id]) => id);
-const activeExternalLanes = externalLanes.map(lane => ({ lane, active: externalLane(lane, lane.cardId) })).filter(item => item.active);
+const activeExternalLanes = externalLanes.map(lane => ({ lane, active: currentExternalLane(lane, lane.cardId) })).filter(item => item.active);
+function hasProjectTie(id) {
+  const worktrees = [lifecycle.get(id)?.worktree, laneByCard.get(id)?.worktree,
+    ...activeExternalLanes.filter(item => item.lane.cardId === id).map(item => item.lane.worktree),
+    ...(spawnByCard.get(id) || []).map(worker => worker.worktree)];
+  return worktrees.some(worktree => worktree && allowedRoots.some(root => under(root, worktree)));
+}
+for (const [id, value] of liveness) if (!value.worktree && !hasProjectTie(id)) liveness.delete(id);
 const standaloneExternalCards = new Set(activeExternalLanes.map(({ lane }) => lane.cardId).filter(id => id && !laneByCard.has(id)));
 const ids = new Set([...activeLifecycleIds, ...liveness.keys(), ...spawnByCard.keys(), ...laneByCard.keys()].filter(id => !standaloneExternalCards.has(id)));
 const rows = [];
@@ -1334,6 +1509,7 @@ for (const processRecord of processes.values()) {
   if (isOpenCode) {
     const worktree = worktreeByProcess.get(pid) || null;
     if (!worktree || !info(lanePath(worktree))?.isDirectory()) continue;
+    if (head(lanePath(worktree, 'brief.md')) === null) continue;
     const launchedBrief = processByWorktree.get(worktree)?.brief || null;
     const brief = head(lanePath(worktree, 'brief.md')) || (launchedBrief ? head(launchedBrief) : '') || '';
     const cardReceipt = laneCardReceipt(worktree);
@@ -1372,6 +1548,53 @@ for (const actor of processActors) {
     if (!represented.showModel) Object.assign(identity, { label: actor.label, roleInferred: actor.roleInferred, role: actor.role, model: actor.model });
     Object.assign(represented, identity, { activity: actor.activity, elapsed: actor.elapsed, processPid: actor.processPid, sessionPid: actor.sessionPid });
   } else rows.push(actor);
+}
+
+function projectSuiteLockSnapshot() {
+  const holder = readSuiteLockSnapshot();
+  return holder.worktree && !inProject(holder.worktree) ? { status: 'other-project' } : holder;
+}
+const suiteLock = projectSuiteLockSnapshot();
+function suiteLockClient(record) {
+  return record.args.some(arg => scriptIs(arg, 'suiteLock')) && record.args.includes('run');
+}
+function worktreeProcessLabel(worktree, records) {
+  const runner = processByWorktree.get(worktree);
+  if (runner && ['opencode', 'codex'].includes(runner.laneKind)) return 'Lane';
+  if (records.some(record => record.pid === suiteLock.pid || ancestryDistance(record.pid, suiteLock.pid) !== null)) return 'Tests running';
+  return records.some(suiteLockClient) ? 'Tests waiting in the queue' : 'Running in worktree';
+}
+function specificWorktreeProcess(records) {
+  const commandScore = record => {
+    const command = record.args.join(' ');
+    if (/^(?:sleep|timeout|nice|nohup|setsid)\b/.test(path.basename(record.args[0]))) return -1;
+    if (/vitest|wt-run-gate|gate-runner|merge-chain|gate-chain/.test(command)) return 2;
+    return suiteLockClient(record) ? 0 : 1;
+  };
+  return [...records].sort((left, right) => commandScore(right) - commandScore(left) || right.args.length - left.args.length || left.pid - right.pid)[0];
+}
+function processOnlyWorktreeRow(worktree, records) {
+  const record = specificWorktreeProcess(records);
+  const receipt = laneCardReceipt(worktree);
+  const brief = head(lanePath(worktree, 'brief.md'));
+  const id = receipt?.id || briefCard(brief);
+  const runner = processByWorktree.get(worktree);
+  const oldest = records.map(item => processAge(item.pid)).filter(age => age.seconds !== null).sort((left, right) => right.seconds - left.seconds)[0];
+  const activity = redactCommand(record.args);
+  return {
+    id: 'worktree:' + worktree, kind: 'external', label: worktreeProcessLabel(worktree, records),
+    title: receipt?.title || cleanCardTitle(externalTitle(brief), id) || path.basename(worktree),
+    cardId: id, cardUrl: cardUrl(id), outcome: 'running', worktree,
+    model: runner?.model,
+    showModel: true,
+    activity: activity.length > 72 ? activity.slice(0, 69) + '...' : activity,
+    elapsed: oldest?.text || UNKNOWN, processPid: record.pid, sessionPid: sessionPidFor(record.pid),
+    launcherSessionId: laneSessionId(worktree),
+  };
+}
+const representedWorktrees = new Set(deepActors(rows).map(row => row.worktree));
+for (const [worktree, records] of liveProcessesByWorktree) {
+  if (!representedWorktrees.has(worktree)) rows.push(processOnlyWorktreeRow(worktree, records));
 }
 
 function branchMerged(worktree, id) {
@@ -1479,7 +1702,7 @@ function devCycleForCard(id, actors) {
   const reviewRoundCount = Math.max(evidenceRounds(reviewRoundFiles), evidenceRounds(refutationRoundFiles));
   const rounds = Math.min(reviewRoundCount, fixFiles.length);
   const fixRounds = Math.max(0, fixFiles.length - rounds);
-  const mergeResults = implementationRoots.map(worktree => branchMerged(worktree, id));
+  const mergeResults = implementationRoots.map(worktree => detailBranchMerged(worktree, id));
   const merged = mergeResults.some(result => result.value);
   const mergeUnknown = !merged && mergeResults.find(result => result.availability.status === UNKNOWN);
   const evidence = [implementationEvidence, reviewFiles.length || reviewRunning ? reviewFiles.length ? reviewFiles : ['live review process'] : [], refutationFiles.length || refutationRunning ? refutationFiles.length ? refutationFiles : ['live refutation process'] : [], arbiterFiles, fixFiles, merged ? ['git branch --merged'] : []];
@@ -1517,10 +1740,10 @@ function devCycleForCard(id, actors) {
 const sessionMap = new Map();
 const configRoot = canonicalDirectory(config.configDir);
 function sessionCwd(pid, worktree) {
-  if (pid) try { return procfs.resolveWorkingDirectory(pid); } catch {}
   // A worktree under the suite root belongs to that project even when its runner is detached (setsid SDK pilot, lane)
   // and no Claude ancestor or launcher session id survives: otherwise the project filter hides exactly those runs.
   if (worktree && under(suiteWorktreeRoot, worktree)) return path.dirname(path.resolve(config.suiteRoot));
+  if (pid) try { return procfs.resolveWorkingDirectory(pid); } catch {}
   return null;
 }
 function transcriptSlug(cwd) { return String(cwd || '').replace(/[^A-Za-z0-9-]/g, '-'); }
@@ -1544,7 +1767,7 @@ function latestCustomTitle(sessionId, cwd) {
 }
 function sessionFor(pid, launcherSessionId, worktree) {
   const identity = launcherSessionId || pid || 'unknown';
-  const key = 'session:' + identity;
+  const key = sessionKey(identity, pid, launcherSessionId, worktree);
   if (!sessionMap.has(key)) {
     const cwd = sessionCwd(pid, worktree);
     sessionMap.set(key, {
@@ -1561,10 +1784,17 @@ function sessionFor(pid, launcherSessionId, worktree) {
   }
   return sessionMap.get(key);
 }
+function sessionKey(identity, pid, launcherSessionId, worktree) {
+  if (pid || launcherSessionId) return 'session:' + identity;
+  const cwd = sessionCwd(pid, worktree);
+  const key = 'session:' + identity;
+  const project = cwd ? path.basename(cwd) : null;
+  return sessionMap.has(key) && sessionMap.get(key).project !== project ? key + ':' + (cwd || 'unattributed') : key;
+}
 for (const row of rows) {
   const pid = row.sessionPid || sessionPidFor(row.processPid || processByWorktree.get(row.worktree)?.pid);
   const session = sessionFor(pid, row.launcherSessionId, row.worktree);
-  row.project = session.project;
+  for (const actor of deepActors([row])) actor.project = actor.worktree && under(suiteWorktreeRoot, actor.worktree) ? path.basename(projectRoot) : session.project;
   if (!row.cardId) { session.actors.push(row); continue; }
   let card = session.cards.find(item => item.id === row.cardId);
   if (!card) { card = { id: row.cardId, cardUrl: row.cardUrl || cardUrl(row.cardId), title: row.title || row.cardId, waveId: row.waveId || null, actors: [] }; session.cards.push(card); }
@@ -1613,6 +1843,26 @@ for (const session of sessionMap.values()) for (const card of session.cards) car
 const sessions = [...sessionMap.values()].sort((a, b) => a.id.localeCompare(b.id));
 
 const taskPids = new Set([...companionPids, ...processActors.filter(actor => ['Refutation', 'Astra consultation'].includes(actor.label)).map(actor => actor.processPid)]);
+function processTaskRelated(pid) {
+  // Built once per collection: filtering every process per candidate was quadratic in the process count.
+  companionTasks = companionTasks || [...processes.values()].filter(record => record.args.some(arg => scriptIs(arg, 'companion')) && record.args.includes('task'));
+  return companionTasks
+    .some(record => record.pid === pid || ancestryDistance(pid, record.pid) !== null || ancestryDistance(record.pid, pid) !== null);
+}
+function serviceLabel(record) {
+  const args = record.args, executable = executableOf(args[0]);
+  const brokerScript = String(args[1] || '').replace(/\\/g, '/');
+  if (scriptIs(args[1], 'artifactServer') && args[2] === 'serve') return 'Artifact server';
+  if (typeof executables.pythonPattern === 'string' && new RegExp(executables.pythonPattern).test(executable) && args[1] === '-m' && args[2] === 'http.server') return 'HTTP server';
+  if (brokerService(executable, brokerScript)) return servicesLayout.brokerLabel || 'Broker';
+  return null;
+}
+function brokerService(executable, script) {
+  if (executable !== executables.bun || !script.endsWith('/broker.js')) return false;
+  const root = script.endsWith('/bin/broker.js') ? path.dirname(path.dirname(script)) : null;
+  const marker = root ? json(path.join(root, 'package.json'))?.name === servicesLayout.brokerPackage : false;
+  return Boolean(marker || servicesLayout.brokerPathPattern && new RegExp(servicesLayout.brokerPathPattern, 'i').test(script));
+}
 function relatedToTask(pid) {
   for (const taskPid of taskPids) for (const start of [taskPid, pid]) {
     let current = processes.get(start); const target = start === taskPid ? pid : taskPid; const seen = new Set();
@@ -1647,7 +1897,6 @@ const oldestHelper = helperItems.filter(item => item.ageSeconds !== null).sort((
 for (const item of [...helperItems, ...serviceItems]) delete item.ageSeconds;
 const services = { count: serviceItems.length, items: serviceItems };
 const helpers = { count: helperItems.length, oldest: helperItems.length ? oldestHelper?.age || UNKNOWN : 'none', items: helperItems };
-const suiteLock = readSuiteLockSnapshot();
 const discovery = ![lifecycleFiles, livenessFiles, registryListing, worktreeListing].every(source => source.readable) ? UNKNOWN : cappedScans.length || scanLimits.length || pathRefusals.length || unreadableScans.length ? 'partial' : 'available';
 const allListedVanished = listedPids.length > 0 && processVanished === listedPids.length;
 const processPartialReason = processScanAvailable && !processListing.readable ? 'unreadable' : processListing.capped ? 'capped' : allListedVanished ? 'unreadable' : processReadFailures.length ? 'unreadable process records' : executableLookupFailures.length ? 'executable lookup unavailable' : null;
@@ -1662,5 +1911,5 @@ const collectors = {
   clockTicks: { value: clockTicks, availability: clockTicksAvailability },
 };
 timingsMs.total = Date.now() - timingStartedAt;
-process.stdout.write(JSON.stringify({ collectors, discovery, rows, sessions, services, helpers, suiteLock, processDiscovery, processPartialReason: processReason, processVanished, cappedScans: [...new Set(cappedScans)], scanLimits, unreadableScans: [...new Set(unreadableScans)], pathRefusals, timingsMs, collectedAt: new Date(now).toISOString() }));
+process.stdout.write(JSON.stringify({ collectors, discovery, rows, sessions, services, helpers, suiteLock, processDiscovery, processPartialReason: processReason, processVanished, cappedScans: [...new Set(cappedScans)], scanLimits, detailLimits, unreadableScans: [...new Set(unreadableScans)], pathRefusals, timingsMs, collectedAt: new Date(now).toISOString() }));
 `;

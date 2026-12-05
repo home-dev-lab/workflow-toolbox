@@ -31,3 +31,32 @@ export function stripAnsiAndControl(value) {
   }
   return output;
 }
+
+// Takes the argv array so argument boundaries survive (a quoted password keeps its spaces).
+// Self-contained: the collector embeds this function through toString().
+export function redactCommand(value) {
+  const secret = /(?:^|[-_.])(?:token|password|passwd|pwd|secret|authorization|auth|cookie|credentials?|api[-_]?key|apikey|access[-_]?key|private[-_]?key)$/i;
+  const hidden = '<redacted>';
+  const redactUrl = text => text.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, raw => {
+    let url;
+    try { url = new URL(raw); } catch { return '<redacted URL>'; }
+    const auth = url.username || url.password ? hidden + '@' : '';
+    const query = url.search ? '?' + url.search.slice(1).split('&').map(pair => {
+      const name = pair.split('=')[0];
+      return secret.test(decodeURIComponent(name)) ? name + '=' + hidden : pair;
+    }).join('&') : '';
+    return url.protocol + '//' + auth + url.host + url.pathname + query + url.hash;
+  });
+  const tokens = Array.isArray(value) ? value.map(item => stripAnsiAndControl(String(item))) : stripAnsiAndControl(String(value)).split(' ');
+  let hideNext = false;
+  return tokens.map(token => {
+    if (hideNext) { hideNext = false; return hidden; }
+    const header = token.match(/^\s*((?:proxy-)?authorization|cookie|x-api-key)\s*:/i);
+    if (header) { hideNext = !token.slice(header[0].length).trim(); return header[1] + ': ' + hidden; }
+    const flag = token.match(/^-{1,2}([A-Za-z][\w.-]*)$/);
+    if ((flag && secret.test(flag[1])) || /^(?:bearer|basic)$/i.test(token)) { hideNext = true; return token; }
+    const pair = token.match(/^(-{0,2}[A-Za-z][\w.-]*)=/);
+    if (pair && secret.test(pair[1].replace(/^-+/, ''))) return pair[0] + hidden;
+    return redactUrl(token);
+  }).join(' ');
+}

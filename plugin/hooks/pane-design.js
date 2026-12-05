@@ -96,11 +96,15 @@ function fallbackLabel(label, limit) {
   return { label: shown, width: cellWidth(shown), height: 1 };
 }
 
+// The label a control shows once fitted to the pane, on the path drawControl takes (client or native).
+export function fitControlLabel(ui, label, actions = {}) {
+  const limit = Math.min(MAX_BUTTON_LABEL_COLUMNS, paneColumns(actions.bodyColumns) - 12);
+  return ui.Client && actions.clientButton ? wrappedLabel(label, limit) : fallbackLabel(label, limit);
+}
+
 export function drawControl(ui, props, label, actions = {}) {
-  const columns = paneColumns(actions.bodyColumns);
   const useClient = Boolean(ui.Client && actions.clientButton);
-  const limit = Math.min(MAX_BUTTON_LABEL_COLUMNS, columns - 12);
-  const shown = useClient ? wrappedLabel(label, limit) : fallbackLabel(label, limit);
+  const shown = fitControlLabel(ui, label, actions);
   const { width, height } = shown;
   let button;
   if (useClient) {

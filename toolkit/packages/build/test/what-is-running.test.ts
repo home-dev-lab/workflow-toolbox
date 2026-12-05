@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-import { describe, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 // @ts-expect-error Function-hook modules ship as host-loaded JavaScript.
 import { COLLECTOR_TIMEOUT_MS, fileUrlPath, readSnapshot, register, RENDER_JOURNAL_MAX_BYTES, renderPane } from '../../../../plugin/hooks/hooks.js'
@@ -179,7 +179,6 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
   return found
 }
 
-describe('What is running collector seam', () => {
   it.each([120, 70])('indents expanded SDK stage detail beyond its stage label at %i columns', (bodyColumns) => {
     const pilot = {
       id: 'pilot:indent', kind: 'pilot', sdkLifecycle: true, label: 'SDK pilot', phase: 'discovery', outcome: 'running',
@@ -316,7 +315,7 @@ describe('What is running collector seam', () => {
       writeFileSync(join(lockDir, 'holder.json'), JSON.stringify({
         pid: process.pid,
         argv: ['pnpm', 'test', '--', 'a-very-long-argument-that-makes-the-recorded-command-need-shortening-for-the-pane'],
-        cwd: '/workspace/wt-suite/.claude/worktrees/card-one',
+        cwd: paths.suiteRoot,
         startedAt: new Date(Date.now() - 12 * 60_000).toISOString(),
       }))
 
@@ -325,7 +324,7 @@ describe('What is running collector seam', () => {
         status: 'running',
         pid: process.pid,
         command: 'pnpm test -- a-very-long-argument-that-makes-the-recorded-command-nee...',
-        worktree: '/workspace/wt-suite/.claude/worktrees/card-one',
+        worktree: paths.suiteRoot,
       })
       // An elapsed age, never a clock time: a UTC "12:00Z" reads an hour off to a reader in London.
       expect(snapshot.suiteLock.age).toMatch(/^1[23] min$/)
@@ -341,11 +340,11 @@ describe('What is running collector seam', () => {
       const lockDir = join(suiteLockRoot, 'lock.d')
       mkdirSync(lockDir, { recursive: true })
       writeFileSync(join(lockDir, 'holder.json'), JSON.stringify({
-        pid: 2_147_483_647, argv: ['pnpm', 'test'], cwd: '/workspace/stale', startedAt: '2026-09-12T12:00:00.000Z',
+        pid: 2_147_483_647, argv: ['pnpm', 'test'], cwd: paths.suiteRoot, startedAt: '2026-09-12T12:00:00.000Z',
       }))
 
       const snapshot = await readSnapshot({ process: processCapability() }, paths)
-      expect(snapshot.suiteLock).toMatchObject({ status: 'stale', pid: 2_147_483_647, command: 'pnpm test', worktree: '/workspace/stale' })
+      expect(snapshot.suiteLock).toMatchObject({ status: 'stale', pid: 2_147_483_647, command: 'pnpm test', worktree: paths.suiteRoot })
       expect(snapshot.suiteLock.status).not.toBe('running')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
@@ -366,6 +365,21 @@ describe('What is running collector seam', () => {
       chmodSync(lockDir, 0o700)
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it('omits a suite-lock holder belonging to another project', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'wt-wir-suite-lock-other-'))
+    try {
+      const suiteLockRoot = join(root, 'suite-lock'), paths = collector(root, { suiteLockRoot })
+      const lockDir = join(suiteLockRoot, 'lock.d')
+      mkdirSync(lockDir, { recursive: true })
+      writeFileSync(join(lockDir, 'holder.json'), JSON.stringify({
+        pid: process.pid, argv: ['pnpm', 'test'], cwd: join(tmpdir(), 'other-project'), startedAt: paths.now,
+      }))
+      const snapshot = await readSnapshot({ process: processCapability() }, paths)
+      expect(snapshot.suiteLock).toEqual({ status: 'other-project' })
+      expect(await renderedText(snapshot)).not.toContain('Test suite ·')
+    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
   it('renders one suite row with command, elapsed age, and the worktree name', async () => {
@@ -699,6 +713,15 @@ describe('What is running collector seam', () => {
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
+function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree: string, slot: string, runId: string, childPid: number) {
+  const dir = join(lane, `supervision-${slot}`)
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'current.json'), JSON.stringify({ version: 1, runId }))
+  writeFileSync(join(dir, `${runId}.json`), JSON.stringify({ runId, state: 'running', childPid, worktree }))
+  mkdirSync(join(paths.procRoot, String(childPid)))
+  writeFileSync(join(paths.procRoot, String(childPid), 'status'), `Name:\topencode\nPPid:\t1\n`)
+  writeFileSync(join(paths.procRoot, String(childPid), 'cmdline'), ['opencode', 'run', '--dir', worktree, '--model', `openai/critic-${slot.at(-1)!.toLowerCase()}`].join('\0') + '\0')
+}
   it('collects concurrent round-one critic slots as distinct pane sub-rows', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-wir-critic-slots-'))
     try {
@@ -717,13 +740,7 @@ describe('What is running collector seam', () => {
         { phase: 'critic', round: 1, lane_id: 'B', state: 'running', model: 'openai/critic-b', started_at: 3, ended_at: null, usage_file: 'critic-b.usage.json' },
       ] }))
       for (const [slot, runId, childPid] of [['critic-A', '10-20', 701], ['critic-B', '11-21', 702]] as const) {
-        const dir = join(lane, `supervision-${slot}`)
-        mkdirSync(dir)
-        writeFileSync(join(dir, 'current.json'), JSON.stringify({ version: 1, runId }))
-        writeFileSync(join(dir, `${runId}.json`), JSON.stringify({ runId, state: 'running', childPid, worktree }))
-        mkdirSync(join(paths.procRoot, String(childPid)))
-        writeFileSync(join(paths.procRoot, String(childPid), 'status'), `Name:\topencode\nPPid:\t1\n`)
-        writeFileSync(join(paths.procRoot, String(childPid), 'cmdline'), ['opencode', 'run', '--dir', worktree, '--model', `openai/critic-${slot.at(-1)!.toLowerCase()}`].join('\0') + '\0')
+        criticSlot(paths, lane, worktree, slot, runId, childPid)
       }
 
       const snapshot = await readSnapshot({ process: processCapability() }, paths)
@@ -1234,7 +1251,6 @@ describe('What is running collector seam', () => {
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
-  describe('a sandboxed consultation is one row, not one per sandbox process [synthetic Linux /proc chain]', () => {
     type Proc = { pid: number, ppid: number, name: string, args: string[] }
     const writeProc = (procRoot: string, { pid, ppid, name, args }: Proc) => {
       mkdirSync(join(procRoot, String(pid)))
@@ -1377,5 +1393,3 @@ describe('What is running collector seam', () => {
         expect(snapshot.rows.map((row: { processPid?: number }) => row.processPid).filter(Boolean)).toEqual([703])
       } finally { rmSync(root, { recursive: true, force: true }) }
     })
-  })
-})

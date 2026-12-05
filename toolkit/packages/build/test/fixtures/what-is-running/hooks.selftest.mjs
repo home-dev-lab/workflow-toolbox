@@ -615,6 +615,23 @@ await test('[Missed A] lifecycle-only current phase is running with remaining ph
   assert.equal(Object.values(row.phaseStates).filter((state) => state === 'not started').length, 4);
 });
 
+function activityExternal(paths, name, id, mtime, pid = null) {
+  const lane = join(paths.suiteRoot, 'worktrees', name, '.lane');
+  mkdirSync(lane, { recursive: true });
+  for (const [file, value] of [['brief.md', `# Brief: ${name} card ${id}\n`], ['run.log', 'working\n']]) {
+    const target = join(lane, file); writeFileSync(target, value); utimesSync(target, mtime, mtime);
+  }
+  if (pid !== null) { const host = laneHostDir(join(lane, '..')); mkdirSync(host, { recursive: true }); const target = join(host, 'pid'); writeFileSync(target, pid); utimesSync(target, mtime, mtime); }
+}
+function activityLiveness(paths) {
+  const worktree = join(paths.suiteRoot, 'worktrees', 'liveness');
+  mkdirSync(worktree, { recursive: true });
+  for (const [name, id, updatedAt] of [
+    ['fresh.json', '1862698281071544114', '2026-09-12T12:25:00Z'],
+    ['stale.json', '1862698281071544115', '2026-09-12T12:00:00Z'],
+  ]) writeFileSync(join(paths.livenessDir, name), JSON.stringify({ scope: `card:${id}`, complete: false, updatedAt, worktree }));
+  writeFileSync(join(paths.livenessDir, 'complete.json'), JSON.stringify({ scope: 'card:1862698281071544109', status: 'complete', updatedAt: '2026-09-12T12:25:00Z', worktree }));
+}
 await test('[DoD 1] each current activity signal admits a row and each stale counterpart does not', async () => {
   const isolated = join(root, 'activity-signals');
   const isolatedPaths = {
@@ -628,14 +645,7 @@ await test('[DoD 1] each current activity signal admits a row and each stale cou
   mkdirSync(join(isolatedPaths.suiteRoot, 'worktrees'), { recursive: true });
   const fresh = new Date('2026-09-12T12:25:00Z');
   const stale = new Date('2026-09-12T12:00:00Z');
-  const makeExternal = (name, id, mtime, pid = null) => {
-    const lane = join(isolatedPaths.suiteRoot, 'worktrees', name, '.lane');
-    mkdirSync(lane, { recursive: true });
-    for (const [file, value] of [['brief.md', `# Brief: ${name} card ${id}\n`], ['run.log', 'working\n']]) {
-      const target = join(lane, file); writeFileSync(target, value); utimesSync(target, mtime, mtime);
-    }
-    if (pid !== null) { const host = laneHostDir(join(lane, '..')); mkdirSync(host, { recursive: true }); const target = join(host, 'pid'); writeFileSync(target, pid); utimesSync(target, mtime, mtime); }
-  };
+  const makeExternal = (...args) => activityExternal(isolatedPaths, ...args);
   makeExternal('fresh-file', '1862698281071544110', fresh);
   makeExternal('stale-file', '1862698281071544111', stale);
   makeExternal('live-pid', '1862698281071544112', stale, String(process.pid));
@@ -644,11 +654,7 @@ await test('[DoD 1] each current activity signal admits a row and each stale cou
   const livePidWorktree = join(isolatedPaths.suiteRoot, 'worktrees', 'live-pid');
   writeFileSync(join(isolatedPaths.procRoot, String(process.pid), 'cmdline'), `wt-lane\0${livePidWorktree}\0`);
   symlinkSync(livePidWorktree, join(isolatedPaths.procRoot, String(process.pid), 'cwd'));
-  for (const [name, id, updatedAt] of [
-    ['fresh.json', '1862698281071544114', '2026-09-12T12:25:00Z'],
-    ['stale.json', '1862698281071544115', '2026-09-12T12:00:00Z'],
-  ]) writeFileSync(join(isolatedPaths.livenessDir, name), JSON.stringify({ scope: `card:${id}`, complete: false, updatedAt }));
-  writeFileSync(join(isolatedPaths.livenessDir, 'complete.json'), JSON.stringify({ scope: 'card:1862698281071544109', status: 'complete', updatedAt: '2026-09-12T12:25:00Z' }));
+  activityLiveness(isolatedPaths);
   const freshStore = join(storeDir, 'wt-lifecycle-hooks_fresh.json');
   const staleStore = join(storeDir, 'wt-lifecycle-hooks_stale.json');
   writeFileSync(freshStore, JSON.stringify({ 'card.1862698281071544116': { phase: 'tdd' } }));
@@ -1048,9 +1054,10 @@ await test('[E-2] directory scans stop at the configured cap and record the capp
   mkdirSync(join(isolatedPaths.suiteRoot, 'worktrees'), { recursive: true });
   for (let index = 0; index < 5; index += 1) writeFileSync(join(isolatedPaths.livenessDir, `${index}.json`), JSON.stringify({ scope: `card:${1862698281071544120n + BigInt(index)}`, complete: false, updatedAt: paths.now }));
   const snapshot = await readSnapshot({ process: processCapability }, isolatedPaths);
-  assert.equal(snapshot.rows.length, 3);
-  assert(snapshot.cappedScans.includes(isolatedPaths.livenessDir));
-  assert.equal(snapshot.discovery, 'partial');
+  assert.equal(snapshot.rows.length, 0);
+  // Every fresh record is still discovered; the cap bounds detail only, so discovery stays available.
+  assert(snapshot.detailLimits.includes('liveness detail cap reached: 3 of 5 fresh records'));
+  assert.equal(snapshot.discovery, 'available');
   cappedDiscoverySnapshot = snapshot;
 });
 
@@ -1066,7 +1073,7 @@ await test('[partial discovery] worktrees without lane metadata are not reported
   assert.deepEqual(snapshot.unreadableScans, []);
 });
 
-await test('[collector budget] detailed worktree reads stop at their own cap and name the partial scan', async () => {
+await test('[collector budget] detailed worktree reads stop at their own cap and name the idle cut', async () => {
   const isolated = join(root, 'worktree-detail-cap');
   const isolatedPaths = { configDir: join(isolated, 'config'), livenessDir: join(isolated, 'liveness'), suiteRoot: join(isolated, 'suite'), now: paths.now, worktreeDetailCap: 3 };
   mkdirSync(join(isolatedPaths.configDir, 'plugins', 'store'), { recursive: true });
@@ -1079,10 +1086,10 @@ await test('[collector budget] detailed worktree reads stop at their own cap and
     writeFileSync(join(lane, 'run.log'), 'working\n');
   }
   const snapshot = await readSnapshot({ process: processCapability }, isolatedPaths);
-  assert.equal(snapshot.discovery, 'partial');
+  assert.equal(snapshot.discovery, 'available');
   assert.equal(snapshot.rows.length, 3);
-  assert.deepEqual(snapshot.scanLimits, [`worktree detail cap reached: 3 of 5 at ${join(isolatedPaths.suiteRoot, 'worktrees')}`]);
-  assert.equal(snapshot.collectors.work.availability.reason, snapshot.scanLimits[0]);
+  assert.deepEqual(snapshot.detailLimits, ['Idle worktrees not inspected: 2 of 5']);
+  assert.equal(snapshot.collectors.work.availability.reason, undefined);
 });
 
 await test('[collector budget] process timeout and exit failure retain distinct non-blank reasons', async () => {
@@ -1130,7 +1137,7 @@ await test('[WIR5-06] unreadable and capped proc scans report partial process di
   const cappedRoot = join(isolated, 'capped-proc'); mkdirSync(cappedRoot, { recursive: true });
   for (const pid of [100, 200, 300]) mkdirSync(join(cappedRoot, String(pid)));
   const capped = await readSnapshot({ process: processCapability }, { ...base, procRoot: cappedRoot, scanEntryCap: 2 });
-  assert.equal(capped.processDiscovery, 'partial'); assert.equal(capped.processPartialReason, 'capped');
+  assert.equal(capped.processDiscovery, 'partial'); assert.equal(capped.processPartialReason, 'unreadable process records');
 });
 
 await test('[WIR5-07] a process that exits mid-scan is not a read failure; a record that exists and cannot be read is one', async () => {
@@ -1530,11 +1537,11 @@ await test('[project scope DoD 4] absent root options resolve from session confi
   assert.equal(userConfig.suiteRoot.default, '');
 });
 
-await test('[E-2 pane] capped discovery renders one certainty warning instead of an empty-state claim', async () => {
+await test('[E-2 pane] a detail cut renders as a muted note, never as the could-not-be-listed warning', async () => {
   const { tree } = await renderSnapshot(cappedDiscoverySnapshot);
   const text = JSON.stringify(tree, (_key, value) => typeof value === 'function' ? '[function]' : value);
-  assert(text.includes(`Some running work could not be listed: scan cap reached: ${cappedDiscoverySnapshot.cappedScans[0]}`));
-  assert(!text.includes('Nothing running in the background.'));
+  assert(text.includes('liveness detail cap reached: 3 of 5 fresh records'));
+  assert(!text.includes('Some running work could not be listed'));
 });
 await test('[allowed roots pane] a refused live actor explains reduced certainty without exposing its path', async () => {
   const refusedPath = join(root, 'must-not-render');

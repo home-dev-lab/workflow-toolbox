@@ -16,6 +16,29 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The What is running pane no longer misses live worktrees when the worktrees directory holds
+  thousands of idle entries. The collector now finds live work first, from processes whose
+  working directory is inside a worktree and from liveness, lane and suite-lock records. Only
+  after that does it walk the directory. Its caps now limit how much detail it reads, never
+  which live entries it finds. A detail cut shows as a muted note naming what was cut, not as
+  the "could not be listed" warning. A worktree without a lane directory no longer makes
+  discovery partial.
+- When the host gives the pane's height, session headers wrap their full labels. Sessions
+  that do not fit are named in a "N more not shown" marker and move below every other entry,
+  where scrolling still reaches them. A session whose detail you opened is never moved.
+  If fixed or opened content leaves no room for the marker, it goes first and also names
+  the opened sessions. Every worktree remains named in the visible rows when the window
+  can hold the marker itself. On a short pane the marker row keeps to the pane's width:
+  the names that do not fit are counted as "…+K" instead of running past the edge.
+- Command lines shown in the pane are redacted per argument. Secret flags and the value that
+  follows them, `key=value` pairs with secret names, credentials in URLs and authorization
+  headers are all redacted.
+
+### Changed
+
+- In a project-scoped view, the pane no longer shows the suite-lock holder line from another
+  project. A liveness record without a worktree is shown only when a lifecycle, lane or spawn
+  record ties it to the project.
 - The lane orphan watcher no longer burns CPU scanning historical host directories for every
   worktree and supervision slot. Sweeps read host state without creating directories and reuse
   unchanged record contents. Deleted registered worktrees no longer abort the remaining orphan
