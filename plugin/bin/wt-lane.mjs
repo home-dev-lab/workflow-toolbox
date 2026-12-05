@@ -58,13 +58,73 @@ async function loadIntegrationModule() {
 
 const ATTACH_REMOVED = '--attach was removed: compose the extra text into the brief file, or expose a read-only path to the lane with WT_LANE_SANDBOX_READ'
 
-export const BRIEF_GATE_RUNNABLES = Object.freeze([
-  'gate-chain.sh', 'run-quality.mjs', 'pnpm test', 'pnpm typecheck', 'pnpm lint',
-  'pnpm quality', 'pnpm exec vitest run', 'node --test', '.selftest.mjs', '.test.mjs', '.test.ts',
+const gateOptionSet = (text) => new Set(text.split(' '))
+const PYTEST_INFORMATIONAL = gateOptionSet('--markers --fixtures --funcargs --fixtures-per-test --cache-show --version -V --help -h')
+const BRIEF_GATE_FAMILIES = Object.freeze([
+  { legacy: ['gate-chain.sh', 'run-quality.mjs'] },
+  { legacy: ['pnpm test', 'pnpm typecheck', 'pnpm lint', 'pnpm quality', 'pnpm exec vitest run'] },
+  { legacy: ['node --test', '.selftest.mjs', '.test.mjs', '.test.ts'] },
+  {
+    example: './gradlew test | gradle check | gradlew.bat build (also :module:task)',
+    command: /^(?:\.\/gradlew|\.\\gradlew(?:\.bat)?|gradlew(?:\.bat)?|gradle)(?: |$)/,
+    tasks: /^:?(?:[\w.-]+:)*(?:test|check|build)$/,
+    dryRun: /^(?:--dry-run|-m)$/,
+     valueOptions: gateOptionSet('-x -p -c -b -g -I -P -D --project-prop --system-prop --tests --exclude-task --project-dir --project-cache-dir --settings-file --build-file --gradle-user-home --init-script --include-build --console --warning-mode --max-workers --priority --configuration-cache-problems --dependency-verification --update-locks --write-verification-metadata'),
+    flags: gateOptionSet('-q -w -i -d -a -S -s -v -V --quiet --warn --info --debug --stacktrace --full-stacktrace --scan --no-scan --daemon --no-daemon --foreground --offline --parallel --no-parallel --continue --continuous --build-cache --no-build-cache --configuration-cache --no-configuration-cache --configure-on-demand --no-configure-on-demand --refresh-dependencies --rerun-tasks --refresh-keys --export-keys --write-locks --no-watch-fs --watch-fs'),
+     informational: /^(?:--help|--version|-h|-v|-help|-version)$/,
+   },
+  {
+    example: 'mvn test | ./mvnw verify | mvnw.cmd package',
+    command: /^(?:mvn|\.\/mvnw|\.\\mvnw(?:\.cmd)?|mvnw(?:\.cmd)?)(?: |$)/,
+    tasks: /^(?:test|verify|package|install|deploy|integration-test|surefire:test|org\.apache\.maven\.plugins:maven-surefire-plugin(?::[\w.-]+)?:test)$/,
+     valueOptions: gateOptionSet('-D --define -pl -f -s -gs -l -t -gt -T -rf -P -b -emp --projects --file --settings --global-settings --log-file --toolchains --global-toolchains --threads --resume-from --activate-profiles --builder --encrypt-master-password --encrypt-password'),
+     flags: gateOptionSet('-B -q -e -X -N -U -o -am -amd -fae -ff -fn -ntp -nsu -C -c --batch-mode --quiet --errors --debug --non-recursive --update-snapshots --offline --also-make --also-make-dependents --fail-at-end --fail-fast --fail-never --no-transfer-progress --no-snapshot-updates --strict-checksums --lax-checksums'),
+     dryRun: /^-n$/,
+    informational: /^(?:--help|--version|-h|-v|-help|-version)$/,
+  },
+  {
+    example: 'cargo test | cargo check | cargo build', command: /^cargo(?: |$)/,
+    tasks: /^(?:test|check|build|clippy|bench)$/, firstTask: true,
+    valueOptions: /^(?:-[pFjZ]|--(?:color|config|manifest-path|target-dir|target|package|exclude|features|jobs|profile|message-format|timings|test|bench|bin|example))$/,
+    flags: /^(?:-[qv]+|--(?:all|all-targets|all-features|no-default-features|workspace|release|locked|frozen|offline|lib|bins|tests|benches|examples|no-fail-fast|keep-going))$/,
+    informational: /^(?:--help|--version|-h|-V)$/,
+    dryRun: /^--no-run$/,
+  },
+  {
+    example: 'pytest (also python -m pytest)', command: /^(?:pytest|python3? -m pytest)(?: |$)/,
+     taskless: true, informational: PYTEST_INFORMATIONAL,
+    dryRun: /^(?:--collect-only|--co|--setup-only|--setup-plan)$/,
+     valueOptions: gateOptionSet('-k -m -c -o -p -r -W -n --numprocesses --dist --cov-report --cov-config --cov-fail-under --maxfail --confcutdir --basetemp --rootdir --override-ini --capture --tb --color --code-highlight --durations --durations-min --junitxml --junit-xml --junit-prefix --import-mode --assert --ignore --ignore-glob --deselect --log-level --log-format --log-date-format --log-file --log-file-level --log-file-format --log-file-date-format --log-cli-level --log-cli-format --log-cli-date-format'),
+     optionalValues: gateOptionSet('--cov'),
+    flags: gateOptionSet('-q -v -s -x -qq -vv --verbose --quiet --exitfirst --lf --last-failed --ff --failed-first --nf --new-first --cache-clear --disable-warnings --strict-markers --strict-config --strict --showlocals --full-trace --runxfail --pdb --trace --setup-show --setup-plan --pyargs'),
+  },
+  {
+    example: 'go test | go build | go vet', command: /^go(?: |$)/,
+    tasks: /^(?:test|build|vet)$/, firstTask: true,
+    valueOptions: gateOptionSet('-C -p -o -covermode -coverpkg -mod -modfile -overlay -pkgdir -tags -toolexec -asmflags -buildmode -compiler -gccgoflags -gcflags -ldflags -count -cpu -list -parallel -run -shuffle -skip -timeout -vet -bench -benchtime -blockprofile -blockprofilerate -coverprofile -cpuprofile -memprofile -memprofilerate -mutexprofile -mutexprofilefraction -outputdir -trace -fuzz -fuzztime -fuzzminimizetime'),
+    flags: /^(?:-a|-race|-msan|-asan|-cover|-v|-x|-work|-trimpath|-buildvcs|-c|-json|-short|-failfast|-fullpath|-benchmem)$/,
+    informational: /^(?:--help|--version|-h)$/,
+    dryRun: /^-n$/,
+  },
+  {
+    example: 'make test | make check | make build', command: /^make(?: |$)/,
+    tasks: /^(?:test|check|build)$/,
+    valueOptions: /^(?:-[fCIoW]|--(?:file|makefile|directory|include-dir|old-file|assume-old|what-if|new-file|assume-new|eval))$/,
+    optionalValues: /^(?:-[jl]|--(?:jobs|load-average|max-load))$/,
+    flags: gateOptionSet('-b -B -d -e -E -i -k -L -n -p -q -r -R -s -S -t -v -w --always-make --debug --environment-overrides --ignore-errors --keep-going --no-keep-going --check-symlink-times --print-data-base --question --no-builtin-rules --no-builtin-variables --silent --quiet --no-silent --touch --print-directory --no-print-directory --warn-undefined-variables'),
+    informational: /^(?:--help|--version|-h|-v)$/,
+    dryRun: /^(?:-[nqt]|--just-print|--dry-run|--recon|--question|--touch)$/,
+  },
 ])
+// Preserve the released substring rule before applying the added families' explicit grammar.
+export const BRIEF_GATE_RUNNABLES = Object.freeze(BRIEF_GATE_FAMILIES.flatMap((family) => family.legacy ?? []))
 // `pnpm run <script>` runs the same script as `pnpm <script>`, so a gate line is matched with `run` folded away.
 // A script named `exec` is not folded: `pnpm run exec vitest` runs that script, not the pnpm exec command.
 const PNPM_RUN_FORM = /\bpnpm run (?!exec\b)/g
+const GATE_TIMEOUT_OPTION = /^(?:--(?:foreground|preserve-status|verbose)|--(?:signal|kill-after)=.+|-[sk].+)$/
+const GATE_TIMEOUT_VALUE_OPTION = /^(?:--signal|--kill-after|-[sk])$/
+const GATE_TIMEOUT_DURATION = /^(?:\d+(?:\.\d+)?|\.\d+)[smhd]?$/
+const GATE_ASSIGNMENT = /^[A-Za-z_]\w*=/
 const GATE_SECTION_EXEMPTIONS = '--owner pilot; --role critic|review|refutation; --no-gate-section <reason> (read-only work; reason recorded in the run log)'
 const LANE_VALUE_OPTIONS = { '--brief-receipt': 'briefReceipt', '--no-gate-section': 'noGateSectionReason', '--launcher-agent': 'launcherAgentId' }
 const laneOptionValue = (arg, value) => value ?? (arg === '--launcher-agent' ? '' : null)
@@ -88,10 +148,728 @@ function hasBriefGateSection(text) {
   return false
 }
 
+function gateOptionWidth(args, i, family) {
+  const arg = args[i]
+  if (gateOptionRejected(arg, family)) return -1
+  if (arg.includes('=')) return 1
+  return gateOptionArgumentWidth(args, i, family)
+}
+
+function gateOptionArgumentWidth(args, i, family) {
+  const arg = args[i]
+  if (gateOptionMatches(family.valueOptions, arg)) return gateValuePresent(args, i) ? 2 : -1
+  if (gateOptionMatches(family.optionalValues, arg)) return arg === '--cov' ? 1 : gateOptionalValueWidth(args, i)
+  if (gateOptionMatches(family.flags, arg)) return 1
+  if (gateAttachedValueOption(family, arg)) return 1
+  const bundled = gateBundledOption(args, i, family)
+  if (bundled !== null) return bundled
+  // Unknown options cannot borrow a possible task as their value.
+  return gateValuePresent(args, i) ? -1 : 1
+}
+
+function gateAttachedValueOption(family, arg) {
+  if (!arg.startsWith('-') || arg.startsWith('--')) return false
+  // Recognised short option names are at most four characters, including the dash.
+  for (let end = 2; end < Math.min(arg.length, 5); end++) {
+    if (gateOptionMatches(family.valueOptions, arg.slice(0, end))) return true
+  }
+  return false
+}
+const gateOptionalValueWidth = (args, i) => /^\d/.test(args[i + 1] ?? '') ? 2 : 1
+
+const gateOptionRejected = (arg, family) => gateOptionMatches(family.informational, arg.split('=', 1)[0]) || family.dryRun?.test(arg.split('=', 1)[0])
+const gateOptionMatches = (options, arg) => options instanceof Set ? options.has(arg) : options?.test(arg)
+function gateBundledOption(args, i, family) {
+  const arg = args[i]
+  if (!/^-[A-Za-z][A-Za-z0-9]*$/.test(arg)) return null
+  for (let j = 1; j < arg.length; j++) {
+    const flag = `-${arg[j]}`
+    if (gateOptionRejected(flag, family)) return -1
+    if (gateOptionMatches(family.valueOptions, flag)) return j + 1 < arg.length ? 1 : -1
+    if (gateOptionMatches(family.optionalValues, flag)) return 1
+    if (!gateOptionMatches(family.flags, flag)) return null
+  }
+  return 1
+}
+const gateValuePresent = (args, i) => args[i + 1] && !args[i + 1].startsWith('-')
+const gateFamilyTask = (arg, family) => !!family.tasks?.test(arg)
+
+function runnableGateFamily(args, family) {
+  let runnable = !!family.taskless
+  let taskSeen = false
+  let options = true
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (options && arg === '--') { options = false; continue }
+    if (options && arg.startsWith('-')) {
+      const width = gateOptionWidth(args, i, family)
+      if (width < 0) return { valid: false, runnable: false }
+      i += width - 1
+    } else {
+      if (!family.firstTask || !taskSeen) runnable ||= gateFamilyTask(arg, family)
+      taskSeen = true
+    }
+  }
+  return { valid: true, runnable }
+}
+
+function unwrapGateTimeout(words, start) {
+  let i = start
+  while (i < words.length) {
+    if (GATE_TIMEOUT_VALUE_OPTION.test(words[i])) i += 2
+    else if (GATE_TIMEOUT_OPTION.test(words[i])) i++
+    else break
+  }
+  if (words[i] === '--') i++
+  return GATE_TIMEOUT_DURATION.test(words[i] ?? '') ? i + 1 : words.length
+}
+
+function unwrapGateEnv(words, start) {
+  let i = start
+  while (i < words.length) {
+    if (words[i] === '--') {
+      i++
+      while (GATE_ASSIGNMENT.test(words[i] ?? '')) i++
+      return i
+    }
+    if (['-i', '--ignore-environment'].includes(words[i])) i++
+    else if (['-u', '--unset'].includes(words[i])) {
+      if (!/^[A-Za-z_]\w*$/.test(words[i + 1] ?? '')) return words.length
+      i += 2
+    } else if (gateEnvAssignment(words[i])) i++
+    else break
+  }
+  return i
+}
+
+const gateEnvAssignment = (word) => /^--unset=\w+$/.test(word) || GATE_ASSIGNMENT.test(word)
+
+function unwrapGateCommand(words) {
+  let i = 0
+  while (words.assignments?.has(i)) i++
+  while (i < words.length) {
+    const word = words[i]
+    if (word === 'env') i = unwrapGateEnv(words, i + 1)
+    else if (word === 'nice') {
+      i++
+      if (words[i] === '-n' && /^[+-]?\d+$/.test(words[i + 1] ?? '')) i += 2
+    } else if (word === 'timeout') i = unwrapGateTimeout(words, i + 1)
+    else break
+  }
+  return i
+}
+
+function finishGateWord(state) {
+  if (!state.started) return
+  if (!state.redirect) {
+    const word = state.word.join('')
+    if (state.assignment && GATE_ASSIGNMENT.test(word)) state.assignments.add(state.words.length)
+    state.words.push(word)
+  }
+  state.word = []
+  state.started = false
+  state.redirect = false
+  state.assignment = true
+  state.equals = false
+}
+
+function finishGateCommand(state) {
+  const missingOperand = state.redirect && !state.started
+  finishGateWord(state)
+  if (missingOperand || !state.words.length) state.invalid = true
+  state.words.assignments = state.assignments
+  state.commands.push(state.words)
+  state.words = []
+  state.assignments = new Set()
+}
+
+function gateRedirect(text, i, state) {
+  if (state.redirect && !state.started) state.invalid = true
+  if (state.started && /^\d+$/.test(state.word.join(''))) {
+    state.word = []
+    state.started = false
+  }
+  finishGateWord(state)
+  state.redirect = true
+  let end = i + 1
+  if (text[end] === text[i]) end++
+  if (text[end] === '&') end++
+  return end - 1
+}
+
+function gateQuotedCharacter(text, i, state) {
+  const char = text[i]
+  if (char === state.quote) { state.quote = ''; return i }
+  if (state.quote === '"' && char === '\\' && /[$`"\\]/.test(text[i + 1] ?? '')) {
+    state.word.push(text[i + 1])
+    return i + 1
+  }
+  state.word.push(char)
+  return i
+}
+
+function gateShellCharacter(text, i, state) {
+  const char = text[i]
+  if (/\s/.test(char)) { finishGateWord(state); return i }
+  if (char === '#' && !state.started) return text.length
+  if (gateQuoteCharacter(char)) return openGateQuote(char, i, state)
+  if (char === '\\') return gateEscapedCharacter(text, i, state)
+  if (char === '>' || char === '<') return gateRedirect(text, i, state)
+  if ([';', '|', '&'].includes(char)) return gateSeparator(text, i, state)
+  if (/[(){}]/.test(char)) { state.invalid = true; return i }
+  appendGateShellWord(char, state)
+  return i
+}
+
+function appendGateShellWord(char, state) {
+  state.started = true
+  state.word.push(char)
+  if (char === '=') state.equals = true
+}
+
+const gateQuoteCharacter = (char) => char === '"' || char === "'"
+
+function openGateQuote(char, i, state) {
+  if (!state.equals) state.assignment = false
+  state.quote = char
+  state.started = true
+  return i
+}
+
+function gateEscapedCharacter(text, i, state) {
+  const next = text[i + 1]
+  state.started = true
+  if (!next) { state.invalid = true; return i }
+  // Retain supported Windows wrapper paths; shell punctuation always keeps its literal origin.
+  if (!/[\s;|&'"\\<>$`]/.test(next)) { state.word.push('\\'); return i }
+  if (!state.equals) state.assignment = false
+  state.word.push(next)
+  return i + 1
+}
+
+function gateSeparator(text, i, state) {
+  const char = text[i]
+  if (char === '&' && text[i + 1] !== '&') state.invalid = true
+  if (char === '|' && text[i + 1] === '|') state.invalid = true
+  finishGateCommand(state)
+  state.trailing = char === ';'
+  return char === '&' && text[i + 1] === '&' ? i + 1 : i
+}
+
+function tokenizeGateShell(text, metrics) {
+  const state = { words: [], word: [], started: false, quote: '', redirect: false,
+    commands: [], invalid: false, assignments: new Set(), assignment: true, equals: false, trailing: false }
+  let i = 0
+  while (i < text.length) {
+    const end = state.quote ? gateQuotedCharacter(text, i, state) : gateShellCharacter(text, i, state)
+    metrics.steps += Math.min(end + 1, text.length) - i
+    i = end + 1
+  }
+  if (state.words.length || state.started || state.redirect) finishGateCommand(state)
+  else if (state.commands.length && !state.trailing) state.invalid = true
+  return state.quote || state.invalid ? null : state.commands
+}
+
+function gateShellScript(words, start) {
+  let i = start
+  while (i < words.length) {
+    if (words[i] === '-o' || words[i] === '+o') {
+      if (!/^(?:pipefail|errexit|nounset)$/.test(words[i + 1] ?? '')) return null
+      i += 2
+    } else if (/^-[euxvc]+$/.test(words[i])) {
+      if (words[i++].includes('c')) return i === words.length - 1 ? words[i] : null
+    } else return null
+  }
+  return null
+}
+
+const LEGACY_GATE_OPTIONS = {
+  flags: /^(?:--test|--test-only|--test-force-exit|--no-warnings|--run|--coverage)$/,
+  valueOptions: gateOptionSet('--dir --out --stamp --lock --test-name-pattern --test-skip-pattern --test-concurrency --test-timeout --test-shard --test-isolation --test-coverage-branches --test-coverage-functions --test-coverage-lines --test-coverage-include --test-coverage-exclude --import --require -r --loader --test-reporter --test-reporter-destination'),
+  informational: /^(?:--help|--version|-h|-v)$/,
+}
+
+const PACKAGE_GATE_OPTIONS = {
+  ...LEGACY_GATE_OPTIONS,
+  flags: gateOptionSet('--test --test-only --test-force-exit --no-warnings --run --coverage --silent --quiet --verbose --offline --no-progress --recursive --workspace-root -s -q -r -w'),
+  valueOptions: new Set([...LEGACY_GATE_OPTIONS.valueOptions].filter((option) => option !== '-r').concat([...gateOptionSet('--prefix --filter --filter-prod --dir --cwd --workspace -C --registry --cache --store-dir --reporter')])),
+  dryRun: /^--dry-run$/,
+}
+
+const packageGateOptions = (executable) => executable === 'npm'
+  ? { ...PACKAGE_GATE_OPTIONS, valueOptions: new Set([...PACKAGE_GATE_OPTIONS.valueOptions, '-w']) }
+  : PACKAGE_GATE_OPTIONS
+
+function gateLeadingOptions(args, family) {
+  let i = 0
+  while (i < args.length && args[i].startsWith('-')) {
+    if (args[i] === '--') return i + 1
+    const width = gateOptionWidth(args, i, family)
+    if (width < 0) return -1
+    i += width
+  }
+  return i
+}
+
+function legacyGateWords(words) {
+  const [executable, ...args] = words
+  if (['pnpm', 'npm', 'yarn'].includes(executable)) {
+    const options = packageGateOptions(executable)
+    const start = gateLeadingOptions(args, options)
+    if (start < 0) return { valid: false, runnable: false }
+    const tail = args.slice(start)
+    const script = tail[0] === 'run' ? tail.slice(1) : tail
+    const runnable = runnablePnpmGate(script, tail)
+    return { ...runnableGateFamily(script, options), runnable: executable === 'npm' ? script[0] === 'test' : runnable }
+  }
+  return legacyScriptGate(executable, args)
+}
+
+const runnablePnpmGate = (script, args) => /^(?:test|typecheck|lint|quality)(?::[\w-]+)?$/.test(script[0] ?? '') || args.slice(0, 3).join(' ') === 'exec vitest run'
+
+function legacyScriptGate(executable, args) {
+  const start = executable === 'node' ? gateLeadingOptions(args, LEGACY_GATE_OPTIONS) : 0
+  if (start < 0) return { valid: false, runnable: false }
+  const script = ['node', 'bash', 'sh'].includes(executable) ? args[start] : executable
+  const runnable = /(?:^|[/\\])(?:gate-chain\.sh|run-quality\.mjs)$/.test(script ?? '') ||
+    executable === 'node' && (args.slice(0, start).includes('--test') || /\.(?:selftest\.mjs|test\.mjs|test\.ts)$/.test(script ?? ''))
+  if (runnable) return { ...runnableGateFamily(args, LEGACY_GATE_OPTIONS), runnable: true }
+  return null
+}
+
+function runnableGateWords(words, scripts, environment) {
+  const start = unwrapGateCommand(words)
+  const command = words.slice(start)
+  if (!command[0] || /\s/.test(command[0])) return { valid: false, runnable: false }
+  const legacy = legacyGateWords(command)
+  if (legacy) return legacy
+  if (['bash', 'sh'].includes(command[0])) {
+    const script = gateShellScript(command, 1)
+    if (script !== null) scripts.push(script)
+    return { valid: script !== null, runnable: false }
+  }
+  return runnableBuildGate(command, environment)
+}
+
+function runnableBuildGate(command, environment) {
+  for (const family of BRIEF_GATE_FAMILIES.filter((item) => !item.legacy)) {
+    // Match executable words individually: one quoted executable containing blanks is not Python.
+    const count = command[0]?.match(/^python3?$/) && command[1] === '-m' && command[2] === 'pytest' ? 3 : 1
+    if (family.command.test(command.slice(0, count).join(' '))) {
+      const extra = gateFamilyEnvironment(family, environment)
+      return runnableGateFamily([...extra, ...command.slice(count)], family)
+    }
+  }
+  return { valid: /^(?:cd|echo|printf|true|prepare|tee)$/.test(command[0] ?? ''), runnable: false }
+}
+
+const gateFamilyEnvironment = (family, environment) => family.taskless ? environment?.pytestAddopts ?? [] : []
+
+const GATE_NEGATIONS = new Set(['not', "don't", 'never', 'avoid', 'skip', 'without'])
+function gateLineNegated(line, metrics) {
+  let word = []
+  let previous = ''
+  let negated = ''
+  for (let i = 0; i <= line.length; i++) {
+    if (i < line.length) { metrics.negationSteps++; metrics.steps++ }
+    const char = line[i] ?? ''
+    if (/[A-Za-z']/.test(char)) { word.push(char.toLowerCase()); continue }
+    if (!word.length) continue
+    const current = word.join('')
+    if (!negated && GATE_NEGATIONS.has(current)) negated = current
+    if (gateInsteadOf(negated, previous, current)) negated = 'instead of'
+    previous = current
+    word = []
+  }
+  return negated
+}
+
+const gateInsteadOf = (negated, previous, current) => !negated && previous === 'instead' && current === 'of'
+
+function gateLineShape(line) {
+  const text = line.trim()
+  const list = /^(?:[-*]|\d+\.)\s+/.exec(text)
+  if (list) {
+    const content = text.slice(list[0].length)
+    if (!content.startsWith('`') || content.startsWith('``')) return null
+    const end = content.indexOf('`', 1)
+    return end > 1 ? { text: content.slice(1, end), before: '', after: content.slice(end + 1) } : null
+  }
+  const colon = text.indexOf(':')
+  if (colon < 0 || !/^[ \t]/.test(text[colon + 1] ?? '')) return { text, before: '', after: '' }
+  const words = text.slice(0, colon).split(/[ \t]+/)
+  return words.every((word) => /^[A-Za-z]+$/.test(word))
+    ? { text: text.slice(colon + 1).trimStart(), before: text.slice(0, colon), after: '' }
+    : { text, before: '', after: '' }
+}
+
+function gateScriptCommands(script, metrics) {
+  let text = script.trim()
+  if (text.includes('<<') || text.includes('$(') || text.includes('`')) return null
+  // Only a group enclosing the entire command is supported, never a later shell boundary.
+  if (text.startsWith('(') && text.endsWith(')')) text = text.slice(1, -1)
+  else if (text.startsWith('{') && text.endsWith('}')) {
+    text = text.slice(1, -1).trim()
+    if (!text.endsWith(';')) return null
+    text = text.slice(0, -1)
+  }
+  return tokenizeGateShell(text, metrics)
+}
+
+// The counter includes the full negation scan and bounds all recursive shell-string work.
+export function briefGateLineScan(line, options) {
+  const metrics = initialGateLineMetrics(line, options)
+  const shape = gateScanShape(line, options)
+  const negation = gateShapeNegation(line, shape, metrics)
+  if (negation) { metrics.reason = negation; return metrics }
+  const text = shape?.text
+  if (!text) return metrics
+  const scripts = [text]
+  let runnable = false
+  while (scripts.length) {
+    const script = scripts.pop()
+    if (metrics.steps + script.length > 6 * line.length) return metrics
+    const commands = gateScriptCommands(script, metrics)
+    if (!commands) { metrics.reason = 'unsupported or malformed shell syntax'; return metrics }
+    const result = scanGateCommands(commands, scripts, metrics)
+    if (!result.valid) return metrics
+    runnable ||= result.runnable
+  }
+  metrics.runnable = runnable
+  if (runnable) metrics.reason = 'runnable gate'
+  return metrics
+}
+
+const initialGateLineMetrics = (line, options) => ({ runnable: false, commands: [], strict: !!options?.strict, environment: options?.environment, steps: line.length, negationSteps: 0, reason: 'unsupported command shape or no runnable gate' })
+const gateScanShape = (line, options) => options?.bare ? { text: line.trim(), before: '', after: '' } : gateLineShape(line)
+
+function scanGateCommands(commands, scripts, metrics) {
+  let runnable = false
+  for (const words of commands) {
+    if (metrics.strict && gateFenceSetup(words, commands.length)) {
+      if (!applyGateFenceSetup(words, metrics)) return { valid: false }
+      metrics.setup = true
+      continue
+    }
+    const pending = scripts.length
+    const result = runnableGateWords(words, scripts, metrics.environment)
+    if (!result.valid) { metrics.reason = gateCommandReason(words); return { valid: false } }
+    if (gateFenceCommandRefused(metrics, result, scripts, pending, words, commands)) {
+      metrics.reason = `fence command '${words[0] ?? ''}' is not a recognised gate, cd <dir>, or plain export NAME=value`
+      return { valid: false }
+    }
+    if (result.runnable) metrics.commands.push(words.slice(unwrapGateCommand(words)).join(' '))
+    runnable ||= result.runnable
+  }
+  return { valid: true, runnable }
+}
+
+const gateFenceCommandRefused = (metrics, result, scripts, pending, words, commands) => metrics.strict && !result.runnable && scripts.length === pending && !gateFenceSetup(words, commands.length)
+
+function gateFenceSetup(words, count) {
+  if (count !== 1 || words.length !== 2) return false
+  if (words[0] === 'cd') return !words[1].startsWith('-')
+  return words[0] === 'export' && words.assignments?.has(1)
+}
+
+const GATE_UNSUPPORTED_EXPORTS = gateOptionSet('PYTEST_PLUGINS PYTEST_DISABLE_PLUGIN_AUTOLOAD NODE_OPTIONS MAVEN_OPTS MAVEN_ARGS JAVA_TOOL_OPTIONS GRADLE_OPTS PATH')
+
+function applyGateFenceSetup(words, metrics) {
+  if (words[0] !== 'export') return true
+  const equals = words[1].indexOf('=')
+  const name = words[1].slice(0, equals)
+  if (GATE_UNSUPPORTED_EXPORTS.has(name)) {
+    metrics.unsupportedExport = name
+    metrics.reason = `export ${name} can change gate execution; pass checked gate arguments directly instead`
+    return false
+  }
+  if (name !== 'PYTEST_ADDOPTS') return true
+  const value = words[1].slice(equals + 1)
+  const commands = value.trim() ? tokenizeGateShell(value, metrics) : [[]]
+  if (commands?.length !== 1) {
+    metrics.reason = 'export PYTEST_ADDOPTS must contain plain pytest arguments'
+    return false
+  }
+  if (metrics.environment) metrics.environment.pytestAddopts = commands[0]
+  return true
+}
+
+function gateShapeNegation(line, shape, metrics) {
+  if (!shape) return gateNegationReason(gateLineNegated(line, metrics), 'before')
+  const before = gateLineNegated(shape.before, metrics)
+  if (before) return gateNegationReason(before, 'before')
+  const comment = gateShellComment(shape.text)
+  const after = gateLineNegated(shape.after + comment, metrics)
+  if (after) return gateNegationReason(after, 'after')
+  // Prose before a command is not a shell invocation; diagnose its instruction words too.
+  if (/^(?:do\b|don'?t\b|never\b|avoid\b|skip\b|without\b)/i.test(shape.text)) {
+    return gateNegationReason(gateLineNegated(shape.text, metrics), 'before')
+  }
+  return ''
+}
+
+const gateNegationReason = (word, where) => word ? `negation word '${word}' ${where} the command` : ''
+
+function gateShellComment(text) {
+  let quote = ''
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    if (char === '\\' && quote !== "'") { i++; continue }
+    if (quote) {
+      if (char === quote) quote = ''
+      continue
+    }
+    if (gateQuoteCharacter(char)) quote = char
+    else if (gateCommentStarts(text, i)) return text.slice(i + 1)
+  }
+  return ''
+}
+
+const gateCommentStarts = (text, i) => text[i] === '#' && (i === 0 || /\s/.test(text[i - 1]))
+
+function gateCommandReason(words) {
+  const command = words.slice(unwrapGateCommand(words))
+  if (command.some((word) => PYTEST_INFORMATIONAL.has(word.split('=', 1)[0]) || /^(?:--dry-run|--collect-only|--co|--setup-only|--setup-plan|--no-run)$/.test(word))) {
+    return 'informational or non-executing gate option'
+  }
+  return `unsupported command or ambiguous option value for '${command[0] ?? ''}'`
+}
+
+function gateJoinedLines(lines, metrics, bare) {
+  const joined = []
+  let parts = []
+  let number = 0
+  for (const entry of lines) {
+    const text = parts.length ? entry.text.trimStart() : entry.text
+    if (!parts.length) number = entry.number
+    metrics.joinSteps += entry.text.length + 1
+    const continues = text.endsWith('\\') && (bare || !/^\s*(?:[-*]|\d+\.)\s|^[A-Za-z ]+:\s/.test(text))
+    parts.push(continues ? text.slice(0, -1) : text)
+    if (continues) continue
+    joined.push({ text: parts.join(' '), number })
+    parts = []
+  }
+  if (parts.length) joined.push({ text: parts.join(' '), number })
+  return joined
+}
+
+function gateStructuralText(text, metrics) {
+  let quote = ''
+  const plain = []
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    metrics.structureSteps++
+    if (char === '\\' && quote !== "'") { i++; metrics.structureSteps++; continue }
+    if (quote) {
+      if (char === quote) quote = ''
+      continue
+    }
+    if (gateCommentStarts(text, i)) break
+    if (gateQuoteCharacter(char)) quote = char
+    else plain.push(char)
+  }
+  return { plain: plain.join(''), quote }
+}
+
+function gateBlockReason(lines, metrics, bare) {
+  for (const { text } of lines) {
+    if (text.includes('<<')) return 'here-document is unsupported'
+    const command = gateBlockCommand(text, bare)
+    const { plain, quote } = gateStructuralText(command, metrics)
+    const structure = gatePlainStructure(plain)
+    if (structure) return structure
+    if (quote) return 'quote spans physical lines or is unclosed'
+    if (/[{}]/.test(plain) && !/^\s*\{.*;\s*\}\s*$/.test(plain)) return 'compound brace command or missing semicolon before }'
+  }
+  return ''
+}
+
+const GATE_COMPOUNDS = gateOptionSet('if then fi for while until do done case esac')
+const GATE_SHELL_STARTS = gateOptionSet('env nice timeout bash sh node pnpm npm yarn pytest python python3 mvn cargo go make gradle echo printf cat cd true prepare tee')
+const gateFunctionStart = (text) => /^function\s+\w+/.test(text) || /^[A-Za-z_]\w*\s*\(\s*\)/.test(text)
+
+function gatePlainStructure(plain) {
+  for (const part of plain.split(/[;&|]/)) {
+    const text = part.trimStart()
+    if (gateFunctionStart(text)) return 'function definition'
+    if (GATE_COMPOUNDS.has(text.match(/^\w+/)?.[0])) return 'compound command'
+  }
+  return ''
+}
+
+function gateBlockCommand(text, bare) {
+  if (bare) return text
+  if (/^\s*(?:[-*]|\d+\.)\s/.test(text)) return ''
+  const command = gateLineShape(text)?.text ?? ''
+  if (/^do\s+not\b/i.test(command)) return ''
+  // Outside fences, instructions and Markdown are prose, not a shared shell quotation context.
+  const first = command.trimStart().split(/\s/, 1)[0]
+  if (gateShellBlockStart(first, command)) return command
+  return /^\.\/?(?:gradlew|mvnw)|^[A-Za-z_]\w*=/.test(command) ? command : ''
+}
+
+const gateShellBlockStart = (first, command) => GATE_SHELL_STARTS.has(first) || GATE_COMPOUNDS.has(first) || gateFunctionStart(command) || /^[{}](?:\s|$)|^:\s/.test(command)
+
+function scanGateBlock(lines, fence, metrics) {
+  if (!lines.length && !fence) return
+  const reason = gateFenceBlockReason(lines, fence, metrics)
+  if (reason) {
+    recordGateBlockRefusal(lines, fence, metrics, reason)
+    return
+  }
+  scanGateBlockLines(lines, fence, metrics)
+}
+
+function scanGateBlockLines(lines, fence, metrics) {
+  let runnable = false
+  let refused = false
+  const commands = []
+  const environment = {}
+  const exports = []
+  for (const entry of gateJoinedLines(lines, metrics, !!fence)) {
+    if (gateFenceLineIgnored(entry, fence)) continue
+    const scan = briefGateLineScan(entry.text, { bare: !!fence, strict: !!fence, environment })
+    recordGateInlineRemedies(entry, scan, exports, metrics)
+    metrics.lineSteps += scan.steps
+    runnable ||= scan.runnable
+    commands.push(...scan.commands)
+    if (gateFenceLineRefused(scan, fence)) {
+      refused = true
+      metrics.refusals.push(`line ${entry.number}: ${scan.reason}`)
+    }
+  }
+  if (fence && refused) return
+  metrics.runnable ||= runnable
+  metrics.commands.push(...commands)
+}
+
+function recordGateInlineRemedies(entry, scan, exports, metrics) {
+  if (scan.unsupportedExport) exports.push(entry.text.trim().replace(/^export\s+/, ''))
+  if (!scan.runnable) return
+  for (const assignment of exports) {
+    const remedy = `${assignment} ${entry.text.trim()}`
+    if (briefGateLineScan(remedy).runnable) metrics.remedies.push(`Inline remedy: ${remedy}`)
+  }
+}
+
+const gateFenceLineIgnored = (entry, fence) => !entry.text.trim() || fence && entry.text.trimStart().startsWith('#')
+const gateFenceLineRefused = (scan, fence) => !scan.runnable && !(fence && scan.setup)
+
+const gateFenceBlockReason = (lines, fence, metrics) => fence && !fence.accepted ? 'unsupported fence language' : gateBlockReason(lines, metrics, !!fence)
+
+function recordGateBlockRefusal(lines, fence, metrics, reason) {
+  if (fence) metrics.refusals.push(`fence at line ${fence.number}: ${reason}`)
+  else for (const entry of lines) if (entry.text.trim()) metrics.refusals.push(`line ${entry.number}: ${reason}`)
+}
+
+const gateFenceCloses = (marker, fence) => marker && marker.char === fence.char && marker.width >= fence.width && !marker.info.trim()
+
+function gateFenceMarker(line, metrics) {
+  const text = line.trimStart()
+  metrics.fenceSteps += line.length + 1
+  const char = text[0]
+  if (char !== '`' && char !== '~') return null
+  let width = 1
+  while (text[width] === char) { width++; metrics.fenceSteps++ }
+  if (width < 3) return null
+  const info = text.slice(width)
+  metrics.fenceSteps += info.length
+  return info.includes('`') ? null : { char, width, info }
+}
+
+function scanGateSectionLines(lines, metrics) {
+  const state = { inGates: false, fence: null, block: [] }
+  for (let i = 0; i < lines.length; i++) {
+    const text = lines[i]
+    const marker = gateFenceMarker(text, metrics)
+    scanGateSectionLine(state, { text, number: i + 1 }, marker, metrics)
+  }
+  if (state.inGates && !state.fence) scanGateBlock(state.block, null, metrics)
+  if (state.inGates && state.fence) metrics.refusals.push(`fence at line ${state.fence.number}: unclosed fence`)
+}
+
+function scanGateSectionLine(state, entry, marker, metrics) {
+  if (state.fence) return scanGateFenceLine(state, entry, marker, metrics)
+  if (marker) {
+    if (state.inGates) scanGateBlock(state.block, null, metrics)
+    state.block = []
+    state.fence = { ...marker, number: entry.number, accepted: /^(?:sh|bash|shell)?$/.test(marker.info.trim()) }
+  } else if (/^##\s+/.test(entry.text)) {
+    if (state.inGates) scanGateBlock(state.block, null, metrics)
+    state.block = []
+    state.inGates = /^##\s+Gates\b/i.test(entry.text)
+    metrics.found ||= state.inGates
+  } else if (state.inGates) state.block.push(entry)
+}
+
+function scanGateFenceLine(state, entry, marker, metrics) {
+  if (gateFenceCloses(marker, state.fence)) {
+    if (state.inGates) scanGateBlock(state.block, state.fence, metrics)
+    state.fence = null
+    state.block = []
+  } else if (state.inGates) state.block.push(entry)
+}
+
+// Counters cover marker scanning, physical-line structure, continuation assembly and command scans.
+const GATE_SECTION_MAX_LINES = 200
+const GATE_SECTION_MAX_CHARS = 20_000
+const GATE_REFUSAL_MAX_CHARS = 2_000
+
+function gateSectionSizeReason(lines) {
+  const state = { active: false, fence: null, lines: 0, chars: 0 }
+  const metrics = { fenceSteps: 0 }
+  for (const line of lines) {
+    const marker = gateFenceMarker(line, metrics)
+    if (!state.fence && /^##\s+/.test(line)) {
+      const reason = gateSectionOverBound(state)
+      if (reason) return reason
+      state.active = /^##\s+Gates\b/i.test(line)
+      state.lines = 0
+      state.chars = 0
+    } else if (state.active) {
+      state.chars += line.length + (state.lines ? 1 : 0)
+      state.lines++
+    }
+    if (state.fence) {
+      if (gateFenceCloses(marker, state.fence)) state.fence = null
+    } else if (marker) state.fence = marker
+  }
+  return gateSectionOverBound(state)
+}
+
+function gateSectionOverBound(state) {
+  if (!state.active || state.lines <= GATE_SECTION_MAX_LINES && state.chars <= GATE_SECTION_MAX_CHARS) return ''
+  return `gate section size ${state.lines} lines, ${state.chars} characters exceeds bound ${GATE_SECTION_MAX_LINES} lines / ${GATE_SECTION_MAX_CHARS} characters`
+}
+
+export function briefGateSectionScan(text) {
+  const metrics = { found: false, runnable: false, commands: [], refusals: [], remedies: [], steps: text.length,
+    fenceSteps: 0, joinSteps: 0, structureSteps: 0, lineSteps: 0 }
+  const lines = text.split(/\r?\n/)
+  const reason = gateSectionSizeReason(lines)
+  if (reason) return { ...metrics, found: true, sizeReason: reason, refusals: [reason] }
+  scanGateSectionLines(lines, metrics)
+  metrics.steps += metrics.fenceSteps + metrics.joinSteps + metrics.structureSteps + metrics.lineSteps
+  return metrics
+}
+
 export function briefGateSectionRefusal(text, { owner, role, noGateSectionReason, brief = '<path>' } = {}) {
-  if (owner === 'pilot' || ['critic', 'review', 'refutation'].includes(role) || noGateSectionReason?.trim()) return null
-  if (hasBriefGateSection(text)) return null
-  return `wt-lane: Refused: brief ${brief} has no gate section. Add these lines with the repository's gate command:\n## Gates\nRun detached, by exit code each: bash <gate-chain.sh> --dir <worktree>/toolkit --out <log-dir> --stamp <stamp> -- typecheck lint quality test\nRecognised runnable gates: ${BRIEF_GATE_RUNNABLES.join(', ')} (each pnpm script also as pnpm run <script>).\nExemptions: ${GATE_SECTION_EXEMPTIONS}.`
+  if (gateSectionExempt(owner, role, noGateSectionReason) || hasBriefGateSection(text)) return null
+  const scan = briefGateSectionScan(text)
+  if (scan.runnable) return null
+  if (scan.sizeReason) return `wt-lane: Refused: ${scan.sizeReason}. Shorten the Gates section before launching.`
+  const diagnosis = scan.found ? `has a gate section but no runnable gate.\n${[...scan.remedies, gateRefusalDetails(scan.refusals)].join('\n')}` : 'has no gate section.'
+  const runnables = BRIEF_GATE_FAMILIES.flatMap((family) => family.legacy ?? [family.example]).join(', ')
+  const message = `wt-lane: Refused: brief ${brief.slice(0, 120)} ${diagnosis}\nAdd a repository gate:\n## Gates\nAccepted shapes:\n- \`./gradlew test\`\nTests: ./gradlew test\n./gradlew test\n\`\`\`sh\n./gradlew test\n\`\`\`\nFences: sh, bash, shell or untagged; every line must be a gate, comment, blank, cd <dir> or export NAME=value.\nRecognised runnable gates: ${runnables}, npm test (each pnpm script also as pnpm run <script>).\nPrefixes: nice, timeout, env, VAR=value, groups, bash/sh -c; example: nice -n 19 ./gradlew test. cmd /c and PowerShell prefixes are not recognised.\nGradle tasks: test, check, build (also :module:task). For another Gradle task, include a recognised gate command in Gates.\nExemptions: ${GATE_SECTION_EXEMPTIONS}.`
+  return message.slice(0, GATE_REFUSAL_MAX_CHARS)
+}
+
+const gateSectionExempt = (owner, role, reason) => owner === 'pilot' || ['critic', 'review', 'refutation'].includes(role) || reason?.trim()
+
+function gateRefusalDetails(refusals) {
+  const shown = refusals.slice(0, 10).map((reason) => reason.length > 85 ? `${reason.slice(0, 82)}...` : reason)
+  if (refusals.length > shown.length) shown.push(`and ${refusals.length - shown.length} more`)
+  return shown.join('\n')
 }
 
 function laneGateSectionChoiceError(out) {
