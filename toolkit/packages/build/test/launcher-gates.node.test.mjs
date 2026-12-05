@@ -328,3 +328,47 @@ test('run-gate check without a value exits 2 without publishing', (t) => {
   assert.equal(result.status, 2, result.stderr)
   assert.deepEqual(events(f), [], 'missing check value must not publish a completion')
 })
+
+function overlappingEntrypointBody(identity, order) {
+  const child = `const fs=await import('node:fs');const release=process.argv[1];
+    const watcher=fs.watch('.',()=>{if(fs.existsSync(release)){watcher.close();process.exit(0)}});
+    setTimeout(()=>process.exit(98),5000).unref();fs.writeFileSync(release+'.ready','');`
+  const args = [0, 1].map((index) => ['run', '--', ...command(child), `release-${index}`])
+  return `const assert=await import('node:assert/strict'),fs=await import('node:fs');
+    const previous=process.env.WT_LAUNCHER_AGENT,identity=${JSON.stringify(identity) ?? 'undefined'};
+    const args=${JSON.stringify(args)},order=${JSON.stringify(order)};let calls=[];
+    function ready(file){return new Promise((resolve,reject)=>{
+      const watcher=fs.watch('.',check),timer=setTimeout(()=>{watcher.close();reject(new Error('child readiness timeout'))},5000);
+      function check(){if(fs.existsSync(file)){clearTimeout(timer);watcher.close();resolve()}}check();
+    })}
+    try {
+      if(identity===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=identity;
+      calls=args.map(argv=>m.runSuiteLockCliEntrypoint(argv));
+      await Promise.all([0,1].map(index=>ready('release-'+index+'.ready')));
+      assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),false,'overlapping calls must keep identity cleared');
+      fs.writeFileSync('release-'+order[0],'');assert.equal(await calls[order[0]],0);
+      assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),false,'identity must stay cleared until the last overlapping call exits');
+      fs.writeFileSync('release-'+order[1],'');assert.equal(await calls[order[1]],0);
+      assert.equal(process.env.WT_LAUNCHER_AGENT,identity,'overlapping calls must restore the original caller identity or absence');
+      assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),identity!==undefined);
+    } finally {
+      for(const index of [0,1])fs.writeFileSync('release-'+index,'');await Promise.allSettled(calls);
+      if(previous===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=previous;
+    }`
+}
+
+for (const withIdentity of [true, false]) {
+  for (const order of [[0, 1], [1, 0]]) {
+    test(`suite-lock overlapping entrypoint calls restore ${withIdentity ? 'identity' : 'absence'} in finish order ${order}`, (t) => {
+      const f = gateFixture(t), identity = withIdentity ? f.id : undefined
+      const result = runSuiteEntrypoint(f, overlappingEntrypointBody(identity, order))
+      assert.equal(result.status, 0, result.stderr)
+      assertState(f, result)
+      assert.equal(result.stdout.match(/CHILD_ID=none/g)?.length, 2, 'both overlapping children must omit identity')
+      const completed = events(f)
+      assert.equal(completed.length, withIdentity ? 2 : 0, 'both overlapping calls must publish to the original caller only')
+      assert.equal(new Set(completed.map((event) => event.key)).size, completed.length, 'overlapping completion keys must be distinct')
+      for (const event of completed) assert.match(event.line, /emitter=wt-suite-lock exit=0/)
+    })
+  }
+}

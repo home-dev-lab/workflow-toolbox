@@ -44,6 +44,8 @@ import { reservationRetryOutcome } from './lib/host/suite-lock-memory-retry.mjs'
 import { publishLauncherCompletion } from './lib/launcher-routing.mjs'
 
 let completionParkAttempt
+let activeEntrypointCalls = 0
+let completionLauncherAgent
 
 const USAGE = `Usage:
   node wt-suite-lock.mjs run [--job-class NAME] [--light] [--static] [--priority <release|P0|P1|P2>] [--size S|M|L] [--project NAME] [--wait-s ${DEFAULT_SUITE_LOCK_WAIT_S}] [--stale-s ${DEFAULT_SUITE_LOCK_STALE_S}] -- <command> [args...]
@@ -506,9 +508,26 @@ export async function runSuiteLockCli(argv = process.argv.slice(2)) {
   throw new Error(subcommand ? `unknown subcommand: ${subcommand}` : 'missing subcommand')
 }
 
-export async function runSuiteLockCliEntrypoint(argv = process.argv.slice(2)) {
+function enterSuiteLockEntrypoint() {
+  if (activeEntrypointCalls === 0) {
+    completionLauncherAgent = process.env.WT_LAUNCHER_AGENT
+    delete process.env.WT_LAUNCHER_AGENT
+  }
+  activeEntrypointCalls++
   const completionEnv = { ...process.env }
-  delete process.env.WT_LAUNCHER_AGENT
+  if (completionLauncherAgent !== undefined) completionEnv.WT_LAUNCHER_AGENT = completionLauncherAgent
+  return completionEnv
+}
+
+function leaveSuiteLockEntrypoint() {
+  if (--activeEntrypointCalls !== 0) return
+  if (completionLauncherAgent === undefined) delete process.env.WT_LAUNCHER_AGENT
+  else process.env.WT_LAUNCHER_AGENT = completionLauncherAgent
+  completionLauncherAgent = undefined
+}
+
+export async function runSuiteLockCliEntrypoint(argv = process.argv.slice(2)) {
+  const completionEnv = enterSuiteLockEntrypoint()
   try {
     const completionNonce = randomUUID()
     completionParkAttempt = undefined
@@ -524,10 +543,7 @@ export async function runSuiteLockCliEntrypoint(argv = process.argv.slice(2)) {
         cmd: argv[argv.indexOf('--') + 1] ?? '' }, completionEnv, { reportReason: (line) => process.stderr.write(`${line}\n`) })
     }
     return exit
-  } finally {
-    if (completionEnv.WT_LAUNCHER_AGENT === undefined) delete process.env.WT_LAUNCHER_AGENT
-    else process.env.WT_LAUNCHER_AGENT = completionEnv.WT_LAUNCHER_AGENT
-  }
+  } finally { leaveSuiteLockEntrypoint() }
 }
 
 function suiteCliFailure(error) {
