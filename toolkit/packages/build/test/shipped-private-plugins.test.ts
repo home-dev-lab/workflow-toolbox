@@ -28,6 +28,7 @@ const NOTICE_LOCKS = [
   'N10 session outage does not suppress healthy refusal writes',
 ]
 const RECOVERY_LOCKS = [
+  'bulk vault fixtures restore their entry count before later hook tests',
   'N8 different text shares fixed notice identity',
   'N8 concurrent delivery reserves notice identity',
   'N8 failed delivery releases notice reservation',
@@ -37,11 +38,10 @@ const RECOVERY_LOCKS = [
   'N12 registration drain preserves refusal reasons',
 ]
 
-// The selftest is one CPU-bound process whose wall time grows with every lock. Measured on the cross-os
-// workflow at 200 locks (2026-10-12): 13-27 s on macOS, 36-52 s on Ubuntu, 31-78 s on Windows, the slow end
-// under the concurrent process-spawning shard. The budget is about 2.3 times the slowest observation, on every
-// platform. The child is killed at the budget: spawnSync blocks the worker, so without a kill a hung selftest
-// would hold the suite until the CI job limit instead of failing here with its last output line.
+// Integration boundary: this runs the shipped hook harness, including its real shell/OS adapters.
+// The 180 s kill is containment, not a performance oracle. Bulk vault fixtures restore their state
+// before later hooks: otherwise thousands of retained entries amplify publication and freshVault
+// copy/reindex work until a loaded run consumes this entire budget. No budget increase fixes that.
 const SELFTEST_BUDGET_MS = 180_000
 const HOOK_MARGIN_MS = 15_000
 
@@ -274,6 +274,13 @@ describe('shipped private plugins', () => {
   for (const plugin of PLUGINS) registerSelftestLocks(plugin)
 
   registerPrivacyLock()
+})
+
+it('secret-guard bulk fixture isolation restores state and clock on success and failure', () => {
+  const run = spawnSync(process.execPath, ['--test', join(REPO_ROOT, 'plugins/wt-secret-guard/hooks/selftest-isolation.test.mjs')], {
+    cwd: REPO_ROOT, encoding: 'utf8',
+  })
+  expect(run.status, run.stdout + run.stderr).toBe(0)
 })
 
 describe('shipped private plugin path derivation', () => {

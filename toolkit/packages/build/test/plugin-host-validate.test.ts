@@ -6,6 +6,7 @@ import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HOST_USER_CONFIG_TYPES } from './fixtures/what-is-running/host-user-config-types.mjs'
 import { sealedClaudeEnv } from '../../../test-support/claude-config-isolation'
+import { validationProblems } from '../../../test-support/plugin-validation.mjs'
 
 // The host validates a plugin's hooks module statically before it loads it, and refuses the WHOLE module
 // on one call shape it does not accept. Measured 2026-09-23 on Claude Code 2.1.280: a `$.env.get(name)` with
@@ -52,8 +53,7 @@ describe('every shipped plugin passes the host validator (claude plugin validate
       const run = spawnSync(CLAUDE, ['plugin', 'validate', dir, '--strict'], { cwd: REPO_ROOT, env: sealed.env, encoding: 'utf8', timeout: 120_000 })
       const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
       expect(run.error, output).toBeUndefined()
-      expect(run.status, output).toBe(0)
-      expect(output).toMatch(/Validation passed/)
+      expect(validationProblems(run.status, output), output).toEqual([])
     }, 180_000)
   }
 })
