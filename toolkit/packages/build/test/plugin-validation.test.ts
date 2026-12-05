@@ -100,3 +100,35 @@ it('rejects errors and unexpected verdicts after informational sections', () => 
   expect(validationProblems(1, `${warnings([bin])}\n${smallProvides}\n✘ Validation failed (other reason)`))
     .toContain('unexpected validator result (exit 1)')
 })
+
+// Counterexamples from the external review of this parser (2026-12-05).
+it('reads a count heading whose glyph carries the emoji presentation selector', () => {
+  const output = `${warnings([bin])}\n⚠️ Found 1 warning:\n  ❯ hooks: invalid module\n${failed}`
+  expect(validationProblems(1, output)).toContain('hooks: invalid module')
+})
+
+it('reports an uncounted heading that names problems instead of reading it as information', () => {
+  for (const heading of ['Errors:', 'Warnings:', '⚠ Warnings:']) {
+    const output = `${warnings([bin])}\n${heading}\n  ❯ hooks: invalid module\n${failed}`
+    expect(validationProblems(1, output)).toContain(`unrecognized diagnostic heading: ${heading}`)
+  }
+})
+
+it('exempts only the exact icon advisory, never a bullet that extends it', () => {
+  const output = `${warnings([`${icon} hooks: invalid module`], 'plugin directory ')}\nValidation passed`
+  expect(validationProblems(0, output)).toContain(`${icon} hooks: invalid module`)
+})
+
+it('rejects text carried on a count heading line', () => {
+  expect(validationProblems(0, 'Found 0 errors: hooks: invalid module\nValidation passed'))
+    .toContain('text after a count heading: hooks: invalid module')
+})
+
+it('reads the verdict as a whole line and refuses contradictory verdicts', () => {
+  expect(validationProblems(0, 'Validation passed: false\n✘ Validation failed')).toContain('unexpected validator result (exit 0)')
+})
+
+it('accepts the icon advisory in the longer wording a later host prints', () => {
+  const hostIcon = '.claude-plugin/plugin.json icon: No icon (ICON_MISSING). No icon found in the plugin. The validator looked for `icon` in plugin.json and for a file at .claude-plugin/icon.png or .svg, assets/icon.png or .svg, or a similar path.'
+  expect(validationProblems(0, `${warnings([hostIcon], 'plugin directory ')}\n✔ Validation passed`)).toEqual([])
+})
