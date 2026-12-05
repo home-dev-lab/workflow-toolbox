@@ -246,14 +246,13 @@ test('total: state read failure at deadline retries after recovery', async (t) =
 })
 
 test('total: failed durable consumption cannot advance the launcher state closure', async (t) => {
-  const file = process.env.WT_LANE_LAUNCHER_MODULE ?? new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url)
-  const body = /const writeState = \(extra\) => \{([\s\S]*?)\n  \}/.exec(fs.readFileSync(file, 'utf8'))?.[1]
-  assert.ok(body, 'exercise the installed launcher state writer')
+  // The launcher's worker state writer lives in its own module; exercise that installed writer, not a copy.
+  const module = process.env.WT_LANE_WORKER_STATE_MODULE ?? new URL('../../../../plugin/bin/lib/lane-worker-state.mjs', import.meta.url).href
+  const { createLaneWorkerState } = await import(module)
   let denied = false
-  const factory = new Function('consentModules', 'stateFile', 'currentState', `return { current: () => currentState, writeState: (extra) => {${body}\n} }`)
-  const stateWriterFactory = (initial) => factory({ writeJsonAtomic(_file, next) {
+  const stateWriterFactory = (initial) => createLaneWorkerState(initial, 'fixture-state', (_file, next) => {
     if (next.consumedExtensionIds?.includes('durable') && !denied) { denied = true; throw new Error('fixture storage publication failed') }
-  } }, 'fixture-state', initial)
+  })
   const h = harness(t, { maxExtensions: 1, stateWriterFactory })
   pending(h, 'durable')
   await h.tick(2000)

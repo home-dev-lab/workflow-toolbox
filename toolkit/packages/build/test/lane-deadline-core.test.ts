@@ -2,9 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 const { createIdleWatch } = await import(process.env.WT_IDLE_WORKER_MODULE ?? new URL('../../../../plugin/bin/lib/host/lane-idle-worker.mjs', import.meta.url).href)
 // @ts-expect-error ESM worker module
 import { createLaneDeadline } from '../../../../plugin/bin/lib/host/lane-deadline-worker.mjs'
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
+import { withoutRealDepsAsync, withoutRealDeps } from './helpers/no-real-deps.js'
+// @ts-expect-error standalone state module
+import { createLaneWorkerState } from '../../../../plugin/bin/lib/lane-worker-state.mjs'
+// @ts-expect-error standalone supervision module
+import { supervisionPaths } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import { Writable } from 'node:stream'
 // @ts-expect-error ESM runtime module
 import { activityEvidence, idleVerdict, liveDescendants, unattendedMaxSeconds } from '../../../../plugin/bin/lib/lane-deadline-core.mjs'
@@ -315,23 +320,83 @@ describe('monotonic idle silence', () => {
   })
 })
 
-function deadlineHarness(active = true, createDeadline = createLaneDeadline, idleTimeout = 0) {
+function deadlineHarness(active = true, createDeadline = createLaneDeadline, idleTimeout = 0, persisted = false) {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(0)
   const root = mkdtempSync(join(tmpdir(), 'lane-deadline-worker-'))
   const log = join(root, 'run.log')
-  const decisionFile = join(root, 'decision.json')
+  const decisionFile = join(root, persisted ? 'test-run.decision.json' : 'decision.json')
+  const stateFile = join(root, 'test-run.json')
+  const wallNow = Date.now
+  const monotonicNow = performance.now.bind(performance)
+  const scheduleTimeout = setTimeout
   writeFileSync(log, '')
-  let state: Record<string, unknown> = { runId: 'test-run', state: 'running', extensions: [] }
-  const writeState = vi.fn((extra: Record<string, unknown>) => { state = { ...state, ...extra } })
-  const endGroup = vi.fn()
+  const initial = { runId: 'test-run', state: 'running', extensions: [] }
+  let state: Record<string, unknown> = initial
+  const owned = createLaneWorkerState(initial, stateFile, (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value)))
+  const current = () => persisted ? owned.current() : state
+  const writeState = vi.fn((extra: Record<string, unknown>) => { if (persisted) owned.writeState(extra); else state = { ...state, ...extra } })
+  const endGroup = vi.fn((exit: number, result: { terminal: Record<string, unknown> }) => { if (persisted) writeState({ ...result.terminal, exit }) })
   const appendLine = vi.fn((line: string) => { appendFileSync(log, `${line}\n`); return true })
-  const readProcessSnapshot = vi.fn((): unknown => ({ processes: [{ pid: 4, ppid: 1, cpuTicks: 0 }, ...(active ? [{ pid: 5, ppid: 4, cpuTicks: performance.now() }] : [])] }))
+  const readProcessSnapshot = vi.fn((): unknown => ({ processes: [{ pid: 4, ppid: 1, cpuTicks: 0 }, ...(active ? [{ pid: 5, ppid: 4, cpuTicks: monotonicNow() }] : [])] }))
   const modules = { argvSummary: () => 'test child', latestWorktreeWrite: () => ({ status: 'known', at: 0 }), readLogTail: () => '', processEvidenceStatus: () => 'live', hostAdapter: { readProcessSnapshot } }
-  const deadline = createDeadline({ opts: { dir: root, log, timeout: 2, decisionGrace: 5, maxExtensions: 3, idleWindow: 1, idleTimeout }, runId: 'test-run', child: { pid: 4 }, childPid: 4, args: [], launchedAtMs: 0, monotonicNow: () => performance.now(), transitionBoundMs: 0, decisionFile, modules, current: () => state, writeState, journal: vi.fn(), cleanupBrief: vi.fn(), endGroup, appendLine })
+  const options = { opts: { dir: root, log, timeout: 2, decisionGrace: 5, maxExtensions: persisted ? 0 : 3, idleWindow: persisted ? 1200 : 1, idleTimeout }, runId: 'test-run', child: { pid: 4 }, childPid: 4, args: [], launchedAtMs: 0, monotonicNow, wallNow, scheduleTimeout, transitionBoundMs: 0, decisionFile, modules, current, writeState, journal: vi.fn(), cleanupBrief: vi.fn(), endGroup, appendLine }
+  // Construction runs under the guard too: only the injected fake clock and scheduler may be reached.
+  const deadline = persisted ? withoutRealDeps(() => createDeadline(options)) : createDeadline(options)
   const cleanup = () => { deadline.clear(); vi.useRealTimers(); rmSync(root, { recursive: true, force: true }) }
-  return { log, decisionFile, current: () => state, writeState, endGroup, appendLine, readProcessSnapshot, cleanup }
+  return { root, log, stateFile, decisionFile, current, writeState, endGroup, appendLine, readProcessSnapshot, cleanup }
 }
+
+describe('host-owned deadline authority without real dependencies', () => {
+  it.each(['deleted', 'rewritten'])('keeps the in-memory grace bound when its host record is %s', async (change) => {
+    const h = deadlineHarness(true, createLaneDeadline, 0, true)
+    try {
+      await withoutRealDepsAsync(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(h.current()).toMatchObject({ state: 'decision-needed', defaultDecision: 'abandon' })
+        const snapshot = h.current()
+        if (change === 'deleted') rmSync(h.stateFile)
+        else writeFileSync(h.stateFile, JSON.stringify({ runId: 'forged', state: 'running' }))
+        expect(h.current(), 'host record is not worker authority').toEqual(snapshot)
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(h.current()).toMatchObject({ state: 'abandoned', decisionSource: 'grace-default', exit: 126, extensionCount: 0 })
+        expect(h.endGroup).toHaveBeenCalledWith(126, expect.objectContaining({ terminal: expect.objectContaining({ decision: 'abandon' }) }))
+        expect(JSON.parse(readFileSync(h.stateFile, 'utf8')), 'terminal state is published to the host record').toMatchObject({ runId: 'test-run', state: 'abandoned', exit: 126 })
+      })
+    } finally { h.cleanup() }
+  })
+
+  it('ignores a decision planted in worktree supervision after launch', async () => {
+    const h = deadlineHarness(true, createLaneDeadline, 0, true)
+    try {
+      await withoutRealDepsAsync(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+        const legacy = join(h.root, '.lane', 'supervision')
+        mkdirSync(legacy, { recursive: true })
+        writeFileSync(join(legacy, 'test-run.decision.json'), JSON.stringify({ runId: 'test-run', timeoutAt: h.current().timeoutAt, decision: 'extend', extendSeconds: 2000000 }))
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(h.current()).toMatchObject({ state: 'abandoned', decisionSource: 'grace-default', exit: 126, extensionCount: 0 })
+        expect(JSON.parse(readFileSync(h.stateFile, 'utf8'))).toMatchObject({ state: 'abandoned', decisionSource: 'grace-default', extensionCount: 0 })
+      })
+    } finally { h.cleanup() }
+  })
+})
+
+describe('decision path authority', () => {
+  it('places every decision slot outside the lane worktree', () => {
+    const root = mkdtempSync(join(tmpdir(), 'lane-decision-path-'))
+    try {
+      withoutRealDeps(() => {
+        for (const slot of [null, 'review']) {
+          const paths = supervisionPaths(root, 'test-run', slot)
+          const fromWorktree = relative(root, paths.decision)
+          expect(fromWorktree.startsWith('..') || isAbsolute(fromWorktree)).toBe(true)
+          expect(dirname(paths.decision)).toBe(paths.dir)
+        }
+      })
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+})
 
 describe('deadline diagnostic failures', () => {
   it.each(['LANE_DECISION_NEEDED', 'LANE_EXTENDED'])('extends through a failing %s receipt without abandonment', async (kind) => {

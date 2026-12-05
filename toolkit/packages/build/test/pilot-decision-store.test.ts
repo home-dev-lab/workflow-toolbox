@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { EventEmitter } from 'node:events'
 import * as fs from 'node:fs'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,6 +14,133 @@ const CLI = fileURLToPath(new URL('../../../../plugin/bin/wt-pilot-runner.mjs', 
 const PROCESS = fileURLToPath(new URL('./fixtures/pilot-decision-process.mjs', import.meta.url))
 // Node's --import takes a URL: a bare Windows path (d:\...) is read as the scheme 'd:'.
 const WITHDRAW = pathToFileURL(fileURLToPath(new URL('./fixtures/pilot-decision-withdraw.mjs', import.meta.url))).href
+
+type RaceResult = { source: string, winner?: string, loser?: boolean }
+type JsonChild = EventEmitter & { stdout: EventEmitter | null }
+
+// Settle on 'close', not 'exit': Node may emit 'exit' while the child's stdout still holds data.
+// A parse failure rejects, so a torn read fails the test at once instead of hanging Promise.all.
+function childJson(child: JsonChild, label: string): Promise<RaceResult> {
+  return new Promise((resolve, reject) => {
+    let output = ''
+    child.stdout?.on('data', (chunk) => { output += chunk })
+    child.on('error', reject)
+    child.on('close', (code) => {
+      if (code !== 0) return reject(new Error(`child ${label} exited ${code}: ${output}`))
+      try { resolve(JSON.parse(output)) } catch (error) { reject(new Error(`child ${label} wrote unparseable output ${JSON.stringify(output)}`, { cause: error })) }
+    })
+  })
+}
+
+describe('childJson settles a race child only once its output is complete', () => {
+  const fakeChild = (): JsonChild => Object.assign(new EventEmitter(), { stdout: new EventEmitter() })
+
+  it('stays pending at exit and reads the whole stdout when the last chunk arrives after exit', async () => {
+    const child = fakeChild()
+    let settled = false
+    const result = childJson(child, '0')
+    void result.then(() => { settled = true }, () => { settled = true })
+    child.stdout!.emit('data', '{"source":"parent",')
+    child.emit('exit', 0, null)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(settled).toBe(false)
+    child.stdout!.emit('data', '"winner":"0"}')
+    child.emit('close', 0, null)
+    await expect(result).resolves.toEqual({ source: 'parent', winner: '0' })
+  })
+
+  it('rejects, rather than hangs, when a child that exited 0 wrote nothing', async () => {
+    const child = fakeChild()
+    const result = childJson(child, '3')
+    child.emit('exit', 0, null)
+    child.emit('close', 0, null)
+    await expect(result).rejects.toThrow('child 3 wrote unparseable output ""')
+  })
+})
+
+// Children block on the start gate until every ready marker exists, so a child that settles first
+// died or gave up; stop polling at once and name it instead of waiting out the test timeout.
+async function awaitMarkers(markersReady: () => boolean, children: Promise<unknown>[], pause: () => Promise<unknown>): Promise<void> {
+  let early: Error | undefined
+  children.forEach((child, index) => child.then(
+    () => { early ??= new Error(`child ${index} settled before every ready marker existed`) },
+    (error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error)
+      early ??= new Error(`child ${index} failed before every ready marker existed: ${reason}`, { cause: error })
+    },
+  ))
+  while (!markersReady()) {
+    await pause()
+    if (early) throw early
+  }
+}
+
+// Open the start gate once the markers exist. On a failed wait, open it too and let every surviving
+// child finish before failing, so none of them is still writing after the test has ended.
+async function startWhenReady(markersReady: () => boolean, children: Promise<unknown>[], pause: () => Promise<unknown>, openGate: () => void): Promise<void> {
+  try {
+    await awaitMarkers(markersReady, children, pause)
+  } catch (error) {
+    openGate()
+    await Promise.allSettled(children)
+    throw error
+  }
+  openGate()
+}
+
+describe('awaitMarkers polls until the markers exist or a child settles', () => {
+  it('keeps waiting across pauses while every child is pending and markers are missing', async () => {
+    let pauses = 0
+    await awaitMarkers(() => pauses >= 3, [new Promise(() => {})], async () => { pauses++ })
+    expect(pauses).toBe(3)
+  })
+
+  it('names a child that fails while polling is under way', async () => {
+    let fail!: (error: Error) => void
+    const child = new Promise((_, reject) => { fail = reject })
+    let pauses = 0
+    const pause = async () => {
+      if (++pauses === 3) fail(new Error('killed'))
+      if (pauses > 100) throw new Error('still polling after 100 polls')
+    }
+    await expect(awaitMarkers(() => false, [child], pause)).rejects.toThrow('child 0 failed before every ready marker existed: killed')
+  })
+})
+
+describe('startWhenReady opens the gate and drains survivors on a failed wait', () => {
+  it('lets a surviving child exit before reporting the failure', async () => {
+    const order: string[] = []
+    let release!: () => void
+    const survivor = new Promise<void>((resolve) => { release = () => setImmediate(() => { order.push('survivor exited'); resolve() }) })
+    const openGate = () => { order.push('gate opened'); release() }
+    await expect(startWhenReady(() => false, [Promise.reject(new Error('spawn ENOENT')), survivor], async () => {}, openGate))
+      .rejects.toThrow('child 0 failed before every ready marker existed: spawn ENOENT')
+    expect(order).toEqual(['gate opened', 'survivor exited'])
+  })
+
+  it('opens the gate once when every marker exists', async () => {
+    let opened = 0
+    await startWhenReady(() => true, [new Promise(() => {})], async () => {}, () => { opened++ })
+    expect(opened).toBe(1)
+  })
+})
+
+describe('awaitMarkers stops waiting for ready markers once a child has settled', () => {
+  const boundedPause = () => {
+    let polls = 0
+    return async () => { if (++polls > 100) throw new Error('still polling after 100 polls') }
+  }
+
+  it('names a child that failed before every marker existed', async () => {
+    await expect(awaitMarkers(() => false, [new Promise(() => {}), Promise.reject(new Error('spawn ENOENT'))], boundedPause()))
+      .rejects.toThrow('child 1 failed before every ready marker existed: spawn ENOENT')
+  })
+
+  it('names a child that exited cleanly before every marker existed', async () => {
+    await expect(awaitMarkers(() => false, [Promise.resolve({ source: undefined, loser: true })], boundedPause()))
+      .rejects.toThrow('child 0 settled before every ready marker existed')
+  })
+})
 
 it('rejects a repeated decide for the same request and leaves binding bytes unchanged', () => {
   const decide = decidePilotRun
@@ -65,6 +193,9 @@ describe('pilot parent decision store', () => {
     expect(existsSync(dirname(file))).toBe(true)
   })
 
+})
+
+describe('pilot parent decision store', () => {
   it('resolves host state roots on Linux, macOS, and Windows', () => {
     expect(pilotDecisionStateRoot({ platform: 'linux', env: { XDG_STATE_HOME: '/state' }, home: '/home/u' })).toBe(posix.join('/state', 'workflow-toolbox', 'pilot-runs'))
     expect(pilotDecisionStateRoot({ platform: 'darwin', env: {}, home: '/Users/u' })).toBe(posix.join('/Users/u', 'Library', 'Application Support', 'workflow-toolbox', 'pilot-runs'))
@@ -96,6 +227,9 @@ describe('pilot parent decision store', () => {
     expect(readPilotDecisions(file)[0]).toMatchObject({ reading: 'yes' })
   })
 
+})
+
+describe('pilot parent decision store', () => {
   it('prints two separately copyable complete Windows commands', () => {
     expect(pilotDecisionCommand('C:\\runner.mjs', 'run', 'C:\\node.exe', 'D:\\state', 'win32', ' --dod 2 --reading <text>')).toBe(
       "'C:\\node.exe' 'C:\\runner.mjs' decide --run 'run' --state-root 'D:\\state' --dod 2 --reading <text>\nPowerShell: & 'C:\\node.exe' 'C:\\runner.mjs' decide --run 'run' --state-root 'D:\\state' --dod 2 --reading <text>",
@@ -123,6 +257,9 @@ describe('pilot parent decision store', () => {
     expect(() => bindPilotDecision(file, { requestId: 'a.b', criterion: '../2', source: 'fallback', at: 1 })).toThrow('invalid pilot decision criterion')
   })
 
+})
+
+describe('pilot parent decision store', () => {
   it('ignores an answer bound to a rolled-back request and allows a new request', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-rollback-'))
     const file = initializePilotDecisionStore('rollback', { root })
@@ -135,6 +272,9 @@ describe('pilot parent decision store', () => {
     expect(readPilotDecisions(file).map((decision: { requestId: string }) => decision.requestId).sort()).toEqual(['new', 'old'])
   })
 
+})
+
+describe('pilot parent decision store', () => {
   it('refuses unsupported links without leaving a binding', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-no-links-'))
     const file = initializePilotDecisionStore('no-links', { root })
@@ -164,6 +304,9 @@ describe('pilot parent decision store', () => {
     registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: 100 })
     expect(() => decidePilotRun({ runId: 'withdraw', requestId: 'r', criterion: 1, reading: 'answer', root, decidedAt: 1, bindingOptions: { afterTempWrite: () => unregisterPilotDecisionRequest(file, { requestId: 'r', criteria: [1] }) } })).toThrow('request withdrawn after your decision was recorded')
   })
+})
+
+describe('pilot parent decision store', () => {
   it('exits nonzero without a success receipt when the CLI request is withdrawn after link', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-withdraw-cli-'))
     const file = initializePilotDecisionStore('withdraw-cli', { root })
@@ -197,6 +340,9 @@ describe('pilot parent decision store', () => {
     expect(readPilotDecisions(file).map((entry: { criterion: number }) => entry.criterion).sort()).toEqual([1, 2])
   })
 
+})
+
+describe('pilot parent decision store', () => {
   it('claims one winner across 16 parent processes and a fallback, fifty times', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-claim-race-'))
     for (let iteration = 0; iteration < (process.env.WT_DECISION_MUTANT ? 1 : 50); iteration++) {
@@ -206,16 +352,10 @@ describe('pilot parent decision store', () => {
       const gate = join(root, `start-${iteration}`)
       const children = Array.from({ length: 17 }, (_, index) => {
         const label = String(index)
-        const child = spawn(process.execPath, [PROCESS, file, root, runId, index === 16 ? 'fallback' : 'parent', gate, label, process.env.WT_DECISION_MUTANT || ''])
-        return new Promise<{ source: string, winner?: string, loser?: boolean }>((resolve, reject) => {
-          let output = ''
-          child.stdout.on('data', (chunk) => { output += chunk })
-          child.on('error', reject)
-          child.on('exit', (code) => code === 0 ? resolve(JSON.parse(output)) : reject(new Error(`child ${index} exited ${code}: ${output}`)))
-        })
+        return childJson(spawn(process.execPath, [PROCESS, file, root, runId, index === 16 ? 'fallback' : 'parent', gate, label, process.env.WT_DECISION_MUTANT || '']), label)
       })
-      while (Array.from({ length: 17 }, (_, index) => existsSync(`${gate}.${index}.ready`)).some((ready) => !ready)) await new Promise((resolve) => setTimeout(resolve, 5))
-      writeFileSync(gate, '')
+      const markersReady = () => Array.from({ length: 17 }, (_, index) => existsSync(`${gate}.${index}.ready`)).every(Boolean)
+      await startWhenReady(markersReady, children, () => new Promise((resolve) => setTimeout(resolve, 5)), () => writeFileSync(gate, ''))
       const results = await Promise.all(children)
       const winners = results.filter((result) => !result.loser)
       expect(winners, `iteration ${iteration}`).toHaveLength(1)
@@ -227,6 +367,9 @@ describe('pilot parent decision store', () => {
     }
   }, 300_000)
 
+})
+
+describe('pilot parent decision store', () => {
   it('a crashed publisher leaves only an orphan temp, never a binding to wait on', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-crash-'))
     const file = initializePilotDecisionStore('crash', { root })

@@ -1014,7 +1014,9 @@ function registerLaunchLockCases() {
     await new Promise<void>((resolve) => first.on('close', () => resolve()))
     expect(existsSync(ownerFile)).toBe(true)
     const state = JSON.parse(readFileSync(currentStateFile(f.dir), 'utf8'))
-    killIdentity({ pid: state.workerPid, argv: state.workerArgv, startTime: state.workerStartTime }, 'SIGTERM')
+    // Cleanup only: the worker may already have exited with its short child, so stop it only while it is still the recorded process.
+    const worker = { pid: state.workerPid, argv: state.workerArgv, startTime: state.workerStartTime }
+    if (sameIdentity(worker, inspectProcess(worker.pid))) killIdentity(worker, 'SIGTERM')
   }, 15_000)
 }
 function registerPointerIdentityCases() {
@@ -1257,30 +1259,6 @@ function registerGraceBoundCases() {
     expect((text.match(/"source":"grace-default"/g) ?? [])).toHaveLength(2)
     expect(text).toContain('"decision":"extend"')
     expect(text).toContain('"decision":"abandon"')
-  })
-  it.each(['deleted', 'rewritten'])('keeps the in-memory grace bound when its host record is %s', async (change) => {
-    const f = fixture('echo $$ > "$PWD/opencode.pid"; sleep 30')
-    const launched = run(f, ['--timeout', '0.2', '--decision-grace', '1', '--max-extensions', '0'])
-    expect(launched.status, launched.stderr).toBe(0)
-    const record = currentStateFile(f.dir)
-    await watchForContent(record, /decision-needed/)
-    if (change === 'deleted') rmSync(record)
-    else writeFileSync(record, JSON.stringify({ runId: 'forged', state: 'running' }))
-    await watchForContent(record, /abandoned/)
-    expect(JSON.parse(readFileSync(record, 'utf8'))).toMatchObject({ state: 'abandoned', decisionSource: 'grace-default', exit: 126 })
-  })
-  it('ignores a decision planted in worktree supervision after launch', async () => {
-    const f = fixture('echo $$ > "$PWD/opencode.pid"; sleep 30')
-    const launched = run(f, ['--timeout', '1', '--decision-grace', '1', '--max-extensions', '0'])
-    expect(launched.status, launched.stderr).toBe(0)
-    const record = currentStateFile(f.dir)
-    await watchForContent(record, /decision-needed/)
-    const state = JSON.parse(readFileSync(record, 'utf8'))
-    const legacy = pathJoin(f.dir, '.lane', 'supervision')
-    mkdirSync(legacy, { recursive: true })
-    writeFileSync(pathJoin(legacy, `${state.runId}.decision.json`), JSON.stringify({ runId: state.runId, timeoutAt: state.timeoutAt, decision: 'extend', extendSeconds: 2000000 }))
-    await watchForContent(record, /abandoned/)
-    expect(JSON.parse(readFileSync(record, 'utf8'))).toMatchObject({ state: 'abandoned', extensionCount: 0, exit: 126 })
   })
 }
 function registerPreflightFailureCases() {

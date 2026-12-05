@@ -16,16 +16,16 @@ function laneEvent(ctx) {
 
 function armTimeout(ctx, seconds) {
   ctx.deadlineAtMs = ctx.monotonicNow() + seconds * 1000
-  ctx.timeoutAt = new Date(Date.now() + seconds * 1000).toISOString()
+  ctx.timeoutAt = new Date(ctx.wallNow() + seconds * 1000).toISOString()
   ctx.monotonicAt = ctx.monotonicNow()
   ctx.queueSample = { queuedMs: ctx.queue?.queuedMs ?? 0, at: ctx.monotonicAt, creditedMs: 0 }
   ctx.phase = 'running'
-  bestEffortLaneDiagnostic('deadline initial state', () => ctx.writeState({ state: 'running', timeoutAt: ctx.timeoutAt, decisionTransitionDueAt: new Date(Date.now() + seconds * 1000 + ctx.transitionBoundMs).toISOString(), extensionCount: ctx.extensionCount, queueWait: null }))
+  bestEffortLaneDiagnostic('deadline initial state', () => ctx.writeState({ state: 'running', timeoutAt: ctx.timeoutAt, decisionTransitionDueAt: new Date(ctx.wallNow() + seconds * 1000 + ctx.transitionBoundMs).toISOString(), extensionCount: ctx.extensionCount, queueWait: null }))
 }
 
 function extendLane(ctx, source, seconds, extra = {}, beforeArm = () => {}) {
-  const at = new Date().toISOString(), duration = seconds() * 1000, deadlineAtMs = ctx.monotonicNow() + duration, timeoutAt = new Date(Date.now() + duration).toISOString(), count = ctx.extensionCount + 1
-  ctx.writeState({ state: 'running', decision: 'extend', decisionSource: source, decidedAt: at, extensionCount: count, timeoutAt, decisionTransitionDueAt: new Date(Date.now() + duration + ctx.transitionBoundMs).toISOString(), queueWait: null, queueWaitBound: null, timeoutProtection: null, unattendedMaxSeconds: unattendedMaxSeconds(ctx.opts), ...extra, extensions: [...(ctx.current().extensions ?? []), { at, source, timeoutAt }] })
+  const at = new Date().toISOString(), duration = seconds() * 1000, deadlineAtMs = ctx.monotonicNow() + duration, timeoutAt = new Date(ctx.wallNow() + duration).toISOString(), count = ctx.extensionCount + 1
+  ctx.writeState({ state: 'running', decision: 'extend', decisionSource: source, decidedAt: at, extensionCount: count, timeoutAt, decisionTransitionDueAt: new Date(ctx.wallNow() + duration + ctx.transitionBoundMs).toISOString(), queueWait: null, queueWaitBound: null, timeoutProtection: null, unattendedMaxSeconds: unattendedMaxSeconds(ctx.opts), ...extra, extensions: [...(ctx.current().extensions ?? []), { at, source, timeoutAt }] })
   ctx.extensionCount = count; ctx.deadlineAtMs = deadlineAtMs; ctx.timeoutAt = timeoutAt; ctx.monotonicAt = ctx.monotonicNow(); ctx.phase = 'running'
   ctx.queueSample = { queuedMs: Number.isFinite(ctx.queue?.queuedMs) ? ctx.queue.queuedMs : null, at: ctx.monotonicAt, creditedMs: 0 }
   ctx.idleStopRequested = false
@@ -72,7 +72,7 @@ async function graceDecision(ctx, defaultDecision, evidence) {
 }
 
 async function enterDecision(ctx, reason = 'timeout-bound', extra = {}) {
-  const timeoutAt = ctx.timeoutAt, decisionDueMs = ctx.monotonicNow() + ctx.opts.decisionGrace * 1000, decisionDueAt = new Date(Date.now() + ctx.opts.decisionGrace * 1000).toISOString()
+  const timeoutAt = ctx.timeoutAt, decisionDueMs = ctx.monotonicNow() + ctx.opts.decisionGrace * 1000, decisionDueAt = new Date(ctx.wallNow() + ctx.opts.decisionGrace * 1000).toISOString()
   // Establish the bound before any request, observation or publication can fail.
   ctx.phase = 'decision-needed'
   ctx.grace = { timeoutAt, defaultDecision: 'abandon', dueAt: decisionDueMs }
@@ -171,7 +171,7 @@ function recordPause(ctx) {
   resumeQueueBudget(ctx)
   const queued = ctx.queue?.status === 'queued', wasPaused = Boolean(ctx.paused)
   if (queued !== wasPaused) {
-    ctx.writeState({ ...pauseBound(ctx, queued), timeoutAt: ctx.timeoutAt, decisionTransitionDueAt: new Date(Date.now() + ctx.deadlineAtMs - ctx.monotonicNow() + ctx.transitionBoundMs).toISOString(), queueWait: ctx.queue, remainingTimeoutMs: Math.max(0, ctx.deadlineAtMs - ctx.monotonicNow()) })
+    ctx.writeState({ ...pauseBound(ctx, queued), timeoutAt: ctx.timeoutAt, decisionTransitionDueAt: new Date(ctx.wallNow() + ctx.deadlineAtMs - ctx.monotonicNow() + ctx.transitionBoundMs).toISOString(), queueWait: ctx.queue, remainingTimeoutMs: Math.max(0, ctx.deadlineAtMs - ctx.monotonicNow()) })
     ctx.paused = queued
     if (queued) ctx.queueJournalPending = ctx.queue
   }
@@ -269,14 +269,14 @@ function scheduleDeadline(ctx, retry = false) {
   let delay
   if (due <= ctx.monotonicNow()) delay = ctx.paused || ctx.timeoutProtected || retry ? 100 : 1
   else delay = Math.min(100, due - ctx.monotonicNow())
-  ctx.timer = setTimeout(() => deadlineTick(ctx), delay)
+  ctx.timer = ctx.scheduleTimeout(() => deadlineTick(ctx), delay)
   ctx.timer.unref()
 }
 
 function terminationDue(ctx) { return ctx.phase === 'decision-needed' && ctx.monotonicNow() >= ctx.grace.dueAt }
 
 export function createLaneDeadline(options) {
-  const ctx = { ...options, monotonicNow: options.monotonicNow ?? (() => performance.now()), writeState: retryableStateWriter(options), readSuiteQueue: options.readSuiteQueue ?? ((id) => queryBrokerQueue(options.child.laneSandbox?.suiteBroker, id)), extensionCount: 0, timeoutAt: options.firstTimeoutAt, deadlineWrite: deadlineWriter(options.modules) }
+  const ctx = { ...options, wallNow: options.wallNow ?? (() => Date.now()), scheduleTimeout: options.scheduleTimeout ?? ((callback, delay) => setTimeout(callback, delay)), monotonicNow: options.monotonicNow ?? (() => performance.now()), writeState: retryableStateWriter(options), readSuiteQueue: options.readSuiteQueue ?? ((id) => queryBrokerQueue(options.child.laneSandbox?.suiteBroker, id)), extensionCount: 0, timeoutAt: options.firstTimeoutAt, deadlineWrite: deadlineWriter(options.modules) }
   ctx.authorizeTimeout = options.authorizeTimeout ?? (() => authorizeBrokerTimeout(options.child.laneSandbox?.suiteBroker, ctx.runId))
   ctx.cancelTimeout = options.cancelTimeout ?? (() => options.child.laneSandbox?.suiteBroker ? queryBrokerQueue(options.child.laneSandbox.suiteBroker, ctx.runId, 'cancel') : { cancelled: true })
   const clear = (terminationConfirmed = false) => {

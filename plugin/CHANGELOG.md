@@ -39,6 +39,10 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - In a project-scoped view, the pane no longer shows the suite-lock holder line from another
   project. A liveness record without a worktree is shown only when a lifecycle, lane or spawn
   record ties it to the project.
+- The lane orphan watcher no longer burns CPU scanning historical host directories for every
+  worktree and supervision slot. Sweeps read host state without creating directories and reuse
+  unchanged record contents. Deleted registered worktrees no longer abort the remaining orphan
+  scan.
 
 ## [0.204.0] - 2026-11-30
 
