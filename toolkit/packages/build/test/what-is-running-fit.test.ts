@@ -627,3 +627,35 @@ it('shows a long worktree name whole in the client toggle, without a second line
   expect(lines[0]).toContain(name)
   expect(lines.filter(row => row.includes(name))).toHaveLength(1)
 })
+
+function assertHonestCut(columns: number, height: number) {
+  const family = Array.from({ length: 60 }, (_, index) => `tree-${String(index).padStart(2, '0')}-abcdefghijklmnop`)
+  const tree = reviewRender(reviewFixture(family), height, new Set(), hostUi, columns)
+  const marker = tree.children!.find(child => rows(child, columns).join('').includes('more not shown:'))!
+  for (const mode of ['glyph', 'word']) {
+    const visible: string[] = rows(tree, columns, mode).slice(0, height)
+    const markerRows: string[] = rows(marker, columns, mode)
+    const label = markerRows.join('')
+    expect(visible.join(''), 'the overflow count stays visible').toContain(`${family.length} more not shown:`)
+    expect(markerRows.length, 'the marker itself must fit the visible height').toBeLessThanOrEqual(height)
+    expect(label, 'a clipped name list must end with an explicit missing-name count').toMatch(/…\+\d+$/u)
+    expect(markerRows.at(-1), 'the last marker row ends with the complete end marker').toMatch(/…\+\d+$/u)
+    const missing = family.filter(name => !label.includes(name)).length
+    expect(Number(label.match(/…\+(\d+)$/u)![1]), 'suffix counts whole names absent from the marker').toBe(missing)
+    expect(visible.join(''), 'the end marker must be visible, not below the viewport').toContain(markerRows.at(-1))
+    for (const line of [...visible, ...markerRows]) expect(Array.from(line).length, 'every rendered row stays within the host width').toBeLessThanOrEqual(columns)
+  }
+}
+
+it.each([3, 4, 6])('honestly marks clipped discovery lists across host widths in %s rows', (height) => {
+  for (const columns of [30, 40, 60, 115, 200]) assertHonestCut(columns, height)
+})
+
+it('preserves complete normal-height discovery lists even when the host cannot hold them', () => {
+  const family = Array.from({ length: 60 }, (_, index) => `tree-${index}-abcdefghijklmnop`)
+  for (const columns of [30, 60, 115, 200]) for (const height of [13, 18, 30]) {
+    const fixed: Entry = { kind: 'fixed', node: ui.Box({ height: 100, children: [text('fixed')] }) }
+    const fitted = fit([fixed, ...family.map(name => session(name))], height, columns)
+    expect(rows(fitted[0]!.node, columns).join('')).toBe(`${family.length} more not shown: ${family.join(', ')}`)
+  }
+})

@@ -28,7 +28,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   where scrolling still reaches them. A session whose detail you opened is never moved.
   If fixed or opened content leaves no room for the marker, it goes first and also names
   the opened sessions. Every worktree remains named in the visible rows when the window
-  can hold the marker itself.
+  can hold the marker itself. On a short pane the marker row keeps to the pane's width:
+  the names that do not fit are counted as "…+K" instead of running past the edge.
 - Command lines shown in the pane are redacted per argument. Secret flags and the value that
   follows them, `key=value` pairs with secret names, credentials in URLs and authorization
   headers are all redacted.

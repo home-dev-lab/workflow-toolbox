@@ -963,9 +963,22 @@ function paneNodeRows(tree, columns) {
   return Math.max(props.height || 0, height);
 }
 
-function cutPaneMarker(sessions, kept, marker) {
+function paneMarkerLabel(names, columns, bodyRows) {
+  const prefix = `${names.length} more not shown: `;
+  const complete = prefix + names.join(', ');
+  // Keep the accepted normal-height discovery list intact; tiny hosts can clip its tail.
+  if (bodyRows < 3 || bodyRows > 12 || paneTextRows(complete, columns) <= bodyRows) return complete;
+  for (let shown = names.length - 1; shown >= 0; shown -= 1) {
+    // An explicit last row keeps the suffix together under both word and glyph wrapping.
+    const label = prefix + names.slice(0, shown).join(', ') + `${shown ? '\n' : ''}…+${names.length - shown}`;
+    if (paneTextRows(label, columns) <= bodyRows) return label;
+  }
+  return `${names.length} more not shown: …+${names.length}`;
+}
+
+function cutPaneMarker(sessions, kept, marker, columns, bodyRows = Infinity) {
   const names = sessions.slice(kept).flatMap((entry) => entry.names);
-  return { kind: 'fixed', node: marker(`${names.length} more not shown: ${names.join(', ')}`) };
+  return { kind: 'fixed', node: marker(paneMarkerLabel(names, columns, bodyRows)) };
 }
 
 function insertPaneMarker(entries, kept, marker) {
@@ -987,7 +1000,7 @@ function exhaustedPaneEntries(entries, sessions, marker, bodyRows, columns) {
   let cut, previous;
   do {
     previous = named.length;
-    cut = cutPaneMarker(named, 0, marker);
+    cut = cutPaneMarker(named, 0, marker, columns, bodyRows);
     let used = paneNodeRows(cut.node, columns);
     for (const entry of entries.filter((entry) => entry.kind !== 'session')) {
       used += paneNodeRows(entry.node, columns);
@@ -1010,7 +1023,7 @@ export function fitPaneEntries(entries, bodyRows, columns, marker) {
   do {
     kept -= 1;
     height -= heights[kept];
-    cut = cutPaneMarker(sessions, kept, marker);
+    cut = cutPaneMarker(sessions, kept, marker, columns);
   } while (kept > 0 && height + paneNodeRows(cut.node, columns) > bodyRows);
   // If fixed/opened content exhausts the budget, discovery names take the first rows.
   // The supported window must still be tall enough for the marker itself.
