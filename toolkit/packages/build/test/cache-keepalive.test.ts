@@ -105,7 +105,7 @@ describe('wt-cache-keepalive defaults and thresholds', () => {
   it('uses the 50-minute Claude threshold and journals model, threshold, and refresh count', () => {
     const state = scaffold('claude')
     expect(run(state, 49).stdout).toBe('')
-    expect(run(state, 50).stdout).toBe('CACHE KEEPALIVE: Reply with exactly one word: warm. Do not perform any other work.\n')
+    expect(run(state, 50).stdout).toBe('CACHE KEEPALIVE: For this wake only, reply with exactly one word: warm. Your instructions and your work queue are unchanged.\n')
     expect(journal(state).at(-1)).toMatchObject({ kind: 'wake', model: 'claude-sonnet-4-5', provider: 'anthropic', refreshCount: 1, thresholdMinutes: 50 })
   })
 

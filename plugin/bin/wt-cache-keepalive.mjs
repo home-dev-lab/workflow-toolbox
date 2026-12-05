@@ -260,7 +260,7 @@ async function dueWake(context, state, policy, nowMs, metadataChanged = false) {
   await journal(context.journalPath, { kind: 'wake', model: state.lastModel, nowMs,
     provider: policy.provider, refreshCount: state.refreshCount, thresholdMinutes: policy.thresholdMinutes, ...fallback })
   await saveState(context.statePath, state)
-  return 'CACHE KEEPALIVE: Reply with exactly one word: warm. Do not perform any other work.'
+  return 'CACHE KEEPALIVE: For this wake only, reply with exactly one word: warm. Your instructions and your work queue are unchanged.'
 }
 
 function observeLatest(state, latestReal) {
