@@ -18,7 +18,7 @@ export function createLinter(root) {
   return new ESLint({ cwd: root, overrideConfigFile: true,
     ignore: false, allowInlineConfig: false,
     overrideConfig: [{ files: ['**/*.{mjs,cjs,jsx,js,tsx,ts,mts,cts}', '**/!(*.*)'],
-      languageOptions: { parser: tseslint.parser, parserOptions: { ecmaFeatures: { jsx: true } } },
+      languageOptions: { parser: tseslint.parser, parserOptions: { ecmaFeatures: { jsx: true }, tsconfigRootDir: root } },
       plugins: { '@typescript-eslint': tseslint.plugin, owner: { rules: { function: functionEvidence } } },
       rules: { ...ownerRules, 'owner/function': 'warn' } }] })
 }

@@ -547,3 +547,17 @@ it('keeps an unchanged legacy body in a case-variant code extension', async () =
   write(root, 'plugin/old.MJS', oversized() + 'export const addition = 1\n')
   expect((await run(root)).status).toBe(0)
 })
+
+it('lints two fixture roots in one process without ambiguous parser roots', async () => {
+  const repositories = [fixture(), fixture()]
+  for (const root of repositories) {
+    write(root, 'plugin/new.mjs', 'export const value = 1\n')
+    expect(await run(root)).toEqual({
+      status: 0, stdout: 'quality:changed 1 files checked; 0 regressions; 0 files skipped', stderr: '',
+    })
+    write(root, 'plugin/new.mjs', violation(11))
+    expect(await run(root)).toEqual({ status: 1, stderr: '', stdout:
+      'plugin/new.mjs: complexity [["FunctionDeclaration:legacy"],"","",0] values=[12] base=[]\n'
+      + 'quality:changed 1 files checked; 1 regressions; 0 files skipped' })
+  }
+})
