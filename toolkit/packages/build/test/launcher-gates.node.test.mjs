@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { artifact, assertState, command, events, gateArgs, gateFixture, plugin, runCli } from './helpers/launcher-gate-fixtures.mjs'
 import { eventPaths } from '../../../../plugin/bin/lib/host/launcher-maildir.mjs'
 import { acquireJournalWriter, releaseJournalWriter } from '../../../../plugin/bin/lib/host/launcher-reader.mjs'
@@ -163,4 +165,166 @@ test('completed launcher gate events fall back to main through the existing orph
   scan(); scan()
   assert.equal(lines.filter((line) => line.startsWith('GATE finished')).length, 1, 'main receives one orphan completion')
   assert.ok(lines.some((line) => line.includes(`orphaned-launcher=${f.id}`)))
+})
+
+test('run-gate routing artifact failure preserves exit 7 and both command artifacts', (t) => {
+  const f = gateFixture(t)
+  mkdirSync(path.join(f.root, 'probe.final-exit'))
+  const result = runCli(f, 'wt-run-gate.mjs', gateArgs(f, [], 'process.exit(7)'))
+  assert.equal(result.status, 7, 'routing-only artifact failure must preserve child exit 7')
+  assert.equal(artifact(f, 'exit'), '7\n')
+  assert.match(artifact(f, 'log'), /CHILD_ID=none/)
+  assertState(f, result)
+  assert.match(result.stderr, /wt-run-gate: .*EISDIR.*probe\.final-exit/)
+  assert.equal(events(f).length, 1)
+  assert.match(events(f)[0].line, /exit=7 .*result=none/)
+})
+
+test('run-gate fail-pattern value --check still publishes one completion', (t) => {
+  const f = gateFixture(t)
+  const result = runCli(f, 'wt-run-gate.mjs', gateArgs(f, ['--fail-pattern', '--check']))
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(events(f).length, 1, 'a --check option value must not suppress completion')
+  assert.match(events(f)[0].line, /emitter=wt-run-gate exit=0/)
+})
+
+test('run-gate metadata git children never inherit the launcher identity', (t) => {
+  const f = gateFixture(t), bin = path.join(f.root, 'bin'), seen = path.join(f.root, 'git-env')
+  const lookup = spawnSync('which', ['git'], { env: { PATH: process.env.PATH }, encoding: 'utf8' })
+  assert.equal(lookup.status, 0, lookup.stderr)
+  const git = lookup.stdout.trim()
+  assert.ok(path.isAbsolute(git), 'real git must resolve to an absolute path')
+  const initialized = spawnSync(git, ['init', '--quiet', f.root], { env: { ...f.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(f.root, 'no-config') }, encoding: 'utf8' })
+  assert.equal(initialized.status, 0, initialized.stderr)
+  mkdirSync(bin)
+  writeFileSync(path.join(bin, 'git'), `#!${process.execPath}\nimport('node:fs').then(fs=>{
+    fs.appendFileSync(${JSON.stringify(seen)},(process.env.WT_LAUNCHER_AGENT??'unset')+'\\n');
+    const cp=require('node:child_process');const r=cp.spawnSync(${JSON.stringify(git)},process.argv.slice(2),{stdio:'inherit'});process.exit(r.status??1);
+  });\n`, { mode: 0o700 })
+  const result = runCli(f, 'wt-run-gate.mjs', gateArgs(f), { PATH: `${bin}${path.delimiter}${f.env.PATH}` })
+  assert.equal(result.status, 0, result.stderr)
+  const values = readFileSync(seen, 'utf8').trim().split('\n')
+  assert.ok(values.length >= 2, 'metadata must invoke git for the repository probe and HEAD')
+  assert.ok(values.every((value) => value === 'unset'), 'metadata git children must see an unset launcher identity')
+  assert.equal(events(f).length, 1, 'captured identity must still route completion')
+})
+
+function runSuiteEntrypoint(f, body, before = '') {
+  const url = pathToFileURL(path.join(plugin, 'bin/wt-suite-lock.mjs')).href
+  return spawnSync(process.execPath, ['--input-type=module', '-e', `${before}const m=await import(${JSON.stringify(url)});${body}`], {
+    cwd: f.root, env: { ...f.env }, encoding: 'utf8', timeout: 15_000,
+  })
+}
+
+test('suite-lock import preserves the caller launcher identity', (t) => {
+  const f = gateFixture(t)
+  const result = runSuiteEntrypoint(f, `
+    const assert=await import('node:assert/strict');
+    assert.equal(process.env.WT_LAUNCHER_AGENT,${JSON.stringify(f.id)},'import must preserve the caller launcher identity');`)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(events(f), [])
+})
+
+test('suite-lock repeated entrypoint calls publish distinct completion keys', (t) => {
+  const f = gateFixture(t)
+  const result = runSuiteEntrypoint(f, `
+    Date.now=()=>42;
+    const args=${JSON.stringify(['run', '--', ...command()])};
+    for(let i=0;i<2;i++) { const exit=await m.runSuiteLockCliEntrypoint(args);if(exit)process.exit(exit); }`)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(events(f).length, 2, 'each entrypoint call must publish its own completion')
+  assert.equal(new Set(events(f).map((event) => event.key)).size, 2, 'entrypoint completion keys must be distinct')
+})
+
+test('suite-lock entrypoint captures a late identity and restores it after completion', (t) => {
+  const f = gateFixture(t)
+  const result = runSuiteEntrypoint(f, `
+    const assert=await import('node:assert/strict');
+    const previous=process.env.WT_LAUNCHER_AGENT;
+    try {
+      process.env.WT_LAUNCHER_AGENT=${JSON.stringify(f.id)};
+      const exit=await m.runSuiteLockCliEntrypoint(${JSON.stringify(['run', '--', ...command()])});
+      assert.equal(exit,0);
+      assert.equal(process.env.WT_LAUNCHER_AGENT,${JSON.stringify(f.id)},'entrypoint must restore the late caller identity');
+    } finally {
+      if(previous===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=previous;
+    }`, 'delete process.env.WT_LAUNCHER_AGENT;')
+  assert.equal(result.status, 0, result.stderr)
+  assertState(f, result)
+  assert.match(result.stdout, /CHILD_ID=none/)
+  assert.equal(events(f).length, 1, 'late caller identity must receive one completion')
+})
+
+test('suite-lock entrypoint restores identity or absence even when it throws', (t) => {
+  const f = gateFixture(t)
+  const result = runSuiteEntrypoint(f, `
+    const assert=await import('node:assert/strict');
+    const previous=process.env.WT_LAUNCHER_AGENT;
+    try {
+      for(const identity of [${JSON.stringify(f.id)},undefined]) {
+        if(identity===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=identity;
+        const sentinel=new Error('synthetic failure while reporting');
+        const failure=Object.defineProperty(new Error('synthetic CLI failure'),'code',{get(){throw sentinel}});
+        const argv={[Symbol.iterator](){throw failure}};
+        await assert.rejects(()=>m.runSuiteLockCliEntrypoint(argv),error=>error===sentinel);
+        assert.equal(process.env.WT_LAUNCHER_AGENT,identity,'throwing entrypoint must restore caller identity or absence');
+        assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),identity!==undefined);
+      }
+    } finally {
+      if(previous===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=previous;
+    }`)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(events(f), [])
+})
+
+test('suite-lock entrypoint clears identity during execution and restores an empty value', (t) => {
+  const f = gateFixture(t)
+  const result = runSuiteEntrypoint(f, `
+    const assert=await import('node:assert/strict');
+    const previous=process.env.WT_LAUNCHER_AGENT;
+    try {
+      process.env.WT_LAUNCHER_AGENT='';
+      let cleared=false;
+      const argv=['bad'];
+      argv[Symbol.iterator]=function*(){cleared=!Object.hasOwn(process.env,'WT_LAUNCHER_AGENT');yield 'bad'};
+      assert.equal(await m.runSuiteLockCliEntrypoint(argv),2);
+      assert.equal(cleared,true,'entrypoint must clear identity during execution');
+      assert.equal(process.env.WT_LAUNCHER_AGENT,'','entrypoint must restore an empty caller identity');
+    } finally {
+      if(previous===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=previous;
+    }`)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(events(f), [])
+})
+
+test('reservation watchdog spawn explicitly strips identity without mutating its parent', (t) => {
+  const f = gateFixture(t), root = path.join(f.root, 'queue')
+  mkdirSync(root)
+  writeFileSync(path.join(root, 'reservations.json'), JSON.stringify({ version: 1, generation: 'synthetic', holders: [], createdAt: Date.now() }))
+  const url = pathToFileURL(path.join(plugin, 'bin/lib/host/suite-lock-reservations.mjs')).href
+  const body = `const cp=await import('node:child_process'),{syncBuiltinESMExports}=await import('node:module');
+    const original=cp.default.spawn;let captured;
+    try {
+      cp.default.spawn=(exe,args,options)=>{captured={exe,args,env:options.env};return {pid:process.pid,on(){},unref(){}}};
+      syncBuiltinESMExports();
+      const m=await import(${JSON.stringify(url)});
+      m.maintainReservationWatchdog({root:${JSON.stringify(root)}});
+      console.log(JSON.stringify({captured,parent:process.env.WT_LAUNCHER_AGENT}));
+    } finally {cp.default.spawn=original;syncBuiltinESMExports()}`
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', body], { cwd: f.root, env: { ...f.env, WT_SUITE_LEASE: 'synthetic-parent-lease' }, encoding: 'utf8', timeout: 15_000 })
+  assert.equal(result.status, 0, result.stderr)
+  const { captured, parent } = JSON.parse(result.stdout)
+  assert.match(captured.args[0], /suite-lock-watchdog\.mjs$/)
+  assert.equal(Object.hasOwn(captured.env, 'WT_LAUNCHER_AGENT'), false, 'watchdog environment must omit the launcher identity')
+  assert.equal(captured.env.WT_SUITE_LEASE, '')
+  assert.equal(captured.env.WT_SUITE_LOCK_DIR, root)
+  assert.equal(captured.env.WT_SUITE_LOCK_BROKER, '')
+  assert.equal(parent, f.id, 'watchdog spawn must preserve its parent identity')
+})
+
+test('run-gate check without a value exits 2 without publishing', (t) => {
+  const f = gateFixture(t)
+  const result = runCli(f, 'wt-run-gate.mjs', ['--check'])
+  assert.equal(result.status, 2, result.stderr)
+  assert.deepEqual(events(f), [], 'missing check value must not publish a completion')
 })

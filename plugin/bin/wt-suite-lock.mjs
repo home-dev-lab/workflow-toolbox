@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { readQueueSnapshot } from './lib/host/suite-lock-queue.mjs'
 import { isInvokedDirectly } from './lib/host/entry-guard.mjs'
@@ -42,7 +43,6 @@ import { reservationHostSupported } from './lib/host/suite-lock-machine.mjs'
 import { reservationRetryOutcome } from './lib/host/suite-lock-memory-retry.mjs'
 import { publishLauncherCompletion } from './lib/launcher-routing.mjs'
 
-const completionNonce = `${process.pid}-${Date.now()}`
 let completionParkAttempt
 
 const USAGE = `Usage:
@@ -507,20 +507,27 @@ export async function runSuiteLockCli(argv = process.argv.slice(2)) {
 }
 
 export async function runSuiteLockCliEntrypoint(argv = process.argv.slice(2)) {
-  const env = { ...process.env }
-  completionParkAttempt = undefined
-  let exit
+  const completionEnv = { ...process.env }
+  delete process.env.WT_LAUNCHER_AGENT
   try {
-    exit = await runSuiteLockCli(argv)
-  } catch (error) {
-    exit = suiteCliFailure(error)
+    const completionNonce = randomUUID()
+    completionParkAttempt = undefined
+    let exit
+    try {
+      exit = await runSuiteLockCli(argv)
+    } catch (error) {
+      exit = suiteCliFailure(error)
+    }
+    const flags = argv.slice(1, argv.indexOf('--') < 0 ? argv.length : argv.indexOf('--'))
+    if (argv[0] === 'run' && !flags.includes('--replace') && !completionParkAttempt?.outcome.startsWith('parked ')) {
+      publishLauncherCompletion({ emitter: 'wt-suite-lock', exit, cwd: process.cwd(), nonce: completionNonce,
+        cmd: argv[argv.indexOf('--') + 1] ?? '' }, completionEnv, { reportReason: (line) => process.stderr.write(`${line}\n`) })
+    }
+    return exit
+  } finally {
+    if (completionEnv.WT_LAUNCHER_AGENT === undefined) delete process.env.WT_LAUNCHER_AGENT
+    else process.env.WT_LAUNCHER_AGENT = completionEnv.WT_LAUNCHER_AGENT
   }
-  const flags = argv.slice(1, argv.indexOf('--') < 0 ? argv.length : argv.indexOf('--'))
-  if (argv[0] === 'run' && !flags.includes('--replace') && !completionParkAttempt?.outcome.startsWith('parked ')) {
-    publishLauncherCompletion({ emitter: 'wt-suite-lock', exit, cwd: process.cwd(), nonce: completionNonce,
-      cmd: argv[argv.indexOf('--') + 1] ?? '' }, env, { reportReason: (line) => process.stderr.write(`${line}\n`) })
-  }
-  return exit
 }
 
 function suiteCliFailure(error) {

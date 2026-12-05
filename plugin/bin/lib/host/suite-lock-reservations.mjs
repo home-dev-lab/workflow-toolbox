@@ -134,10 +134,12 @@ function startWatchdog(root, state) {
   if (state.watchdog && !watchdogProvesGone(state.watchdog)
     && Date.now() - (state.watchdog.heartbeat || state.watchdog.startedAt || state.createdAt) <= 15_000) return
   const log = openSync(path.join(root, 'watchdog.log'), 'a', 0o600)
+  const env = { ...process.env, WT_SUITE_LEASE: '' }
+  delete env.WT_LAUNCHER_AGENT
   let child
   try {
     child = spawn(process.execPath, [fileURLToPath(new URL('./suite-lock-watchdog.mjs', import.meta.url)), root, state.generation],
-      { detached: true, stdio: ['ignore', log, log], env: { ...process.env, WT_SUITE_LEASE: '' } })
+      { detached: true, stdio: ['ignore', log, log], env })
   } finally { closeSync(log) }
   child.on('error', (error) => process.stderr.write(`wt-suite-lock: watchdog unavailable (${error.code}); reservation admission closed\n`))
   child.unref()

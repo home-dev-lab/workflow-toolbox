@@ -102,20 +102,21 @@ function recordedTreeIsDirty(root) {
 }
 
 const completionEnv = { ...process.env }
+delete process.env.WT_LAUNCHER_AGENT
 const completionNonce = `${process.pid}-${Date.now()}`
 let completionResult
 let finalExitFile
-const checking = process.argv.slice(2, process.argv.indexOf('--') < 0 ? undefined : process.argv.indexOf('--')).includes('--check')
+let checkSelected = false
 const writeGateArtifact = (file, text) => fs.writeFileSync(file, text)
 
 function finish(code) {
-  if (!checking) {
+  if (!checkSelected) {
     try {
       if (completionEnv.WT_LAUNCHER_AGENT && finalExitFile) {
         writeGateArtifact(finalExitFile, `${code}\n`)
         completionResult = path.resolve(finalExitFile)
       }
-    } catch (error) { process.stderr.write(`wt-run-gate: ${error.message}\n`); code = 1 }
+    } catch (error) { process.stderr.write(`wt-run-gate: ${error.message}\n`) }
     publishLauncherCompletion({ emitter: 'wt-run-gate', exit: code, cwd: process.cwd(), result: completionResult, nonce: completionNonce },
       completionEnv, { reportReason: (line) => process.stderr.write(`${line}\n`) })
   }
@@ -162,29 +163,28 @@ function parseArgs(argv) {
     booleanFlags: [],
     endOfOptions: true,
   })
+  const args = parseGateOptions(argv)
+  if (args.check) return parseCheckArgs(args)
+  return validateGateRunArgs(args)
+}
+
+function parseGateOptions(argv) {
   const args = { name: null, record: null, check: null, gates: null, outDir: '.', outDirExplicit: false, failPattern: null, cmd: [] }
   let i = 0
   for (; i < argv.length; i++) {
     if (argv[i] === '--name') args.name = argv[++i]
     else if (argv[i] === '--record') args.record = argv[++i]
-    else if (argv[i] === '--check') args.check = argv[++i]
+    else if (argv[i] === '--check') { checkSelected = true; args.check = argv[++i] }
     else if (argv[i] === '--gate') args.gates = argv[++i]
     else if (argv[i] === '--out-dir') { args.outDir = argv[++i]; args.outDirExplicit = true }
     else if (argv[i] === '--fail-pattern') args.failPattern = argv[++i]
     else if (argv[i] === '--') { args.cmd = argv.slice(i + 1); break }
     else fail(`unknown flag '${argv[i]}' (did you forget '--' before the command?)`)
   }
-  if (args.check) {
-    if (args.name || args.record || args.outDirExplicit || args.failPattern || args.cmd.length > 0) {
-      fail('--check <tree-dir> cannot be combined with gate-run options')
-    }
-    const gates = (args.gates ?? 'test,typecheck,lint').split(',')
-    if (gates.length === 0 || gates.some((gate) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(gate))) {
-      fail('--gate must be a comma-separated list of plain gate names')
-    }
-    args.gates = gates
-    return args
-  }
+  return args
+}
+
+function validateGateRunArgs(args) {
   if (args.gates) fail('--gate is only valid with --check <tree-dir>')
   if (!args.name && !args.record) fail('--name <label> or --record <gate> is required')
   if (!args.name) args.name = args.record
@@ -199,6 +199,18 @@ function parseArgs(argv) {
   }
   if (args.record && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(args.record)) fail(`--record '${args.record}' must be a plain filename-safe token`)
   if (args.cmd.length === 0) fail("no command given — pass it after '--', e.g. -- pnpm typecheck")
+  return args
+}
+
+function parseCheckArgs(args) {
+  if (args.name || args.record || args.outDirExplicit || args.failPattern || args.cmd.length > 0) {
+    fail('--check <tree-dir> cannot be combined with gate-run options')
+  }
+  const gates = (args.gates ?? 'test,typecheck,lint').split(',')
+  if (gates.length === 0 || gates.some((gate) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(gate))) {
+    fail('--gate must be a comma-separated list of plain gate names')
+  }
+  args.gates = gates
   return args
 }
 
