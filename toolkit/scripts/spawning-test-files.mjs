@@ -10,6 +10,7 @@ const CHILD_PROCESS_MODULES = new Set([
   'child_process', 'node:child_process',
   '../../../test-support/bounded-hook-spawn.mjs', '../../test-support/bounded-hook-spawn.mjs',
   '../../../test-support/suite-lock-admission-fixtures.mjs',
+  '../../../test-support/quality-changed-runner.mjs',
 ])
 const PROCESS_FUNCTIONS = new Set([
   'exec',
@@ -21,6 +22,8 @@ const PROCESS_FUNCTIONS = new Set([
   'spawnSync',
   // suite-lock-admission-fixtures.mjs: runs an admission selftest file under node --test.
   'runAdmissionSelftest',
+  // quality-changed-runner.mjs: the real CLI invokes Git inside the current process.
+  'runQualityFixture',
 ])
 
 // This is the scheduling-policy boundary. `--check` makes additions fail until
@@ -184,6 +187,7 @@ export const spawningTestFiles = [
   'packages/build/test/propagation-reminder-hook.test.ts',
   'packages/build/test/push-guard-hook.test.ts',
   'packages/build/test/push-scope-check.test.ts',
+  'packages/build/test/quality-changed-runner.test.ts',
   'packages/build/test/quality-changed.test.ts',
   'packages/build/test/queue-gate-marker-expiry.test.ts',
   'packages/build/test/queue-not-empty-gate.test.ts',
