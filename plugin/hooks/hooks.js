@@ -1,4 +1,5 @@
 import { LOOP_BOUNDS, PHASES } from './lifecycle-phases.js';
+import { actorWorktreeName } from '../bin/lib/host/pane-paths.mjs';
 import { SNAPSHOT_PROGRAM } from './snapshot-program.js';
 import { stripAnsiAndControl } from './text-sanitize.js';
 import { COLORS, cellWidth, drawControl, fitControlLabel, elementKey, evidenceLines, paneColumns, snapshotClock, stageColumns, stateWords, textStyle } from './pane-design.js';
@@ -225,8 +226,8 @@ function knownDetails(row) {
   const details = [];
   const gates = Object.entries(row.gates || {}).filter(([, value]) => value && value !== 'unknown');
   const review = Object.entries(row.review || {}).filter(([, value]) => value && value !== 'unknown');
-  if (gates.length) details.push(`gates | ${gates.map(([name, value]) => `${name}: ${value}`).join(' | ')}`);
-  if (review.length) details.push(`review | ${review.map(([name, value]) => `${name}: ${value}`).join(' | ')}`);
+  if (gates.length) details.push('gates | ' + gates.map(([name, value]) => `${name}: ${value}`).join(' | '));
+  if (review.length) details.push('review | ' + review.map(([name, value]) => `${name}: ${value}`).join(' | '));
   return details;
 }
 
@@ -907,7 +908,7 @@ function paneClusterWidths(value) {
 
 function paneClusterWidth(cluster) {
   const cells = cellWidth(cluster);
-  return /[\ufe0f\u20e3\u200d\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}]|\p{Extended_Pictographic}/u.test(cluster)
+  return /\ufe0f|\u20e3|\u200d|[\u{1f1e6}-\u{1f1ff}]|[\u{1f3fb}-\u{1f3ff}]|\p{Extended_Pictographic}/u.test(cluster)
     ? Math.max(cells, 2) : cells;
 }
 
@@ -1033,8 +1034,7 @@ export function fitPaneEntries(entries, bodyRows, columns, marker) {
 }
 
 function sessionActorNames(actor) {
-  const worktree = String(actor.worktree || '').replaceAll('\\', '/');
-  const name = worktree.includes('/worktrees/') ? worktree.slice(worktree.lastIndexOf('/worktrees/') + 11) : pathBase(worktree);
+  const name = actorWorktreeName(actor.worktree);
   return [name || actor.label, ...(actor.lanes || []).flatMap(sessionActorNames), ...(actor.children || []).flatMap(sessionActorNames)].filter(Boolean);
 }
 
