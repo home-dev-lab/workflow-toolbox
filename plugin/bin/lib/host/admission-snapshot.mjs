@@ -2,6 +2,7 @@ import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, real
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { protectSnapshot, removeSnapshot } from './admission-snapshot-permissions.mjs'
+import { copyBoundedSnapshot } from './admission-snapshot-copy.mjs'
 
 class AdmissionSnapshotError extends Error {}
 
@@ -183,6 +184,26 @@ export function createAdmissionSnapshot(source, spellings = []) {
     const canonicalRepo = realpathSync.native(repo)
     checkSnapshot(canonicalRepo)
     return snapshotView(root, canonicalRepo, originalRepo, spellings, lifetime)
+  } catch (error) {
+    lifetime?.dispose()
+    throw new AdmissionSnapshotError(`snapshot refused: ${error.message}`)
+  }
+}
+
+export async function createBoundedAdmissionSnapshot(source, spellings = [], options = {}) {
+  let lifetime
+  try {
+    const originalRepo = realpathSync.native(source)
+    const parent = realpathSync.native(path.resolve(tmpdir()))
+    if (inside(originalRepo, parent)) throw new AdmissionSnapshotError('snapshot parent lies inside source repository')
+    const root = mkdtempSync(path.join(parent, 'wt-admission-'))
+    lifetime = snapshotLifetime(root)
+    chmodSync(root, 0o700)
+    const repo = path.join(root, 'repo')
+    mkdirSync(repo)
+    const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
+    await copyBoundedSnapshot(originalRepo, repo, { ...options, signal })
+    return snapshotView(root, realpathSync.native(repo), originalRepo, spellings, lifetime)
   } catch (error) {
     lifetime?.dispose()
     throw new AdmissionSnapshotError(`snapshot refused: ${error.message}`)
