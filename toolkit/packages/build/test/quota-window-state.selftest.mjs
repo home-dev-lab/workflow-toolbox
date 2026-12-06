@@ -24,14 +24,16 @@ function instrumentWatcher(cfg) {
 function fixtureSource(cfg, readings, cache, fingerprint) {
   return `
 import { createHash } from 'node:crypto'
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const cfg = ${JSON.stringify(cfg)}
 const readings = ${JSON.stringify(readings)}
 export function index() { try { return Number(readFileSync(join(cfg, 'cycle'), 'utf8')) } catch { return 0 } }
 export function reading(n) { return { configDir: cfg, accountKey: '${ACCOUNT_KEY}', ...readings[n] } }
 export function prepare(n) {
-  if (${fingerprint}) writeFileSync(join(cfg, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: readings[n].fixtureAccount || 'fixture-account' } }))
+  if (Number.isFinite(readings[n].nowMs)) Date.now = () => readings[n].nowMs
+  if (!${cache}) rmSync(join(cfg, '.quota-cache.json'), { force: true })
+  if (${fingerprint}) writeFileSync(join(cfg, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: readings[n].fixtureAccount === null ? null : readings[n].fixtureAccount || 'fixture-account' } }))
 }
 export function pollFinished(state) {
   const maps = Object.fromEntries(['lastPct', 'lastResetsAt', 'fired'].map(key => [key, [...state[key].keys()]]))
@@ -116,4 +118,104 @@ test('help explicitly describes five-hour usage as optional', () => {
   const result = spawnSync(process.execPath, [WATCH, '--help'], { encoding: 'utf8' })
   assert.equal(result.status, 0)
   assert.match(result.stdout, /optional five-hour/, 'help must name the optional five-hour window')
+})
+
+const DIP_NOW = Date.parse('2030-01-01T00:00:00Z')
+const DIP_DEADLINE = '2030-01-08T00:00:00Z'
+const dipReading = (pct, resetsAt = DIP_DEADLINE, nowMs = DIP_NOW) => ({
+  nowMs, five_hour: { pct: 20, resets_at: DIP_DEADLINE }, seven_day: { pct, resets_at: resetsAt },
+})
+const eventLines = (stdout) => stdout.split('\n').filter(line => /^QUOTA (DROP|RESET) /.test(line))
+
+for (const cache of [false, true]) {
+  test(`five one-point seven-day dips produce zero DROP lines (${cache ? 'cache' : 'live'})`, () => {
+    const result = runPolls([4, 3, 5, 4, 6, 5, 7, 6, 8, 7].map(pct => dipReading(pct)), { cache })
+    assert.equal(result.probes, cache ? 1 : 10, 'the requested reading path must be exercised')
+    assert.equal(eventLines(result.stdout).length, 0, `five one-point dips must be silent:\n${result.stdout}`)
+  })
+}
+
+test('one-point dips never re-arm a threshold already crossed', () => {
+  const result = runPolls([79, 80, 79, 80, 79, 80].map(pct => dipReading(pct)))
+  const crossings = result.stdout.split('\n').filter(line => line.includes('crossed the 80% threshold'))
+  assert.equal(crossings.length, 1, `the 80% threshold must fire only once:\n${result.stdout}`)
+  assert.equal(eventLines(result.stdout).length, 0)
+})
+
+test('the recent maximum preserves a cumulative two-point drop at full precision', () => {
+  const result = runPolls([8, 7, 6.01, 6].map(pct => dipReading(pct)))
+  assert.equal(eventLines(result.stdout).length, 1, 'only the full two-point drop must emit')
+  assert.match(eventLines(result.stdout)[0], /^QUOTA DROP 7d: 6% \(was 8%\)/)
+})
+
+test('a real reset with an advanced deadline still emits after the silent dips', () => {
+  const readings = [4, 3, 5, 4, 6, 5, 7, 6, 8, 7].map(pct => dipReading(pct))
+  readings.push(dipReading(1, '2030-01-15T00:00:00Z', Date.parse(DIP_DEADLINE)))
+  const result = runPolls(readings)
+  assert.deepEqual(eventLines(result.stdout), [
+    'QUOTA RESET 7d: 1% (was 8%) — reset deadline advanced; new window, thresholds re-armed',
+  ])
+})
+
+test('an early deadline change does not hide a one-point drop', () => {
+  const result = runPolls([dipReading(8), dipReading(7, '2030-01-09T00:00:00Z')])
+  assert.match(eventLines(result.stdout)[0], /^QUOTA DROP 7d: 7% \(was 8%\)/)
+})
+
+test('a passed or unknown deadline does not suppress a one-point drop', () => {
+  for (const deadline of [null, 'invalid', '2029-12-31T00:00:00Z']) {
+    const result = runPolls([dipReading(8, deadline), dipReading(7, deadline)])
+    assert.equal(eventLines(result.stdout).length, 1, `a drop with deadline ${deadline} must be reported`)
+  }
+})
+
+test('unknown account continuity reports even a one-point drop', () => {
+  const unknown = runPolls([dipReading(8), dipReading(7)], { fingerprint: false })
+  assert.deepEqual(eventLines(unknown.stdout), [
+    'QUOTA DROP 7d: 7% (was 8%) — cause undetermined (reset or account change)',
+  ])
+})
+
+test('a known account change is reported despite a one-point drop', () => {
+  const changed = runPolls([dipReading(8), { ...dipReading(7), fixtureAccount: 'other-fixture' }])
+  assert.match(changed.stdout, /QUOTA ACCOUNT CHANGED:/)
+})
+
+for (const dropDuringGap of [true, false]) {
+  test(`an identity-gap account switch reports the drop and preserves the new crossing (${dropDuringGap ? 'unreadable' : 'recovered'} fingerprint)`, () => {
+    const readings = [
+      { ...dipReading(79), fixtureAccount: 'account-a' },
+      { ...dipReading(80), fixtureAccount: 'account-a' },
+      { ...dipReading(dropDuringGap ? 79 : 80), fixtureAccount: null },
+      { ...dipReading(dropDuringGap ? 80 : 79), fixtureAccount: 'account-b' },
+    ]
+    if (!dropDuringGap) readings.push({ ...dipReading(80), fixtureAccount: 'account-b' })
+    const result = runPolls(readings.map(reading => ({ ...reading, accountKey: 'login' })))
+    assert.equal(result.probes, readings.length, 'every identity-gap reading must be measured live')
+    const crossings = result.stdout.split('\n').filter(line => line.includes('crossed the 80% threshold'))
+    assert.equal(crossings.length, 2, `both accounts must cross the 80% threshold:\n${result.stdout}`)
+    assert.deepEqual(eventLines(result.stdout), [
+      'QUOTA DROP 7d: 79% (was 80%) — cause undetermined (reset or account change)',
+    ])
+  })
+}
+
+test('an advanced deadline proves even a one-point reset and re-arms thresholds', () => {
+  const nextDeadline = '2030-01-15T00:00:00Z'
+  const afterReset = Date.parse(DIP_DEADLINE)
+  const result = runPolls([dipReading(80), dipReading(79, nextDeadline, afterReset), dipReading(80, nextDeadline, afterReset)])
+  assert.match(result.stdout, /^QUOTA RESET 7d: 79% \(was 80%\) — reset deadline advanced/m)
+  assert.equal(result.stdout.split('\n').filter(line => line.includes('crossed the 80% threshold')).length, 1)
+})
+
+test('equivalent reset encodings still describe the same future window', () => {
+  const result = runPolls([dipReading(8), dipReading(7, Date.parse(DIP_DEADLINE) / 1000)])
+  assert.equal(eventLines(result.stdout).length, 0)
+})
+
+test('the optional five-hour window uses the same dip policy independently', () => {
+  const readings = [80, 79, 80].map(pct => ({ ...dipReading(30), five_hour: { pct, resets_at: DIP_DEADLINE } }))
+  const result = runPolls(readings)
+  assert.equal(eventLines(result.stdout).length, 0)
+  assert.doesNotMatch(result.stdout, /crossed the 80% threshold/)
 })

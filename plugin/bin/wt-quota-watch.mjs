@@ -431,6 +431,11 @@ function deadlineAdvancedPastReset(previousMs, currentMs, nowMs) {
   return Number.isFinite(previousMs) && Number.isFinite(currentMs) && previousMs <= nowMs && currentMs > previousMs
 }
 
+/** Small corrections within the same future window are noise, not evidence of a reset. */
+function isMinorWindowDip(previousPct, currentPct, previousMs, currentMs, nowMs) {
+  return previousMs !== null && previousMs === currentMs && previousMs > nowMs && previousPct - currentPct < 2
+}
+
 /** Handle only this window's reset/drop; the caller still evaluates every other window. */
 function noteWindowTransition(state, window, windowData, thresholds, continuity) {
   const previousPct = state.lastPct.get(window.key)
@@ -443,6 +448,8 @@ function noteWindowTransition(state, window, windowData, thresholds, continuity)
     return false
   }
   if (!(windowData.pct < previousPct)) return false
+  // Retain the recent maximum and fired thresholds: bouncing readings must not re-arm them.
+  if (continuity && isMinorWindowDip(previousPct, windowData.pct, previousMs, currentMs, Date.now())) return true
   if (!continuity) {
     writeLine(`QUOTA DROP ${window.label}: ${windowData.pct}% (was ${previousPct}%) — cause undetermined (reset or account change)`)
   } else {
