@@ -293,6 +293,7 @@ async function triggerPass(context, trigger) {
 
 // Each observer owns its watermark and pending pass; the rate file remains shared.
 // The lane is synchronous, matching runObserverLane's existing contract.
+/** @knipTestSeam Imported by wt-observer.test.ts to drive a pass with an injected clock and lane double. */
 export function createObserverPass(config, { now = Date.now, runLane = runObserverLane, writeError = console.error } = {}) {
   const context = {
     config, now, runLane, writeError,
@@ -306,6 +307,7 @@ function nonnegativeNumber(value) {
   return Number.isFinite(number) && number >= 0 ? number : null
 }
 
+/** @knipTestSeam Imported by wt-observer.test.ts to pin the idle and lane-interval bounds. */
 export function observerTimingConfig(env, pollSeconds) {
   const laneMinutes = nonnegativeNumber(env.WT_OBSERVER_LANE_INTERVAL_MINUTES) ?? 30
   const idleMinutes = Math.max(5, pollSeconds / 60, nonnegativeNumber(env.WT_OBSERVER_IDLE_MINUTES) ?? 0)
