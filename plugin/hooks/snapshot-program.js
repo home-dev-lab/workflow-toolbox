@@ -254,12 +254,16 @@ function inProject(candidate) {
 }
 function topLevelWorktree(candidate) {
   if (typeof candidate !== 'string' || candidate.endsWith(' (deleted)')) return null;
+  const resolved = resolveActorPath(candidate, 'worktree discovery');
+  if (!resolved) return null;
   const root = actorRootEntries.find(entry => entry.real === suiteWorktreeRoot);
-  for (const spelling of [candidate, canonicalDirectory(candidate)].filter(Boolean)) {
+  for (const spelling of [resolved, candidate]) {
     const prefix = [suiteWorktreeRoot, root?.input].find(base => base && under(base, spelling));
     if (!prefix) continue;
     const name = path.relative(prefix, spelling).split(path.sep)[0];
-    if (name) return resolveActorPath(path.join(prefix, name), 'worktree discovery');
+    if (!name) continue;
+    const worktree = resolveActorPath(path.join(prefix, name), 'worktree discovery');
+    if (worktree && under(worktree, resolved)) return worktree;
   }
   return null;
 }

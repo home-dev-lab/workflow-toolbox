@@ -554,6 +554,66 @@ it('discovers a lexical worktree symlink into an admitted extra root', async con
   expect((await collect(f)).rows).toEqual([expect.objectContaining({ id: 'worktree:' + real, worktree: real })])
 })
 
+function directorySymlink(target: string, link: string, context: { skip: (reason: string) => never }) {
+  try { symlinkSync(target, link, 'dir') }
+  catch (error) {
+    if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code || '')) {
+      context.skip('Directory symlink creation is not permitted on this Windows host')
+    }
+    throw error
+  }
+}
+
+function staleLane(f: Fixture, name: string) {
+  const wt = worktree(f, name, true)
+  for (const file of ['brief.md', 'run.log']) {
+    utimesSync(join(wt, '.lane', file), new Date('2026-09-11'), new Date('2026-09-11'))
+  }
+  return wt
+}
+
+it('rejects a runner argument naming a missing worktree descendant', async () => {
+  const f = fixture(), wt = staleLane(f, 'A')
+  pid(f, 920, ['opencode', 'run', '--dir', join(wt, 'missing')])
+  expect((await collect(f)).rows).toEqual([])
+})
+
+it('rejects a runner argument escaping every admitted root through a nested symlink', async context => {
+  const f = fixture(), wt = staleLane(f, 'A'), outside = join(f.root, 'outside')
+  mkdirSync(outside)
+  const candidate = join(wt, 'escape')
+  directorySymlink(outside, candidate, context)
+  pid(f, 920, ['opencode', 'run', '--dir', candidate])
+  expect((await collect(f)).rows).toEqual([])
+})
+
+it('does not attribute a runner argument whose nested symlink lands in an admitted extra root', async context => {
+  const extra = join(fixture().root, 'extra-root')
+  mkdirSync(extra)
+  const f = fixture({ extraRoots: [extra] }), wt = staleLane(f, 'A')
+  const candidate = join(wt, 'to-extra')
+  directorySymlink(extra, candidate, context)
+  pid(f, 920, ['opencode', 'run', '--dir', candidate])
+  expect((await collect(f)).rows).toEqual([])
+})
+
+it('attributes a runner argument through a top-level link to the worktree holding its target', async context => {
+  const f = fixture(), b = staleLane(f, 'B')
+  mkdirSync(join(b, 'sub'))
+  const candidate = join(f.config.suiteRoot, 'worktrees', 'link')
+  directorySymlink(join(b, 'sub'), candidate, context)
+  pid(f, 920, ['opencode', 'run', '--dir', candidate])
+  expect((await collect(f)).rows).toEqual([expect.objectContaining({ id: 'lane:' + b, worktree: b })])
+})
+
+it('attributes a runner argument crossing a nested symlink to the canonical worktree', async context => {
+  const f = fixture(), a = staleLane(f, 'A'), b = staleLane(f, 'B')
+  const candidate = join(a, 'to-B')
+  directorySymlink(b, candidate, context)
+  pid(f, 920, ['opencode', 'run', '--dir', candidate])
+  expect((await collect(f)).rows).toEqual([expect.objectContaining({ id: 'lane:' + b, worktree: b })])
+})
+
 it('falls back to plain realpath when native resolution throws', async () => {
   const f = fixture(), wt = worktree(f, 'fallback', true)
   mkdirSync(join(wt, '.host'))
