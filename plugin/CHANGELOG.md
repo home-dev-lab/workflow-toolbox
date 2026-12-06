@@ -7,6 +7,9 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- Observer CLI checks preserve exact finding evidence and transcript truncation, and cover non-default poll and environment configuration end to end.
+- Observer timing configuration and successful-delta consumption have deterministic coverage, with process integration checks waiting for child completion.
+- Observer poll-pass tests use an injected clock and lane double, keeping interval and quiet-transcript checks deterministic across platforms.
 - Lane gate recognition preserves all released runnable-substring acceptances, including prose and inline commands, before checking explicit command shapes for Gradle, Maven, Cargo, pytest, Go, Make and repository scripts. The added grammar handles tool-level and required/optional-value options, checks exported pytest arguments and validates whole shell fences with 200-line/20,000-character parsing bounds. Refused execution-changing exports name a checked inline assignment-and-gate remedy on its own line; refusal messages retain the 2,000-character cap and first ten line diagnoses.
 - Cache keep-alive wake text now says the one-word reply applies to this wake only, and that the session's instructions and work queue are unchanged.
 - The quota watch no longer reports a one-point dip of a window whose reset time has not changed as a `QUOTA DROP`, and such a dip no longer re-arms a threshold already crossed; a fall of two points or more, or a new reset time, is still reported.
