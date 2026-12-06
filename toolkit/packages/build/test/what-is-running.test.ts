@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import * as fs from 'node:fs'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { expect, it } from 'vitest'
+import { canonical } from './helpers/what-is-running-path.js'
 
 // @ts-expect-error Function-hook modules ship as host-loaded JavaScript.
 import { COLLECTOR_TIMEOUT_MS, fileUrlPath, readSnapshot, register, RENDER_JOURNAL_MAX_BYTES, renderPane } from '../../../../plugin/hooks/hooks.js'
@@ -16,6 +17,26 @@ const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SELFTEST = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'hooks.selftest.mjs')
 const PHASE_COST_FIXTURE = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'phase-cost.json')
 const SNAPSHOT_CLI = join(REPO_ROOT, 'plugin', 'hooks', 'snapshot-cli')
+
+it('matches a short-name fixture expectation to the collector canonical worktree', () => {
+  const short = 'C:\\Users\\EXAMPL~1\\suite\\worktrees\\lane'
+  const long = 'C:\\Users\\Example User\\suite\\worktrees\\lane'
+  const realpathSync = Object.assign((file: string) => file, {
+    native: (file: string) => file === short ? long : file,
+  }) as typeof fs.realpathSync
+  const source = readFileSync(new URL('../../../../plugin/hooks/snapshot-program.js', import.meta.url), 'utf8')
+  const functions = ['realpath', 'canonicalDirectory', 'worktreeArgumentMatches'].map(name => {
+    const body = source.match(new RegExp(`function ${name}\\([^]*?\\n\\}`))?.[0]
+    expect(body).toBeTruthy()
+    return body
+  }).join('\n')
+  const matches = vm.runInNewContext(`${functions}; worktreeArgumentMatches`, {
+    fs: { realpathSync, statSync: () => ({ isDirectory: () => true }) }, path: win32,
+  }) as (argument: string, worktree: string) => boolean
+  const expected = canonical(short, realpathSync)
+  expect(matches('--dir=' + short, expected)).toBe(true)
+  expect(expected).toBe(long)
+})
 
 function runSelftest(filter?: string, timeout?: number) {
   return spawnSync(process.execPath, [SELFTEST], {
@@ -42,7 +63,7 @@ function collector(root: string, extra: Record<string, unknown> = {}) {
   mkdirSync(paths.livenessDir, { recursive: true })
   mkdirSync(join(paths.suiteRoot, 'worktrees'), { recursive: true })
   mkdirSync(paths.procRoot, { recursive: true })
-  paths.suiteRoot = realpathSync(paths.suiteRoot)
+  paths.suiteRoot = canonical(paths.suiteRoot)
   return paths
 }
 
@@ -267,7 +288,7 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
 
   it.skipIf(process.platform === 'win32')('reads bounded regular files on simulated Windows without following a redirected leaf', () => {
     // realpath: a symlinked temp dir (macOS /var -> /private/var) must not read as outside the root.
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-wir-win-read-')))
+    const root = canonical(mkdtempSync(join(tmpdir(), 'wt-wir-win-read-')))
     const outsideRoot = mkdtempSync(join(tmpdir(), 'wt-wir-outside-'))
     try {
       const file = join(root, 'brief.md')
@@ -280,7 +301,7 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       const sliceBody = program.match(/function slice\(file, maxBytes, fromEnd = false, rejectOverflow = false\) \{[\s\S]*?\n\}/)?.[0]
       expect(sliceBody).toBeTruthy()
       const safePath = (candidate: string) => {
-        const real = realpathSync(candidate)
+        const real = canonical(candidate)
         return real.startsWith(`${root}/`) ? real : null
       }
       const slice = vm.runInNewContext(`${sliceBody}; slice`, { fs, process: { platform: 'win32' }, safePath, Buffer }) as (file: string, maxBytes: number) => string | null

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { canonical } from './helpers/what-is-running-path.js'
 // @ts-expect-error Host-loaded JavaScript module.
 import { detectArtifactUrl, markdownToHtml, SNAPSHOT_PROGRAM } from '../../../../plugin/hooks/snapshot-program.js'
 // @ts-expect-error Host-loaded JavaScript module.
@@ -31,7 +32,7 @@ function writeFileSync(file: string, value: string) {
 }
 
 function fixture(extra: Record<string, unknown> = {}, parent = tmpdir()) {
-  const root = fs.realpathSync.native(mkdtempSync(join(parent, 'wir-discovery-')))
+  const root = canonical(mkdtempSync(join(parent, 'wir-discovery-')))
   roots.push(root)
   const config = {
     configDir: join(root, 'config'), livenessDir: join(root, 'liveness'), suiteRoot: join(root, 'project', 'suite'),
@@ -95,7 +96,7 @@ async function collect(f: Fixture, reads?: Reads, fsOverride: Partial<typeof fs>
 function measuredRequire(f: Fixture, reads?: Reads, fsOverride: Partial<typeof fs> = {}) {
   return (name: string) => {
     if (name === 'node:fs') return { ...fs, ...fsOverride, accessSync: () => { throw new Error('Host executable lookup is sealed') }, opendirSync: (dir: string) => {
-      if (reads && worktreeRead(dir, fs.realpathSync.native(join(f.config.suiteRoot, 'worktrees'))) && new Error().stack?.includes('freshestWrite')) reads.walks.push(dir)
+      if (reads && worktreeRead(dir, canonical(join(f.config.suiteRoot, 'worktrees'))) && new Error().stack?.includes('freshestWrite')) reads.walks.push(dir)
       return fs.opendirSync(dir)
     } }
     if (name === 'node:child_process') return { spawnSync: (command: string, _args: string[], options: { cwd: string }) => {
@@ -435,7 +436,7 @@ it('F7 discovers five priority records while walking and git-probing at most two
 })
 
 function aliasRoot(context: { skip: (reason: string) => never }) {
-  const root = fs.realpathSync.native(mkdtempSync(join(tmpdir(), 'wir-alias-')))
+  const root = canonical(mkdtempSync(join(tmpdir(), 'wir-alias-')))
   roots.push(root)
   const real = join(root, 'real'), alias = join(root, 'alias'), other = join(root, 'other')
   mkdirSync(real)
