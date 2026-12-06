@@ -7,6 +7,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The What is running pane retains deleted-worktree suite-lock evidence, discovers worktree links into admitted extra roots, and falls back to plain realpath when native resolution fails.
+- The What is running pane uses canonical worktree paths consistently across process discovery, lane identities and suite-lock records, including Windows short names and directory aliases.
 - Lane gate recognition preserves all released runnable-substring acceptances, including prose and inline commands, before checking explicit command shapes for Gradle, Maven, Cargo, pytest, Go, Make and repository scripts. The added grammar handles tool-level and required/optional-value options, checks exported pytest arguments and validates whole shell fences with 200-line/20,000-character parsing bounds. Refused execution-changing exports name a checked inline assignment-and-gate remedy on its own line; refusal messages retain the 2,000-character cap and first ten line diagnoses.
 - Cache keep-alive wake text now says the one-word reply applies to this wake only, and that the session's instructions and work queue are unchanged.
 ### Added

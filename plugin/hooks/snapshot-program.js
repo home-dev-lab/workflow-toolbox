@@ -3,18 +3,48 @@ import { PHASES as LIFECYCLE_PHASES } from './lifecycle-phases.js';
 import { redactCommand, stripAnsiAndControl } from './text-sanitize.js';
 
 // These pure helpers are also embedded in the out-of-process collector below.
+function trimTrailingSlashes(value) {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') end -= 1;
+  return value.slice(0, end);
+}
+
+function artifactFileUrl(encoded, platform, env) {
+  if (platform === 'win32') return 'file:///' + encoded.replace(/^\/+/, '');
+  if (platform === 'linux' && env.WSL_DISTRO_NAME) return 'file://wsl.localhost/' + encodeURIComponent(env.WSL_DISTRO_NAME) + '/' + encoded.replace(/^\/+/, '');
+  return 'file://' + (encoded.startsWith('/') ? '' : '/') + encoded;
+}
+
 export function detectArtifactUrl(file, platform, env = {}, linkBase = '', suiteRoot = '') {
   const normalized = String(file).replace(/\\/g, '/');
   const encoded = normalized.split('/').map((part) => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/');
   if (linkBase) {
-    const root = String(suiteRoot).replace(/\\/g, '/').replace(/\/+$/, '');
+    const root = trimTrailingSlashes(String(suiteRoot).replace(/\\/g, '/'));
     if (!root || (normalized !== root && !normalized.startsWith(root + '/'))) return null;
     const relative = normalized.slice(root.length).replace(/^\/+/, '');
-    return String(linkBase).replace(/\/+$/, '') + '/' + relative.split('/').map(encodeURIComponent).join('/');
+    return trimTrailingSlashes(String(linkBase)) + '/' + relative.split('/').map(encodeURIComponent).join('/');
   }
-  if (platform === 'win32') return 'file:///' + encoded.replace(/^\/+/, '');
-  if (platform === 'linux' && env.WSL_DISTRO_NAME) return 'file://wsl.localhost/' + encodeURIComponent(env.WSL_DISTRO_NAME) + '/' + encoded.replace(/^\/+/, '');
-  return 'file://' + (encoded.startsWith('/') ? '' : '/') + encoded;
+  return artifactFileUrl(encoded, platform, env);
+}
+
+function markdownBlockMatch(line, prefix, consumeWhitespace = true) {
+  const match = prefix.exec(line);
+  if (!match) return null;
+  let start = match[0].length;
+  if (consumeWhitespace) {
+    while (start < line.length && /\s/.test(line[start])) start += 1;
+    if (start === line.length && start > match[0].length) start -= 1;
+  }
+  const content = line.slice(start);
+  return content && !/[\r\n\u2028\u2029]/.test(content) ? [line, match[1], content] : null;
+}
+
+function appendMarkdownCode(output, code, escape) {
+  if (code !== null) output.push('<pre><code>' + escape(code.join('\n')) + '</code></pre>');
+}
+
+function markdownListChanged(list, type) {
+  return list?.type !== type;
 }
 
 export function markdownToHtml(markdown) {
@@ -28,8 +58,8 @@ export function markdownToHtml(markdown) {
   let paragraph = [];
   let list = null;
   let code = null;
-  const flushParagraph = () => { if (paragraph.length) output.push('<p>' + inline(paragraph.join(' ')) + '</p>'); paragraph = []; };
-  const flushList = () => { if (list) output.push('<' + list.type + '>' + list.items.map((item) => '<li>' + inline(item) + '</li>').join('') + '</' + list.type + '>'); list = null; };
+  const flushParagraph = () => { if (paragraph.length) { output.push('<p>' + inline(paragraph.join(' ')) + '</p>'); } paragraph = []; };
+  const flushList = () => { if (list) { output.push('<' + list.type + '>' + list.items.map((item) => '<li>' + inline(item) + '</li>').join('') + '</' + list.type + '>'); } list = null; };
   for (const line of lines) {
     if (code !== null) {
       if (/^```/.test(line)) { output.push('<pre><code>' + escape(code.join('\n')) + '</code></pre>'); code = null; }
@@ -37,18 +67,18 @@ export function markdownToHtml(markdown) {
       continue;
     }
     if (/^```/.test(line)) { flushParagraph(); flushList(); code = []; continue; }
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
-    const item = /^\s*(?:[-*+] |\d+[.)]\s+)(.+)$/.exec(line);
+    const heading = markdownBlockMatch(line, /^(#{1,6})\s/);
+    const item = markdownBlockMatch(line, /^\s*(?:[-*+] |\d+[.)]\s)/, !/^\s*[-*+]/.test(line));
     if (heading) { flushParagraph(); flushList(); output.push('<h' + heading[1].length + '>' + inline(heading[2]) + '</h' + heading[1].length + '>'); }
     else if (item) {
       flushParagraph();
       const type = /^\s*\d/.test(line) ? 'ol' : 'ul';
-      if (list?.type !== type) { flushList(); list = { type, items: [] }; }
-      list.items.push(item[1]);
+      if (markdownListChanged(list, type)) { flushList(); list = { type, items: [] }; }
+      list.items.push(item[2]);
     } else if (!line.trim()) { flushParagraph(); flushList(); }
     else { flushList(); paragraph.push(line.trim()); }
   }
-  if (code !== null) output.push('<pre><code>' + escape(code.join('\n')) + '</code></pre>');
+  appendMarkdownCode(output, code, escape);
   flushParagraph(); flushList();
   return output.join('\n');
 }
@@ -84,6 +114,11 @@ const { spawnSync } = require('node:child_process');
 const config = JSON.parse(process.argv.at(-1));
 const timingStartedAt = Date.now();
 const timingsMs = {};
+const trimTrailingSlashes = ${trimTrailingSlashes.toString()};
+const artifactFileUrl = ${artifactFileUrl.toString()};
+const markdownBlockMatch = ${markdownBlockMatch.toString()};
+const appendMarkdownCode = ${appendMarkdownCode.toString()};
+const markdownListChanged = ${markdownListChanged.toString()};
 const detectArtifactUrl = ${detectArtifactUrl.toString()};
 const markdownToHtml = ${markdownToHtml.toString()};
 const currentPhaseModel = ${currentPhaseModel.toString()};
@@ -136,12 +171,16 @@ const executables = layout.executables && typeof layout.executables === 'object'
 const servicesLayout = layout.services && typeof layout.services === 'object' ? layout.services : {};
 const baseBranches = Array.isArray(layout.baseBranches) ? layout.baseBranches.filter(name => typeof name === 'string' && name) : [];
 const lanePath = (worktree, ...names) => path.join(worktree, laneDirName, ...names);
+function realpath(file) {
+  try { return fs.realpathSync.native(file); }
+  catch { return fs.realpathSync(file); }
+}
 const executableLookupFailures = [];
 const executableOf = value => {
   try {
     const resolved = resolvedBinary(String(value || ''), processEnv, {
       accessSyncFn: fs.accessSync, constants: fs.constants, platform: executablePlatform,
-      realpathSyncFn: fs.realpathSync, statSyncFn: fs.statSync,
+      realpathSyncFn: realpath, statSyncFn: fs.statSync,
       pathApi: executablePlatform === 'win32' ? path.win32 : path,
     });
     return executableName(resolved || value, executablePlatform, processEnv.PATHEXT || processEnv.PathExt || '');
@@ -200,7 +239,7 @@ const configuredActorRoots = [suiteWorktreeInput, ...(Array.isArray(config.extra
   .map(root => path.resolve(root));
 function canonicalDirectory(root) {
   try {
-    const real = fs.realpathSync(root);
+    const real = realpath(root);
     return fs.statSync(real).isDirectory() ? real : null;
   } catch { return null; }
 }
@@ -216,10 +255,13 @@ function inProject(candidate) {
 function topLevelWorktree(candidate) {
   if (typeof candidate !== 'string' || candidate.endsWith(' (deleted)')) return null;
   const root = actorRootEntries.find(entry => entry.real === suiteWorktreeRoot);
-  const prefix = [suiteWorktreeRoot, root?.input].find(base => base && under(base, candidate));
-  if (!prefix) return null;
-  const name = path.relative(prefix, candidate).split(path.sep)[0];
-  return name ? resolveActorPath(path.join(prefix, name), 'worktree discovery') : null;
+  for (const spelling of [candidate, canonicalDirectory(candidate)].filter(Boolean)) {
+    const prefix = [suiteWorktreeRoot, root?.input].find(base => base && under(base, spelling));
+    if (!prefix) continue;
+    const name = path.relative(prefix, spelling).split(path.sep)[0];
+    if (name) return resolveActorPath(path.join(prefix, name), 'worktree discovery');
+  }
+  return null;
 }
 function refusal(source, reason) {
   const message = source + ' live actor ' + reason;
@@ -232,7 +274,7 @@ function resolveActorPath(candidate, source, liveActor = false) {
   }
   const absolute = path.resolve(candidate);
   let real;
-  try { real = fs.realpathSync(absolute); } catch {
+  try { real = realpath(absolute); } catch {
     if (liveActor) refusal(source, configuredActorRoots.some(root => under(root, absolute)) ? 'path could not be resolved within allowed roots' : 'path was outside allowed roots');
     return null;
   }
@@ -245,7 +287,7 @@ function resolveActorPath(candidate, source, liveActor = false) {
 function safePath(candidate) {
   try {
     const absolute = path.resolve(candidate);
-    const real = fs.realpathSync(absolute);
+    const real = realpath(absolute);
     const actorRoot = actorRootEntries.find(entry => under(entry.input, absolute) || under(entry.real, absolute));
     return !actorRoot || under(actorRoot.real, real) ? real : null;
   } catch { return null; }
@@ -475,10 +517,10 @@ function renderArtifact(source) {
   if (config.readOnly) return { href: null, truncated };
   try {
     if (!stat?.isFile() || linkInfo(source)?.isSymbolicLink() || path.basename(lane) !== laneDirName || linkInfo(target)?.isSymbolicLink()) return { href: null, truncated };
-    const suite = fs.realpathSync(config.suiteRoot);
-    const realLane = fs.realpathSync(lane);
-    const realSource = fs.realpathSync(source);
-    const realTarget = info(target) ? fs.realpathSync(target) : target;
+    const suite = realpath(config.suiteRoot);
+    const realLane = realpath(lane);
+    const realSource = realpath(source);
+    const realTarget = info(target) ? realpath(target) : target;
     if (![realLane, realSource].every(candidate => under(suite, candidate)) || !under(path.dirname(target), realTarget)) return { href: null, truncated };
     const rendered = info(target);
     const prior = rendered ? /^<!-- wt-source (\{[^\n]+\}) -->/.exec(head(target, 1024) || '') : null;
@@ -650,7 +692,7 @@ function readSuiteLockSnapshot() {
     status: live ? 'running' : 'stale', pid: holder.pid, command,
     startedAt: new Date(holder.startedAt).toISOString(),
     age: formatAge((Date.now() - Date.parse(holder.startedAt)) / 1000),
-    worktree: stripAnsiAndControl(holder.cwd) || UNKNOWN,
+    worktree: canonicalDirectory(holder.cwd) || stripAnsiAndControl(holder.cwd) || UNKNOWN,
   };
 }
 function actorElapsed(worktree, pid) {
@@ -1137,6 +1179,10 @@ function ancestryDistance(pid, ancestorPid) {
   return null;
 }
 
+function worktreeArgumentMatches(arg, worktree) {
+  const candidate = arg.startsWith('--dir=') ? arg.slice(6) : arg;
+  return path.isAbsolute(candidate) && canonicalDirectory(candidate) === worktree;
+}
 function pidState(worktree) {
   if (runtimePlatform !== 'linux') return UNKNOWN;
   if (processByWorktree.has(worktree)) return 'alive';
@@ -1148,8 +1194,7 @@ function pidState(worktree) {
   if (cmdline === null) return UNKNOWN;
   const args = cmdline.split('\0').filter(Boolean);
   const recognized = args.some(arg => executableOf(arg) === executables.opencode || scriptIs(arg, 'pilotRunner') || scriptIs(arg, 'laneWorker'));
-  const matchedWorktree = args.some(arg => arg === worktree || arg === '--dir=' + worktree);
-  return recognized && matchedWorktree ? 'alive' : 'dead';
+  return recognized && args.some(arg => worktreeArgumentMatches(arg, worktree)) ? 'alive' : 'dead';
 }
 
 const worktreeEnumerationStartedAt = Date.now();
@@ -1751,7 +1796,7 @@ function latestCustomTitle(sessionId, cwd) {
   if (!configRoot || !sessionId) return null;
   const candidate = path.join(configRoot, 'projects', transcriptSlug(cwd), sessionId + '.jsonl');
   let real;
-  try { real = fs.realpathSync(candidate); } catch { return null; }
+  try { real = realpath(candidate); } catch { return null; }
   if (!under(configRoot, real) || !infoUnrestricted(real)?.isFile()) return null;
   const value = slice(real, TRANSCRIPT_TAIL_BYTES, true);
   let latest = null;
