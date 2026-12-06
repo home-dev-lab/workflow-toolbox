@@ -1,6 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
@@ -8,6 +10,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 const plugin = process.env.WT_SNAPSHOT_BOUNDS_PLUGIN ?? resolve(import.meta.dirname, '../../../../plugin')
 const { withSecondOpinionSnapshot } = await import(pathToFileURL(join(plugin, 'bin/lib/host/second-opinion-snapshot.mjs')).href)
+const { snapshotBudget } = await import(pathToFileURL(join(plugin, 'bin/lib/host/admission-snapshot-budget.mjs')).href)
 const roots: string[] = []
 
 afterEach(() => {
@@ -28,7 +31,7 @@ function fixture() {
 function git(repo: string, ...args: string[]) {
   const env = sealedPluginCliEnv(repo)
   for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key]
-  const result = spawnSync('git', ['-C', repo, ...args], { env, encoding: 'utf8', timeout: 5000 })
+  const result = spawnSync('git', ['-C', repo, ...args], { env, encoding: 'utf8', timeout: 5000 }) // hang guard only
   expect(result.status, result.stderr).toBe(0)
 }
 
@@ -251,34 +254,64 @@ it('refuses when the ready progress callback exhausts the clock budget', async (
   expect(ran).toBe(false)
 })
 
-it.skipIf(process.platform === 'win32').each(['deadline', 'abort', 'listing-limit'] as const)('settles Git %s without waiting for descendant-held pipes', async (failure) => {
-  const f = fixture()
-  const wrapper = join(f.repo, '..', 'git-wrapper')
-  const marker = join(f.repo, '..', 'descendant-pid')
-  writeFileSync(wrapper, `#!${process.execPath}
-    const { spawn } = require('node:child_process');
-    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: ['ignore', 1, 2] });
-    require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(child.pid));
-    ${failure === 'listing-limit' ? 'process.stdout.write(Buffer.alloc(8388609));' : ''}
-    setInterval(() => {}, 1000);
-  `)
-  chmodSync(wrapper, 0o700)
+async function controlledGit() {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true),
+  })
+  const module = await instrumentedModule('admission-snapshot-git.mjs', source =>
+    source.replace("import { spawn } from 'node:child_process'", 'let spawn; export function setSpawn(value) { spawn = value }') + '\nexport { gitCommand };')
+  const spawn = vi.fn(() => child)
+  module.setSpawn(spawn)
+  return { child, spawn, gitCommand: module.gitCommand }
+}
+
+it.each(['deadline', 'abort', 'listing-limit'] as const)('settles Git %s without waiting for descendant-held pipes', async (failure) => {
+  const { child, spawn, gitCommand } = await controlledGit()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const controller = new AbortController()
-  const operation = withSecondOpinionSnapshot({ ...f, signal: controller.signal,
-    snapshotOptions: { git: wrapper, limits: { maxMs: failure === 'deadline' ? 500 : 10000 } } }, () => {})
-  // Attach immediately so an early timer rejection is observed.
-  const observed = operation.then(() => 'RESOLVED', (error: Error) => error.message)
+  const budget = snapshotBudget({ signal: controller.signal, now: () => 0 })
+  let result = 'PENDING'
+  const observed = gitCommand('synthetic-repo', ['ls-files'], budget, 'synthetic-git')
+    .then(() => { result = 'RESOLVED' }, (error: Error) => { result = error.message })
   try {
-    await vi.waitUntil(() => existsSync(marker), { timeout: 3000 })
+    expect(spawn).toHaveBeenCalledOnce()
+    expect(child.listenerCount('close')).toBe(1) // Collector readiness is synchronous, not a pid-file poll.
+    child.emit('exit', 0) // The direct child exited; a descendant still holds both pipes open.
     if (failure === 'abort') controller.abort('test')
+    if (failure === 'listing-limit') child.stdout.emit('data', Buffer.alloc(8388609))
+    await vi.advanceTimersByTimeAsync(failure === 'deadline' ? budget.limits.maxMs : 0)
     const reason = { deadline: 'SNAPSHOT_TIME_LIMIT:', abort: 'SNAPSHOT_ABORTED:', 'listing-limit': 'SNAPSHOT_GIT_LIST_LIMIT:' }[failure]
-    const result = await Promise.race([observed, new Promise<string>(resolve => {
-      const timer = setTimeout(() => resolve('STILL_WAITING_FOR_DESCENDANT_PIPES'), 1500)
-      void observed.finally(() => clearTimeout(timer))
-    })])
     expect(result).toContain(reason)
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL')
+    expect(child.stdout.destroyed).toBe(true)
+    expect(child.stderr.destroyed).toBe(true)
   } finally {
-    if (existsSync(marker)) { try { process.kill(Number(readFileSync(marker, 'utf8')), 'SIGKILL') } catch { /* already gone */ } }
+    child.emit('close', 0) // Release even a broken collector, after the pre-close assertion.
+    budget.dispose()
+    child.stdout.destroy(); child.stderr.destroy()
+    vi.useRealTimers()
     await observed
   }
-}, 15_000)
+})
+
+it('waits for Git close, rather than exit, on the successful collection path', async () => {
+  const { child, gitCommand } = await controlledGit()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const budget = snapshotBudget({ now: () => 0 })
+  let settled = false
+  const operation = gitCommand('synthetic-repo', ['ls-files'], budget, 'synthetic-git')
+  void operation.then(() => { settled = true })
+  try {
+    child.stdout.emit('data', Buffer.from('source.txt\0'))
+    child.emit('exit', 0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(settled).toBe(false)
+    expect(child.kill).not.toHaveBeenCalled()
+    child.emit('close', 0)
+    await expect(operation).resolves.toEqual({ code: 0, stdout: Buffer.from('source.txt\0'), stderr: '' })
+  } finally {
+    budget.dispose()
+    child.stdout.destroy(); child.stderr.destroy()
+    vi.useRealTimers()
+  }
+})
