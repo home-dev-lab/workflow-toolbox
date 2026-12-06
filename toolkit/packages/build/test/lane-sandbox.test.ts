@@ -2785,7 +2785,8 @@ describe('host relays die with their launcher (card 1872293505129252765)', () =>
     await expect(relayReady(launcher)).rejects.toThrow('Launcher exited before ready: code=7 signal=null')
   })
 
-  it.runIf(process.platform === 'linux')('launcher readiness rejects a signal before stdout with its signal', async () => {
+  // Signal-before-stdout needs POSIX signal reporting; nothing here is Linux-specific.
+  it.skipIf(process.platform === 'win32')('launcher readiness rejects a signal before stdout with its signal', async () => {
     const launcher = spawn(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], { stdio: ['ignore', 'pipe', 'pipe'] })
     children.push(launcher)
     await expect(relayReady(launcher)).rejects.toThrow('Launcher exited before ready: code=null signal=SIGTERM')
