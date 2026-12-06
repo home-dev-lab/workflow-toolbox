@@ -498,9 +498,12 @@ describe('artifact health carries its own host birth evidence', () => {
         hostAdapter: { readProcessIdentity: (pid: number) => { assert.equal(pid, 42); return identity } },
         send: (_response: unknown, _method: string, _status: number, body: string) => { health = JSON.parse(body) as Record<string, unknown> },
       }
-      const serve = runInNewContext(`class Service {${handler}}; Service.prototype.handler`, context)
-      await serve.call({ requestMethod: async () => 'GET', requestedPort: 48001, startToken: 'self-token',
-        requestUrl: () => ({ pathname: '/__wt-artifact-server/health' }), registrations: new Map() }, {}, {})
+      // The handler runs with the slice's own prototype as `this`, so every method the slice defines (the health
+      // identity read included) is the server's real code; only the request plumbing around it is a double.
+      const Service = runInNewContext(`class Service {${handler}}; Service`, context) as { prototype: { handler: (...args: unknown[]) => Promise<void> } }
+      const service = Object.assign(Object.create(Service.prototype) as object, { requestMethod: async () => 'GET', requestedPort: 48001,
+        startToken: 'self-token', requestUrl: () => ({ pathname: '/__wt-artifact-server/health' }), registrations: new Map() })
+      await Service.prototype.handler.call(service, {}, {})
       assert.deepEqual(health.processIdentity, identity, 'health must carry the answering process own birth evidence')
     })
   }
