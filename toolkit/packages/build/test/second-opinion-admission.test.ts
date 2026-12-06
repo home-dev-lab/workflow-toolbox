@@ -21,6 +21,14 @@ if (!Number.isInteger(containmentCeiling) || containmentCeiling < 1 || containme
   throw new Error('red-proof containment ceiling must be a positive integer no greater than 30000 ms')
 }
 const roots: string[] = []
+
+it.each(['', './policy.mjs'])('rejects module spelling %j before the Windows containment gate', admission => {
+  const f = fixture()
+  f.platform = 'win32'
+  expectRefusal(f, admission, 'absolute ES module path', 5000, false)
+  expect(existsSync(join(f.root, 'policy-imported'))).toBe(false)
+})
+
 // These cases require policy execution or an admitted model; unsupported hosts
 // refuse before import and cannot reach their signal/snapshot assertions.
 const policyIt = it.skipIf(admissionTestPlatform !== 'linux')
