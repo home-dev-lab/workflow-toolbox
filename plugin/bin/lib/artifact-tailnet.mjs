@@ -2,9 +2,9 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 
 // Reuse the synchronous resolver off the listener thread, including its bounded diagnostic commands.
 // Each retry owns one short-lived worker; startup still detects before accepting connections.
-export function detectTailnetInWorker(port) {
+export function detectTailnetInWorker(port, { createWorker = (url, options) => new Worker(url, options) } = {}) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { artifactTailnetPort: port } })
+    const worker = createWorker(new URL(import.meta.url), { workerData: { artifactTailnetPort: port } })
     worker.once('message', resolve)
     worker.once('error', reject)
     worker.once('exit', (code) => reject(new Error(`tailnet detection worker exited without a result (${code})`)))

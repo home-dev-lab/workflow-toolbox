@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict'
+import * as childProcess from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
+import * as http from 'node:http'
+import * as net from 'node:net'
+import timers from 'node:timers'
+import promiseTimers from 'node:timers/promises'
+import { performance } from 'node:perf_hooks'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import workerThreads from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
-import { checkArtifactUrl, detectTailscale } from '../../../../plugin/bin/lib/artifact-server.mjs'
+import { artifactStateDir, configuredRoots, checkArtifactUrl, detectTailscale } from '../../../../plugin/bin/lib/artifact-server.mjs'
+import { ArtifactTailnetAdmission } from '../../../../plugin/bin/lib/artifact-tailnet-admission.mjs'
+import { sealArtifactNetwork } from './helpers/artifact-network-seal.mjs'
 
 const SERVER = fileURLToPath(new URL('../../../../plugin/bin/wt-artifact-server.mjs', import.meta.url))
 const WSL_TAILSCALE = '/mnt/c/Program Files/Tailscale/tailscale.exe'
@@ -23,7 +33,7 @@ function outputs(args) {
 }
 
 function resolutionOptions(platform, exists = () => false, env = {}) {
-  return { platform, wsl: platform === 'linux', exists, env }
+  return { platform, wsl: platform === 'linux', exists, env, now: () => 0 }
 }
 
 test('resolves the WSL standard Tailscale install with an interop-free PATH', () => {
@@ -116,7 +126,7 @@ test('the real resolver checks an existing standard-install file', async (contex
   const command = path.join(dir, 'Tailscale', 'tailscale.exe')
   // Use the real platform's path spelling for this filesystem test.
   const options = {
-    platform: 'win32', env: { ProgramFiles: dir }, wsl: false, windowsPath: path,
+    platform: 'win32', env: { ProgramFiles: dir }, wsl: false, windowsPath: path, now: () => 0,
   }
   const calls = []
   const run = (candidate) => { calls.push(candidate); return candidate === command ? '127.0.0.1' : absent() }
@@ -211,7 +221,7 @@ test('a fully qualified tailnet Host triggers recovery with or without a port', 
   const state = { dnsName: null, detection: { status: 'unavailable' } }
   for (const host of [`${DNS}.`, `${DNS.toUpperCase()}.:${PORT}`]) {
     let attempts = 0
-    const retry = createTailnetRetry({ detect: () => { attempts++; return state } })
+    const retry = createTailnetRetry({ now: () => 0, detect: () => { attempts++; return state } })
     assert.equal(await retry(state, PORT, host), state, 'a trailing DNS root dot must not prevent recovery')
     assert.equal(attempts, 1)
   }
@@ -234,15 +244,6 @@ async function waitFor(read, timeout = 15000) {
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
   throw new Error(`fixture did not become ready within ${timeout} ms`)
-}
-
-function cli(args, env, cwd) {
-  const child = spawn(process.execPath, [SERVER, ...args], { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] })
-  let stdout = ''
-  let stderr = ''
-  child.stdout.on('data', (chunk) => { stdout += chunk })
-  child.stderr.on('data', (chunk) => { stderr += chunk })
-  return once(child, 'close').then(([code]) => ({ code, stdout, stderr }))
 }
 
 const WORKER_ATTEMPT_PRELOAD = `const Worker = threads.Worker
@@ -331,28 +332,168 @@ function get(port, host, pathname = '/', connectHost = '127.0.0.1') {
   })
 }
 
+function sealUnitDependencies(context, commandRunner) {
+  const violations = []
+  const forbidden = () => { violations.push('real dependency'); throw new Error('unit dependency seal: real clock, process or socket') }
+  const mocks = [context.mock.method(Date, 'now', forbidden)]
+  const OriginalDate = Date
+  mocks.push(context.mock.method(globalThis, 'Date', new Proxy(OriginalDate, {
+    apply: forbidden,
+    construct: (target, args) => args.length ? Reflect.construct(target, args) : forbidden(),
+  })))
+  mocks.push(context.mock.method(performance, 'now', forbidden))
+  mocks.push(context.mock.method(process.hrtime, 'bigint', forbidden))
+  mocks.push(context.mock.method(process, 'hrtime', Object.assign(forbidden, { bigint: forbidden })))
+  for (const name of ['setTimeout', 'setInterval', 'setImmediate']) {
+    mocks.push(context.mock.method(promiseTimers, name, forbidden))
+  }
+  for (const name of ['setTimeout', 'setInterval']) {
+    mocks.push(context.mock.method(globalThis, name, forbidden))
+    mocks.push(context.mock.method(timers, name, forbidden))
+  }
+  for (const name of ['execFileSync', 'execSync', 'spawnSync', 'spawn', 'execFile', 'exec', 'fork']) {
+    mocks.push(context.mock.method(childProcess.default, name, name === 'execFileSync' && commandRunner ? commandRunner : forbidden))
+  }
+  mocks.push(context.mock.method(workerThreads, 'Worker', forbidden))
+  mocks.push(context.mock.method(net.Socket.prototype, 'connect', forbidden))
+  mocks.push(context.mock.method(net.Server.prototype, 'listen', forbidden))
+  mocks.push(context.mock.method(http.default, 'request', forbidden))
+  syncBuiltinESMExports()
+  context.after(() => {
+    for (const mock of mocks) mock.mock.restore()
+    syncBuiltinESMExports()
+    assert.deepEqual(violations, [], 'unit tests must never attempt a real clock, process or socket, even if the error is caught')
+  })
+  return violations
+}
+
+test('the independent unit seal rejects the named Date, performance, hrtime and timer entry points', (context) => {
+  const violations = sealUnitDependencies(context)
+  for (const read of [() => Date.now(), () => new Date(), () => Date(), () => performance.now(),
+    () => setTimeout(() => {}, 0), () => setInterval(() => {}, 0),
+    () => timers.setTimeout(() => {}, 0), () => timers.setInterval(() => {}, 0),
+    () => process.hrtime(), () => process.hrtime.bigint(),
+    () => promiseTimers.setTimeout(0), () => promiseTimers.setInterval(0), () => promiseTimers.setImmediate()]) {
+    assert.throws(read, /unit dependency seal/)
+  }
+  assert.equal(violations.length, 13)
+  violations.length = 0
+})
+
+test('markdown regex and table control flow retain their existing matches and non-matches', { timeout: 2000 }, async () => {
+  const { inlineMarkdown, renderMarkdown } = await import('../../../../plugin/bin/wt-artifact-server.mjs?unit')
+  for (const [input, expected] of [['[label](url)', '<a href="url">label</a>'], ['[a b](x)', '<a href="x">a b</a>'],
+    ['[x](a b)', '[x](a b)'], ['[](x)', '[](x)'], ['[x](y)z', '<a href="y">x</a>z']]) {
+    assert.equal(inlineMarkdown(input), expected)
+  }
+  for (const [input, fragment] of [['- item', '<ul>\n<li>item</li>\n</ul>'], ['+ item', '<li>item</li>'],
+    ['* item', '<li>item</li>'], ['# heading', '<h1>heading</h1>'], ['###### six', '<h6>six</h6>'],
+    ['####### seven', '<p>####### seven</p>'], ['# ', '<p># </p>'], ['- ', '<p>- </p>']]) {
+    assert.ok(renderMarkdown(input, 'fixture').html.includes(fragment), input)
+  }
+  const table = renderMarkdown('| a | b |\n| --- | --- |\n| c | d |\n# after', 'fixture').html
+  assert.match(table, /<th>a<\/th><th>b<\/th>/)
+  assert.match(table, /<td>c<\/td><td>d<\/td>/)
+  assert.match(table, /<\/table><\/div>\n<h1>after<\/h1>/)
+  assert.equal(inlineMarkdown('['.repeat(4000)), '['.repeat(4000))
+  assert.match(renderMarkdown('- ' + ' '.repeat(4000), 'fixture').html, /<li>/)
+  assert.match(renderMarkdown('# ' + ' '.repeat(4000), 'fixture').html, /<h1>/)
+})
+
+test('state directory precedence and project-name trimming retain existing behavior', () => {
+  for (const platform of ['linux', 'darwin', 'win32']) {
+    assert.equal(artifactStateDir({ XDG_STATE_HOME: '/chosen' }, '/home', platform), path.join('/chosen', 'wt-artifact-server'))
+  }
+  assert.equal(artifactStateDir({}, '/home', 'darwin'), path.join('/home', 'Library', 'Application Support', 'wt-artifact-server'))
+  assert.equal(artifactStateDir({ LOCALAPPDATA: '/local' }, '/home', 'win32'), path.join('/local', 'wt-artifact-server'))
+  assert.equal(artifactStateDir({}, '/home', 'win32'), path.join('/home', 'AppData', 'Local', 'wt-artifact-server'))
+  assert.equal(artifactStateDir({}, '/home', 'linux'), path.join('/home', '.local', 'state', 'wt-artifact-server'))
+})
+
+test('default project names preserve matches, non-matches and long hyphen runs', { timeout: 2000 }, (context) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'wt-project-names-'))
+  context.after(() => rmSync(dir, { recursive: true, force: true }))
+  const env = { WT_ARTIFACT_SERVER_TEST_MODE: '1', WT_ARTIFACT_SERVER_TEST_GIT_ROOT: dir }
+  mkdirSync(path.join(dir, '.claude', 'reports'), { recursive: true })
+  const result = configuredRoots(env, dir)
+  assert.equal(result[0].name, `${path.basename(dir)}-reports`)
+  for (const [value, expected] of [['--name--', 'name'], ['a-b', 'a-b'], ['---', 'project'], ['-'.repeat(200) + 'x', 'x']]) {
+    const root = path.join(dir, value)
+    mkdirSync(path.join(root, '.claude', 'reports'), { recursive: true })
+    assert.equal(configuredRoots({ ...env, WT_ARTIFACT_SERVER_TEST_GIT_ROOT: root }, root)[0].name, `${expected}-reports`)
+  }
+})
+
+function unitCommands(commands, calls, resolved) {
+  return (command, args) => {
+    calls.push([command, ...args])
+    if (command !== 'tailscale' || !resolved()) return absent()
+    const result = commands[args[0]]
+    if (typeof result === 'number') throw Object.assign(new Error('fixture exit'), { status: result })
+    assert.equal(typeof result, 'string', `unexpected fixture command ${args[0]}`)
+    return result
+  }
+}
+
+async function unitFixture(context, { pathResolution = false } = {}) {
+  const { createArtifactTailnetAdmission } = await import('../../../../plugin/bin/wt-artifact-server.mjs?unit')
+  sealUnitDependencies(context)
+  let clock = 0, attempts = 0, resolved = !pathResolution
+  const commands = { ip: 2, status: outputs(['status']), serve: outputs(['serve']) }
+  const calls = [], listeners = [], writes = [], bound = new Set(['127.0.0.1'])
+  const env = pathResolution ? {} : { WT_ARTIFACT_SERVER_TAILSCALE_BINARY: 'tailscale' }
+  const options = { platform: 'linux', wsl: false, exists: () => false, env, now: () => clock }
+  const run = unitCommands(commands, calls, () => resolved)
+  const detect = () => detectTailscale(PORT, run, options)
+  const initial = detect()
+  const state = { port: PORT, pid: 123, baseUrl: `http://localhost:${PORT}`, roots: [] }
+  const service = { requestedPort: PORT, discovery: state, shuttingDown: false,
+    writeDiscovery: () => writes.push(structuredClone(state)),
+    listen: async (address) => {
+      if (bound.has(address)) return
+      listeners.push(address)
+      if (address === '192.0.2.1') throw Object.assign(new Error('fixture unowned address'), { code: 'EADDRNOTAVAIL' })
+      bound.add(address)
+    },
+  }
+  const admission = createArtifactTailnetAdmission(service, { tailscale: initial, now: () => clock,
+    detect: () => { attempts++; return detect() } })
+  admission.publish(initial)
+  writes.length = 0
+  return { port: PORT, commands, calls, listeners, writes, service, admission, read: () => structuredClone(state),
+    attempts: () => attempts, resolve: () => { resolved = true }, advance: (value) => { clock = value },
+    get: async (host) => { const result = admission.request(host); await result.recovery; return result.status },
+  }
+}
+
 test('status names unavailable detection and a known route that will fail with 421', async (context) => {
-  const server = await fixture(context)
-  const result = await cli(['status'], server.env, server.dir)
-  assert.equal(result.code, 0)
-  assert.match(result.stdout, /tailnetDetection: unavailable/)
-  assert.match(result.stdout, /remote links will fail \(421\)/)
+  const { runArtifactServer } = await import('../../../../plugin/bin/wt-artifact-server.mjs?unit')
+  const server = await unitFixture(context)
+  let result = ''
+  const code = await runArtifactServer(['status'], { readDiscovery: server.read,
+    probe: async () => ({ kind: 'ours', health: { pid: 123 } }),
+    stdout: { write: (text) => { result += text } } })
+  assert.equal(code, 0, 'status command must exit successfully')
+  assert.match(result, /tailnetDetection: unavailable/)
+  assert.match(result, /remote links will fail \(421\)/)
 })
 
 test('first tailnet Host retries failed startup detection and publishes recovered state', async (context) => {
-  const server = await fixture(context, { pathResolution: true })
+  const server = await unitFixture(context, { pathResolution: true })
   assert.equal(server.read().tailnetDetection.status, 'unavailable')
   assert.equal(server.read().tailnetBinary, null)
-  writeFileSync(path.join(server.dir, 'ip'), "console.log('192.0.2.1')\n")
-  writeFileSync(path.join(server.dir, 'resolved'), '')
-  assert.equal(await get(server.port, 'evil.example'), 421)
+  server.commands.ip = '192.0.2.1'
+  server.resolve()
+  assert.equal(await server.get('evil.example'), 421)
   assert.equal(server.read().tailnetDetection.status, 'unavailable', 'unrelated hosts must not trigger recovery')
-  await get(server.port, DNS)
-  const state = await waitFor(() => server.read()?.tailnetDetection.status === 'available' && server.read())
-  assert.equal(await get(server.port, DNS), 200, 'the next tailnet Host must recover without restarting')
+  await server.get(DNS)
+  const state = server.read()
+  assert.equal(server.writes.length, 1, 'each recovery must call the production discovery writer once')
+  assert.deepEqual(server.writes.at(-1), state, 'the discovery writer must receive the recovered payload')
+  assert.equal(await server.get(DNS), 200, 'the next tailnet Host must recover without restarting')
   assert.equal(state.tailnetDetection.status, 'available')
   assert.equal(state.remoteUrl, `https://${DNS}/artifacts`)
-  const listeners = existsSync(path.join(server.dir, 'listeners')) ? readFileSync(path.join(server.dir, 'listeners'), 'utf8').trim().split('\n') : []
+  const listeners = server.listeners
   await context.test('recovery listener wiring', () => {
     assert.deepEqual(listeners, ['192.0.2.1'], 'recovery must attempt the detected non-loopback listener')
   })
@@ -365,112 +506,129 @@ test('first tailnet Host retries failed startup detection and publishes recovere
   await context.test('recovery Serve route persistence', () => {
     assert.equal(state.tailnetServeUrl, `https://${DNS}/artifacts`, 'recovery must publish its Serve route')
   })
-  assert.equal(await get(server.port, 'evil.example'), 421)
-  assert.equal(await get(server.port, 'evil.ts.net'), 421, 'a tailnet-shaped Host is not automatically trusted')
+  assert.equal(await server.get('evil.example'), 421)
+  assert.equal(await server.get('evil.ts.net'), 421, 'a tailnet-shaped Host is not automatically trusted')
 })
 
 test('fully qualified tailnet Hosts recover and admit only the detected hostname and port', async (context) => {
-  const server = await fixture(context)
-  writeFileSync(path.join(server.dir, 'ip'), "console.log('127.0.0.1')")
+  const server = await unitFixture(context)
+  server.commands.ip = '127.0.0.1'
   const dotted = `${DNS.toUpperCase()}.:${server.port}`
-  assert.equal(await get(server.port, dotted), 421)
-  const recovered = await waitFor(() => server.read()?.tailnetDetection.status === 'available', 3000).catch(() => false)
+  assert.equal(await server.get(dotted), 421)
+  const recovered = server.read().tailnetDetection.status === 'available'
   assert.ok(recovered, 'a fully qualified Host must trigger recovery after unavailable startup detection')
   for (const host of [dotted, `${DNS}.`, DNS, `${DNS}:${server.port}`]) {
-    assert.equal(await get(server.port, host), 200, 'the detected hostname must admit its trailing-dot spelling')
+    assert.equal(await server.get(host), 200, 'the detected hostname must admit its trailing-dot spelling')
   }
   for (const host of ['evil.ts.net.', `${DNS}.:1`, `${DNS}..`, `${DNS}.evil.example`]) {
-    assert.equal(await get(server.port, host), 421, 'normalization must preserve hostname and port admission boundaries')
+    assert.equal(await server.get(host), 421, 'normalization must preserve hostname and port admission boundaries')
   }
 })
 
-test('a SIGTERM-ignoring command times out and releases recovery for a later successful attempt', async (context) => {
-  const server = await fixture(context)
-  writeFileSync(path.join(server.dir, 'ip'), `
-const fs = require('node:fs')
-process.on('SIGTERM', () => {})
-fs.writeFileSync('started', String(process.pid))
-const timer = setInterval(() => {
-  if (!fs.existsSync('release')) return
-  clearInterval(timer)
-  console.log('127.0.0.1')
-}, 10)
-setTimeout(() => process.exit(0), 15000).unref()
-`)
-  try {
-    assert.equal(await get(server.port, DNS), 421)
-    await waitFor(() => existsSync(path.join(server.dir, 'started')))
-    assert.equal(await get(server.port, `localhost:${server.port}`, '/__wt-artifact-server/health'), 200)
-    const timedOut = await waitFor(() => /timeout=5000ms/.test(server.read()?.tailnetDetection.reason), 6500).catch(() => false)
-    assert.ok(timedOut, 'a SIGTERM-ignoring command must settle within its timeout budget')
-    assert.match(server.read().tailnetDetection.reason, /signal=SIGKILL/)
-    writeFileSync(path.join(server.dir, 'ip'), "console.log('127.0.0.1')")
-    writeFileSync(path.join(server.dir, 'clock'), '60001')
-    await get(server.port, DNS)
-    await waitFor(() => server.read()?.tailnetDetection.status === 'available')
-    assert.equal(await get(server.port, DNS), 200, 'the timed-out command must not retain the recovery slot')
-  } finally {
-    // Independent cleanup also releases the old implementation and timeout-guard mutations.
-    writeFileSync(path.join(server.dir, 'release'), '')
-    await waitFor(() => server.read()?.tailnetDetection.status === 'available' || /timeout=5000ms/.test(server.read()?.tailnetDetection.reason))
-  }
-})
-
-function resistTermination(dir, command) {
-  const output = readFileSync(path.join(dir, command), 'utf8')
-  writeFileSync(path.join(dir, command), `
-const fs = require('node:fs')
-process.on('SIGTERM', () => {})
-fs.writeFileSync('started', String(process.pid))
-const timer = setInterval(() => {
-  if (!fs.existsSync('release')) return
-  clearInterval(timer)
-  ${output}
-}, 10)
-setTimeout(() => process.exit(0), 15000).unref()
-`)
-  return output
+function fixtureWorker(url, options, state, fixture) {
+  const worker = new workerThreads.Worker(new URL('./helpers/artifact-tailnet-worker.mjs', import.meta.url), {
+    workerData: { ...options.workerData, module: url.href, fixture },
+    env: { ...process.env, WT_ARTIFACT_SERVER_TAILSCALE_BINARY: 'fixture-only' },
+  })
+  state.workers.push(worker)
+  worker.on('message', (message) => {
+    if (message.entered) state.entered.resolve()
+    if (message.woke) state.woke = true
+    if (message.error) state.errors.push(message.error)
+    if (message.detection) { state.receipts++; state.violations.push(...message.violations) }
+  })
+  return { once: (event, callback) => {
+    if (event !== 'message') worker.once(event, callback)
+    else worker.on('message', (message) => { if (message.detection) callback(message) })
+  } }
 }
 
-function commandErrors(dir) {
-  const file = path.join(dir, 'command-errors')
-  return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []
+async function workerFixture(context, command, resistant = false) {
+  const { createArtifactTailnetAdmission, ArtifactService } = await import('../../../../plugin/bin/wt-artifact-server.mjs?unit')
+  const { detectTailnetInWorker } = await import('../../../../plugin/bin/lib/artifact-tailnet.mjs')
+  const barrier = new SharedArrayBuffer(12)
+  const state = { entered: Promise.withResolvers(), errors: [], workers: [], violations: [], receipts: 0, woke: false }
+  const network = sealArtifactNetwork()
+  let clock = 0, attempts = 0
+  const service = Object.assign(Object.create(ArtifactService.prototype), {
+    requestedPort: PORT, discovery: {}, shuttingDown: false, startToken: 'fixture', registrations: new Map(),
+    listen: async () => {}, writeDiscovery: () => {}, healthIdentity: () => ({ status: 'unknown' }),
+  })
+  const createWorker = (url, options) => fixtureWorker(url, options, state, { command, resistant, barrier, dns: DNS, port: PORT })
+  service.tailnetAdmission = createArtifactTailnetAdmission(service, {
+    tailscale: { detection: { status: 'unavailable' } }, now: () => clock,
+    detect: () => ++attempts === 1 ? detectTailnetInWorker(PORT, { createWorker }) : Promise.resolve(detectTailscale(PORT,
+      (_binary, args) => outputs(args), resolutionOptions('linux'))),
+  })
+  context.after(async () => {
+    Atomics.store(new Int32Array(barrier), 0, 1); Atomics.notify(new Int32Array(barrier), 0)
+    await Promise.all(state.workers.map((worker) => worker.terminate()))
+    network.restore()
+    assert.deepEqual(network.violations, [], 'parent network receipts must be empty at teardown')
+    assert.equal(state.receipts, state.workers.length, 'each worker must send its dependency receipts')
+    assert.deepEqual(state.violations, [], 'worker network receipts must be empty at teardown')
+  })
+  return { service, admission: service.tailnetAdmission, entered: state.entered.promise, barrier, state, errors: state.errors,
+    advance: () => { clock = 60000 }, attempts: () => attempts }
 }
 
-for (const command of ['status', 'serve']) {
-  test(`a SIGTERM-ignoring ${command} command is killed at timeout and releases recovery`, async (context) => {
-    const server = await fixture(context)
-    // Failed address detection still probes status/Serve, while keeping later Host recovery eligible.
-    writeFileSync(path.join(server.dir, 'ip'), 'process.exitCode = 2')
-    const output = resistTermination(server.dir, command)
-    try {
-      assert.equal(await get(server.port, DNS), 421)
-      const pid = await waitFor(() => existsSync(path.join(server.dir, 'started')) && Number(readFileSync(path.join(server.dir, 'started'), 'utf8')))
-      const timedOut = await waitFor(() => commandErrors(server.dir).find((error) => error.command === command), 6500).catch(() => null)
-      assert.ok(timedOut, `a SIGTERM-ignoring ${command} command must be killed within its timeout budget`)
-      assert.equal(timedOut.signal, 'SIGKILL', `${command} must be forcibly killed, not released normally`)
-      assert.equal(timedOut.code, 'ETIMEDOUT')
-      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the timed-out child must no longer exist')
-      await waitFor(() => /exit=2/.test(server.read()?.tailnetDetection.reason))
-      writeFileSync(path.join(server.dir, command), output)
-      writeFileSync(path.join(server.dir, 'ip'), "console.log('127.0.0.1')")
-      writeFileSync(path.join(server.dir, 'clock'), '60001')
-      await get(server.port, DNS)
-      const recovered = await waitFor(() => server.read()?.tailnetServeUrl, 3000).catch(() => null)
-      assert.equal(recovered, `https://${DNS}/artifacts`, `${command} timeout must release the recovery slot for a later attempt`)
-      assert.equal(await get(server.port, DNS), 200)
-    } finally {
-      // Release resistant children even when the timeout or kill signal is mutated.
-      writeFileSync(path.join(server.dir, 'release'), '')
-      await waitFor(() => /exit=2/.test(server.read()?.tailnetDetection.reason) || server.read()?.tailnetDetection.status === 'available')
+function timeoutAdmission(context, command, calls) {
+  let failed = true, clock = 0
+  sealUnitDependencies(context, (_binary, args, options) => {
+    calls.push({ command: args[0], ...options })
+    if (failed && args[0] === command) throw Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT', signal: options.killSignal })
+    if (failed && args[0] === 'ip') throw Object.assign(new Error('fixture failed ip'), { status: 2 })
+    return outputs(args)
+  })
+  // Failed address detection still probes status/serve for diagnostic routes.
+  const detect = () => detectTailscale(PORT, undefined, { ...resolutionOptions('linux'), now: () => clock,
+    env: { WT_ARTIFACT_SERVER_TAILSCALE_BINARY: 'fixture-only' } })
+  const admission = new ArtifactTailnetAdmission({ port: PORT, tailscale: { detection: { status: 'unavailable' } },
+    now: () => clock, detect, listen: async () => {}, publish: () => {} })
+  return { admission, recover: () => { failed = false; clock = 60000 } }
+}
+
+for (const command of ['ip', 'status', 'serve']) {
+  test(`the ${command} production runner receives a five-second SIGKILL budget and releases recovery`, async (context) => {
+    const calls = [], server = timeoutAdmission(context, command, calls)
+    const first = server.admission.request(DNS)
+    assert.equal(first.status, 421)
+    await first.recovery
+    assert.ok(calls.some((call) => call.command === command), `the ${command} command must run through the production runner`)
+    server.recover()
+    await server.admission.request(DNS).recovery
+    assert.equal(server.admission.request(DNS).status, 200)
+    // Every invocation, including the successful recovery, must carry the budget.
+    for (const call of calls) {
+      assert.equal(call.timeout, 5000, `the production runner must receive the five-second budget (${call.command})`)
+      assert.equal(call.killSignal, 'SIGKILL', `the production runner must forcibly terminate timed-out children (${call.command})`)
     }
   })
 }
 
+test('a SIGTERM-ignoring command is really killed within the timeout budget', { timeout: 12000 }, async (context) => {
+    const server = await workerFixture(context, 'ip', true)
+    const first = server.admission.request(DNS)
+    assert.equal(first.status, 421)
+    await first.recovery
+    assert.equal(server.errors.length, 1, 'the resistant command must report its timeout')
+    const { elapsed } = server.errors[0]
+    assert.ok(elapsed < 6500, `the real kill must finish before 6500 ms (elapsed ${elapsed} ms)`)
+    assert.equal(server.errors[0].signal, 'SIGKILL', 'ip must be forcibly killed, not released normally')
+    assert.equal(server.errors[0].code, 'ETIMEDOUT')
+    assert.throws(() => process.kill(server.errors[0].pid, 0), { code: 'ESRCH' }, 'the timed-out child must no longer exist')
+    assert.match(server.admission.tailscale.detection.reason, /signal=SIGKILL/)
+    assert.equal(server.admission.tailscale.dnsName, null, 'the failed address must keep recovery eligible')
+    server.advance()
+    await server.admission.request(DNS).recovery
+    assert.equal(server.admission.tailscale.serveUrl, `https://${DNS}/artifacts`, 'timeout must release the recovery slot for a later attempt')
+    assert.equal(server.admission.request(DNS).status, 200)
+})
+
 const PREVIOUS_RESULTS = [
-  ['partial', "console.log('127.0.0.1')", 'process.exitCode = 2', (state) => state.remoteUrl?.startsWith('http://127.0.0.1:')],
+  ['partial', '127.0.0.1', 2, (state) => state.remoteUrl?.startsWith('http://127.0.0.1:')],
   ['no-tailnet', '', null, (state) => state.tailnetDetection.status === 'no-tailnet'],
-  ['error', 'process.exitCode = 2', null, (state) => /exit=2/.test(state.tailnetDetection.reason)],
+  ['error', 2, null, (state) => /exit=2/.test(state.tailnetDetection.reason)],
 ]
 
 test('repeated partial recovery reuses the bound native tailnet listener', { skip: process.platform !== 'linux' }, async (context) => {
@@ -493,57 +651,108 @@ test('repeated partial recovery reuses the bound native tailnet listener', { ski
 
 for (const [shape, ip, status, matches] of PREVIOUS_RESULTS) {
   test(`a ${shape} result remains retryable after the minute throttle and later admits the Host`, async (context) => {
-    const server = await fixture(context)
-    writeFileSync(path.join(server.dir, 'ip'), ip)
-    if (status) writeFileSync(path.join(server.dir, 'status'), status)
-    assert.equal(await get(server.port, DNS), 421)
-    await waitFor(() => matches(server.read()))
-    writeFileSync(path.join(server.dir, 'ip'), "console.log('127.0.0.1')")
-    writeFileSync(path.join(server.dir, 'status'), `console.log(JSON.stringify({Self:{DNSName:'${DNS}.'}}))`)
-    assert.equal(await get(server.port, DNS), 421, 'the minute throttle must survive an unsuccessful attempt')
+    const server = await unitFixture(context)
+    server.commands.ip = ip
+    if (status) server.commands.status = status
+    assert.equal(await server.get(DNS), 421)
+    assert.ok(matches(server.read()), `${shape} recovery must publish its unsuccessful result`)
+    server.commands.ip = '127.0.0.1'
+    server.commands.status = outputs(['status'])
+    assert.equal(await server.get(DNS), 421, 'the minute throttle must survive an unsuccessful attempt')
     await context.test(`${shape} result does not launch another recovery worker before one minute`, async () => {
-      // A subsequent local response drains the triggering handler's microtasks, including worker creation.
-      assert.equal(await get(server.port, `localhost:${server.port}`, '/__wt-artifact-server/health'), 200)
-      assert.equal(readFileSync(path.join(server.dir, 'attempts'), 'utf8'), 'attempt\n', `${shape} result must not start an early recovery worker`)
+      assert.equal(await server.get(`localhost:${server.port}`), 200)
+      assert.equal(server.attempts(), 1, `${shape} result must not start an early recovery worker`)
     })
-    writeFileSync(path.join(server.dir, 'clock'), '60001')
-    await get(server.port, DNS)
-    const recovered = await waitFor(() => server.read()?.tailnetDetection.status === 'available' && server.read()?.tailnetServeUrl, 3000).catch(() => null)
+    server.advance(59999)
+    assert.equal(await server.get(DNS), 421, 'the full minute must elapse before recovery')
+    assert.equal(server.attempts(), 1, 'the final millisecond must remain throttled')
+    server.advance(60000)
+    await server.get(DNS)
+    const recovered = server.read().tailnetDetection.status === 'available' && server.read().tailnetServeUrl
     assert.ok(recovered, `${shape} results must remain eligible for a retry after one minute`)
-    assert.equal(await get(server.port, DNS), 200, `${shape} recovery must admit the next matching Host`)
+    assert.equal(await server.get(DNS), 200, `${shape} recovery must admit the next matching Host`)
+    assert.equal(server.attempts(), 2, 'exactly one attempt per eligible minute')
   })
 }
 
+test('recovery does not publish or bind after shutdown begins', async (context) => {
+  const server = await unitFixture(context)
+  let release
+  let stopped = false
+  const pending = new Promise((resolve) => { release = resolve })
+  let listens = 0, publishes = 0
+  const admission = new ArtifactTailnetAdmission({ port: PORT, tailscale: server.admission.tailscale,
+    now: () => 0, detect: () => pending, stopped: () => stopped,
+    listen: () => { listens++ }, publish: () => { publishes++ },
+  })
+  const first = admission.request(DNS)
+  assert.equal(first.status, 421)
+  stopped = true
+  release({ ip: '192.0.2.1', dnsName: DNS, detection: { status: 'available' } })
+  await first.recovery
+  assert.equal(listens, 0, 'shutdown must not bind a listener')
+  assert.equal(publishes, 0, 'shutdown must not publish recovery')
+  assert.equal(admission.request(DNS).status, 421, 'shutdown must retain the last admission state')
+})
+
+test('shutdown during pending binding closes the late listener without publishing', async (context) => {
+  const server = await unitFixture(context)
+  const binding = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  let closed = 0
+  server.commands.ip = '192.0.2.2'
+  server.service.listen = () => { entered.resolve(); return binding.promise }
+  const first = server.admission.request(DNS)
+  await entered.promise
+  server.service.shuttingDown = true
+  binding.resolve({ close: () => { closed++ } })
+  await first.recovery
+  assert.equal(server.writes.length, 0, 'shutdown during binding must not publish recovery')
+  assert.equal(closed, 1, 'a listener resolving after shutdown must be closed')
+})
+
+function assertDetectionPending(server) {
+  const cells = new Int32Array(server.barrier)
+  assert.equal(Atomics.load(cells, 1), 0, 'the worker must not have returned from Atomics.wait during health')
+  assert.equal(Atomics.load(cells, 2), 0, 'detection must not have completed during health')
+  assert.equal(server.state.woke, false, 'no woke message may arrive during health')
+  assert.equal(server.state.receipts, 0, 'no detection result may arrive during health')
+}
+
+async function releaseBlockedWorker(server) {
+  const cells = new Int32Array(server.barrier)
+  for (let turn = 0; turn < 10000; turn++) {
+    assertDetectionPending(server)
+    if (Atomics.notify(cells, 0, 1) === 1) return
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.fail('worker must register an actual blocking waiter before release')
+}
+
 for (const command of ['ip', 'status', 'serve']) {
-  test(`local health completes while request recovery waits for the ${command} detection command`, async (context) => {
-    const server = await fixture(context)
-    writeFileSync(path.join(server.dir, 'ip'), "console.log('127.0.0.1')")
-    const output = readFileSync(path.join(server.dir, command), 'utf8')
-    writeFileSync(path.join(server.dir, command), `
-const fs = require('node:fs')
-fs.appendFileSync('started', 'attempt\\n')
-const timer = setInterval(() => {
-  if (!fs.existsSync('release')) return
-  clearInterval(timer)
-  ${output}
-}, 10)
-`)
-    const triggering = get(server.port, DNS)
-    await waitFor(() => existsSync(path.join(server.dir, 'started')))
-    let timer
+  test(`local health completes while request recovery waits for the ${command} detection command`, { timeout: 10000 }, async (context) => {
+    const server = await workerFixture(context, command)
+    const triggering = server.admission.request(DNS)
+    await server.entered
     try {
-      const local = get(server.port, `localhost:${server.port}`, '/__wt-artifact-server/health')
-      const result = await Promise.race([local, new Promise((resolve) => { timer = setTimeout(() => resolve('blocked'), 1000) })])
-      assert.equal(result, 200, 'a local health request must complete before the detection command is released')
-      writeFileSync(path.join(server.dir, 'clock'), '60001')
-      assert.equal(await get(server.port, DNS), 421, 'concurrent triggering requests use the current admission decision')
-      assert.equal(readFileSync(path.join(server.dir, 'started'), 'utf8'), 'attempt\n', 'concurrent requests must share one in-flight attempt even past the throttle')
+      assertDetectionPending(server)
+      const completed = Promise.withResolvers()
+      let status
+      const response = { writeHead: (code) => { status = code }, end: () => completed.resolve() }
+      await server.service.handler({ method: 'GET', headers: { host: `localhost:${PORT}` }, url: '/__wt-artifact-server/health' }, response)
+      await completed.promise
+      assert.equal(status, 200, 'a local health request must complete before the detection command is released')
+      assertDetectionPending(server)
+      server.advance()
+      assert.equal(server.admission.request(DNS).status, 421, 'concurrent triggering requests use the current admission decision')
+      assert.equal(server.attempts(), 1, 'concurrent requests must share one in-flight attempt even past the throttle')
+      await releaseBlockedWorker(server)
     } finally {
-      clearTimeout(timer)
-      writeFileSync(path.join(server.dir, 'release'), '')
-      await triggering
-      await waitFor(() => server.read()?.tailnetDetection.status === 'available')
+      Atomics.store(new Int32Array(server.barrier), 0, 1)
+      Atomics.notify(new Int32Array(server.barrier), 0)
+      await triggering.recovery
     }
-    assert.equal(await get(server.port, DNS), 200)
+    assert.equal(server.state.woke, true, 'the worker must report returning from its blocking wait')
+    assert.equal(server.admission.request(DNS).status, 200)
   })
 }
