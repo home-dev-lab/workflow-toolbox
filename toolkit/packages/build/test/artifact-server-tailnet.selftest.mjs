@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import * as childProcess from 'node:child_process'
 import { spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import * as http from 'node:http'
 import * as net from 'node:net'
+import https from 'node:https'
+import dns from 'node:dns'
+import dgram from 'node:dgram'
 import timers from 'node:timers'
 import promiseTimers from 'node:timers/promises'
 import { performance } from 'node:perf_hooks'
@@ -332,32 +335,39 @@ function get(port, host, pathname = '/', connectHost = '127.0.0.1') {
   })
 }
 
-function sealUnitDependencies(context, commandRunner) {
+const DNS_QUERIES = ['lookup', 'resolve', 'resolve4', 'resolve6', 'reverse']
+
+// Test-owned: the entry points a unit test must never reach, independent of the code under test.
+function unitSealedEntryPoints() {
+  return [
+    [Date, ['now']], [performance, ['now', 'mark']], [process, ['uptime']], [process.hrtime, ['bigint']],
+    [promiseTimers, ['setTimeout', 'setInterval', 'setImmediate']], [timers, ['setTimeout', 'setInterval']],
+    [globalThis, ['setTimeout', 'setInterval', 'fetch']], [AbortSignal, ['timeout']],
+    [childProcess.default, ['execSync', 'spawnSync', 'spawn', 'execFile', 'exec', 'fork']],
+    [childProcess.ChildProcess.prototype, ['spawn']],
+    [net.Socket.prototype, ['connect']], [net.Server.prototype, ['listen']],
+    [http.default, ['request', 'get']], [https, ['request', 'get']],
+    [dns, DNS_QUERIES], [dns.promises, DNS_QUERIES], [dns.Resolver.prototype, DNS_QUERIES.slice(1)],
+    [dgram, ['createSocket']], [dgram.Socket.prototype, ['send', 'bind']],
+  ]
+}
+
+function sealUnitDependencies(context, commandRunner, workerDouble) {
   const violations = []
-  const forbidden = () => { violations.push('real dependency'); throw new Error('unit dependency seal: real clock, process or socket') }
-  const mocks = [context.mock.method(Date, 'now', forbidden)]
+  // A plain function, so `new Worker()` and other constructor calls are recorded rather than failing as TypeError.
+  const forbidden = function forbidden() { violations.push('real dependency'); throw new Error('unit dependency seal: real clock, process or socket') }
+  const mocks = []
+  for (const [object, names] of unitSealedEntryPoints()) {
+    for (const name of names) mocks.push(context.mock.method(object, name, forbidden))
+  }
   const OriginalDate = Date
   mocks.push(context.mock.method(globalThis, 'Date', new Proxy(OriginalDate, {
     apply: forbidden,
     construct: (target, args) => args.length ? Reflect.construct(target, args) : forbidden(),
   })))
-  mocks.push(context.mock.method(performance, 'now', forbidden))
-  mocks.push(context.mock.method(process.hrtime, 'bigint', forbidden))
   mocks.push(context.mock.method(process, 'hrtime', Object.assign(forbidden, { bigint: forbidden })))
-  for (const name of ['setTimeout', 'setInterval', 'setImmediate']) {
-    mocks.push(context.mock.method(promiseTimers, name, forbidden))
-  }
-  for (const name of ['setTimeout', 'setInterval']) {
-    mocks.push(context.mock.method(globalThis, name, forbidden))
-    mocks.push(context.mock.method(timers, name, forbidden))
-  }
-  for (const name of ['execFileSync', 'execSync', 'spawnSync', 'spawn', 'execFile', 'exec', 'fork']) {
-    mocks.push(context.mock.method(childProcess.default, name, name === 'execFileSync' && commandRunner ? commandRunner : forbidden))
-  }
-  mocks.push(context.mock.method(workerThreads, 'Worker', forbidden))
-  mocks.push(context.mock.method(net.Socket.prototype, 'connect', forbidden))
-  mocks.push(context.mock.method(net.Server.prototype, 'listen', forbidden))
-  mocks.push(context.mock.method(http.default, 'request', forbidden))
+  mocks.push(context.mock.method(childProcess.default, 'execFileSync', commandRunner ?? forbidden))
+  mocks.push(context.mock.method(workerThreads, 'Worker', workerDouble ?? forbidden))
   syncBuiltinESMExports()
   context.after(() => {
     for (const mock of mocks) mock.mock.restore()
@@ -367,16 +377,20 @@ function sealUnitDependencies(context, commandRunner) {
   return violations
 }
 
-test('the independent unit seal rejects the named Date, performance, hrtime and timer entry points', (context) => {
+test('the independent unit seal rejects the named clock, timer, process and network entry points', (context) => {
   const violations = sealUnitDependencies(context)
-  for (const read of [() => Date.now(), () => new Date(), () => Date(), () => performance.now(),
-    () => setTimeout(() => {}, 0), () => setInterval(() => {}, 0),
+  const reads = [() => Date.now(), () => new Date(), () => Date(), () => performance.now(), () => performance.mark('x'),
+    () => process.uptime(), () => setTimeout(() => {}, 0), () => setInterval(() => {}, 0),
     () => timers.setTimeout(() => {}, 0), () => timers.setInterval(() => {}, 0),
-    () => process.hrtime(), () => process.hrtime.bigint(),
-    () => promiseTimers.setTimeout(0), () => promiseTimers.setInterval(0), () => promiseTimers.setImmediate()]) {
-    assert.throws(read, /unit dependency seal/)
-  }
-  assert.equal(violations.length, 13)
+    () => process.hrtime(), () => process.hrtime.bigint(), () => AbortSignal.timeout(1),
+    () => promiseTimers.setTimeout(0), () => promiseTimers.setInterval(0), () => promiseTimers.setImmediate(),
+    () => childProcess.default.execFileSync('x'), () => new childProcess.ChildProcess().spawn({ file: 'x' }),
+    () => new workerThreads.Worker('x'), () => fetch('http://127.0.0.1:1/'), () => https.request('https://127.0.0.1:1/'),
+    () => dns.resolve4('fixture.invalid', () => {}), () => new dns.Resolver().resolve4('fixture.invalid', () => {}),
+    () => dns.promises.lookup('fixture.invalid'), () => dgram.createSocket('udp4'),
+    () => new net.Socket().connect(1, '127.0.0.1')]
+  for (const read of reads) assert.throws(read, { message: /^unit dependency seal:/ })
+  assert.equal(violations.length, reads.length)
   violations.length = 0
 })
 
@@ -525,6 +539,17 @@ test('fully qualified tailnet Hosts recover and admit only the detected hostname
   }
 })
 
+// Ask each worker for its final network receipts, so attempts made after detection are not missed.
+function auditWorker(worker, state) {
+  return new Promise((resolve) => {
+    const answer = (message) => { if (message?.audit) { state.audits++; state.violations.push(...message.audit); done() } }
+    const done = () => { worker.off('message', answer); worker.off('exit', done); resolve() }
+    worker.on('message', answer)
+    worker.once('exit', done)
+    worker.postMessage({ audit: true })
+  })
+}
+
 function fixtureWorker(url, options, state, fixture) {
   const worker = new workerThreads.Worker(new URL('./helpers/artifact-tailnet-worker.mjs', import.meta.url), {
     workerData: { ...options.workerData, module: url.href, fixture },
@@ -547,7 +572,7 @@ async function workerFixture(context, command, resistant = false) {
   const { createArtifactTailnetAdmission, ArtifactService } = await import('../../../../plugin/bin/wt-artifact-server.mjs?unit')
   const { detectTailnetInWorker } = await import('../../../../plugin/bin/lib/artifact-tailnet.mjs')
   const barrier = new SharedArrayBuffer(12)
-  const state = { entered: Promise.withResolvers(), errors: [], workers: [], violations: [], receipts: 0, woke: false }
+  const state = { entered: Promise.withResolvers(), errors: [], workers: [], violations: [], receipts: 0, audits: 0, woke: false }
   const network = sealArtifactNetwork()
   let clock = 0, attempts = 0
   const service = Object.assign(Object.create(ArtifactService.prototype), {
@@ -562,10 +587,12 @@ async function workerFixture(context, command, resistant = false) {
   })
   context.after(async () => {
     Atomics.store(new Int32Array(barrier), 0, 1); Atomics.notify(new Int32Array(barrier), 0)
+    await Promise.all(state.workers.map((worker) => auditWorker(worker, state)))
     await Promise.all(state.workers.map((worker) => worker.terminate()))
     network.restore()
     assert.deepEqual(network.violations, [], 'parent network receipts must be empty at teardown')
     assert.equal(state.receipts, state.workers.length, 'each worker must send its dependency receipts')
+    assert.equal(state.audits, state.workers.length, 'each worker must answer the final network audit')
     assert.deepEqual(state.violations, [], 'worker network receipts must be empty at teardown')
   })
   return { service, admission: service.tailnetAdmission, entered: state.entered.promise, barrier, state, errors: state.errors,
@@ -605,6 +632,25 @@ for (const command of ['ip', 'status', 'serve']) {
     }
   })
 }
+
+test('the default detector runs detection in a worker, never on the main thread', { timeout: 5000 }, async (context) => {
+  const constructed = Promise.withResolvers(), workers = []
+  class RecordingWorker extends EventEmitter {
+    constructor(url, options) { super(); workers.push({ url: String(url), options, worker: this }); constructed.resolve() }
+  }
+  sealUnitDependencies(context, undefined, RecordingWorker)
+  const admission = new ArtifactTailnetAdmission({ port: PORT, tailscale: { detection: { status: 'unavailable' } },
+    now: () => 0, listen: async () => {} })
+  const first = admission.request(DNS)
+  assert.equal(first.status, 421, 'the main thread answers while detection is pending')
+  // A main-thread detector settles recovery without constructing a worker; that must fail by assertion, not hang.
+  await Promise.race([constructed.promise, first.recovery])
+  assert.equal(workers.length, 1, 'the default detector must start exactly one worker')
+  assert.match(workers[0].url, /\/artifact-tailnet\.mjs$/, 'the worker must run the tailnet detection module')
+  assert.equal(workers[0].options.workerData.artifactTailnetPort, PORT, 'the worker must receive the served port')
+  workers[0].worker.emit('message', { status: 'unavailable', reason: 'fixture' })
+  await first.recovery
+})
 
 test('a SIGTERM-ignoring command is really killed within the timeout budget', { timeout: 12000 }, async (context) => {
     const server = await workerFixture(context, 'ip', true)
