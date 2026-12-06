@@ -24,12 +24,14 @@ function nonEmpty(value) {
 
 export function artifactStateDir(env = process.env, home = homedir(), platform = process.platform) {
   const xdg = nonEmpty(env.XDG_STATE_HOME)
-  const base = xdg ?? (platform === 'darwin'
-    ? path.join(home, 'Library', 'Application Support')
-    : platform === 'win32'
-      ? nonEmpty(env.LOCALAPPDATA) ?? path.join(home, 'AppData', 'Local')
-      : path.join(home, '.local', 'state'))
+  const base = xdg ?? defaultArtifactStateBase(env, home, platform)
   return path.join(base, 'wt-artifact-server')
+}
+
+function defaultArtifactStateBase(env, home, platform) {
+  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support')
+  if (platform === 'win32') return nonEmpty(env.LOCALAPPDATA) ?? path.join(home, 'AppData', 'Local')
+  return path.join(home, '.local', 'state')
 }
 
 export function artifactDiscoveryPath(env = process.env, home = homedir(), platform = process.platform) {
@@ -248,6 +250,8 @@ export function normalizeRoots(roots) {
 function projectRoot(cwd, env) {
   const testRoot = env.WT_ARTIFACT_SERVER_TEST_MODE === '1' ? nonEmpty(env.WT_ARTIFACT_SERVER_TEST_GIT_ROOT) : null
   if (testRoot) return realpathSync(testRoot)
+  // Git intentionally follows the caller's PATH, just like the CLI's other Git commands.
+  // eslint-disable-next-line sonarjs/no-os-command-from-path
   const result = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
   return result.status === 0 && path.isAbsolute(result.stdout.trim()) ? result.stdout.trim() : path.resolve(cwd)
 }
@@ -265,11 +269,18 @@ export function configuredRoots(env = process.env, cwd = process.cwd()) {
     }))
   }
   const root = projectRoot(cwd, env)
-  const projectName = path.basename(root).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project'
+  const projectName = trimProjectHyphens(path.basename(root).replace(/[^A-Za-z0-9._-]+/g, '-')) || 'project'
   return normalizeRoots([
     { name: `${projectName}-reports`, path: path.join(root, '.claude', 'reports') },
     { name: `${projectName}-worktrees`, path: path.join(root, '.claude', 'worktrees') },
   ].filter((entry) => existsSync(entry.path)))
+}
+
+function trimProjectHyphens(value) {
+  let start = 0, end = value.length
+  while (start < end && value[start] === '-') start++
+  while (end > start && value[end - 1] === '-') end--
+  return value.slice(start, end)
 }
 
 function parseDiscovery(text) {
@@ -408,7 +419,8 @@ function resolveTailscale(run = runTailscaleCommand, options = {}) {
   const context = artifactBinaryContext(options)
   const { platform, env } = context
   const configured = env.WT_ARTIFACT_SERVER_TAILSCALE_BINARY
-  const startedAt = Date.now()
+  const now = options.now ?? Date.now
+  const startedAt = now()
   let failedCommand
   try {
     const resolved = configured
@@ -416,7 +428,7 @@ function resolveTailscale(run = runTailscaleCommand, options = {}) {
       : runArtifactBinary('tailscale', ['ip', '-4'], run, context)
     return { command: resolved.command, via: tailscaleVia(resolved.command, platform), ipOutput: resolved.output }
   } catch (error) {
-    if (configured) return { failure: tailscaleFailureReason(error, Date.now() - startedAt), command: configured }
+    if (configured) return { failure: tailscaleFailureReason(error, now() - startedAt), command: configured }
     failedCommand = error.artifactBinary
   }
   if (!context.wsl && platform !== 'win32') return { failure: 'could not run tailscale from PATH or its standard install location', command: failedCommand }

@@ -37,12 +37,14 @@ import { handleHelpFlag } from './lib/cli-help.mjs'
 import { markdownTitle } from './lib/artifact-markdown-title.mjs'
 import { closeMarkdownFence, markdownFenceTag, markdownScripts, MERMAID_FILE } from './lib/artifact-mermaid.mjs'
 import { artifactMermaidRouteIndex, artifactMermaidRouteMatches, readArtifactAsset } from './lib/host/artifact-assets.mjs'
-import { createTailnetRetry, detectTailnetInWorker, formatTailnetStatus, normalizeTailnetHost } from './lib/artifact-tailnet.mjs'
+import { formatTailnetStatus, normalizeTailnetHost } from './lib/artifact-tailnet.mjs'
+import { ArtifactTailnetAdmission } from './lib/artifact-tailnet-admission.mjs'
 import { hostProcfs } from './lib/host/procfs.mjs'
 import { hostAdapter } from './lib/host/adapter.mjs'
 import { acquireArtifactControlClaim } from './lib/host/artifact-control-claim.mjs'
 import { resolveWorkflowToolboxOption } from './lib/plugin-options.mjs'
 import { signalProcess } from './lib/host/process-signal-boundary.mjs'
+import { isInvokedDirectly } from './lib/host/entry-guard.mjs'
 
 const HELP = `wt-artifact-server - serve registered artifacts through local or tailnet URLs
 
@@ -88,10 +90,25 @@ function escapeHtml(value) {
     .replaceAll('"', '&quot;').replaceAll("'", '&#39;')
 }
 
-function inlineMarkdown(value) {
-  return value.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+export function inlineMarkdown(value) {
+  const formatted = value.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/__([^_]+)__/g, '<strong>$1</strong>').replace(/\*([^*]+)\*/g, '<em>$1</em>')
-    .replace(/\[([^\]]+)\]\(([^\s)]+)\)/g, '<a href="$2">$1</a>')
+  return markdownLinks(formatted)
+}
+
+function markdownLinks(value) {
+  let result = '', offset = 0, opening = value.indexOf('[')
+  while (opening !== -1) {
+    const closing = value.indexOf(']', opening + 1)
+    if (closing === -1) break
+    const url = value.slice(closing + 1).match(/^\(([^\s)]+)\)/)
+    if (closing > opening + 1 && url) {
+      result += value.slice(offset, opening) + `<a href="${url[1]}">${value.slice(opening + 1, closing)}</a>`
+      offset = closing + 1 + url[0].length
+      opening = value.indexOf('[', offset)
+    } else opening = value.indexOf('[', closing + 1)
+  }
+  return result + value.slice(offset)
 }
 
 function tableCells(line) {
@@ -144,18 +161,20 @@ function markdownTable({ line, lines, lineIndex }, flush) {
     const cells = tableCells(lines[nextIndex])
     if (!cells || cells.length > headers.length) break
     while (cells.length < headers.length) cells.push('')
-    body.push(`<tr>${cells.map((cell) => `<td>${inlineMarkdown(cell)}</td>`).join('')}</tr>`)
+    const row = cells.map((cell) => `<td>${inlineMarkdown(cell)}</td>`).join('')
+    body.push(`<tr>${row}</tr>`)
     nextIndex += 1
   }
   return { headers, body, nextIndex }
 }
 
 function renderTable(table) {
-  return `<div class="table-scroll"><table><thead><tr>${table.headers.map((cell) => `<th>${inlineMarkdown(cell)}</th>`).join('')}</tr></thead><tbody>${table.body.join('')}</tbody></table></div>`
+  const headers = table.headers.map((cell) => `<th>${inlineMarkdown(cell)}</th>`).join('')
+  return `<div class="table-scroll"><table><thead><tr>${headers}</tr></thead><tbody>${table.body.join('')}</tbody></table></div>`
 }
 
 function markdownListItem(line, { output, listOpen, flushParagraph, openList }) {
-  const item = /^[-*+]\s+(.+)$/.exec(line)
+  const item = markdownLineToken(line, /^[-*+]/)
   if (!item) return false
   flushParagraph()
   if (!listOpen) output.push('<ul>')
@@ -164,7 +183,25 @@ function markdownListItem(line, { output, listOpen, flushParagraph, openList }) 
   return true
 }
 
-function renderMarkdown(source, fallback) {
+function markdownLineToken(line, prefix) {
+  const marker = prefix.exec(line)
+  if (!marker) return null
+  const start = marker[0].length
+  let end = start
+  while (end < line.length && /\s/.test(line[end])) end++
+  if (end === start) return null
+  // The old greedy whitespace match backtracks one character for an all-space body.
+  if (end === line.length) {
+    if (end - start < 2) return null
+    end--
+  }
+  const body = line.slice(end)
+  const match = /^(.+)$/.exec(body)
+  if (!match) return null
+  return [line, match[1], marker[1]]
+}
+
+export function renderMarkdown(source, fallback) {
   const lines = escapeHtml(source).split(/\r?\n/)
   const output = []
   let paragraph = []
@@ -178,7 +215,9 @@ function renderMarkdown(source, fallback) {
     if (listOpen) output.push('</ul>')
     listOpen = false
   }
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+  let nextLineIndex
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex = nextLineIndex) {
+    nextLineIndex = lineIndex + 1
     const line = lines[lineIndex]
     const fenceTag = markdownFenceTag(line, fence)
     if (fenceTag !== null) {
@@ -189,12 +228,11 @@ function renderMarkdown(source, fallback) {
     const table = markdownTable({ line, lines, lineIndex }, () => { flushParagraph(); closeList() })
     if (table) {
       output.push(renderTable(table))
-      lineIndex = table.nextIndex - 1
-      continue
+      nextLineIndex = table.nextIndex; continue
     }
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line)
+    const heading = markdownLineToken(line, /^(#{1,6})/)
     if (heading) {
-      flushParagraph(); closeList(); output.push(`<h${heading[1].length}>${inlineMarkdown(heading[2])}</h${heading[1].length}>`)
+      flushParagraph(); closeList(); output.push(`<h${heading[2].length}>${inlineMarkdown(heading[1])}</h${heading[2].length}>`)
       continue
     }
     if (markdownListItem(line, { output, listOpen, flushParagraph, openList: () => { listOpen = true } })) continue
@@ -260,7 +298,7 @@ async function directoryPage(root, target, urlSegments) {
       const relative = path.relative(root.canonical, canonical)
       if (!pathIsUnder(root.canonical, canonical) || pathIsDenied([path.basename(root.canonical), ...relative.split(path.sep)], root.deny)) continue
       visible.push(entry)
-    } catch {}
+    } catch { /* Unreadable directory entries are omitted. */ }
   }
   visible.sort((left, right) => left.name.localeCompare(right.name))
   const requestPath = `/${urlSegments.map(encodeURIComponent).join('/')}/`
@@ -278,13 +316,32 @@ function idleGraceMs() {
   return seconds * 1_000
 }
 
-class ArtifactService {
+export function createArtifactTailnetAdmission(service, options = {}) {
+  return new ArtifactTailnetAdmission({
+    port: service.requestedPort, tailscale: options.tailscale ?? detectTailscale(service.requestedPort),
+    ...options,
+    listen: async (address) => {
+      const listener = await service.listen(address)
+      if (service.shuttingDown) listener?.close()
+      return listener
+    },
+    publish: (recovered) => {
+      Object.assign(service.discovery, {
+        remoteUrl: recovered.remoteUrl, tailnetDetection: recovered.detection, tailnetVia: recovered.via,
+        tailnetBinary: recovered.binary, tailnetServeUrl: recovered.serveUrl,
+      })
+      service.writeDiscovery()
+    },
+    active: () => Boolean(service.discovery), stopped: () => service.shuttingDown,
+  })
+}
+
+export class ArtifactService {
   constructor() {
     ensureSecureStateDir()
     this.requestedPort = configuredArtifactPort()
     this.startToken = process.env.WT_ARTIFACT_SERVER_START_TOKEN ?? randomUUID()
-    this.tailscale = detectTailscale(this.requestedPort)
-    this.retryTailnet = createTailnetRetry({ detect: detectTailnetInWorker })
+    this.tailnetAdmission = createArtifactTailnetAdmission(this)
     this.registrations = new Map()
     this.mountAssignments = new Map()
     this.shuttingDown = false
@@ -350,7 +407,7 @@ class ArtifactService {
     }
     for (const file of files) {
       if (!this.registrations.has(file)) {
-        try { this.registrations.set(file, this.readRegistration(file)) } catch {}
+        try { this.registrations.set(file, this.readRegistration(file)) } catch { /* Invalid registrations are ignored. */ }
       }
     }
     return cleanRemoval
@@ -417,32 +474,16 @@ class ArtifactService {
     return liveCount === 0 && (cleanRemoval || now >= this.noLiveSince + idleGraceMs() || (nextDeadline !== Infinity && now >= nextDeadline))
   }
 
-  async refreshTailnet(host) {
-    if (!this.discovery) return
-    const pending = this.retryTailnet(this.tailscale, this.requestedPort, host)
-    if (!pending) return
-    const recovered = await pending
-    if (this.shuttingDown) return
-    this.tailscale = recovered
-    await listenArtifactTailnet((address) => this.listen(address), recovered, this.requestedPort)
-    Object.assign(this.discovery, {
-      remoteUrl: recovered.remoteUrl, tailnetDetection: recovered.detection, tailnetVia: recovered.via,
-      tailnetBinary: recovered.binary, tailnetServeUrl: recovered.serveUrl,
-    })
-    this.writeDiscovery()
-  }
+  get tailscale() { return this.tailnetAdmission.tailscale }
 
   async requestMethod(request, response) {
-    this.refreshTailnet(request.headers.host).catch((error) => {
+    const admission = this.tailnetAdmission.request(request.headers.host)
+    admission.recovery.catch((error) => {
       process.stderr.write(`wt-artifact-server: tailnet recovery failed: ${error.message}\n`)
     })
-    const { requestedPort, tailscale } = this
     const method = request.method ?? ''
     const host = normalizeTailnetHost(request.headers.host)
-    const allowedHosts = new Set([`localhost:${requestedPort}`, `127.0.0.1:${requestedPort}`])
-    if (tailscale.ip) { allowedHosts.add(tailscale.ip); allowedHosts.add(`${tailscale.ip}:${requestedPort}`) }
-    if (tailscale.dnsName) { allowedHosts.add(tailscale.dnsName.toLowerCase()); allowedHosts.add(`${tailscale.dnsName.toLowerCase()}:${requestedPort}`) }
-    if (!host || !allowedHosts.has(host)) {
+    if (admission.status === 421) {
       send(response, method, 421, `Misdirected Request: Host "${host ?? '<missing>'}" is not in the allow-list\n`); return null
     }
     if (method !== 'GET' && method !== 'HEAD') {
@@ -461,7 +502,7 @@ class ArtifactService {
       send(response, method, 200, `${JSON.stringify({
         service: ARTIFACT_SERVER_ID, version: ARTIFACT_SERVER_VERSION, pid: process.pid,
         uid: artifactUid(), port: requestedPort, startToken: this.startToken,
-        processIdentity: hostAdapter.readProcessIdentity(process.pid),
+        processIdentity: this.healthIdentity(),
         registeredSessions: [...this.registrations.values()].filter((registration) => registration.live).length,
       })}\n`, 'application/json; charset=utf-8')
       return
@@ -490,6 +531,8 @@ class ArtifactService {
     if (target === null) return
     return this.serveTarget({ rootRecord, target, segments, response, method, scriptHost: normalizeTailnetHost(request.headers.host) })
   }
+
+  healthIdentity() { return hostAdapter.readProcessIdentity(process.pid) }
 
   requestSegments(request, response, method) {
     const segments = decodeRequestPath(request.url ?? '/')
@@ -614,7 +657,7 @@ class ArtifactService {
 
 async function serve() {
   // Runtime assignment updates Linux comm; unsupported hosts keep their default name.
-  try { process.title = 'wt-artifact-srv' } catch {}
+  try { process.title = 'wt-artifact-srv' } catch { /* Unsupported hosts retain the default title. */ }
   return new ArtifactService().start()
 }
 
@@ -711,7 +754,7 @@ function artifactStopHealthRefusal(state, probe, force) {
 function artifactStopProcessRefusal(state) {
   if (process.platform === 'linux') {
     let commandLine = ''
-    try { commandLine = hostProcfs.readCommandLine(state.pid, 'utf8') } catch {}
+    try { commandLine = hostProcfs.readCommandLine(state.pid, 'utf8') } catch { /* Missing evidence fails identity matching below. */ }
     // process.title replaces Linux argv storage; legacy servers still expose the script path.
     if (!commandLine.includes('wt-artifact-server.mjs') && commandLine.replaceAll('\0', '') !== 'wt-artifact-srv') {
       return artifactStopIdentityRefusal()
@@ -767,16 +810,18 @@ async function controlWhileClaimed(command, force) {
   return { ok: false, message: `artifact server: restart failed on ${port}` }
 }
 
-async function statusCommand() {
-  const state = readArtifactDiscovery()
+async function statusCommand({ readDiscovery = readArtifactDiscovery, probe = probeArtifactServer } = {}) {
+  const state = readDiscovery()
   if (!state) return 'artifact server: stopped'
-  const probe = await probeArtifactServer(state.port)
-  if (probe.kind !== 'ours' || probe.health.pid !== state.pid) return 'artifact server: stopped (stale state)'
+  const result = await probe(state.port)
+  if (result.kind !== 'ours' || result.health.pid !== state.pid) return 'artifact server: stopped (stale state)'
   const roots = state.roots.map((root) => `${root.name}=${root.path}`).join(', ') || '(none)'
   return `artifact server: running\nport: ${state.port}\nbaseUrl: ${state.baseUrl}\nremoteUrl: ${state.remoteUrl ?? 'null'}\n${formatTailnetStatus(state)}\nroots: ${roots}`
 }
 
-const argv = process.argv.slice(2)
+if (isInvokedDirectly(import.meta.url)) await runArtifactServer()
+
+export async function runArtifactServer(argv = process.argv.slice(2), options = {}) {
 handleHelpFlag(argv, HELP, {
   valueFlags: [],
   booleanFlags: ['--check', '--force', '--remote', '--local'],
@@ -786,12 +831,20 @@ const [command, ...args] = argv
 // listener starts.
 if (command === undefined || (command === 'serve' && args.length === 0)) await serve()
 else if (command === 'url') await urlCommand(args)
-else if (command === 'status' && args.length === 0) process.stdout.write(`${await statusCommand()}\n`)
-else if ((command === 'stop' || command === 'restart') && args.every((arg) => arg === '--force')) {
+else if (command === 'status' && args.length === 0) (options.stdout ?? process.stdout).write(`${await statusCommand(options)}\n`)
+else await controlOrUsage(command, args)
+return artifactCommandExitCode()
+}
+
+function artifactCommandExitCode() { return process.exitCode ?? 0 }
+
+async function controlOrUsage(command, args) {
+if ((command === 'stop' || command === 'restart') && args.every((arg) => arg === '--force')) {
   const result = await controlCommand(command, args.includes('--force'))
   ;(result.ok ? process.stdout : process.stderr).write(`${result.message}\n`)
   if (!result.ok) process.exitCode = 1
 } else {
   process.stderr.write('usage: wt-artifact-server [serve | url <path> [--remote | --local] [--check] | status | stop [--force] | restart [--force]]\n')
   process.exitCode = 2
+}
 }
