@@ -28,11 +28,34 @@ function executionEnvironment(repo: string, env: Record<string, string>) {
   const scratch = join(dirname(repo), 'runtime')
   return { ...env, TMPDIR: scratch, TMP: scratch, TEMP: scratch }
 }
+
+it('publishes a named snapshot bound refusal with a terminal nonzero exit', () => {
+  const f = fixture()
+  const loader = readFileSync(f.loader, 'utf8').replace('export async function load', 'async function originalLoad')
+  writeFileSync(f.loader, loader + `
+    export async function load(url, context, next) {
+      if (url.endsWith('/host/admission-snapshot-budget.mjs')) return {
+        format: 'module', shortCircuit: true,
+        source: 'import { snapshotBudget as original } from ' + JSON.stringify(url + '?bounded-test') +
+          '; export function snapshotBudget(options) { return original({ ...options, limits: { maxBytes: 1 } }) }'
+      };
+      return originalLoad(url, context, next);
+    }`)
+  expectRefusal(f, f.module, 'SNAPSHOT_BYTE_LIMIT: 1 bytes', 5000, false)
+  expect(readFileSync(f.out, 'utf8')).not.toContain('PENDING:')
+})
 afterEach(() => {
   for (const root of roots.splice(0)) {
     restoreFixtureScratch(root)
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+it('publishes a named Git refusal before policy or model launch', () => {
+  const f = fixture()
+  writeFileSync(join(f.repo, '.git'), 'gitdir: missing-worktree')
+  expectRefusal(f, f.module, 'SNAPSHOT_GIT_FAILED:', 5000, false)
+  expect(readFileSync(f.out, 'utf8')).not.toContain('SNAPSHOT_FALLBACK:')
 })
 
 function restoreFixtureScratch(file: string) {

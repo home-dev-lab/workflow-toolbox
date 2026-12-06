@@ -174,6 +174,8 @@ function settings(f: Fixture, value: unknown = f.module, other?: unknown) {
 }
 
 function launch(f: Fixture, admission?: string, cwd = f.root, overrides: NodeJS.ProcessEnv = {}) {
+  extendLifetimeSeam(f)
+  if (readFileSync(join(f.root, 'copy-mode'), 'utf8') === 'fail') injectBoundedCopyFailure(f)
   return spawnSync(process.execPath, ['--loader', pathToFileURL(f.loader).href, ...containmentLoader(f.root, f.platform), join(PLUGIN, 'bin', `wt-${f.kind}.mjs`), ...f.args], {
     cwd, encoding: 'utf8', timeout: 15000,
     env: sealedPluginCliEnv(f.root, {
@@ -187,9 +189,34 @@ function launch(f: Fixture, admission?: string, cwd = f.root, overrides: NodeJS.
   })
 }
 
+function extendLifetimeSeam(f: Fixture) {
+  const source = readFileSync(f.loader, 'utf8')
+  writeFileSync(f.loader, source.replace(".replace('lifetime = snapshotLifetime(root)'", ".replaceAll('lifetime = snapshotLifetime(root)'"))
+}
+
+function injectBoundedCopyFailure(f: Fixture) {
+  const source = readFileSync(f.loader, 'utf8').replace('export async function load', 'async function originalLoad')
+  writeFileSync(f.loader, source + `
+    export async function load(url, context, next) {
+      if (url.endsWith('/host/admission-snapshot-copy.mjs')) return {
+        format: 'module', shortCircuit: true,
+        source: 'export function copyBoundedSnapshot() { throw new Error("injected copy error") }'
+      };
+      return originalLoad(url, context, next);
+    }`)
+}
+
 function calls(f: Fixture) {
   return readFileSync(f.marker, 'utf8').trim().split('\n').map(line => JSON.parse(line))
 }
+
+it('cleans the private container when a gitfile worktree cannot be discovered', () => {
+  const f = fixture('second-opinion')
+  writeFileSync(join(f.repo, '.git'), 'gitdir: missing-worktree')
+  expectRefused(f, 'SNAPSHOT_GIT_FAILED:', f.module)
+  expect(existsSync(join(f.root, 'seen.json'))).toBe(false)
+  expect(readFileSync(join(f.root, 'out.log'), 'utf8')).not.toContain('SNAPSHOT_FALLBACK:')
+})
 
 function expectRefused(f: Fixture, cause: string, admission?: string, overrides: NodeJS.ProcessEnv = {}) {
   const result = launch(f, admission, f.root, overrides)
@@ -264,7 +291,11 @@ function snapshotLocks(kind: Kind) {
   })
   policyIt('excludes git files and directories at every level', () => {
     const f = fixture(kind); settings(f)
-    mkdirSync(join(f.repo, '.git')); writeFileSync(join(f.repo, '.git', 'secret'), 'not for review')
+    const initialized = spawnSync('git', ['-C', f.repo, 'init', '--quiet'], { env: sealedPluginCliEnv(f.root) })
+    expect(initialized.status).toBe(0)
+    const tracked = spawnSync('git', ['-C', f.repo, 'add', '--', 'source.txt'], { env: sealedPluginCliEnv(f.root) })
+    expect(tracked.status).toBe(0)
+    writeFileSync(join(f.repo, '.git', 'secret'), 'not for review')
     mkdirSync(join(f.repo, 'nested')); writeFileSync(join(f.repo, 'nested', '.git'), 'gitdir: live')
     expect(launch(f, f.module).status).toBe(0)
     const seen = JSON.parse(readFileSync(join(f.root, 'seen.json'), 'utf8'))
@@ -673,6 +704,20 @@ function siblingFile(f: Fixture, suffix: string) {
   mkdirSync(sibling)
   writeFileSync(join(sibling, 'source.txt'), 'synthetic sibling content')
 }
+
+it('publishes snapshot progress before the second-opinion policy can refuse', () => {
+  const f = fixture('second-opinion', 'return "synthetic policy refuses"')
+  writeFileSync(f.module, `import fs from 'node:fs'; export default () => {
+    fs.writeFileSync(${JSON.stringify(join(f.root, 'progress-seen'))}, fs.readFileSync(${JSON.stringify(join(f.root, 'out.log'))}, 'utf8'));
+    return 'synthetic policy refuses';
+  }`)
+  expectRefused(f, policyCause('synthetic policy refuses'), f.module)
+  if (admissionTestPlatform !== 'linux') return
+  const output = readFileSync(join(f.root, 'progress-seen'), 'utf8')
+  expect(output).toContain('SNAPSHOT_START:')
+  expect(output).toContain('SNAPSHOT_FALLBACK: not a git work tree')
+  expect(output).toContain('SNAPSHOT_READY:')
+})
 
 const liveRootDelimiters = [
   ['bold', '**', '**'], ['star', '*', '*'], ['underscore', '_', '_'],
