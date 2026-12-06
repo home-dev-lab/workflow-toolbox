@@ -451,6 +451,8 @@ function assertCliFindingContent(spoolDir: string, task: string) {
   expect(task).not.toContain('Follow the rule.')
   expect(task).not.toContain('## Rules corpus')
   expect(task).not.toContain('SECRET TOOL OUTPUT')
+  expect(task).not.toContain('inspect the repo')
+  expect(task).not.toContain('I inspected it.')
 }
 
 function writeFindingTranscript(transcriptPath: string) {
