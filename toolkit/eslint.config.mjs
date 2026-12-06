@@ -199,7 +199,8 @@ export default tseslint.config(
     },
   },
   {
-    files: ['plugin/bin/lib/host/git-history-mask.mjs', '../plugin/bin/lib/host/git-history-mask.mjs'],
+    files: ['plugin/bin/lib/host/git-history-mask.mjs', '../plugin/bin/lib/host/git-history-mask.mjs',
+      'plugin/bin/lib/host/admission-snapshot-{budget,copy,git,source}.mjs', '../plugin/bin/lib/host/admission-snapshot-{budget,copy,git,source}.mjs'],
     rules: {
       complexity: ['error', 10],
       'max-lines-per-function': ['error', { max: 40, skipBlankLines: true, skipComments: true }],

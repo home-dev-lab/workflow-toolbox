@@ -116,7 +116,7 @@ function refuseAdmission(out, refusal) {
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
-    process.stdout.write(`${usage}${admissionUsage}\n`)
+    process.stdout.write(`${usage}${admissionUsage}\nSecond-opinion admission snapshots select Git-tracked working-tree files only (untracked inputs and submodule contents are omitted; tracked submodules refuse). Only non-Git directories use a named bounded filesystem fallback; Git worktrees refuse if Git is missing or fails. Snapshot limits: 268435456 bytes, 10000 entries, 30000 ms; exceeding a limit or interruption publishes a named refusal (exit 3). Snapshot preparation publishes progress to --out.\n`)
     return 0
   }
   const env = process.env
@@ -155,7 +155,7 @@ function dispatchSecondOpinion(options, env) {
 
 async function pendingAdmission(options, env, admission) {
   writeAdmissionRefusal(options.out, 'PENDING: WT_SECOND_OPINION_ADMISSION\n')
-  return withSecondOpinionSnapshot(options, async (runOptions) => {
+  return withSecondOpinionSnapshot({ ...options, signal: abortController.signal }, async (runOptions) => {
     const signal = runOptions.snapshot.signal
     const abort = () => abortController.abort(signal.reason)
     signal.addEventListener('abort', abort, { once: true })
