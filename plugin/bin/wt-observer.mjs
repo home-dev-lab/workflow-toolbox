@@ -4,7 +4,7 @@ import { watch } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { handleHelpFlag } from './lib/cli-help.mjs'
-import { createConfiguredObserverPass } from './lib/host/observer-pass.mjs'
+import { createConfiguredObserverPass, observerCliPassInputs } from './lib/host/observer-pass.mjs'
 import { queueSnapshotSlug } from './lib/queue-snapshot-path.mjs'
 
 const HELP = `wt-observer — watches this session's own transcript, checks for a mechanical
@@ -29,9 +29,6 @@ Environment:
 const MAX_TIMER_MS = 0x7fffffff
 const MAX_POLL_SECONDS = Math.floor(MAX_TIMER_MS / 1000)
 const DEFAULT_POLL_SECONDS = 60
-const DEFAULT_TIMEOUT_SECONDS = Number(process.env.WT_OBSERVER_TIMEOUT_SECONDS || 45)
-const DEFAULT_MAX_DELTA_BYTES = Number(process.env.WT_OBSERVER_MAX_DELTA_BYTES || 12_000)
-const DEFAULT_MANDATE_FRESHNESS_MINUTES = Number(process.env.WT_AUTONOMY_WATCH_MANDATE_FRESHNESS_MINUTES || 480)
 
 process.stdout.on('error', () => {
   process.exit(0)
@@ -157,12 +154,11 @@ const laneState = path.join(observerStateDir, `lane-rate-${queueSnapshotSlug(pro
 
 if (!sessionId) fail('CLAUDE_CODE_SESSION_ID is required')
 
-const triggerPass = createConfiguredObserverPass({
+const passInputs = observerCliPassInputs(args, process.env, {
   projectDir, sessionId, transcriptPath, subagentsDir, stateDir, mandatePath, spoolDir,
   observerBin, observerModel, indexPath, costLog, laneState,
-  maxDeltaBytes: DEFAULT_MAX_DELTA_BYTES, timeoutSeconds: DEFAULT_TIMEOUT_SECONDS,
-  mandateFreshnessMinutes: DEFAULT_MANDATE_FRESHNESS_MINUTES,
-}, { env: process.env, pollSeconds: args.pollSeconds }, { writeError })
+})
+const triggerPass = createConfiguredObserverPass(passInputs.config, passInputs.timing, { writeError })
 
 function watchDir(dir) {
   try {

@@ -315,3 +315,15 @@ export function observerTimingConfig(env, pollSeconds) {
 export function createConfiguredObserverPass(config, { env, pollSeconds }, dependencies, createPass = createObserverPass) {
   return createPass({ ...config, ...observerTimingConfig(env, pollSeconds) }, dependencies)
 }
+
+export function observerCliPassInputs(args, env, config) {
+  return {
+    config: {
+      ...config,
+      maxDeltaBytes: Number(env.WT_OBSERVER_MAX_DELTA_BYTES || 12_000),
+      timeoutSeconds: Number(env.WT_OBSERVER_TIMEOUT_SECONDS || 45),
+      mandateFreshnessMinutes: Number(env.WT_AUTONOMY_WATCH_MANDATE_FRESHNESS_MINUTES || 480),
+    },
+    timing: { env, pollSeconds: args.pollSeconds },
+  }
+}

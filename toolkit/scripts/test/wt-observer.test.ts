@@ -11,7 +11,7 @@ import { HOOK_SPAWN_TIMEOUT_MS } from '../../test-support/bounded-hook-spawn.mjs
 import { buildObserverPrompt, observerLaneInputBytes, parseObserverLaneOutput, parseObserverLaneUsage } from '../../../plugin/bin/lib/observer-lane.mjs'
 import { queueSnapshotFileName, resolveQueueSnapshotPath } from '../../../plugin/bin/lib/queue-snapshot-path.mjs'
 import { boundDeltaLines, readTranscriptDelta, summarizeTranscriptRecords } from '../../../plugin/bin/lib/transcript-delta.mjs'
-import { createConfiguredObserverPass, createObserverPass, observerTimingConfig } from '../../../plugin/bin/lib/host/observer-pass.mjs'
+import { createConfiguredObserverPass, createObserverPass, observerCliPassInputs, observerTimingConfig } from '../../../plugin/bin/lib/host/observer-pass.mjs'
 
 // Seal the in-process boundary in the test, independently of the implementation.
 // CLI integration children have their own shell-backed fake and do not inherit mocks.
@@ -429,6 +429,7 @@ function registerObserverFindingCase() {
     expect(run.child.exitCode).toBe(0)
     const task = readFileSync(capture, 'utf8')
     expect(task.length).toBeGreaterThan(0)
+    assertCliFindingContent(session.spoolDir, task)
     const cost = JSON.parse(readFileSync(path.join(root, 'lane-cost.jsonl'), 'utf8').trim())
     expect(cost).toMatchObject({
       inputBytes: observerLaneInputBytes(task),
@@ -437,6 +438,19 @@ function registerObserverFindingCase() {
     })
     expect(withoutSandboxNotice(run.stderr())).toBe('')
   })
+}
+
+function assertCliFindingContent(spoolDir: string, task: string) {
+  const spoolFiles = readdirSync(spoolDir).filter((name) => name.endsWith('.txt'))
+  expect(spoolFiles).toHaveLength(1)
+  expect(readFileSync(path.join(spoolDir, spoolFiles[0]), 'utf8')).toBe(
+    'Observer: recorded lesson matched\nFiche: sample-lesson\nEvidence: assistant: [tool Bash] [delta truncated]\n',
+  )
+  expect(task).toContain('assistant: [tool Bash]')
+  expect(task).toContain('sample-lesson - Check repository inspection against the recorded lesson.')
+  expect(task).not.toContain('Follow the rule.')
+  expect(task).not.toContain('## Rules corpus')
+  expect(task).not.toContain('SECRET TOOL OUTPUT')
 }
 
 function writeFindingTranscript(transcriptPath: string) {
@@ -496,6 +510,26 @@ describe('wt-observer timing configuration', () => {
     const env = { WT_OBSERVER_IDLE_MINUTES: '7.5', WT_OBSERVER_LANE_INTERVAL_MINUTES: '2.5' }
     expect(createConfiguredObserverPass(config, { env, pollSeconds: 60 }, dependencies, createPass)).toBe(pass)
     expect(createPass).toHaveBeenCalledExactlyOnceWith({ ...config, idleMs: 450_000, laneIntervalMs: 150_000 }, dependencies)
+  })
+})
+
+describe('wt-observer CLI configuration inputs', () => {
+  it('maps parsed non-default poll and environment into the configured pass inputs', () => {
+    const args = { pollSeconds: 420 }
+    const env = {
+      WT_OBSERVER_IDLE_MINUTES: '2', WT_OBSERVER_LANE_INTERVAL_MINUTES: '2.5',
+      WT_OBSERVER_MAX_DELTA_BYTES: '30', WT_OBSERVER_TIMEOUT_SECONDS: '12',
+      WT_AUTONOMY_WATCH_MANDATE_FRESHNESS_MINUTES: '90',
+    }
+    const config = { sessionId: 'synthetic-cli-inputs', projectDir: 'synthetic-project' }
+    const inputs = observerCliPassInputs(args, env, config)
+    const expectedConfig = { ...config, maxDeltaBytes: 30, timeoutSeconds: 12, mandateFreshnessMinutes: 90 }
+    expect(inputs).toEqual({ config: expectedConfig, timing: { env, pollSeconds: 420 } })
+    const pass = vi.fn()
+    const createPass = vi.fn().mockReturnValue(pass)
+    const dependencies = { now: () => OBSERVER_NOW, runLane: vi.fn(), writeError: vi.fn() }
+    expect(createConfiguredObserverPass(inputs.config, inputs.timing, dependencies, createPass)).toBe(pass)
+    expect(createPass).toHaveBeenCalledExactlyOnceWith({ ...expectedConfig, idleMs: 420_000, laneIntervalMs: 150_000 }, dependencies)
   })
 })
 
