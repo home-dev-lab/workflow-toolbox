@@ -434,14 +434,14 @@ describe('reset deadlines across unreported intervals', () => {
     })
   }
 
-  it('a normal rising reading updates the stored deadline before a later percentage drop', () => {
+  it.each([73, 72])('a normal rising reading updates the stored deadline before a later meaningful drop to %s', (pct) => {
     const res = runSequence([
       { five_hour: win(70, PAST), seven_day: win(40) },
       { five_hour: win(75), seven_day: win(40) },
-      { five_hour: win(74), seven_day: win(40) },
+      { five_hour: win(pct), seven_day: win(40) },
     ], { fingerprint: true })
-    expect(res.stdout).toContain('QUOTA DROP 5h: 74% (was 75%) — reset unverified: before the reported reset time')
-    expect(res.stdout).not.toContain('QUOTA RESET 5h: 74%')
+    expect(res.stdout).toContain(`QUOTA DROP 5h: ${pct}% (was 75%) — reset unverified: before the reported reset time`)
+    expect(res.stdout).not.toContain(`QUOTA RESET 5h: ${pct}%`)
   })
 })
 
