@@ -16,6 +16,8 @@ parentPort.postMessage = (message) => {
     post({ ...message, violations: network.violations })
   } else post(message)
 }
+// Answer a final audit so network attempts made after the detection receipt are still reported.
+parentPort.on('message', (message) => { if (message?.audit) post({ audit: [...network.violations] }) })
 if (!resistant) Date.now = () => 0
 childProcess.execFileSync = (_binary, args, options) => {
   if (args[0] === command) {
