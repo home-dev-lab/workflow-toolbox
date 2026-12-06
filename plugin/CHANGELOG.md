@@ -19,6 +19,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - Cache keep-alive wake text now says the one-word reply applies to this wake only, and that the session's instructions and work queue are unchanged.
 - `wt-second-opinion` builds its read-only repository snapshot from the files Git tracks, so ignored files such as `.env` are no longer copied when Git is available. The copy refuses sockets, FIFOs, devices and symlinks that point outside the snapshot, and stops at a size, file-count and time budget (256 MB, 10,000 files, 30 s by default).
 - The quota watch no longer reports a one-point dip of a window whose reset time has not changed as a `QUOTA DROP`, and such a dip no longer re-arms a threshold already crossed; a fall of two points or more, or a new reset time, is still reported.
+- `wt-second-opinion` on Windows no longer fails to build its repository snapshot with a Git configuration error: Git now reads an empty private config file instead of the null device, which Git for Windows cannot open.
 ### Added
 
 - `wt-lane` now stops a lane whose model relay refuses every request with HTTP 429, instead of

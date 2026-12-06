@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
-import { devNull } from 'node:os'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 
-function gitEnvironment() {
+function gitEnvironment(globalConfig) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')))
-  return { ...env, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }
+  return { ...env, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }
 }
 
 async function gitCommand(repo, args, budget, executable) {
@@ -13,8 +14,13 @@ async function gitCommand(repo, args, budget, executable) {
   let child
   let stdout = Buffer.alloc(0)
   let stderr = ''
+  let configRoot
   try {
-    child = spawn(executable, ['-C', repo, ...args], { env: gitEnvironment(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    // Git for Windows cannot read Node's \\.\nul device as a config file.
+    configRoot = mkdtempSync(path.join(tmpdir(), 'wt-snapshot-git-'))
+    const globalConfig = path.join(configRoot, 'config')
+    writeFileSync(globalConfig, '', { flag: 'wx', mode: 0o600 })
+    child = spawn(executable, ['-C', repo, ...args], { env: gitEnvironment(globalConfig), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     return await collectGit(child, budget, {
       stdout(bytes) {
         if (stdout.length + bytes.length > 8 * 1024 * 1024) throw new Error('SNAPSHOT_GIT_LIST_LIMIT: git listing exceeds 8388608 bytes')
@@ -26,6 +32,8 @@ async function gitCommand(repo, args, budget, executable) {
   } catch (error) {
     budget.check()
     throw error
+  } finally {
+    if (configRoot) rmSync(configRoot, { recursive: true, force: true })
   }
 }
 

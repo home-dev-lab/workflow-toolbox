@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
@@ -264,6 +264,43 @@ async function controlledGit() {
   module.setSpawn(spawn)
   return { child, spawn, gitCommand: module.gitCommand }
 }
+
+it.each([0, 128])('uses an ordinary private Git config and removes it after exit %i', async code => {
+  const { child, spawn, gitCommand } = await controlledGit()
+  const budget = snapshotBudget({ now: () => 0 })
+  try {
+    const operation = gitCommand('synthetic-repo', ['rev-parse'], budget, 'synthetic-git')
+    const options = (spawn.mock.calls as unknown as [string, string[], { env: NodeJS.ProcessEnv }][])[0]![2]
+    const config = options.env.GIT_CONFIG_GLOBAL!
+    expect(lstatSync(config).isFile(), 'Git requires an ordinary file, not a null device').toBe(true)
+    expect(readFileSync(config, 'utf8')).toBe('')
+    expect(options.env.GIT_CONFIG_NOSYSTEM).toBe('1')
+    child.emit('close', code)
+    await expect(operation).resolves.toEqual({ code, stdout: Buffer.alloc(0), stderr: '' })
+    expect(existsSync(dirname(config)), 'the private config directory must be removed').toBe(false)
+  } finally {
+    budget.dispose()
+    child.stdout.destroy(); child.stderr.destroy()
+  }
+})
+
+it('removes the private Git config when spawning throws', async () => {
+  const { child, spawn, gitCommand } = await controlledGit()
+  const budget = snapshotBudget({ now: () => 0 })
+  let config = ''
+  spawn.mockImplementationOnce((...args: unknown[]) => {
+    config = (args[2] as { env: NodeJS.ProcessEnv }).env.GIT_CONFIG_GLOBAL!
+    expect(lstatSync(config).isFile()).toBe(true)
+    throw new Error('synthetic spawn denied')
+  })
+  try {
+    await expect(gitCommand('synthetic-repo', ['rev-parse'], budget, 'synthetic-git')).rejects.toThrow('synthetic spawn denied')
+    expect(existsSync(dirname(config))).toBe(false)
+  } finally {
+    budget.dispose()
+    child.stdout.destroy(); child.stderr.destroy()
+  }
+})
 
 it.each(['deadline', 'abort', 'listing-limit'] as const)('settles Git %s without waiting for descendant-held pipes', async (failure) => {
   const { child, spawn, gitCommand } = await controlledGit()
