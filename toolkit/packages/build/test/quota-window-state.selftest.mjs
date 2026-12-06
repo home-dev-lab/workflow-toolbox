@@ -24,7 +24,7 @@ function instrumentWatcher(cfg) {
 function fixtureSource(cfg, readings, cache, fingerprint) {
   return `
 import { createHash } from 'node:crypto'
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const cfg = ${JSON.stringify(cfg)}
 const readings = ${JSON.stringify(readings)}
@@ -32,7 +32,8 @@ export function index() { try { return Number(readFileSync(join(cfg, 'cycle'), '
 export function reading(n) { return { configDir: cfg, accountKey: '${ACCOUNT_KEY}', ...readings[n] } }
 export function prepare(n) {
   if (Number.isFinite(readings[n].nowMs)) Date.now = () => readings[n].nowMs
-  if (${fingerprint}) writeFileSync(join(cfg, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: readings[n].fixtureAccount || 'fixture-account' } }))
+  if (!${cache}) rmSync(join(cfg, '.quota-cache.json'), { force: true })
+  if (${fingerprint}) writeFileSync(join(cfg, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: readings[n].fixtureAccount === null ? null : readings[n].fixtureAccount || 'fixture-account' } }))
 }
 export function pollFinished(state) {
   const maps = Object.fromEntries(['lastPct', 'lastResetsAt', 'fired'].map(key => [key, [...state[key].keys()]]))
@@ -168,12 +169,36 @@ test('a passed or unknown deadline does not suppress a one-point drop', () => {
   }
 })
 
-test('unknown account continuity still silences noise, but a known account change is reported', () => {
+test('unknown account continuity reports even a one-point drop', () => {
   const unknown = runPolls([dipReading(8), dipReading(7)], { fingerprint: false })
-  assert.equal(eventLines(unknown.stdout).length, 0)
+  assert.deepEqual(eventLines(unknown.stdout), [
+    'QUOTA DROP 7d: 7% (was 8%) — cause undetermined (reset or account change)',
+  ])
+})
+
+test('a known account change is reported despite a one-point drop', () => {
   const changed = runPolls([dipReading(8), { ...dipReading(7), fixtureAccount: 'other-fixture' }])
   assert.match(changed.stdout, /QUOTA ACCOUNT CHANGED:/)
 })
+
+for (const dropDuringGap of [true, false]) {
+  test(`an identity-gap account switch reports the drop and preserves the new crossing (${dropDuringGap ? 'unreadable' : 'recovered'} fingerprint)`, () => {
+    const readings = [
+      { ...dipReading(79), fixtureAccount: 'account-a' },
+      { ...dipReading(80), fixtureAccount: 'account-a' },
+      { ...dipReading(dropDuringGap ? 79 : 80), fixtureAccount: null },
+      { ...dipReading(dropDuringGap ? 80 : 79), fixtureAccount: 'account-b' },
+    ]
+    if (!dropDuringGap) readings.push({ ...dipReading(80), fixtureAccount: 'account-b' })
+    const result = runPolls(readings.map(reading => ({ ...reading, accountKey: 'login' })))
+    assert.equal(result.probes, readings.length, 'every identity-gap reading must be measured live')
+    const crossings = result.stdout.split('\n').filter(line => line.includes('crossed the 80% threshold'))
+    assert.equal(crossings.length, 2, `both accounts must cross the 80% threshold:\n${result.stdout}`)
+    assert.deepEqual(eventLines(result.stdout), [
+      'QUOTA DROP 7d: 79% (was 80%) — cause undetermined (reset or account change)',
+    ])
+  })
+}
 
 test('an advanced deadline proves even a one-point reset and re-arms thresholds', () => {
   const nextDeadline = '2030-01-15T00:00:00Z'

@@ -449,7 +449,7 @@ function noteWindowTransition(state, window, windowData, thresholds, continuity)
   }
   if (!(windowData.pct < previousPct)) return false
   // Retain the recent maximum and fired thresholds: bouncing readings must not re-arm them.
-  if (isMinorWindowDip(previousPct, windowData.pct, previousMs, currentMs, Date.now())) return true
+  if (continuity && isMinorWindowDip(previousPct, windowData.pct, previousMs, currentMs, Date.now())) return true
   if (!continuity) {
     writeLine(`QUOTA DROP ${window.label}: ${windowData.pct}% (was ${previousPct}%) — cause undetermined (reset or account change)`)
   } else {
