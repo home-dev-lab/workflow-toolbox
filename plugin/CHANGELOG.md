@@ -7,6 +7,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The quota watch no longer re-fires a threshold when the reading oscillates by a point around it; a drop smaller than --min-drop (0 to 100, default 5) that is not a proven reset is ignored, while its reset deadline is still recorded.
 - Admission snapshots classify unresolved symlinks before inspecting or copying their targets, so Windows reports `unresolved snapshot symlink` instead of a generic stat error.
 - Observer CLI checks preserve exact finding evidence and transcript truncation, and cover non-default poll and environment configuration end to end.
 - Observer timing configuration and successful-delta consumption have deterministic coverage, with process integration checks waiting for child completion.

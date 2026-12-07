@@ -3,7 +3,7 @@ import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 
 const WATCH = process.env.WT_QUOTA_WATCH_TEST_SCRIPT || fileURLToPath(new URL('../../../../plugin/bin/wt-quota-watch.mjs', import.meta.url))
@@ -80,4 +80,200 @@ test('both numeric windows retain their threshold and reset events', () => {
     assert.ok(result.stdout.includes(`QUOTA ${label}: 96% — crossed the 95% threshold`))
   }
   assert.doesNotMatch(result.stdout, /QUOTA WATCH DEGRADED/)
+})
+
+const FIXED_NOW = Date.parse('2030-01-01T00:00:00Z')
+const FUTURE_RESET = '2030-01-02T00:00:00Z'
+const PAST_RESET = '2029-12-31T00:00:00Z'
+const countLines = (stdout, pattern) => stdout.split('\n').filter((line) => pattern.test(line)).length
+
+// Reuse the bounded-cycle/sleep seam, with a fixed clock and an in-memory proxy response.
+function hysteresisPreload(root, readings) {
+  const preload = join(root, 'preload.mjs')
+  writeFileSync(preload, `
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+let now = ${FIXED_NOW}
+Date.now = () => now
+const read = fs.readFileSync
+fs.readFileSync = function(path, ...args) {
+  if (String(path).endsWith('.claude.json')) return '{"oauthAccount":{"accountUuid":"fixture"}}'
+  return read.call(this, path, ...args)
+}
+syncBuiltinESMExports()
+// No real timers: probe/fetch deadlines never fire; zero-delay sleeps resolve as microtasks.
+globalThis.setTimeout = (fn, ms) => { if (ms === 0) queueMicrotask(fn); return {} }
+globalThis.clearTimeout = () => {}
+const readings = ${JSON.stringify(readings)}
+let index = 0
+// A reading may carry nowMs: the multi-family route then sees that clock from this reading on.
+globalThis.fetch = async () => ({ status: 200, json: async () => {
+  const reading = readings[index++]
+  if (Number.isFinite(reading.nowMs)) now = reading.nowMs
+  return { state: 'ok', family: 'codex', windows: [{ name: 'primary', window_minutes: 10080,
+    used_percent: reading.pct, resets_at: reading.resetsAt }] }
+} })
+`)
+  return `--import=${pathToFileURL(preload).href}`
+}
+
+function hysteresisProbe(root, readings) {
+  const probe = join(root, 'probe.mjs')
+  writeFileSync(probe, `
+import { readFileSync, writeFileSync } from 'node:fs'
+const counter = ${JSON.stringify(join(root, 'counter'))}
+let index = 0; try { index = Number(readFileSync(counter, 'utf8')) } catch {}
+writeFileSync(counter, String(index + 1))
+const reading = ${JSON.stringify(readings)}[index]
+console.log(JSON.stringify({ configDir: process.env.CLAUDE_CONFIG_DIR, accountKey: 'token-fixture',
+  seven_day: { pct: reading.pct, resets_at: reading.resetsAt } }))
+`)
+  return probe
+}
+
+function runHysteresis(values, { proxy = false, args = [], reset = FUTURE_RESET } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'wt-quota-hysteresis-'))
+  const readings = values.map((value) => typeof value === 'number' ? { pct: value, resetsAt: reset } : value)
+  try {
+    const result = spawnSync(process.execPath, [WATCH, '--probe', hysteresisProbe(root, readings), '--poll', '5', '--timeout', '3', ...args], {
+      encoding: 'utf8', timeout: 30_000,
+      env: { ...process.env, NODE_OPTIONS: hysteresisPreload(root, readings),
+        WT_SESSION_CONFIG_DIR_SET: '1', CLAUDE_CONFIG_DIR: root, CLAUDE_CODE_OAUTH_TOKEN: 'fixture-token',
+        WT_SESSION_ROLE: '', CLAUDE_CODE_SESSION_ID: 'fixture', ANTHROPIC_MODEL: 'fixture-model',
+        ANTHROPIC_BASE_URL: proxy ? 'http://127.0.0.1:8317' : '', ANTHROPIC_AUTH_TOKEN: 'fixture',
+        WT_QUOTA_PROXY_ORIGINS: 'http://127.0.0.1:8317', WT_QUOTA_WATCH_ALLOW_DUPLICATE: '1',
+        WT_QUOTA_WATCH_TEST_SLEEP_LOG: join(root, 'sleeps'), WT_QUOTA_WATCH_TEST_SLEEP_BARRIER: '',
+        WT_QUOTA_WATCH_TEST_MAX_CYCLES: String(readings.length) },
+    })
+    return result
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+for (const proxy of [false, true]) {
+  const route = proxy ? 'multi-family' : 'single-family'
+  for (const reset of [FUTURE_RESET, null, 'invalid']) {
+    test(`${route}: one-point oscillation with deadline ${reset} stays quiet`, () => {
+      // The first 90 establishes the baseline; the requested sequence starts at the next 95.
+      const result = runHysteresis([90, 95, 94, 95, 94, 95], { proxy, reset })
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 1, 'one-point oscillation must cross 95 exactly once')
+      assert.equal(countLines(result.stdout, /^QUOTA (DROP|RESET) /), 0, 'minor dips must emit neither DROP nor RESET')
+    })
+  }
+
+  test(`${route}: a six-point drop prints once and re-arms 95`, () => {
+    const result = runHysteresis([90, 95, 89, 95], { proxy })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(countLines(result.stdout, /^QUOTA DROP /), 1)
+    assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 2)
+  })
+
+  test(`${route}: startup at 95 stays baselined across one-point oscillation`, () => {
+    const result = runHysteresis([95, 94, 95, 94, 95], { proxy })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 0)
+    assert.equal(countLines(result.stdout, /^QUOTA (DROP|RESET) /), 0)
+  })
+
+  test(`${route}: cumulative small dips reach the minimum from the retained maximum`, () => {
+    const result = runHysteresis([90, 95, 94, 93, 92, 91, 90, 95], { proxy })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(countLines(result.stdout, /^QUOTA DROP /), 1)
+    assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 2)
+  })
+
+  test(`${route}: extending a future deadline does not prove a reset`, () => {
+    const result = runHysteresis([90, 95, { pct: 94, resetsAt: '2030-01-03T00:00:00Z' }, 95], { proxy })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(countLines(result.stdout, /^QUOTA (DROP|RESET) /), 0)
+    assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 1)
+  })
+
+  test(`${route}: large drop near a fired threshold does not prematurely re-arm it`, () => {
+    const result = runHysteresis([90, 100, 94, 95, 90, 95], { proxy })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 2)
+  })
+
+  for (const pct of [3, 94, 96]) {
+    test(`${route}: advanced elapsed deadline prints RESET immediately at ${pct}`, () => {
+      const result = runHysteresis([{ pct: 95, resetsAt: PAST_RESET }, { pct, resetsAt: FUTURE_RESET }], { proxy })
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(countLines(result.stdout, /^QUOTA RESET /), 1)
+      assert.equal(countLines(result.stdout, /^QUOTA DROP /), 0)
+    })
+  }
+
+  test(`${route}: exact five-point boundary re-arms, smaller dip does not`, () => {
+    const result = runHysteresis([90, 95, 90.01, 95, 90, 95], { proxy })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(countLines(result.stdout, /^QUOTA DROP /), 1)
+    assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 2)
+  })
+
+  test(`${route}: --min-drop accepts a fractional override`, () => {
+    const result = runHysteresis([90, 95, 93, 95, 92.5, 95], { proxy, args: ['--min-drop', '2.5'] })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.equal(countLines(result.stdout, /^QUOTA DROP /), 1)
+    assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 2)
+  })
+}
+
+for (const proxy of [false, true]) {
+  const route = proxy ? 'multi-family' : 'single-family'
+
+  test(`${route}: a reading a full minimum below a fired threshold re-arms it, even inside an ignored dip`, () => {
+    const result = runHysteresis([90, 100, 94, 90, 95], { proxy })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(countLines(result.stdout, /^QUOTA DROP /), 1)
+    assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 2, result.stdout)
+  })
+
+  test(`${route}: a fractional minimum drop is met at its exact decimal boundary`, () => {
+    const result = runHysteresis([90, 95, 92.4, 95], { proxy, args: ['--min-drop', '2.6'] })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.equal(countLines(result.stdout, /^QUOTA DROP /), 1, result.stdout)
+    assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 2, result.stdout)
+  })
+}
+
+// The single-family route keeps a fixed clock here; its corrected-deadline case lives in the state selftest.
+test('multi-family: a deadline corrected during an ignored dip is kept: no false RESET, the real one still fires', () => {
+  const at = (iso) => Date.parse(iso)
+  const result = runHysteresis([
+    { pct: 95, resetsAt: '2030-01-02T00:00:00Z', nowMs: at('2030-01-01T00:00:00Z') },
+    { pct: 94, resetsAt: '2030-01-03T00:00:00Z', nowMs: at('2030-01-01T12:00:00Z') },
+    { pct: 95, resetsAt: '2030-01-03T00:00:00Z', nowMs: at('2030-01-02T00:00:00Z') },
+    { pct: 95, resetsAt: '2030-01-10T00:00:00Z', nowMs: at('2030-01-03T00:00:00Z') },
+  ], { proxy: true })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(countLines(result.stdout, /^QUOTA RESET /), 1, result.stdout)
+  assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 1, result.stdout)
+})
+
+for (const value of ['nope', '-1', 'NaN', 'Infinity', '', '5junk', '101']) {
+  test(`--min-drop rejects ${JSON.stringify(value)} with a usage error`, () => {
+    const result = runHysteresis([90], { args: ['--min-drop', value] })
+    assert.equal(result.status, 2)
+    assert.match(result.stdout, /invalid --min-drop/)
+  })
+}
+
+test('--min-drop requires a value', () => {
+  const result = runHysteresis([90], { args: ['--min-drop'] })
+  assert.equal(result.status, 2)
+  assert.match(result.stdout, /missing value for --min-drop/)
+})
+
+test('--help documents the minimum drop and default', () => {
+  const result = runHysteresis([90], { args: ['--min-drop', '5', '--help'] })
+  assert.equal(result.status, 0)
+  assert.match(result.stdout, /--min-drop <points>.*default 5/)
+})
+
+test('--min-drop zero retains one-point drop reporting', () => {
+  const result = runHysteresis([90, 95, 94, 95], { args: ['--min-drop', '0'] })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(countLines(result.stdout, /^QUOTA DROP /), 1)
+  assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 2)
 })
