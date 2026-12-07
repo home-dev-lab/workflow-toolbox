@@ -304,23 +304,49 @@ function resolveActorFile(candidate) {
 function infoUnrestricted(file) { try { return fs.statSync(file); } catch { return null; } }
 procUptime = processScanAvailable ? Number((procfs.readUptime(128) || '').trim().split(/\s+/)[0]) : null;
 
-function listed(dir, maxEntries = DIR_SCAN_CAP, reportCap = true) {
+function provenAbsent(dir) {
+  let current = path.resolve(dir);
+  try { fs.lstatSync(current); return false; }
+  catch (error) { if (error?.code !== 'ENOENT') return false; }
+  while (path.dirname(current) !== current) {
+    current = path.dirname(current);
+    try { fs.lstatSync(current); }
+    catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      return false;
+    }
+    const safeParent = safePath(current);
+    if (!safeParent) return false;
+    try { return fs.statSync(safeParent).isDirectory(); }
+    catch { return false; }
+  }
+  return false;
+}
+function directoryEntries(handle, dir, maxEntries, reportCap) {
+  const entries = [];
+  while (entries.length < maxEntries) {
+    const entry = handle.readSync();
+    if (!entry) return { entries, readable: true, capped: false };
+    entries.push(entry.name);
+  }
+  if (!handle.readSync()) return { entries, readable: true, capped: false };
+  if (reportCap) cappedScans.push(dir);
+  return { entries, readable: true, capped: true };
+}
+function listed(dir, maxEntries = DIR_SCAN_CAP, reportCap = true, missingIsEmpty = false) {
   let handle;
   try {
+    if (missingIsEmpty && provenAbsent(dir)) return { entries: [], readable: true, capped: false };
     const safeDir = safePath(dir);
     if (!safeDir) return { entries: [], readable: false, capped: false };
     handle = fs.opendirSync(safeDir);
-    const entries = [];
-    while (entries.length < maxEntries) {
-      const entry = handle.readSync();
-      if (!entry) return { entries, readable: true, capped: false };
-      entries.push(entry.name);
-    }
-    if (!handle.readSync()) return { entries, readable: true, capped: false };
-    if (reportCap) cappedScans.push(dir);
-    return { entries, readable: true, capped: true };
+    return directoryEntries(handle, dir, maxEntries, reportCap);
   } catch { return { entries: [], readable: false, capped: false }; }
   finally { try { handle?.closeSync(); } catch {} }
+}
+function discoveryRoot(dir, maxEntries = DIR_SCAN_CAP) {
+  // These stores and the worktree directory need not exist before their first use.
+  return listed(dir, maxEntries, true, true);
 }
 function list(dir) {
   const result = listed(dir);
@@ -932,7 +958,7 @@ function phaseElapsed(timeline) {
 
 const lifecycleStartedAt = Date.now();
 const lifecycle = new Map();
-const lifecycleFiles = listed(path.join(config.configDir, 'plugins', 'store'));
+const lifecycleFiles = discoveryRoot(path.join(config.configDir, 'plugins', 'store'));
 for (const file of lifecycleFiles.entries.filter(name => /^wt-lifecycle-hooks.*\.json$/.test(name))) {
   const storeFile = path.join(config.configDir, 'plugins', 'store', file);
   if (linkInfo(storeFile)?.isSymbolicLink()) continue;
@@ -952,7 +978,7 @@ timingsMs.lifecycleRecords = Date.now() - lifecycleStartedAt;
 
 const livenessStartedAt = Date.now();
 const liveness = new Map();
-const livenessFiles = listed(config.livenessDir, Infinity);
+const livenessFiles = discoveryRoot(config.livenessDir, Infinity);
 function freshLivenessFiles() {
   const cutoff = Math.min(now, Date.now()) - ACTIVE_WINDOW_MS;
   const records = [];
@@ -981,7 +1007,7 @@ timingsMs.livenessRecords = Date.now() - livenessStartedAt;
 const registryStartedAt = Date.now();
 const spawnByCard = new Map();
 const registryRoot = path.join(config.configDir, 'plugins', 'data');
-const registryListing = listed(registryRoot);
+const registryListing = discoveryRoot(registryRoot);
 const registryFiles = walk(registryRoot, (_file, name) => name.endsWith('.jsonl'), 5, 3000);
 for (const file of registryFiles) {
   const records = (tail(file, JSON_BYTES) || '').split(/\r?\n/).filter(Boolean).map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
@@ -1202,7 +1228,7 @@ function pidState(worktree) {
 }
 
 const worktreeEnumerationStartedAt = Date.now();
-const worktreeListing = listed(suiteWorktreeRoot, Infinity);
+const worktreeListing = discoveryRoot(suiteWorktreeRoot, Infinity);
 const priorityWorktrees = [...new Set([
   ...processByWorktree.keys(), ...sdkRunnerByWorktree.keys(), ...laneWorkerByWorktree.keys(),
   ...liveProcessesByWorktree.keys(), ...[...liveness.values()].map(value => value.worktree),
