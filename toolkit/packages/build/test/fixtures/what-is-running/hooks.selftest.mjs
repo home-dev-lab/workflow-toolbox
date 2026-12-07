@@ -529,7 +529,9 @@ await test('[Missed zero rounds] SDK snapshots preserve a zero critic count', as
   assert.equal(snapshot.rows.find((row) => row.id === '1862698281071544179').criticRounds, 0);
 });
 await test('unreadable discovery is unknown while readable empty discovery is empty', async () => {
-  const unavailable = await readSnapshot({ process: processCapability }, { ...paths, livenessDir: join(root, 'missing-liveness') });
+  const invalidLiveness = join(root, 'non-directory-liveness');
+  writeFileSync(invalidLiveness, 'not a directory\n');
+  const unavailable = await readSnapshot({ process: processCapability }, { ...paths, livenessDir: invalidLiveness });
   assert.equal(unavailable.discovery, 'unknown');
   const emptyRoot = join(root, 'empty');
   const emptyPaths = {

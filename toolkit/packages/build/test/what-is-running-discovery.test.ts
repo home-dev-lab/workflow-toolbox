@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import * as fs from 'node:fs'
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync as write } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync as write } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -20,7 +20,8 @@ const CARD = '1234567890123456789'
 const roots: string[] = []
 const require = createRequire(import.meta.url)
 type Row = { id: string; worktree: string; label: string; model?: string; activity: string; elapsed: string; project: string; lanes?: Row[]; sources?: Record<string, string> }
-type Snapshot = { rows: Row[]; discovery: string; detailLimits: string[]; scanLimits: string[]; suiteLock: { status: string; worktree?: string }; collectors: { processes: { availability: { status: string; reason: string } } } }
+type Availability = { status: string; reason?: string }
+type Snapshot = { rows: Row[]; discovery: string; detailLimits: string[]; scanLimits: string[]; suiteLock: { status: string; worktree?: string }; collectors: { work: { availability: Availability }; processes: { availability: Availability } } }
 type Reads = { walks: string[]; git: string[] }
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW) })
@@ -46,6 +47,66 @@ function fixture(extra: Record<string, unknown> = {}, parent = tmpdir()) {
   return { root, config }
 }
 type Fixture = ReturnType<typeof fixture>
+
+const discoveryRoots = [
+  ['lifecycle store', (f: Fixture) => join(f.config.configDir, 'plugins', 'store')],
+  ['liveness records', (f: Fixture) => f.config.livenessDir],
+  ['spawn registry', (f: Fixture) => join(f.config.configDir, 'plugins', 'data')],
+  ['worktrees', (f: Fixture) => join(f.config.suiteRoot, 'worktrees')],
+] as const
+
+it.each(discoveryRoots)('treats a missing %s root as empty work discovery', async (_name, rootPath) => {
+  const f = fixture()
+  const normal = (await collect(f)).collectors.work.availability
+  rmSync(rootPath(f), { recursive: true })
+  const snapshot = await collect(f)
+  expect(snapshot.discovery).toBe('available')
+  expect(snapshot.collectors.work.availability).toEqual(normal)
+  expect(snapshot.collectors.work.availability.reason).toBeUndefined()
+})
+
+// Windows directory symlinks can require elevated privileges or Developer Mode.
+it.skipIf(process.platform === 'win32').each(discoveryRoots)(
+  'keeps a dangling symlink %s root unknown', async (name, rootPath) => {
+    const f = fixture(), dir = rootPath(f)
+    rmSync(dir, { recursive: true })
+    symlinkSync(join(f.root, 'absent-target'), dir, 'dir')
+    const snapshot = await collect(f)
+    expect(snapshot.discovery).toBe('unknown')
+    expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: ' + name })
+  },
+)
+
+it.skipIf(process.platform === 'win32')('keeps a root below a dangling ancestor symlink unknown', async () => {
+  const f = fixture()
+  rmSync(f.config.suiteRoot, { recursive: true })
+  symlinkSync(join(f.root, 'absent-target'), f.config.suiteRoot, 'dir')
+  const snapshot = await collect(f)
+  expect(snapshot.discovery).toBe('unknown')
+  expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: worktrees' })
+})
+
+// Windows chmod does not implement POSIX directory permissions; root bypasses mode 000.
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each(discoveryRoots)(
+  'keeps an unreadable %s root unknown', async (name, rootPath) => {
+    const f = fixture(), dir = rootPath(f)
+    chmodSync(dir, 0)
+    try {
+      const snapshot = await collect(f)
+      expect(snapshot.discovery).toBe('unknown')
+      expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: ' + name })
+    } finally { chmodSync(dir, 0o700) }
+  },
+)
+
+it.each(discoveryRoots)('keeps a non-directory %s root unknown', async (name, rootPath) => {
+  const f = fixture(), dir = rootPath(f)
+  rmSync(dir, { recursive: true })
+  writeFileSync(dir, 'not a directory\n')
+  const snapshot = await collect(f)
+  expect(snapshot.discovery).toBe('unknown')
+  expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: ' + name })
+})
 
 function worktree(f: Fixture, name: string, brief = false) {
   const wt = join(f.config.suiteRoot, 'worktrees', name)
