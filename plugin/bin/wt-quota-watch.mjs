@@ -470,11 +470,16 @@ function fellByMinDrop(reference, pct) {
   return reference - pct >= minDrop - DROP_TOLERANCE_POINTS
 }
 
-/** Both routes share the same reset-first, full-precision minimum-drop decision. */
-function windowTransitionKind(previousPct, windowData, previousResetsAt) {
-  if (deadlineAdvancedPastReset(resetsAtToMs(previousResetsAt), resetsAtToMs(windowData.resetsAt), Date.now())) return 'reset'
+/**
+ * An advanced deadline proves a RESET only with account continuity: without an identity signal (the
+ * proxy route, or a missing fingerprint) another account looks exactly like a reset, so any drop there
+ * goes to the drop classifier. The minimum-drop hysteresis applies only inside the same window.
+ */
+function windowTransitionKind(previousPct, windowData, previousResetsAt, continuity) {
+  const advanced = deadlineAdvancedPastReset(resetsAtToMs(previousResetsAt), resetsAtToMs(windowData.resetsAt), Date.now())
+  if (advanced && continuity) return 'reset'
   if (!(windowData.pct < previousPct)) return 'none'
-  return fellByMinDrop(previousPct, windowData.pct) ? 'drop' : 'ignore'
+  return advanced || fellByMinDrop(previousPct, windowData.pct) ? 'drop' : 'ignore'
 }
 
 /** Re-arm every fired threshold the reading sits a full minimum drop below; the others stay fired. */
@@ -502,7 +507,7 @@ function windowDropVerdict(previousPct, previousResetsAt, windowData, continuity
 function noteWindowTransition(state, window, windowData, thresholds, continuity, proxy = false) {
   const previousPct = state.lastPct.get(window.key)
   const previousResetsAt = state.lastResetsAt.get(window.key) ?? null
-  const transition = windowTransitionKind(previousPct, windowData, previousResetsAt)
+  const transition = windowTransitionKind(previousPct, windowData, previousResetsAt, continuity)
   // Deadline tracking is not usage hysteresis: every valid deadline is kept, whatever branch follows.
   if (resetsAtToMs(windowData.resetsAt) !== null) state.lastResetsAt.set(window.key, windowData.resetsAt)
   if (transition === 'reset') {

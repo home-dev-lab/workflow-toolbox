@@ -195,7 +195,8 @@ for (const proxy of [false, true]) {
     assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 2)
   })
 
-  for (const pct of [3, 94, 96]) {
+  // Only the single-family route has an account identity; the multi-family cases are below.
+  for (const pct of proxy ? [] : [3, 94, 96]) {
     test(`${route}: advanced elapsed deadline prints RESET immediately at ${pct}`, () => {
       const result = runHysteresis([{ pct: 95, resetsAt: PAST_RESET }, { pct, resetsAt: FUTURE_RESET }], { proxy })
       assert.equal(result.status, 0, result.stderr)
@@ -237,8 +238,27 @@ for (const proxy of [false, true]) {
   })
 }
 
-// The single-family route keeps a fixed clock here; its corrected-deadline case lives in the state selftest.
-test('multi-family: a deadline corrected during an ignored dip is kept: no false RESET, the real one still fires', () => {
+// Without an identity signal an advanced deadline proves no reset: a different account looks the same.
+// Any drop across it stays the classifier's DROP, whatever its size; a rise across it prints nothing.
+const MULTI_FAMILY_ADVANCED = [
+  [3, 'QUOTA DROP codex 7d: 3% (was 95%) — reset likely but unverified: past the reported reset time'],
+  [94, 'QUOTA DROP codex 7d: 94% (was 95%) — reset likely but unverified: past the reported reset time'],
+  [96, null],
+]
+for (const [pct, expected] of MULTI_FAMILY_ADVANCED) {
+  test(`multi-family: advanced elapsed deadline is no RESET without an identity signal at ${pct}`, () => {
+    const result = runHysteresis([{ pct: 95, resetsAt: PAST_RESET }, { pct, resetsAt: FUTURE_RESET }], { proxy: true })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(countLines(result.stdout, /^QUOTA RESET /), 0, result.stdout)
+    assert.equal(countLines(result.stdout, /^QUOTA DROP /), expected ? 1 : 0, result.stdout)
+    if (expected) assert.ok(result.stdout.includes(expected), result.stdout)
+    assert.equal(countLines(result.stdout, /crossed the/), 0, result.stdout)
+  })
+}
+
+// The real reset after a corrected deadline is locked on the single-family route, where continuity
+// exists, by the state selftest's "a deadline corrected during an ignored dip is kept" case.
+test('multi-family: a deadline corrected during an ignored dip is kept: no false RESET, no repeated crossing', () => {
   const at = (iso) => Date.parse(iso)
   const result = runHysteresis([
     { pct: 95, resetsAt: '2030-01-02T00:00:00Z', nowMs: at('2030-01-01T00:00:00Z') },
@@ -247,8 +267,8 @@ test('multi-family: a deadline corrected during an ignored dip is kept: no false
     { pct: 95, resetsAt: '2030-01-10T00:00:00Z', nowMs: at('2030-01-03T00:00:00Z') },
   ], { proxy: true })
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(countLines(result.stdout, /^QUOTA RESET /), 1, result.stdout)
-  assert.equal(countLines(result.stdout, /crossed the 95% threshold/), 1, result.stdout)
+  assert.equal(countLines(result.stdout, /^QUOTA (DROP|RESET) /), 0, result.stdout)
+  assert.equal(countLines(result.stdout, /crossed the/), 0, result.stdout)
 })
 
 for (const value of ['nope', '-1', 'NaN', 'Infinity', '', '5junk', '101']) {

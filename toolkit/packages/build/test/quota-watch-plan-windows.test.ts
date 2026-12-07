@@ -434,7 +434,8 @@ describe('reset deadlines across unreported intervals', () => {
     })
   }
 
-  it.each([73, 72])('a normal rising reading updates the stored deadline before a later meaningful drop to %s', (pct) => {
+  // A meaningful drop is at least the default --min-drop 5 below 75.
+  it.each([70, 69])('a normal rising reading updates the stored deadline before a later meaningful drop to %s', (pct) => {
     const res = runSequence([
       { five_hour: win(70, PAST), seven_day: win(40) },
       { five_hour: win(75), seven_day: win(40) },
@@ -442,6 +443,16 @@ describe('reset deadlines across unreported intervals', () => {
     ], { fingerprint: true })
     expect(res.stdout).toContain(`QUOTA DROP 5h: ${pct}% (was 75%) — reset unverified: before the reported reset time`)
     expect(res.stdout).not.toContain(`QUOTA RESET 5h: ${pct}%`)
+  })
+
+  it('the same sequence with a dip to 72, under --min-drop 5, prints neither DROP nor RESET', () => {
+    const res = runSequence([
+      { five_hour: win(70, PAST), seven_day: win(40) },
+      { five_hour: win(75), seven_day: win(40) },
+      { five_hour: win(72), seven_day: win(40) },
+    ], { fingerprint: true })
+    expect(res.stdout).not.toContain('QUOTA DROP 5h')
+    expect(res.stdout).not.toContain('QUOTA RESET 5h: 72%')
   })
 })
 
