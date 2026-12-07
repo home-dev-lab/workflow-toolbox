@@ -39,6 +39,12 @@ function inside(root, target) {
 function copyEntry(source) {
   if (path.basename(source) === '.git') return false
   const stat = lstatSync(source)
+  if (stat.isSymbolicLink()) {
+    // The filter runs before cpSync inspects or copies the link target.
+    try { realpathSync.native(source) } catch (error) {
+      throw new AdmissionSnapshotError(`unresolved snapshot symlink: ${source}: ${error.code}`)
+    }
+  }
   if (stat.isFile() || stat.isDirectory() || stat.isSymbolicLink()) return true
   throw new AdmissionSnapshotError(`unsupported snapshot entry (socket, FIFO or device): ${source}`)
 }

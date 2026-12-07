@@ -38,6 +38,8 @@ async function copyEntry(source, target, state, recursive) {
   state.budget.entry()
   if (stat.isFile()) return copyFile(source, target, state, stat)
   if (stat.isSymbolicLink()) {
+    // Classify before Windows stats the target to choose the symlink type.
+    try { await realpath(source) } catch (error) { throw new Error(`unresolved snapshot symlink: ${source}: ${error.code}`, { cause: error }) }
     const link = await readlink(source)
     state.budget.bytes(Buffer.byteLength(link))
     let type
