@@ -57,6 +57,27 @@ it.each(discoveryRoots)('treats a missing %s root as empty work discovery', asyn
   expect(snapshot.collectors.work.availability.reason).toBeUndefined()
 })
 
+// Windows directory symlinks can require elevated privileges or Developer Mode.
+it.skipIf(process.platform === 'win32').each(discoveryRoots)(
+  'keeps a dangling symlink %s root unknown', async (name, rootPath) => {
+    const f = fixture(), dir = rootPath(f)
+    rmSync(dir, { recursive: true })
+    symlinkSync(join(f.root, 'absent-target'), dir, 'dir')
+    const snapshot = await collect(f)
+    expect(snapshot.discovery).toBe('unknown')
+    expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: ' + name })
+  },
+)
+
+it.skipIf(process.platform === 'win32')('keeps a root below a dangling ancestor symlink unknown', async () => {
+  const f = fixture()
+  rmSync(f.config.suiteRoot, { recursive: true })
+  symlinkSync(join(f.root, 'absent-target'), f.config.suiteRoot, 'dir')
+  const snapshot = await collect(f)
+  expect(snapshot.discovery).toBe('unknown')
+  expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: worktrees' })
+})
+
 // Windows chmod does not implement POSIX directory permissions; root bypasses mode 000.
 it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each(discoveryRoots)(
   'keeps an unreadable %s root unknown', async (name, rootPath) => {

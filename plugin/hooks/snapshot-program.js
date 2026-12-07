@@ -258,26 +258,44 @@ function resolveActorFile(candidate) {
 function infoUnrestricted(file) { try { return fs.statSync(file); } catch { return null; } }
 procUptime = processScanAvailable ? Number((procfs.readUptime(128) || '').trim().split(/\s+/)[0]) : null;
 
+function provenAbsent(dir) {
+  let current = path.resolve(dir);
+  try { fs.lstatSync(current); return false; }
+  catch (error) { if (error?.code !== 'ENOENT') return false; }
+  while (path.dirname(current) !== current) {
+    current = path.dirname(current);
+    try { fs.lstatSync(current); }
+    catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      return false;
+    }
+    const safeParent = safePath(current);
+    if (!safeParent) return false;
+    try { return fs.statSync(safeParent).isDirectory(); }
+    catch { return false; }
+  }
+  return false;
+}
+function directoryEntries(handle, dir, maxEntries, reportCap) {
+  const entries = [];
+  while (entries.length < maxEntries) {
+    const entry = handle.readSync();
+    if (!entry) return { entries, readable: true, capped: false };
+    entries.push(entry.name);
+  }
+  if (!handle.readSync()) return { entries, readable: true, capped: false };
+  if (reportCap) cappedScans.push(dir);
+  return { entries, readable: true, capped: true };
+}
 function listed(dir, maxEntries = DIR_SCAN_CAP, reportCap = true, missingIsEmpty = false) {
   let handle;
   try {
+    if (missingIsEmpty && provenAbsent(dir)) return { entries: [], readable: true, capped: false };
     const safeDir = safePath(dir);
-    if (!safeDir) {
-      // Recover the resolution error only for discovery roots; a confinement refusal stays unreadable.
-      if (missingIsEmpty) fs.realpathSync(dir);
-      return { entries: [], readable: false, capped: false };
-    }
+    if (!safeDir) return { entries: [], readable: false, capped: false };
     handle = fs.opendirSync(safeDir);
-    const entries = [];
-    while (entries.length < maxEntries) {
-      const entry = handle.readSync();
-      if (!entry) return { entries, readable: true, capped: false };
-      entries.push(entry.name);
-    }
-    if (!handle.readSync()) return { entries, readable: true, capped: false };
-    if (reportCap) cappedScans.push(dir);
-    return { entries, readable: true, capped: true };
-  } catch (error) { return { entries: [], readable: missingIsEmpty && error?.code === 'ENOENT', capped: false }; }
+    return directoryEntries(handle, dir, maxEntries, reportCap);
+  } catch { return { entries: [], readable: false, capped: false }; }
   finally { try { handle?.closeSync(); } catch {} }
 }
 function discoveryRoot(dir, maxEntries = DIR_SCAN_CAP) {
