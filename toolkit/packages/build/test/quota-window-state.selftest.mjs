@@ -142,10 +142,10 @@ test('one-point dips never re-arm a threshold already crossed', () => {
   assert.equal(eventLines(result.stdout).length, 0)
 })
 
-test('the recent maximum preserves a cumulative two-point drop at full precision', () => {
-  const result = runPolls([8, 7, 6.01, 6].map(pct => dipReading(pct)))
-  assert.equal(eventLines(result.stdout).length, 1, 'only the full two-point drop must emit')
-  assert.match(eventLines(result.stdout)[0], /^QUOTA DROP 7d: 6% \(was 8%\)/)
+test('the recent maximum preserves a cumulative five-point drop at full precision', () => {
+  const result = runPolls([8, 7, 3.01, 3].map(pct => dipReading(pct)))
+  assert.equal(eventLines(result.stdout).length, 1, 'only the full five-point drop must emit')
+  assert.match(eventLines(result.stdout)[0], /^QUOTA DROP 7d: 3% \(was 8%\)/)
 })
 
 test('a real reset with an advanced deadline still emits after the silent dips', () => {
@@ -157,23 +157,21 @@ test('a real reset with an advanced deadline still emits after the silent dips',
   ])
 })
 
-test('an early deadline change does not hide a one-point drop', () => {
+test('an early deadline change does not turn a one-point dip into an event', () => {
   const result = runPolls([dipReading(8), dipReading(7, '2030-01-09T00:00:00Z')])
-  assert.match(eventLines(result.stdout)[0], /^QUOTA DROP 7d: 7% \(was 8%\)/)
+  assert.deepEqual(eventLines(result.stdout), [])
 })
 
-test('a passed or unknown deadline does not suppress a one-point drop', () => {
+test('a passed or unknown deadline still suppresses a one-point dip', () => {
   for (const deadline of [null, 'invalid', '2029-12-31T00:00:00Z']) {
     const result = runPolls([dipReading(8, deadline), dipReading(7, deadline)])
-    assert.equal(eventLines(result.stdout).length, 1, `a drop with deadline ${deadline} must be reported`)
+    assert.equal(eventLines(result.stdout).length, 0, `a minor dip with deadline ${deadline} must be silent`)
   }
 })
 
-test('unknown account continuity reports even a one-point drop', () => {
+test('unknown account continuity still suppresses a one-point dip', () => {
   const unknown = runPolls([dipReading(8), dipReading(7)], { fingerprint: false })
-  assert.deepEqual(eventLines(unknown.stdout), [
-    'QUOTA DROP 7d: 7% (was 8%) — cause undetermined (reset or account change)',
-  ])
+  assert.deepEqual(eventLines(unknown.stdout), [])
 })
 
 test('a known account change is reported despite a one-point drop', () => {
@@ -182,7 +180,7 @@ test('a known account change is reported despite a one-point drop', () => {
 })
 
 for (const dropDuringGap of [true, false]) {
-  test(`an identity-gap account switch reports the drop and preserves the new crossing (${dropDuringGap ? 'unreadable' : 'recovered'} fingerprint)`, () => {
+  test(`an identity gap does not re-arm a threshold on a one-point dip (${dropDuringGap ? 'unreadable' : 'recovered'} fingerprint)`, () => {
     const readings = [
       { ...dipReading(79), fixtureAccount: 'account-a' },
       { ...dipReading(80), fixtureAccount: 'account-a' },
@@ -193,10 +191,8 @@ for (const dropDuringGap of [true, false]) {
     const result = runPolls(readings.map(reading => ({ ...reading, accountKey: 'login' })))
     assert.equal(result.probes, readings.length, 'every identity-gap reading must be measured live')
     const crossings = result.stdout.split('\n').filter(line => line.includes('crossed the 80% threshold'))
-    assert.equal(crossings.length, 2, `both accounts must cross the 80% threshold:\n${result.stdout}`)
-    assert.deepEqual(eventLines(result.stdout), [
-      'QUOTA DROP 7d: 79% (was 80%) — cause undetermined (reset or account change)',
-    ])
+    assert.equal(crossings.length, 1, `an unproven account change must not re-arm on noise:\n${result.stdout}`)
+    assert.deepEqual(eventLines(result.stdout), [])
   })
 }
 
@@ -206,6 +202,20 @@ test('an advanced deadline proves even a one-point reset and re-arms thresholds'
   const result = runPolls([dipReading(80), dipReading(79, nextDeadline, afterReset), dipReading(80, nextDeadline, afterReset)])
   assert.match(result.stdout, /^QUOTA RESET 7d: 79% \(was 80%\) — reset deadline advanced/m)
   assert.equal(result.stdout.split('\n').filter(line => line.includes('crossed the 80% threshold')).length, 1)
+})
+
+test('a deadline corrected during an ignored dip is kept: no false RESET, the real one still fires', () => {
+  const [jan2, jan3] = ['2030-01-02T00:00:00Z', '2030-01-03T00:00:00Z']
+  const result = runPolls([
+    dipReading(95, jan2),
+    dipReading(94, jan3, Date.parse('2030-01-01T12:00:00Z')),
+    dipReading(95, jan3, Date.parse(jan2)),
+    dipReading(95, '2030-01-10T00:00:00Z', Date.parse(jan3)),
+  ])
+  assert.deepEqual(eventLines(result.stdout), [
+    'QUOTA RESET 7d: 95% (was 95%) — reset deadline advanced; new window, thresholds re-armed',
+  ], `only the reset after the corrected deadline may print:\n${result.stdout}`)
+  assert.equal(result.stdout.split('\n').filter(line => line.includes('crossed the 95% threshold')).length, 1)
 })
 
 test('equivalent reset encodings still describe the same future window', () => {

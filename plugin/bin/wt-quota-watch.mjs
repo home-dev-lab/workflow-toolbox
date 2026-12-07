@@ -77,6 +77,7 @@ import { relaySkipLine } from './lib/session-role.mjs'
 const DEFAULT_THRESHOLDS = '80,90,95'
 const DEFAULT_POLL_SECONDS = 300
 const DEFAULT_TIMEOUT_SECONDS = 60
+const DEFAULT_MIN_DROP_POINTS = 5
 
 const HELP = `wt-quota-watch — poll the account's seven-day and optional five-hour usage windows
 (each watched on its own; one the probe does not report is named once) and emit only on
@@ -87,6 +88,7 @@ Options:
   --thresholds <csv>  ascending percent thresholds to cross (default: ${DEFAULT_THRESHOLDS})
   --poll <seconds>    poll interval (default ${DEFAULT_POLL_SECONDS})
   --timeout <seconds> probe subprocess timeout, must be < --poll (default ${DEFAULT_TIMEOUT_SECONDS})
+  --min-drop <points> minimum non-reset drop and threshold hysteresis (0 to 100, default ${DEFAULT_MIN_DROP_POINTS})
   --probe <path>      override the probe script (default: user config probe, else bundled)
   --help, -h          print this text and exit 0
 `
@@ -195,6 +197,35 @@ function resolveProbePath(probeOverride) {
     return { path: USER_PROBE, source: 'user config probe' }
   }
   return { path: BUNDLED_PROBE, source: 'bundled probe' }
+}
+
+/** A usage percentage spans 0 to 100, so a larger minimum would silence every drop. */
+function isValidMinDrop(value, points) {
+  return value.trim() !== '' && Number.isFinite(points) && points >= 0 && points <= 100
+}
+
+// Consume the new value flag before the legacy parser, preserving all other option/value pairs.
+function parseWatchArgs(argv) {
+  handleHelpFlag(argv, HELP, {
+    valueFlags: ['--thresholds', '--poll', '--probe', '--timeout', '--min-drop'],
+    booleanFlags: [],
+  })
+  const rest = []
+  const valueFlags = new Set(['--thresholds', '--poll', '--probe', '--timeout'])
+  let minDrop = DEFAULT_MIN_DROP_POINTS
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--min-drop') {
+      if (i + 1 >= argv.length) usageError('wt-quota-watch: missing value for --min-drop')
+      const value = argv[++i]
+      minDrop = Number(value)
+      if (!isValidMinDrop(value, minDrop)) usageError(`wt-quota-watch: invalid --min-drop (0 to 100 points): ${value}`)
+    } else {
+      rest.push(arg)
+      if (valueFlags.has(arg) && i + 1 < argv.length) rest.push(argv[++i])
+    }
+  }
+  return { ...parseArgs(rest), minDrop }
 }
 
 function parseArgs(argv) {
@@ -431,34 +462,68 @@ function deadlineAdvancedPastReset(previousMs, currentMs, nowMs) {
   return Number.isFinite(previousMs) && Number.isFinite(currentMs) && previousMs <= nowMs && currentMs > previousMs
 }
 
-/** Small corrections within the same future window are noise, not evidence of a reset. */
-function isMinorWindowDip(previousPct, currentPct, previousMs, currentMs, nowMs) {
-  return previousMs !== null && previousMs === currentMs && previousMs > nowMs && previousPct - currentPct < 2
+// Absorbs binary floating-point error in a subtraction (95 - 92.4 is 2.5999999999999943); values stay unrounded.
+const DROP_TOLERANCE_POINTS = 1e-9
+
+/** True when `pct` sits at least the minimum drop below `reference`, at full precision. */
+function fellByMinDrop(reference, pct) {
+  return reference - pct >= minDrop - DROP_TOLERANCE_POINTS
+}
+
+/**
+ * An advanced deadline proves a RESET only with account continuity: without an identity signal (the
+ * proxy route, or a missing fingerprint) another account looks exactly like a reset, so any drop there
+ * goes to the drop classifier. The minimum-drop hysteresis applies only inside the same window.
+ */
+function windowTransitionKind(previousPct, windowData, previousResetsAt, continuity) {
+  const advanced = deadlineAdvancedPastReset(resetsAtToMs(previousResetsAt), resetsAtToMs(windowData.resetsAt), Date.now())
+  if (advanced && continuity) return 'reset'
+  if (!(windowData.pct < previousPct)) return 'none'
+  return advanced || fellByMinDrop(previousPct, windowData.pct) ? 'drop' : 'ignore'
+}
+
+/** Re-arm every fired threshold the reading sits a full minimum drop below; the others stay fired. */
+function rearmPastHysteresis(fired, pct) {
+  for (const threshold of fired ?? []) {
+    if (fellByMinDrop(threshold, pct)) fired.delete(threshold)
+  }
+}
+
+/** Rebaseline a substantial drop without re-arming thresholds still inside their hysteresis band. */
+function baselineDroppedWindow(state, key, windowData, thresholds) {
+  const previousFired = state.fired.get(key) ?? new Set()
+  rearmPastHysteresis(previousFired, windowData.pct)
+  baselineWindow(state, key, windowData.pct, thresholds, windowData.resetsAt ?? null)
+  for (const threshold of previousFired) state.fired.get(key).add(threshold)
+}
+
+function windowDropVerdict(previousPct, previousResetsAt, windowData, continuity, proxy) {
+  if (!continuity && !proxy) return { kind: 'drop', detail: `${windowData.pct}% (was ${previousPct}%) — cause undetermined (reset or account change)` }
+  if (previousResetsAt === null && !proxy) return { kind: 'reset', detail: `${windowData.pct}% (was ${previousPct}%) — new window, capacity available` }
+  return classifyQuotaDrop({ nowMs: Date.now(), previousResetsAt, currentResetsAt: windowData.resetsAt, previousPct, currentPct: windowData.pct, ...(continuity ? { continuity: 'account fingerprint unchanged' } : {}) })
 }
 
 /** Handle only this window's reset/drop; the caller still evaluates every other window. */
-function noteWindowTransition(state, window, windowData, thresholds, continuity) {
+function noteWindowTransition(state, window, windowData, thresholds, continuity, proxy = false) {
   const previousPct = state.lastPct.get(window.key)
   const previousResetsAt = state.lastResetsAt.get(window.key) ?? null
-  const previousMs = resetsAtToMs(previousResetsAt)
-  const currentMs = resetsAtToMs(windowData.resetsAt)
-  if (continuity && deadlineAdvancedPastReset(previousMs, currentMs, Date.now())) {
+  const transition = windowTransitionKind(previousPct, windowData, previousResetsAt, continuity)
+  // Deadline tracking is not usage hysteresis: every valid deadline is kept, whatever branch follows.
+  if (resetsAtToMs(windowData.resetsAt) !== null) state.lastResetsAt.set(window.key, windowData.resetsAt)
+  if (transition === 'reset') {
     writeLine(`QUOTA RESET ${window.label}: ${windowData.pct}% (was ${previousPct}%) — reset deadline advanced; new window, thresholds re-armed`)
     state.fired.set(window.key, new Set())
     return false
   }
-  if (!(windowData.pct < previousPct)) return false
-  // Retain the recent maximum and fired thresholds: bouncing readings must not re-arm them.
-  if (continuity && isMinorWindowDip(previousPct, windowData.pct, previousMs, currentMs, Date.now())) return true
-  if (!continuity) {
-    writeLine(`QUOTA DROP ${window.label}: ${windowData.pct}% (was ${previousPct}%) — cause undetermined (reset or account change)`)
-  } else {
-    const verdict = previousResetsAt === null
-      ? { kind: 'reset', detail: `${windowData.pct}% (was ${previousPct}%) — new window, capacity available` }
-      : classifyQuotaDrop({ nowMs: Date.now(), previousResetsAt, currentResetsAt: windowData.resetsAt, previousPct, currentPct: windowData.pct, continuity: 'account fingerprint unchanged' })
-    writeLine(`QUOTA ${verdict.kind === 'reset' ? 'RESET' : 'DROP'} ${window.label}: ${verdict.detail}`)
+  if (transition === 'none') return false
+  // Retain the recent maximum: bouncing readings must not re-arm a threshold they stay near.
+  if (transition === 'ignore') {
+    rearmPastHysteresis(state.fired.get(window.key), windowData.pct)
+    return true
   }
-  baselineWindow(state, window.key, windowData.pct, thresholds, windowData.resetsAt)
+  const verdict = windowDropVerdict(previousPct, previousResetsAt, windowData, continuity, proxy)
+  writeLine(`QUOTA ${verdict.kind === 'reset' ? 'RESET' : 'DROP'} ${window.label}: ${verdict.detail}`)
+  baselineDroppedWindow(state, window.key, windowData, thresholds)
   return true
 }
 
@@ -594,7 +659,7 @@ async function sleep(ms) {
   })
 }
 
-const { poll, timeout, probe, thresholds } = parseArgs(process.argv.slice(2))
+const { poll, timeout, probe, thresholds, minDrop } = parseWatchArgs(process.argv.slice(2))
 // This watcher's OWN staleness tolerance — deliberately larger than the per-turn hook's
 // TTL. See lib/quota-cache-tolerance.mjs for the full reasoning; the short version: a poll
 // interval equal to the hook's TTL made the watcher probe live on almost every cycle.
@@ -763,15 +828,7 @@ while (true) {
         continue
       }
       for (const windowData of reading.windows) {
-        const previousPct = state.lastPct.get(windowData.key)
-        if (previousPct !== undefined && windowData.pct < previousPct) {
-          // A drop is a RESET only once the previously reported reset time has come; before it,
-          // the reading describes another subject (account, binding, source) — see lib/quota-drop.mjs.
-          const verdict = classifyQuotaDrop({ nowMs: Date.now(), previousResetsAt: state.lastResetsAt.get(windowData.key) ?? null, currentResetsAt: windowData.resetsAt ?? null, previousPct, currentPct: windowData.pct })
-          writeLine(`QUOTA ${verdict.kind === 'reset' ? 'RESET' : 'DROP'} ${reading.family} ${windowData.label}: ${verdict.detail}`)
-          baselineWindow(state, windowData.key, windowData.pct, thresholds, windowData.resetsAt ?? null)
-          continue
-        }
+        if (noteWindowTransition(state, { key: windowData.key, label: `${reading.family} ${windowData.label}` }, windowData, thresholds, false, true)) continue
         let fired = state.fired.get(windowData.key)
         if (!fired) { fired = new Set(); state.fired.set(windowData.key, fired) }
         for (const threshold of thresholds) {
