@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { sealedSecondOpinionSdk } from './helpers/sealed-second-opinion-provider.js'
+import { observeSnapshotLinkOrder } from './helpers/snapshot-link-ordering.js'
 import { admittingImportPolicy, admissionTestPlatform, containmentLoader, platformRefusal, policyCause, refusingImportPolicy } from './helpers/admission-platform.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
@@ -873,4 +874,43 @@ it.each(kinds)('refuses a real sibling symlink into the repository without corru
   writeFileSync(f.input, prompt)
   writeFileSync(join(f.root, 'tasks.json'), JSON.stringify([{ id: 'sibling-link', prompt }]))
   expectRefused(f, 'live repository path left unrewritten at offset', f.module)
+})
+
+const copyModes = ['sync', 'bounded-posix', 'bounded-windows'] as const
+
+function orderingModule(mode: typeof copyModes[number]) {
+  return join(PLUGIN, 'bin/lib/host', mode === 'sync' ? 'admission-snapshot.mjs' : 'admission-snapshot-copy.mjs')
+}
+
+function unresolvedOrderingLink(repo: string, kind: string) {
+  const file = join(repo, 'late')
+  if (kind === 'chained') {
+    mkdirSync(join(repo, 'a', 'b'), { recursive: true })
+    symlinkSync('../..', join(repo, 'a', 'b', 'up'), 'dir')
+  }
+  const target = kind === 'chained' ? 'a/b/up/../../live-repo/late.txt' : kind === 'loop' ? 'late' : 'missing.txt'
+  symlinkSync(target, file, 'file')
+  return file
+}
+
+describe.each(copyModes)('snapshot symlink classification order: %s', mode => {
+  it.each(['dangling', 'loop', 'chained'])('classifies %s before target stat or copy', async kind => {
+    const f = fixture('second-opinion')
+    const liveRepo = join(f.root, 'temp', 'live-repo')
+    renameSync(f.repo, liveRepo)
+    const file = unresolvedOrderingLink(liveRepo, kind)
+    const observed = await observeSnapshotLinkOrder(orderingModule(mode), file, mode)
+    expect(observed.events, 'classify an unresolved symlink before target stat or copy').toEqual(['lstat', 'realpath'])
+    expect(observed.error).toContain(`unresolved snapshot symlink: ${file}:`)
+  })
+  it.each(['file', 'dir'] as const)('still copies a resolvable %s link', async type => {
+    const f = fixture('second-opinion')
+    const target = type === 'file' ? 'source.txt' : 'child'
+    if (type === 'dir') mkdirSync(join(f.repo, target))
+    const file = join(f.repo, 'link'); symlinkSync(target, file, type)
+    const observed = await observeSnapshotLinkOrder(orderingModule(mode), file, mode)
+    expect(observed.error).toBeUndefined()
+    const expected = mode === 'sync' ? [] : mode === 'bounded-windows' ? ['stat', 'symlink'] : ['symlink']
+    expect(observed.events).toEqual(['lstat', 'realpath', ...expected])
+  })
 })
