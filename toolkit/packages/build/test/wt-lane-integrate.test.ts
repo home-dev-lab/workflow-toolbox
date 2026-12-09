@@ -54,6 +54,8 @@ function fixture() {
   const toolkit = fileURLToPath(new URL('../../..', import.meta.url))
   copyQualityModule(join(toolkit, 'scripts/quality-changed.mjs'), join(repository, 'toolkit/scripts/quality-changed.mjs'))
   mkdirSync(join(repository, 'plugin'))
+  mkdirSync(join(repository, '.github/workflows'), { recursive: true })
+  writeFileSync(join(repository, '.github/workflows/cross-os.yml'), 'jobs:\n  test:\n    runs-on: ubuntu-latest\n')
   writeFileSync(join(repository, 'plugin', 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n')
   git(repository, 'add', '.')
   git(repository, 'commit', '-qm', 'base')
@@ -91,8 +93,100 @@ function options(f: ReturnType<typeof fixture>, extra: Record<string, unknown> =
     stderr: (line: string) => f.stderr.push(line),
     readSuiteLock: () => ({ held: false, holder: null, ageMs: null }),
     ...extra,
+    ...(extra.ciBranch ? { runner: checkedCiRunner((extra.runner ?? command) as typeof command, f) } : {}),
   }
 }
+
+// Stands in for a PUBLIC GitHub repository behind the local bare remote. A row field the scenario sets wins.
+function checkedCiRunner(runner: typeof command, f: ReturnType<typeof fixture>) {
+  return (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    if (program === 'git' && args.includes('get-url')) return { status: 0, stdout: 'https://github.com/owner/repo.git', stderr: '' }
+    if (program === 'gh' && args[0] === 'repo' && args.includes('visibility')) return { status: 0, stdout: '{"visibility":"PUBLIC"}', stderr: '' }
+    const result = runner(program, args, runOptions)
+    if (program !== 'gh' || args[1] !== 'list') return result
+    const rows = JSON.parse(result.stdout).map((row: Record<string, unknown>) => ({
+      headBranch: args[args.indexOf('--branch') + 1], headSha: git(f.into, 'rev-parse', 'HEAD'), workflowDatabaseId: 7, ...row }))
+    return { ...result, stdout: JSON.stringify(rows) }
+  }
+}
+
+function publicRemote(f: ReturnType<typeof fixture>) {
+  const remote = join(f.root, 'public.git'); mkdirSync(remote); git(remote, 'init', '--bare', '-q')
+  git(f.repository, 'remote', 'add', 'public', remote); git(f.repository, 'push', '-q', 'public', 'fixture-root:main'); git(f.repository, 'fetch', '-q', 'public')
+  return remote
+}
+
+const paidSibling = 'on: push\njobs:\n  verify:\n    runs-on: ubuntu-24.04-4core\n'
+const refusals = [
+  ['private', 'cross-os.yml', 'PRIVATE'], ['private', null, 'PRIVATE'], ['unreadable', 'cross-os.yml', 'could not be read'],
+  ['paid', 'cross-os.yml', 'paid-large'], ['paid sibling', null, 'signatures.yml: job verify: runs-on ubuntu-24.04-4core'],
+] as const
+
+const paidDispatched = { status: 0, stdout: 'jobs:\n  test:\n    runs-on: paid-large\n', stderr: '' }
+const showsDispatched = (program: string, args: string[]) => program === 'git' && args.includes('show') && Boolean(args.at(-1)?.endsWith('cross-os.yml'))
+function refusalRunner(kind: (typeof refusals)[number][0], calls: string[][]) {
+  const visibility = { status: kind === 'unreadable' ? 1 : 0, stdout: JSON.stringify({ visibility: kind === 'private' ? 'PRIVATE' : 'PUBLIC' }), stderr: 'offline' }
+  return (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    calls.push([program, ...args])
+    if (program === 'git' && args.includes('get-url')) return { status: 0, stdout: 'https://github.com/owner/repo.git', stderr: '' }
+    if (kind === 'paid' && showsDispatched(program, args)) return paidDispatched
+    return program === 'gh' ? visibility : command(program, args, runOptions)
+  }
+}
+
+// A real reachable public remote: a refusal is the guard's, never a push that failed for want of a remote.
+it.each(refusals)('integration refuses %s CI (dispatch %s) before authorization, push or dispatch', async (kind, dispatch, reason) => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  if (kind === 'paid sibling') writeFileSync(join(f.lane, '.github/workflows/signatures.yml'), paidSibling)
+  const calls: string[][] = []; const authorizeFile = join(f.root, 'authorized.json'); const before = git(f.into, 'rev-parse', 'HEAD')
+  const runner = refusalRunner(kind, calls)
+  const code = await integrateLane({ ...options(f), ciBranch: 'ci/free', dispatch, authorizeFile, runner, sleep: () => {} })
+  expect(code).toBe(1)
+  expect(f.stderr.join('\n')).toContain(reason)
+  expect(calls.some((args) => args.includes('push') || args.includes('workflow'))).toBe(false)
+  expect(existsSync(authorizeFile)).toBe(false)
+  if (kind === 'private' || kind === 'unreadable') {
+    expect(f.stdout).toEqual(['step 1 preflight: EXIT=1'])
+    expect(git(f.into, 'rev-parse', 'HEAD')).toBe(before)
+  }
+})
+
+function supersedingRunner(calls: string[][], branch: string, headSha?: string) {
+  let dispatched = false
+  const ok = (stdout: unknown) => ({ status: 0, stdout: typeof stdout === 'string' ? stdout : JSON.stringify(stdout), stderr: '' })
+  const older = { databaseId: 11, status: 'in_progress', event: 'workflow_dispatch', workflowDatabaseId: 7 }
+  const newer = { databaseId: 23, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', ...(headSha ? { headSha } : {}) }
+  return (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    if (program === 'git' || program === 'pnpm') return command(program, args, runOptions)
+    calls.push([program, ...args])
+    if (args[0] === 'workflow') { dispatched = true; return ok('') }
+    if (args[1] === 'list') return ok(dispatched ? [older, newer] : [older])
+    if (args[1] === 'cancel') return ok('')
+    if (args[1] === 'view' && args[2] === '11') return ok({ ...older, headBranch: branch })
+    return ciEvidence(args)
+  }
+}
+
+it('cancels the superseded dispatch of the same CI branch, after the new dispatch, in the checked repository', async () => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  const calls: string[][] = []
+  const runner = supersedingRunner(calls, 'ci/supersede')
+  expect(await integrateLane(options(f, { ciBranch: 'ci/supersede', authorizeFile: join(f.root, 'authorized.json'), dispatch: 'cross-os.yml', wait: true, runner })), f.stderr.join('\n')).toBe(0)
+  expect(calls.filter((args) => args[2] === 'cancel')).toEqual([['gh', 'run', 'cancel', '11', '-R', 'owner/repo']])
+  expect(calls.findIndex((args) => args[2] === 'cancel')).toBeGreaterThan(calls.findIndex((args) => args[1] === 'workflow'))
+  expect(f.stdout).toContain('CANCELLED superseded run=11 branch=ci/supersede newer=23')
+  const unpinned = calls.filter((args) => args[1] !== 'api' && args[args.indexOf('-R') + 1] !== 'owner/repo')
+  expect(unpinned).toEqual([])
+})
+
+it('refuses a dispatched run whose commit is not the CI branch head, and cancels nothing', async () => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  const calls: string[][] = []
+  const runner = supersedingRunner(calls, 'ci/foreign', 'f'.repeat(40))
+  expect(await integrateLane(options(f, { ciBranch: 'ci/foreign', authorizeFile: join(f.root, 'authorized.json'), dispatch: 'cross-os.yml', runner }))).toBe(1)
+  expect(f.stderr.join('\n')).toContain('dispatched workflow run branch or commit mismatch')
+  expect(calls.some((args) => args[2] === 'cancel')).toBe(false)
+})
 
   it.skipIf(process.platform === 'win32')('accepts a symlink alias of the registered lane worktree; Windows covers 8.3 aliases through native realpath canonicalization', async () => {
     const f = fixture()

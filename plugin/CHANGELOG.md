@@ -7,6 +7,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- GitHub workflow dispatchers refuse to push when the repository the push URL reaches is unreadable or not public, or when any workflow file of the pushed commit uses a paid or unresolved runner label; the lane integration checks visibility before merging. A newer dispatch cancels only identified older active runs of the same workflow on the exact same branch, and a failed cancellation is reported without failing the new run.
 - The quota watch no longer re-fires a threshold when the reading oscillates by a point around it; a drop smaller than --min-drop (0 to 100, default 5) inside the same reset window is ignored, while its reset deadline is still recorded. Without an account identity (the proxy route) a passed-and-advanced reset deadline is never reported as a RESET.
 - Admission snapshots classify unresolved symlinks before inspecting or copying their targets, so Windows reports `unresolved snapshot symlink` instead of a generic stat error.
 - Observer CLI checks preserve exact finding evidence and transcript truncation, and cover non-default poll and environment configuration end to end.

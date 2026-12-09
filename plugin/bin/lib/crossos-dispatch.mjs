@@ -1,6 +1,8 @@
 import { commandIO } from './host/command-io.mjs'
 import { EVIDENCE_FIELDS, ciBranchFor, matchesHostPath, verdictFromEvidence } from './crossos-verdict.mjs'
 import { JOBS_PER_PAGE, readJobPages, workflowJobNames } from './crossos-evidence.mjs'
+import { assertFreeDispatch, assertPushTarget, githubRepository } from './crossos-cost.mjs'
+import { cancelSuperseded } from './crossos-supersession.mjs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -219,9 +221,9 @@ function decide(ctx, sha, announce = true, listSource) {
 function slugFor(ctx) {
   if (ctx.args.slug) return ctx.args.slug
   const url = git(ctx, 'remote', 'get-url', ctx.args.remote)
-  const match = url.match(new RegExp('^(?:https://github\\.com/|git@github\\.com:)([^/]+/[^/]+?)(?:\\.git)?$'))
-  if (!match) throw failure(`cannot parse GitHub repo slug from ${url}; pass --repo-slug`)
-  return match[1]
+  const slug = githubRepository(url)
+  if (!slug) throw failure(`cannot parse GitHub repo slug from ${url}; pass --repo-slug`)
+  return slug
 }
 
 function hookGuard(ctx) {
@@ -269,7 +271,7 @@ function removeBranch(ctx, record) {
 }
 
 function runList(ctx, branch) {
-  return gh(ctx, 'run', 'list', '-R', ctx.slug, '--workflow', ctx.args.workflow, '--branch', branch, '--json', 'databaseId,url,event,headBranch,headSha,status,conclusion')
+  return gh(ctx, 'run', 'list', '-R', ctx.slug, '--workflow', ctx.args.workflow, '--branch', branch, '--json', 'databaseId,url,event,headBranch,headSha,status,conclusion,workflowDatabaseId')
 }
 
 function freshEvidence(ctx, runId, sha) {
@@ -287,7 +289,8 @@ function freshEvidence(ctx, runId, sha) {
 }
 
 async function discoverRun(ctx, record) {
-  const prior = new Set(runList(ctx, record.branch).map((run) => run.databaseId))
+  const previous = runList(ctx, record.branch)
+  const prior = new Set(previous.map((run) => run.databaseId))
   checked(ctx.io, ctx.cwd, 'gh', ['workflow', 'run', ctx.args.workflow, '-R', ctx.slug, '--ref', record.branch])
   let fresh = []
   for (let attempt = 0; attempt < 90; attempt++) {
@@ -301,6 +304,9 @@ async function discoverRun(ctx, record) {
   if (run.headBranch !== record.branch || run.headSha !== record.sha) throw failure(`run evidence mismatch: headBranch=${run.headBranch} expected=${record.branch}; headSha=${run.headSha} expected=${record.sha}`, 3)
   Object.assign(record, { runId: run.databaseId, workflow: ctx.args.workflow, url: run.url, event: run.event, headBranch: run.headBranch, headSha: run.headSha, status: run.status })
   save(ctx, record)
+  cancelSuperseded({ prior: previous, current: run, branch: record.branch,
+    read: (id) => gh(ctx, 'run', 'view', String(id), '-R', ctx.slug, '--json', 'databaseId,event,headBranch,status,workflowDatabaseId'),
+    cancel: (id) => checked(ctx.io, ctx.cwd, 'gh', ['run', 'cancel', String(id), '-R', ctx.slug]), print: ctx.print })
 }
 
 // Polls GitHub until the run completes; returns the run, or null once the deadline passed (record marked timed_out).
@@ -396,13 +402,17 @@ async function collect(ctx, record) {
   return result
 }
 
-async function run(ctx, sha) {
-  const decision = decide(ctx, sha)
-  const record = { sha, decision: decision.decision }
-  if (decision.decision === 'skip') {
-    if (!readRecord(ctx, sha)?.runId && !ctx.args.dryRun) save(ctx, record)
-    return 'skip'
-  }
+// Every check that keeps the run free, before the first fetch, push or dispatch: the repository the push URL
+// reaches is the one whose visibility is read, and no workflow the push can start uses a paid runner.
+function assertFreeRun(ctx, sha) {
+  const readGit = (args) => git(ctx, ...args)
+  assertPushTarget(readGit, ctx.args.remote, ctx.slug)
+  assertFreeDispatch({ repository: ctx.slug, workflow: ctx.args.workflow, sha, readGit,
+    readGh: (args) => checked(ctx.io, ctx.cwd, 'gh', args), remedy: 'select a PUBLIC repository with --repo-slug <owner/repo>' })
+}
+
+function prepareRun(ctx, sha) {
+  if (!ctx.args.dryRun) assertFreeRun(ctx, sha)
   if (!ctx.args.dryRun) git(ctx, 'fetch', ctx.args.remote, 'main')
   const branch = ciBranchFor(sha)
   if (!ctx.args.dryRun && git(ctx, 'ls-remote', '--heads', ctx.args.remote, `refs/heads/${branch}`)) throw failure(`branch already exists: ${branch}`)
@@ -412,9 +422,21 @@ async function run(ctx, sha) {
     ctx.print(`DRY-RUN branch=${branch} commits=${commits.join(',')} auth=${auth}`)
     ctx.print(`DRY-RUN git push ${ctx.args.remote} ${sha}:refs/heads/${branch}`)
     ctx.print(`DRY-RUN gh workflow run ${ctx.args.workflow} -R ${ctx.slug} --ref ${branch}`)
-    return 'dry-run'
+    return { branch, commits }
   }
   hookGuard(ctx)
+  return { branch, commits }
+}
+
+async function run(ctx, sha) {
+  const decision = decide(ctx, sha)
+  const record = { sha, decision: decision.decision }
+  if (decision.decision === 'skip') {
+    if (!readRecord(ctx, sha)?.runId && !ctx.args.dryRun) save(ctx, record)
+    return 'skip'
+  }
+  const { branch, commits } = prepareRun(ctx, sha)
+  if (ctx.args.dryRun) return 'dry-run'
   record.branch = branch
   try {
     authorizedPush(ctx, ['push', ctx.args.remote, `${sha}:refs/heads/${branch}`], JSON.stringify({ commits }), true)

@@ -36,7 +36,7 @@ function verdictFromEvidence(run: unknown, sha: string) {
 // The historical scenarios below predate the current matrix. Adapt their gh view
 // fixture to REST pages while retaining each scenario's injected job outcomes.
 async function dispatch(argv: string[], options: { io?: typeof commandIO; print: (line: string) => void }) {
-  const io = options.io ?? commandIO
+  const io = publicVisibilityIO(options.io ?? commandIO)
   let lastJobs: Record<string, unknown>[] = []
   let displayFailed = false
   const print = (line: string) => {
@@ -92,7 +92,7 @@ function scratchDir() {
 function authPathOf(dir: string) {
   return join(git(dir, 'rev-parse', '--absolute-git-dir'), 'wt-push-authorized.json')
 }
-function fixture(workflowSource = JSON.stringify({ jobs: { matrix: { strategy: {
+function fixture(workflowSource = JSON.stringify({ jobs: { matrix: { 'runs-on': '${{ matrix.os }}', strategy: {
   matrix: { include: ['ubuntu-latest', 'windows-latest', 'macos-latest'].map((os) => ({ os })) },
 } } } }), directory?: string) {
   const dir = directory ?? scratchDir()
@@ -161,7 +161,15 @@ function fakeGh(f: ReturnType<typeof fixture>, conclusion = 'success', status = 
     },
     sleep: async () => {},
   }
-  return { io, calls }
+  return { io: publicVisibilityIO(io), calls }
+}
+function publicVisibilityIO(io: typeof commandIO) {
+  return { ...io, run(program: string, args: string[], opts: { cwd: string }) {
+    if (program === 'gh' && args[0] === 'repo') return { status: 0, stdout: '{"visibility":"PUBLIC"}', stderr: '' }
+    // The local bare remote stands in for the GitHub repository every scenario names with --repo-slug owner/repo.
+    if (program === 'git' && args[0] === 'remote' && args.includes('--push')) return { status: 0, stdout: 'https://github.com/owner/repo.git\n', stderr: '' }
+    return io.run(program, args, opts)
+  } }
 }
 function loggedGh(f: ReturnType<typeof fixture>, log: string, failingJob = 'matrix (windows-latest)', conclusion = 'failure') {
   const fake = fakeGh(f, conclusion)
