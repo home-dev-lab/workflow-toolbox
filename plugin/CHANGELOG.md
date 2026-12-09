@@ -55,6 +55,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Changed
 
+- The always-loaded delegation ladder keeps decision-time directives and points to its at-act companions for envelope costs, routing examples and fence expiry/lifting procedures. Existing directive sentences move verbatim.
 - In a project-scoped view, the pane no longer shows the suite-lock holder line from another
   project. A liveness record without a worktree is shown only when a lifecycle, lane or spawn
   record ties it to the project.

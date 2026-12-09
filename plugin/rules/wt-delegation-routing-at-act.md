@@ -1,5 +1,37 @@
 # Delegation ladder — routing at act
 
+## The code floor and competing-scope example
+
+A session can carry, alongside this ladder, some other standing instruction that appears to
+forbid a tool this ladder routes to (an agent-spawn tool, a fan-out mechanism, anything named
+generically enough to look like it covers both). Measured on one machine: two sessions read the
+same pair of texts the same day and landed on opposite behavior — one stopped delegating
+entirely, the other did delegable work inline on its own expensive tier — neither announced the
+choice, because nothing said which text should yield.
+
+### What an envelope is made of — and why delegating is cheaper at the SAME tier
+
+The bill is **number of model calls × size of the re-read**. The overwhelming majority of the
+tokens billed on a turn are the conversation being re-ingested; what the session writes is
+negligible beside it. Both factors are yours to move, and the second is the one most often
+treated as fixed:
+
+- **A tool round IS a model call.** Five separate searches cost five full re-reads of the whole
+  conversation; the same five issued in one message cost one. Batching independent commands is a
+  multiple-fold saving on that step, not tidiness.
+- **The same tool round costs far less in a fresh context than in a loaded one** — a large enough
+  gap that delegating is cheaper than working inline EVEN WHEN the delegate is the same tier doing
+  the same work. "Too small to delegate" is backwards: the smaller the task, the higher the share
+  of its cost that is the re-read it triggers.
+- **A watcher wake on an idle session is a real, billed model call**, paid as a full re-read, and
+  on a long-idle session as a context rebuild. Keep watchers that wake for a REASON; a periodic
+  tick that wakes to find nothing pays the envelope to say nothing, exactly like a per-step
+  report. Event-driven, fewer wakes — never quieter wakes, since a watcher that goes silent to be
+  polite is indistinguishable from one that died.
+
+⚠ State the ratios you measure on your own setup rather than assuming these hold; what is
+structural is the SHAPE — calls times re-read — not any particular multiple.
+
 ## Every delegation hop costs an envelope — depth and chatter multiply it
 
 Delegation = model pass ingesting input + re-ingesting delegated output; cheap, never free.
