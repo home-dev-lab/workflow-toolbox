@@ -9,6 +9,7 @@ import { legacySupervision } from './lib/lane-supervisor-core.mjs'
 import { launcherId } from './lib/launcher-routing.mjs'
 import { startLauncherWait } from './lib/launcher-wait.mjs'
 import { laneRunStartMs, resolveLaneReport } from './lib/host/lane-report.mjs'
+import { readProcessLiveness } from './lib/host/process-signals.mjs'
 
 const DEFAULT_POLL = 30
 const DEFAULT_TIMEOUT = 3300
@@ -25,7 +26,8 @@ function usage() {
     '       node wt-lane-wait.mjs --launcher-agent <id> [--poll 30] [--timeout <s>]',
     'Launcher mode returns 0 on the first unconsumed event; its persistent cursor prevents replay. WT_LAUNCHER_AGENT is the fallback when --dir is absent.',
     '--timeout bounds this waiter only; it does not stop the lane.',
-    'Exit codes: lane exit for LANE DONE; 1 unknown exit/refusal; 2 invalid arguments or supervision;',
+    '--pid must name the recorded lane worker (the pid= line wt-lane.mjs prints), not its launcher. A pid no current record carries while another lane pid is recorded, or a gone pid while none is recorded, is refused with exit 3 and one stderr line naming the recorded pid(s), checked on every poll until a record matches; no LANE line is printed.',
+    'Exit codes: lane exit for LANE DONE; 1 unknown exit/refusal; 2 invalid arguments or supervision; 3 pid refused (a lane\'s own exit 3 prints LANE DONE exit=3);',
     '125 WAIT BUDGET ENDED (lane still running or liveness unknown). Read the outcome, since lane exits can also be 125.',
     'A lane exit of 124 is LANE DONE, not evidence of a timeout. Abandonment is LANE DONE exit=126 cause=timeout|idle|owner|grace-error, from decisionSource.',
     'Non-running budget outcomes include state; decision-needed also includes timeoutAt and decisionDueAt.',
@@ -187,13 +189,16 @@ function inspectProgress(record, deadline, progress, pid) {
   return null
 }
 
-function waitForLane(opts, lane, pid, log) {
+function waitForLane(opts, lane, pid, log, checkPid) {
   const deadline = Date.now() + opts.timeout * 1000
   let seenRecord = null
   const progress = { goneSince: null }
   while (true) {
     const currentRecord = currentRecordFor(opts.dir, pid)
     if (currentRecord) seenRecord = currentRecord
+    // Until a record carries the pid, every poll re-checks it: a record may be published after arming.
+    const refusal = seenRecord ? null : checkPid()
+    if (refusal !== null) return refusal
     const record = currentRecord ?? seenRecord
     const terminal = terminalResult(record, lane, log)
     if (terminal !== null) return terminal
@@ -209,8 +214,46 @@ function waitForLane(opts, lane, pid, log) {
   }
 }
 
-function main() {
-  const opts = parse(process.argv.slice(2))
+const PID_REFUSED_EXIT = 3
+const TERMINAL_STATES = ['exited', 'abandoned', 'launch-failed']
+const isRecordedPid = (pid) => Number.isSafeInteger(pid) && pid > 0
+
+// The host pid file stands in only when no current record names a worker pid.
+function recordedLanes(dir, filePid) {
+  const lanes = readCurrentSupervisions(dir).filter(({ record }) => isRecordedPid(record.workerPid))
+    .map(({ slot, record }) => ({ pid: record.workerPid, slot, state: String(record.state ?? 'unknown') }))
+  if (lanes.length === 0 && isRecordedPid(filePid)) lanes.push({ pid: filePid, slot: null, state: 'pid-file' })
+  return lanes
+}
+
+// Never suggest an ended lane: waiting on it reports a previous run's exit.
+function suggestedPid(lanes, filePid) {
+  const live = lanes.filter((lane) => !TERMINAL_STATES.includes(lane.state))
+  return (live.find((lane) => lane.pid === filePid) ?? live[0])?.pid ?? null
+}
+
+function refuseUnrecordedPid(pid, lanes, filePid) {
+  const recorded = lanes.map((lane) => `${lane.pid} (${lane.slot ?? 'default'} ${lane.state})`).join(', ')
+  const suggestion = suggestedPid(lanes, filePid)
+  const advice = suggestion === null ? 'no running lane is recorded; pass the pid= line its launch prints' : `pass --pid ${suggestion}`
+  process.stderr.write(`wt-lane-wait: pid ${pid} is not the lane worker; recorded lane pid(s): ${recorded}; ${advice}\n`)
+  return PID_REFUSED_EXIT
+}
+
+// Runs only while no current record carries the explicit pid; a matched record keeps the base
+// wait, whatever its liveness. Existence is not identity, so only a confirmed gone pid is refused.
+function unmatchedPidResult(dir, pid, hostDir) {
+  const filePid = pidFromFile(path.join(hostDir, 'pid'))
+  const lanes = recordedLanes(dir, filePid)
+  if (lanes.some((lane) => lane.pid === pid)) return null
+  if (lanes.length > 0) return refuseUnrecordedPid(pid, lanes, filePid)
+  if (readProcessLiveness(process, pid).status !== 'gone') return null
+  process.stderr.write(`wt-lane-wait: pid ${pid} is not running and no lane pid is recorded; launch the lane, then pass the pid= line it prints\n`)
+  return PID_REFUSED_EXIT
+}
+
+function main(argv = process.argv.slice(2)) {
+  const opts = parse(argv)
   if (opts.help) { process.stdout.write(`${usage()}\n`); return 0 }
   if (opts.error) { process.stderr.write(`wt-lane-wait: ${opts.error}\n${usage()}\n`); return 2 }
   if (opts.launcherAgentId) return startLauncherWait(opts.launcherAgentId, opts)
@@ -218,6 +261,10 @@ function main() {
     process.stderr.write('wt-lane-wait: Refused: the installed workflow-toolbox plugin is too old for this adopted waiter; update the plugin and re-adopt wt-lane-wait.mjs.\n')
     return 1
   }
+  return waitInDirectory(opts)
+}
+
+function waitInDirectory(opts) {
   const lane = path.join(opts.dir, '.lane')
   const hostDir = laneHostDir(opts.dir)
   if (readCurrentSupervisions(opts.dir).length === 0 && legacySupervision(opts.dir).length) {
@@ -229,8 +276,8 @@ function main() {
     process.stderr.write('wt-lane-wait: no valid lane pid; pass --pid or launch a lane\n')
     return 2
   }
-  const log = path.join(hostDir, 'run.log')
-  return waitForLane(opts, lane, pid, log)
+  const checkPid = opts.pid === null ? () => null : () => unmatchedPidResult(opts.dir, pid, hostDir)
+  return waitForLane(opts, lane, pid, path.join(hostDir, 'run.log'), checkPid)
 }
 
 try { process.exitCode = main() } catch (error) {
