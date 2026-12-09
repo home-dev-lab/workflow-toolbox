@@ -10,8 +10,13 @@
 # (/var → /private/var symlink vs realpath'd resolveDir) — the matrix earns its keep.
 # ci-trigger: host adapter real contract, 2026-09-21
 name: cross-os
+run-name: ${{ inputs.wt_dispatch_id }}
 on:
   workflow_dispatch:
+    inputs:
+      wt_dispatch_id:
+        description: Dispatcher invocation identity
+        type: string
   schedule:
     - cron: '23 6 * * 1' # Mondays 06:23 UTC (off-minute by design)
   push:

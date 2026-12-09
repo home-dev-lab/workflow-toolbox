@@ -44,11 +44,11 @@ async function dispatch(argv: string[], options: { io?: typeof commandIO; print:
     options.print(line)
   }
   return liveDispatch(argv, { ...options, print, io: { ...io, run(program: string, args: string[], opts: { cwd: string }) {
-    if (program === 'gh' && args[0] === 'api' && args[1]?.includes('/actions/runs/')) {
+    if (isRunJobsApi(program, args)) {
       const jobs = lastJobs.map((job, index) => ({ ...job, id: job.databaseId ?? index + 1, completed_at: job.completedAt }))
       return { status: 0, stdout: JSON.stringify({ total_count: jobs.length, jobs }), stderr: '' }
     }
-    const result = io.run(program, args, opts)
+    const result = io.run(program, program === 'gh' && args[0] === 'api' ? legacyGhArgs(args) : args, opts)
     if (program === 'gh' && args[1] === 'view' && !args.includes('--job') && result.status === 0) lastJobs = JSON.parse(result.stdout).jobs ?? []
     return result
   } } })
@@ -103,7 +103,7 @@ function fixture(workflowSource = JSON.stringify({ jobs: { matrix: { 'runs-on': 
   mkdirSync(join(dir, '.github'))
   copyFileSync(join(root, '.github/cross-os-host-layer.json'), join(dir, '.github/cross-os-host-layer.json'))
   mkdirSync(join(dir, '.github/workflows'))
-  writeFileSync(join(dir, '.github/workflows/cross-os.yml'), workflowSource)
+   writeFileSync(join(dir, '.github/workflows/cross-os.yml'), correlatedWorkflow(workflowSource))
   writeFileSync(join(dir, 'README.md'), 'base')
   git(dir, 'add', '.')
   git(dir, 'commit', '-qm', 'base')
@@ -164,12 +164,57 @@ function fakeGh(f: ReturnType<typeof fixture>, conclusion = 'success', status = 
   return { io: publicVisibilityIO(io), calls }
 }
 function publicVisibilityIO(io: typeof commandIO) {
+  let token = ''
   return { ...io, run(program: string, args: string[], opts: { cwd: string }) {
     if (program === 'gh' && args[0] === 'repo') return { status: 0, stdout: '{"visibility":"PUBLIC"}', stderr: '' }
+    const head = defaultHeadAnswer(program, args, opts.cwd)
+    if (head) return head
+    if (isWorkflowDispatch(program, args)) token = historicalToken(args)
     // The local bare remote stands in for the GitHub repository every scenario names with --repo-slug owner/repo.
     if (program === 'git' && args[0] === 'remote' && args.includes('--push')) return { status: 0, stdout: 'https://github.com/owner/repo.git\n', stderr: '' }
-    return io.run(program, args, opts)
+    const legacy = legacyGhArgs(args)
+    const result = io.run(program, adaptedArgs(program, legacy, args), opts)
+    return program === 'gh' ? historicalGhIdentity(args, result, token) : result
   } }
+}
+
+const isWorkflowDispatch = (program: string, args: string[]) => program === 'gh' && args[0] === 'workflow'
+const historicalToken = (args: string[]) => args.find((arg) => arg.startsWith('wt_dispatch_id='))?.slice('wt_dispatch_id='.length) ?? ''
+
+const isRunJobsApi = (program: string, args: string[]) => program === 'gh' && args[0] === 'api' && args.some((arg) => arg.includes('/actions/runs/'))
+const adaptedArgs = (program: string, legacy: string[], args: string[]) => program === 'gh' ? legacy : args
+
+function defaultHeadAnswer(program: string, args: string[], cwd: string) {
+  if (program !== 'gh' || !args.some((arg) => arg.endsWith('/commits/HEAD'))) return null
+  return { status: 0, stdout: JSON.stringify({ sha: git(cwd, 'rev-parse', 'public/main') }), stderr: '' }
+}
+
+function correlatedWorkflow(source: string) {
+  return JSON.stringify({ ...parse(source), 'run-name': '${{ inputs.wt_dispatch_id }}',
+    on: { workflow_dispatch: { inputs: { wt_dispatch_id: { type: 'string' } } } } })
+}
+
+// Older scenarios assert legacy argv locally; the round-five cost fixtures assert the full public target.
+function legacyGhArgs(args: string[]) {
+  const legacy = args.map((arg) => arg.replace(/^github\.com\//, '').replace('repos/github.com/', 'repos/'))
+  const host = legacy.indexOf('--hostname')
+  if (host >= 0) legacy.splice(host, 2)
+  return legacy
+}
+
+function historicalGhIdentity(args: string[], result: { status: number; stdout: string; stderr: string }, token: string) {
+  if (result.status !== 0 || !args.includes('--json')) return result
+  let value
+  try { value = JSON.parse(result.stdout) } catch { return result }
+  if (args[1] === 'list' && Array.isArray(value)) value = value.map((row) => ({
+    workflowDatabaseId: 7, conclusion: null, createdAt: '2026-01-01T00:00:00Z', displayTitle: token, ...row }))
+  if (needsHistoricalId(args, value)) value.databaseId = Number(args[2])
+  // Keep historical job payloads available to the adapter above while it converts them to REST pages.
+  return { ...result, stdout: JSON.stringify(value) }
+}
+
+function needsHistoricalId(args: string[], value: { databaseId?: number } | null) {
+  return args[1] === 'view' && !args.includes('--job') && value && (value.databaseId === undefined || value.databaseId === 36267006216)
 }
 function loggedGh(f: ReturnType<typeof fixture>, log: string, failingJob = 'matrix (windows-latest)', conclusion = 'failure') {
   const fake = fakeGh(f, conclusion)
@@ -1082,12 +1127,12 @@ describe('cross-OS dispatch: stored and listed IDs', () => {
     expect(fake.calls.some((argv) => argv.some((arg) => arg.startsWith('--help')))).toBe(false)
   })
 
-  it('skips a gh run list row whose id is not a positive integer, and never views it', async () => {
+  it('rejects a gh run list row whose id is not a positive integer, and never views it', async () => {
     const f = publicFixture(); const out = output()
     const { io, calls } = runListIdIO(f, '-x')
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(3)
+    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(2)
     expect(calls.some((argv) => argv[1] === 'view' && argv.includes('-x'))).toBe(false)
-    expect(out.lines.join('\n')).toContain('found 0')
+    expect(out.lines.join('\n')).toContain('invalid gh run list identity')
   })
 
   it('never passes a non-commit entry of the authorization file to git, and refuses it as stale', async () => {
@@ -1205,8 +1250,8 @@ function pagedWorkflowScenario(defect: string) {
   const io = { ...fake.io, run(program: string, args: string[], opts: { cwd: string }) {
     if (program !== 'gh' || args[0] !== 'api') return fake.io.run(program, args, opts)
     if (defect === 'legacy gh' && args.includes('--slurp')) return { status: 1, stdout: '', stderr: 'unknown flag: --slurp' }
-    const page = Number(new URL(args[1]!, 'https://api.github.com/').searchParams.get('page'))
-    expect(args).toEqual(['api', `repos/owner/repo/actions/runs/23/jobs?filter=latest&per_page=100&page=${page}`])
+    const page = Number(new URL(args[3]!, 'https://api.github.com/').searchParams.get('page'))
+    expect(args).toEqual(['api', '--hostname', 'github.com', `repos/owner/repo/actions/runs/23/jobs?filter=latest&per_page=100&page=${page}`])
     const listed = defect === 'partial page' ? jobs.slice(0, 3) : jobs.slice((page - 1) * 100, page * 100)
     return { status: 0, stdout: JSON.stringify({ total_count: jobs.length, jobs: listed }), stderr: '' }
   } }

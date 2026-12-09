@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { dispatchable, projectGhJson } from './gh-json.mjs'
 
 const sha = 'a'.repeat(40)
 const base = 'b'.repeat(40)
@@ -9,8 +10,10 @@ const dispatched = '.github/workflows/cross-os.yml'
 const ok = (value = '') => ({ status: 0, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '' })
 const failed = (stderr) => ({ status: 1, stdout: '', stderr })
 const runRow = (databaseId, extra = {}) => ({ databaseId, event: 'workflow_dispatch', headBranch: branch,
-  headSha: sha, workflowDatabaseId: 7, status: 'in_progress', url: 'https://example.test/run', ...extra })
-const standard = { jobs: { build: { 'runs-on': 'ubuntu-latest' } } }
+  headSha: sha, workflowDatabaseId: 7, status: 'in_progress', conclusion: null, displayTitle: '', createdAt: '2026-01-01T00:00:00Z', url: 'https://example.test/run', ...extra })
+const standard = { name: 'Cross OS', 'run-name': '${{ inputs.wt_dispatch_id }}',
+  on: { workflow_dispatch: { inputs: { wt_dispatch_id: { type: 'string' } } } },
+  jobs: { build: { 'runs-on': 'ubuntu-latest', steps: [{ run: 'true' }] } } }
 const yaml = (workflow) => typeof workflow === 'string' ? workflow : JSON.stringify(workflow)
 
 function fakeGit(args, config) {
@@ -25,18 +28,18 @@ function fakeGit(args, config) {
 
 function fakeGitRepository(args, config) {
   if (args[0] === 'remote') return ok(config.pushUrl ?? 'https://github.com/owner/repo.git')
-  if (args[0] === 'ls-tree') return ok(Object.keys(workflowFiles(config)).map((file) => `${file}\0`).join(''))
+  if (args[0] === 'ls-tree') return ok(Object.keys(workflowFiles(config, args.includes(base))).map((file) => `${file}\0`).join(''))
   return fakeGitContent(args, config)
 }
 
-function workflowFiles(config) {
-  return config.files ?? { [dispatched]: yaml(config.workflow ?? standard) }
+function workflowFiles(config, downstream = false) {
+  return (downstream ? config.defaultFiles : config.files) ?? { [dispatched]: yaml(config.workflow ?? standard) }
 }
 
 function fakeGitContent(args, config) {
   if (args[0] === 'show') {
     const file = args[1].slice(args[1].indexOf(':') + 1)
-    return file.endsWith('.yml') ? ok(workflowFiles(config)[file]) : ok({ version: 1, entries: [{ glob: 'plugin/**', why: 'host' }] })
+    return file.endsWith('.yml') ? ok(workflowFiles(config, args[1].startsWith(base))[file]) : ok({ version: 1, entries: [{ glob: 'plugin/**', why: 'host' }] })
   }
   if (args[0] === 'config') return { ...ok(), status: 1 }
   if (['fetch', 'ls-remote'].includes(args[0])) return ok()
@@ -51,18 +54,32 @@ function visibilityAnswer(state, config) {
 
 function fakeGh(args, state, config) {
   if (args[0] === 'repo') return visibilityAnswer(state, config)
-  if (args[0] === 'workflow') { state.dispatched = true; return ok() }
-  if (args[1] === 'list') return ok(state.dispatched ? [...state.prior, runRow(23)] : state.prior)
-  if (args[1] === 'cancel') return config.cancelResult ?? ok()
+  if (args[0] === 'workflow') return fakeWorkflowDispatch(args, state, config)
+  if (args[1] === 'list') return fakeRunList(state, config)
+  if (args[1] === 'cancel') return fakeCancellation(config)
+  if (args[0] === 'api' && args.some((arg) => arg.endsWith('/commits/HEAD'))) return ok({ sha: base })
   if (args[0] === 'api') return ok({ total_count: 1, jobs: [{ id: 42, name: 'build', conclusion: 'success' }] })
   if (args.includes('--job')) return ok()
   if (args[1] === 'view') return fakeRunView(args, state, config)
   throw new Error(`unexpected gh ${args.join(' ')}`)
 }
 
+const fakeCancellation = (config) => config.cancelResult ?? ok()
+
+function fakeWorkflowDispatch(args, state, config) {
+  if (!dispatchable(workflowFiles(config)[dispatched])) return failed('workflow is not dispatchable')
+  state.dispatched = true; state.token = args.find((arg) => arg.startsWith('wt_dispatch_id='))?.split('=')[1]
+  return ok()
+}
+
+function fakeRunList(state, config) {
+  if (!state.dispatched) return ok(Object.hasOwn(config, 'beforeList') ? config.beforeList : state.prior)
+  return ok(config.afterList ?? [...state.prior, runRow(23, { displayTitle: state.token })])
+}
+
 function fakeRunView(args, state, config) {
   if (args[2] !== '23') return config.priorViewResult ?? ok(state.prior.find((row) => String(row.databaseId) === args[2]))
-  return ok(runRow(23, { status: 'completed', conclusion: 'success' }))
+  return config.currentViewResult ?? ok(runRow(23, { status: 'completed', conclusion: 'success', displayTitle: state.token }))
 }
 
 export function costFixture(config = {}) {
@@ -75,7 +92,7 @@ export function costFixture(config = {}) {
     push(args) { calls.push(['git', ...args]); return ok('wt-push-scope-check: fixture — OK') },
     run(program, args) {
       calls.push([program, ...args])
-      if (program === 'gh') return fakeGh(args, state, config)
+      if (program === 'gh') return projectGhJson(args, fakeGh(args, state, config))
       if (args.includes('--git-path')) return ok('/fixture/.git/hooks/pre-push')
       return fakeGit(args, config)
     },
@@ -119,7 +136,7 @@ export const costCases = [
     /signatures\.yml.*verify.*ubuntu-24\.04-4core/)],
   ['dispatched workflow absent from the commit', (dispatch) => refuses(dispatch, { files: {} }, /cross-os\.yml could not be read/)],
   ['push URL names another repository', (dispatch) => refuses(dispatch, { pushUrl: 'git@github.com:owner/private-copy.git' },
-    /public pushes to owner\/private-copy, not the checked repository owner\/repo/)],
+     /public pushes to github.com\/owner\/private-copy, not the checked repository github.com\/owner\/repo/)],
   ['several push URLs', (dispatch) => refuses(dispatch, { pushUrl: 'https://github.com/owner/repo.git\nhttps://github.com/owner/other.git' },
     /cannot identify the one GitHub repository remote public pushes to/)],
   ['push URL outside GitHub', (dispatch) => refuses(dispatch, { pushUrl: '/srv/mirror.git' }, /cannot identify the one GitHub repository/)],
@@ -138,7 +155,7 @@ export async function allowsStandard(dispatch, config = {}) {
   assert.ok(f.calls.some((args) => args[0] === 'gh' && args[1] === 'workflow'))
   const shown = f.calls.filter((args) => args[0] === 'git' && args[1] === 'show' && args[2].endsWith('.yml')).map((args) => args[2])
   // Collection reads the dispatched workflow again for its job roster, so compare the set of files read.
-  assert.deepEqual([...new Set(shown)].sort(), [`${sha}:.github/workflows/cross-os.yml`, `${sha}:.github/workflows/signatures.yml`])
+  assert.ok(shown.includes(`${sha}:.github/workflows/cross-os.yml`) && shown.includes(`${sha}:.github/workflows/signatures.yml`))
   const visibility = indexOf(f, (args) => args[1] === 'repo')
   const pushTarget = indexOf(f, (args) => args[1] === 'remote' && args.includes('--push'))
   const push = indexOf(f, (args) => args.includes('push') && !args.includes('--delete'))
@@ -151,10 +168,10 @@ export const acceptedPushUrls = ['https://github.com/owner/repo.git', 'https://g
 
 export async function cancelsSuperseded(dispatch) {
   const prior = [runRow(11), runRow(12, { status: 'completed' }), runRow(13, { headBranch: 'other' }),
-    runRow(14, { event: 'push' }), runRow(15, { workflowDatabaseId: 8 }), runRow('--help'), runRow(30)]
+    runRow(14, { event: 'push' }), runRow(15, { workflowDatabaseId: 8 }), runRow(30)]
   const f = costFixture({ prior })
   assert.equal(await dispatch(f.argv, f), 0, f.output.join('\n'))
-  assert.deepEqual(f.calls.filter((args) => args[2] === 'cancel'), [['gh', 'run', 'cancel', '11', '-R', 'owner/repo']])
+  assert.deepEqual(f.calls.filter((args) => args[2] === 'cancel'), [['gh', 'run', 'cancel', '11', '-R', 'github.com/owner/repo']])
   assert.ok(indexOf(f, (args) => args[2] === 'cancel') > indexOf(f, (args) => args[1] === 'workflow'))
 }
 

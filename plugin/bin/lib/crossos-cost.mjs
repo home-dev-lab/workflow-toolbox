@@ -1,4 +1,6 @@
 import { parse } from './vendor/yaml.mjs'
+import { assertGithubHost, defaultBranchHead, githubArgs } from './crossos-github.mjs'
+import { assertDispatchCorrelation } from './crossos-identity.mjs'
 
 // Standard GitHub-hosted labels, free on public repositories ("Use of the standard GitHub-hosted runners is free
 // and unlimited on public repositories"): the workflow-label table of
@@ -15,7 +17,7 @@ const unreadable = (repository) => new Error(`visibility for repository ${reposi
 
 export function assertPublicRepository(read, repository, remedy = 'target a PUBLIC repository') {
   let visibility
-  try { visibility = JSON.parse(read(['repo', 'view', repository, '--json', 'visibility']))?.visibility }
+  try { visibility = JSON.parse(read(githubArgs(repository, ['repo', 'view', repository, '--json', 'visibility'])))?.visibility }
   catch { throw unreadable(repository) }
   if (typeof visibility !== 'string' || !visibility) throw unreadable(repository)
   if (visibility !== 'PUBLIC') throw new Error(`repository ${repository} visibility=${visibility}; refusing paid CI; ${remedy}`)
@@ -83,17 +85,33 @@ export function assertStandardWorkflows({ readGit, sha, dispatched }) {
   for (const file of files) checkWorkflowFile(readGit, sha, file)
 }
 
-export function assertFreeDispatch({ readGh, readGit, repository, workflow, sha, remedy }) {
+export function assertFreeDispatch({ readGh, readGit, repository, workflow, sha, remedy, remote = 'public' }) {
   assertPublicRepository(readGh, repository, remedy)
   assertStandardWorkflows({ readGit, sha, dispatched: workflow })
+  if (workflow) assertDispatchCorrelation(readGit(['show', `${sha}:${WORKFLOWS}/${workflow}`]))
+  assertDownstreamWorkflows({ readGh, readGit, repository, remote })
 }
 
-export function githubRepository(url) {
-  return GITHUB_URL.exec(String(url).trim())?.[1] ?? null
+export function assertDownstreamWorkflows({ readGh, readGit, repository, remote }) {
+  const sha = defaultBranchHead(readGh, repository)
+  readGit(['fetch', '--no-tags', remote, sha])
+  const files = readGit(['ls-tree', '-z', '--name-only', sha, '--', `${WORKFLOWS}/`]).split('\0').filter((file) => /\.ya?ml$/.test(file))
+  for (const file of files) {
+    const source = readGit(['show', `${sha}:${file}`])
+    const trigger = parse(source)?.on
+    // Every workflow_run is conservatively checked, including chained downstream workflows.
+    if (trigger === 'workflow_run' || (Array.isArray(trigger) ? trigger.includes('workflow_run') : trigger && Object.hasOwn(trigger, 'workflow_run'))) checkWorkflowFile(readGit, sha, file)
+  }
+}
+
+function githubRepository(url) {
+  const slug = GITHUB_URL.exec(String(url).trim())?.[1]
+  return slug ? `github.com/${slug}` : null
 }
 
 // The repository a push really reaches: the push URL (pushurl when set), never the fetch URL.
 export function pushRepository(readGit, remote) {
+  assertGithubHost()
   const urls = readGit(['remote', 'get-url', '--push', '--all', remote]).split(/\r?\n/).map((url) => url.trim()).filter(Boolean)
   const repository = urls.length === 1 ? githubRepository(urls[0]) : null
   if (!repository) throw new Error(`cannot identify the one GitHub repository remote ${remote} pushes to (push URLs: ${urls.join(', ') || 'none'}); set a single github.com push URL and retry`)
@@ -102,7 +120,9 @@ export function pushRepository(readGit, remote) {
 
 export function assertPushTarget(readGit, remote, repository) {
   const target = pushRepository(readGit, remote)
-  if (target.toLowerCase() !== repository.toLowerCase()) {
-    throw new Error(`remote ${remote} pushes to ${target}, not the checked repository ${repository}; refusing paid CI; make --repo-slug and the push URL name the same repository`)
+  const checked = repository.includes('github.com/') ? repository : `github.com/${repository}`
+  if (target.toLowerCase() !== checked.toLowerCase()) {
+    throw new Error(`remote ${remote} pushes to ${target}, not the checked repository ${checked}; refusing paid CI; make --repo-slug and the push URL name the same repository`)
   }
+  return target
 }
