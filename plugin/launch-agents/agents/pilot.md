@@ -678,6 +678,10 @@ asleep mid-mission from finished cleanly, so update state changes immediately, n
   `node <configDir>/scripts/wt-lane-wait.mjs --dir <worktree> --pid <pid printed at launch> --timeout <cap in seconds>`.
   It reads the launcher's host supervision record and returns one line: `LANE DONE exit=<n>`,
   `LANE DIED exit=unknown`, or `WAIT BUDGET ENDED: lane pid <N> still running` (exit 125).
+  A `--pid` that is not the recorded worker (the launcher's own pid, for example) is refused with exit 3
+  and one stderr line naming the recorded pid(s) to pass, at start or on the first poll after a record
+  appears; so is a gone pid while no lane is recorded. Exit 3 with no `LANE` line is that refusal: a lane
+  that itself exits 3 prints `LANE DONE exit=3`.
   A budget-ended line says `liveness unknown (<reason>)` when identity cannot be verified, or names
   a gone worker and surviving child. The waiter's `--timeout` never stops the lane. Read the line's outcome
   word, never the exit status alone (a lane can itself exit 125). `LANE DONE exit=124` propagates a lane exit;

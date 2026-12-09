@@ -67,6 +67,7 @@ export function runDeadlineCase(scenario) {
     realpathSync: (value) => value, statSync() { throw new Error('no report') },
     resolveLaneReport: () => ({ status: 'none', searched: [], older: null }), laneRunStartMs: () => Number.NaN,
     laneHostDir: () => flavour.host, laneHostPlatform: scenario.platform ?? 'linux', legacySupervision: () => [],
+    readProcessLiveness: () => ({ status: 'alive' }),
     readCurrentSupervisions: () => scenario.record ? [{ record: scenario.record }] : [], classifyLane: () => scenario.verdict ?? alive,
   }
   runInNewContext(readFileSync(WAITER, 'utf8').replace(/^import .*\n/gm, ''), context)
