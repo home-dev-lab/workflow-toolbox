@@ -25,6 +25,10 @@ afterEach(() => {
 function command(program: string, args: string[], options: Record<string, unknown> = {}) {
   return spawnSync(program, args, { encoding: 'utf8', env: HERMETIC, ...options })
 }
+function sealedCommand(program: string, args: string[], options: Record<string, unknown> = {}) {
+  if (program === 'gh') throw new Error(`gh sealed in tests: ${args.join(' ')}`)
+  return command(program, args, options)
+}
 function ciEvidence(args: string[]) {
   if (args.includes('--json') && args.includes('url')) return { status: 0, stdout: 'https://example.test/actions/runs/42\n', stderr: '' }
   if (args.includes('--json') && args.includes('jobs')) return { status: 0, stdout: '{"jobs":[{"name":"test","conclusion":"failure"}]}', stderr: '' }
@@ -92,8 +96,9 @@ function options(f: ReturnType<typeof fixture>, extra: Record<string, unknown> =
     stdout: (line: string) => f.stdout.push(line),
     stderr: (line: string) => f.stderr.push(line),
     readSuiteLock: () => ({ held: false, holder: null, ageMs: null }),
+    runner: sealedCommand,
     ...extra,
-    ...(extra.ciBranch ? { runner: checkedCiRunner((extra.runner ?? command) as typeof command, f) } : {}),
+    ...(extra.ciBranch ? { runner: checkedCiRunner((extra.runner ?? sealedCommand) as typeof command, f) } : {}),
   }
 }
 
@@ -177,6 +182,27 @@ it('cancels the superseded dispatch of the same CI branch, after the new dispatc
   expect(f.stdout).toContain('CANCELLED superseded run=11 branch=ci/supersede newer=23')
   const unpinned = calls.filter((args) => args[1] !== 'api' && args[args.indexOf('-R') + 1] !== 'owner/repo')
   expect(unpinned).toEqual([])
+})
+
+it('downloads diagnostics for the identified run in the checked repository', async () => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  const calls: string[][] = []
+  const baseRunner = supersedingRunner(calls, 'ci/diagnostics')
+  const runner = (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    if (program === 'gh' && (args[0] === 'api' || args[1] === 'download')) {
+      calls.push([program, ...args])
+      return { status: 0, stdout: args[0] === 'api' ? 'diagnostics\n' : '', stderr: '' }
+    }
+    return baseRunner(program, args, runOptions)
+  }
+  expect(await integrateLane(options(f, { ciBranch: 'ci/diagnostics', authorizeFile: join(f.root, 'authorized.json'), dispatch: 'cross-os.yml', wait: true, runner })), f.stderr.join('\n')).toBe(0)
+  expect(calls.filter((args) => args[1] === 'api')).toEqual([
+    ['gh', 'api', 'repos/owner/repo/actions/runs/23/artifacts', '--jq', '.artifacts[].name'],
+  ])
+  expect(calls.filter((args) => args[2] === 'download')).toEqual([
+    ['gh', 'run', 'download', '23', '-R', 'owner/repo', '-n', 'diagnostics', '-D', expect.any(String)],
+  ])
+  expect(f.stdout).toContain('diagnostics artifact: diagnostics')
 })
 
 it('refuses a dispatched run whose commit is not the CI branch head, and cancels nothing', async () => {
