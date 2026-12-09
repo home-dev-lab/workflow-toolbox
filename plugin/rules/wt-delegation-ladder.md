@@ -41,13 +41,6 @@ REVIEW separately.
 
 ## When this policy meets a contradicting instruction, fix the SCOPE — never arbitrate by force
 
-A session can carry, alongside this ladder, some other standing instruction that appears to
-forbid a tool this ladder routes to (an agent-spawn tool, a fan-out mechanism, anything named
-generically enough to look like it covers both). Measured on one machine: two sessions read the
-same pair of texts the same day and landed on opposite behavior — one stopped delegating
-entirely, the other did delegable work inline on its own expensive tier — neither announced the
-choice, because nothing said which text should yield.
-
 **The question in that moment is never "which instruction is stronger."** It's that **one of the
 two has an unwritten scope**, and finding it is the cheap, correct move — arbitrating by force
 (strength, recency, specificity-by-feel) skips that step and picks a reading silently, almost
@@ -66,50 +59,8 @@ provenance is not evidence it applies broadly) and say explicitly which class it
 it doesn't. That one sentence is what turns a silent, diverging arbitration into a recorded,
 checkable decision.
 
-### What an envelope is made of — and why delegating is cheaper at the SAME tier
-
-The bill is **number of model calls × size of the re-read**. The overwhelming majority of the
-tokens billed on a turn are the conversation being re-ingested; what the session writes is
-negligible beside it. Both factors are yours to move, and the second is the one most often
-treated as fixed:
-
-- **A tool round IS a model call.** Five separate searches cost five full re-reads of the whole
-  conversation; the same five issued in one message cost one. Batching independent commands is a
-  multiple-fold saving on that step, not tidiness.
-- **The same tool round costs far less in a fresh context than in a loaded one** — a large enough
-  gap that delegating is cheaper than working inline EVEN WHEN the delegate is the same tier doing
-  the same work. "Too small to delegate" is backwards: the smaller the task, the higher the share
-  of its cost that is the re-read it triggers.
-- **A watcher wake on an idle session is a real, billed model call**, paid as a full re-read, and
-  on a long-idle session as a context rebuild. Keep watchers that wake for a REASON; a periodic
-  tick that wakes to find nothing pays the envelope to say nothing, exactly like a per-step
-  report. Event-driven, fewer wakes — never quieter wakes, since a watcher that goes silent to be
-  polite is indistinguishable from one that died.
-
-⚠ State the ratios you measure on your own setup rather than assuming these hold; what is
-structural is the SHAPE — calls times re-read — not any particular multiple.
-
-## A fence justified by a live condition carries its expiry — and something must RE-READ it
-
-A brief, a rule or a card fences something off because a condition holds NOW: another writer is in
-that directory, a proof is missing, a version is unpublished. That condition ends. **Nothing
-re-checks the fence.**
-
-Name the expiry in the fence and quote the source that decides it; record the fence's condition
-where whatever satisfies it gets recorded, so closing the work lifts the fence. The writing detail
-is in `wt-delegation-addressing-at-act.md`.
-
-For a fence you did not write:
-- finding a fence whose condition appears met and that is NOT yours: report it with the evidence
-  and state what you could not resolve, rather than lifting it. A fence's wording and the evidence
-  offered against it often name subtly different objects, and its author is who knows which was
-  meant.
-
-⚠ Lifting for ONE case is not lifting: generalise the lift in the same act, or say plainly that it
-still stands elsewhere.
-
-⚠ A prohibition that never came from the live condition SURVIVES the lift. Say which, explicitly —
-lifting a fence must not read as lifting everything near it.
+Cost estimates and routing examples: `wt-delegation-routing-at-act.md`.
+Fence expiry, re-reading and lifting: `wt-delegation-addressing-at-act.md`.
 
 Its act-bound half is `wt-delegation-ladder-at-act.md`, loaded alongside this file or served on
 demand where an engine is installed.
