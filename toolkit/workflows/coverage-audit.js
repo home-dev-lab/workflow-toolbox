@@ -2529,6 +2529,11 @@ ${request.renderClaim(request.claim)}`;
       docs: ["README.md", "PRIVACY.md", "SECURITY.md"]
     },
     {
+      // Read-only facts collector the wave-preparer agent reads before an orchestrator wave.
+      sources: ["plugin/bin/wt-wave-facts.mjs", "plugin/bin/lib/wave-facts.mjs", "plugin/bin/lib/wave-facts-checks.mjs", "plugin/bin/lib/wave-facts-cli.mjs", "plugin/bin/lib/wave-facts-git.mjs", "plugin/bin/lib/wave-facts-output.mjs", "plugin/bin/lib/wave-facts-paths.mjs", "plugin/bin/lib/wave-facts-source.mjs", "plugin/bin/lib/host/wave-facts.mjs"],
+      docs: ["README.md", "plugin/agents/wave-preparer.md"]
+    },
+    {
       // One-call read-only advisor and its automatic provider route.
       sources: ["plugin/bin/wt-second-opinion.mjs", "plugin/bin/lib/second-opinion-core.mjs", "plugin/skills/second-opinion/"],
       docs: ["plugin/skills/second-opinion/SKILL.md"]
