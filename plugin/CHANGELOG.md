@@ -68,6 +68,33 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   follows them, `key=value` pairs with secret names, credentials in URLs and authorization
   headers are all redacted.
 
+### Quality
+
+Measured on the release tree against the committed baseline (`pnpm quality:delta`). No judge total regressed against that baseline: typecheck, lint, `pnpm quality` and `pnpm quality:delta` exited 0. Against 0.204.0's figures:
+
+- ESLint warnings fell from 651 to 629.
+- Cyclomatic complexity fell from 112 to 82, and cognitive complexity from 101 to 99.
+- The longest function fell from 480 to 284 lines.
+- Knip issues rose from 182 to 189, still under the baseline.
+- Coverage moved up: lines 84.54 % -> 84.91 %, branches 76.51 % -> 76.81 %, functions 87.65 % -> 87.89 %, statements 82.7 % -> 82.99 %.
+
+| Judge | Total before -> after | Delta | Touched files before -> after | Resorbed files |
+|---|---:|---:|---:|---|
+| Cyclomatic complexity | 126 -> 82 | -44 | 114 -> - | - |
+| Cognitive complexity | 268 -> 99 | -169 | 151 -> - | - |
+| Biggest file (lines) | 2719 -> 2655 | -64 | 897 -> 2005 | - |
+| Longest function (lines) | 700 -> 284 | -416 | 477 -> - | - |
+| Max depth | 7 -> 7 | 0 | 6 -> 6 | - |
+| Max params | 7 -> 7 | 0 | 7 -> 7 | - |
+| ESLint warnings | 684 -> 629 | -55 | 33 -> 27 | plugin/hooks/hooks.js |
+| Duplication % | 2.432415513803064 -> 1.7558148850375197 | -0.68 | - -> - | - |
+| Knip issues | 196 -> 189 | -7 | 4 -> 3 | - |
+| Dependency cycles | 2 -> 2 | 0 | - -> - | - |
+| Coverage lines % | 78.61 -> 84.91 | +6.3 | - -> - | - |
+| Coverage branches % | 69.76 -> 76.81 | +7.05 | - -> - | - |
+| Coverage functions % | 80.86 -> 87.89 | +7.03 | - -> - | - |
+| Coverage statements % | 76.5 -> 82.99 | +6.49 | - -> - | - |
+
 ## [0.204.0] - 2026-11-30
 
 ### Added
