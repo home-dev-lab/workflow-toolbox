@@ -2,11 +2,13 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error JavaScript plugin entry has no TypeScript declaration.
 import { gatherFacts, writeFacts, runCli } from '../../../../plugin/bin/lib/wave-facts.mjs'
 // @ts-expect-error The reusable ESM fixture is also imported by external evaluators.
 import { buildTrapSet } from './fixtures/wave-facts/build-trap-set.mjs'
+import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 
 type Check = { status: string; result: string | null; reason: string; evidence: string[] }
 type FactCard = { id: string; commentsRead: number; checks: Record<string, Check> }
@@ -16,7 +18,7 @@ type Card = { id: string; name: string; list: string; labels: string[]; descript
 type Fixture = { repos: { name: string; path: string }[]; exportFile: string; cards: Record<string, string> }
 const root = resolve(import.meta.dirname, '../../../..')
 const clock = '2026-11-19T15:00:00.000Z'
-const cliArgs = ['--import', join(import.meta.dirname, 'fixtures/wave-facts/seal-network.mjs'), join(root, 'plugin/bin/wt-wave-facts.mjs')]
+const cliArgs = ['--import', pathToFileURL(join(import.meta.dirname, 'fixtures/wave-facts/seal-network.mjs')).href, join(root, 'plugin/bin/wt-wave-facts.mjs')]
 const checks = ['board-state', 'labels', 'depends-on', 'dod', 'comments-complete', 'commit-refs', 'path-refs', 'symbol-refs', 'ownership']
 let dir: string, fixture: Fixture, facts: Facts, exported: { candidates: Card[]; others: Card[]; board: { lists: string[] } }
 const check = (key: string, name: string) => facts.cards.find((card) => card.id === fixture.cards[key])!.checks[name]!
@@ -432,7 +434,7 @@ describe('wave facts inherited git environment and id prefixes', () => {
     git(other, '-c', 'user.name=t', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'other')
     const script = `const { git } = await import(${JSON.stringify(hostModule)}); process.stdout.write(git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD']).trim())`
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, target],
-      { encoding: 'utf8', env: { ...process.env, GIT_DIR: join(other, '.git') } })
+      { encoding: 'utf8', env: sealedPluginCliEnv(join(dir, 'env-dir-seal'), { GIT_DIR: join(other, '.git') }) })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toBe(git(target, 'rev-parse', 'HEAD'))
   })
@@ -440,7 +442,7 @@ describe('wave facts inherited git environment and id prefixes', () => {
     const trace = join(dir, 'env-trace.log')
     const script = `const { git } = await import(${JSON.stringify(hostModule)}); git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD'])`
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, fixture.repos[0]!.path],
-      { encoding: 'utf8', env: { ...process.env, GIT_TRACE: trace } })
+      { encoding: 'utf8', env: sealedPluginCliEnv(join(dir, 'env-trace-seal'), { GIT_TRACE: trace }) })
     expect(result.status, result.stderr).toBe(0)
     expect(existsSync(trace)).toBe(false)
   })

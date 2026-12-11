@@ -67,7 +67,7 @@ export function commitRefs(card, repos) {
 const isDigit = (character) => character !== undefined && character >= '0' && character <= '9'
 
 // A branch or worktree names a card by its full id or by the ten-digit short form. The short form only counts
-// when no digit follows it: card/9000000099000000777-x carries ANOTHER card's full id, not this one's prefix.
+// when no digit sits next to it: a name carrying another card's full id that shares the prefix is not this card.
 function matchingName(name, id) {
   if (name.includes(id)) return true
   const short = id.slice(0, 10)
