@@ -445,7 +445,7 @@ name is no longer shipped is reported with a quoted POSIX-shell removal command 
 Git Bash on Windows), never deleted automatically.
 
 The plugin also ships several OTHER agents (`fidelity-checker`, `index-groomer`,
-`leaf`, `lean`, `opencode-verifier`, `wave-fidelity-checker` as of this writing)
+`leaf`, `lean`, `opencode-verifier`, `wave-fidelity-checker`, `wave-preparer` as of this writing)
 that are registered directly by the plugin and need no adoption step at all —
 they're already callable as `workflow-toolbox:<name>` the moment the plugin is
 installed. Only the pilot suite above needs an adopted copy (project or user config dir), for the
@@ -453,6 +453,14 @@ installed. Only the pilot suite above needs an adopted copy (project or user con
 `--install`) prints the current list of these already-available agents at the
 end of its run, so you never have to guess which of the two mechanisms
 explains an agent's absence from `.claude/agents/`.
+
+`workflow-toolbox:wave-preparer` checks candidate cards before an orchestrator wave and answers,
+per card, READY, FIX-FIRST or DROP, with each of its ten checks marked done, not done or
+impossible. It only reads. Run `node plugin/bin/wt-wave-facts.mjs --cards <ids> --repo
+<name>=<path> --out <dir>` first: the script gathers the deterministic facts (board list, labels,
+Depends-on, commits and paths at the target ref, card branches) into `<dir>/facts.json`, and the
+agent reads that file and judges the rest. The spawning session makes the final call and hands the
+orchestrator a closed list.
 
 When an adopted copy is stale, the installer also slices `plugin/CHANGELOG.md`
 between the installed and current plugin versions so the user sees what shipped in
