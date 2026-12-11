@@ -162,6 +162,14 @@ describe('wave facts boundaries', () => {
     for (const name of checks) expect(md).toContain(`| ${name} |`)
     expect(md.split('\n').filter((line) => line.startsWith('| 9000'))).toHaveLength(14 * checks.length)
   })
+  it('writeFacts: escapes a pipe and folds line breaks so the digest row keeps its five cells', async () => {
+    const card = facts.cards[0]!
+    const piped = { ...facts, cards: [{ ...card, checks: { labels: { ...card.checks.labels!, reason: 'a | b\r\n\nc' } } }] }
+    await writeFacts(piped, join(dir, 'digest-pipe'))
+    const row = readFileSync(join(dir, 'digest-pipe/facts.md'), 'utf8').split('\n').find((line) => line.includes('| labels |'))!
+    expect(row).toContain('a \\| b c |')
+    expect(row.split(/(?<!\\)\|/)).toHaveLength(7)
+  })
 })
 
 describe('wave facts bounded and read-only evidence', () => {
