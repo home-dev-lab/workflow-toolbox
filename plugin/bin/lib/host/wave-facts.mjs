@@ -7,7 +7,10 @@ export const GIT_PATH_SEPARATOR = '/'
 export const GIT_BACKSLASH = '\\'
 export const readWaveExport = (path) => readFileSync(path, 'utf8')
 
-const GIT_ENV = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
+// Inherited GIT_* variables (GIT_DIR, GIT_WORK_TREE, GIT_TRACE*, GIT_CONFIG_*) could point git at another
+// repository or make it write files, so the child sees none of them; key case is ignored for Windows.
+const INHERITED = Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))
+const GIT_ENV = { ...Object.fromEntries(INHERITED), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
 
 export function git(repo, args, allowed = [], encoding = 'utf8') {
   try {

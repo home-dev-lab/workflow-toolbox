@@ -64,8 +64,17 @@ export function commitRefs(card, repos) {
   return withUnresolved(checked, tokens.filter((token) => token.length === 40 && !resolvedTokens.has(token)))
 }
 
+const isDigit = (character) => character !== undefined && character >= '0' && character <= '9'
+
+// A branch or worktree names a card by its full id or by the ten-digit short form. The short form only counts
+// when no digit follows it: card/9000000099000000777-x carries ANOTHER card's full id, not this one's prefix.
 function matchingName(name, id) {
-  return name.includes(id) || name.includes(id.slice(0, 10))
+  if (name.includes(id)) return true
+  const short = id.slice(0, 10)
+  for (let at = name.indexOf(short); at !== -1; at = name.indexOf(short, at + 1)) {
+    if (!isDigit(name[at - 1]) && !isDigit(name[at + short.length])) return true
+  }
+  return false
 }
 
 function branchOwnership(repo, card) {

@@ -411,6 +411,44 @@ describe('wave facts git isolation', () => {
   })
 })
 
+describe('wave facts inherited git environment and id prefixes', () => {
+  const hostModule = join(root, 'plugin/bin/lib/host/wave-facts.mjs')
+  it('git(): an inherited GIT_DIR does not redirect reads to another repository', () => {
+    const target = join(dir, 'env-target')
+    const other = join(dir, 'env-other')
+    execFileSync('git', ['clone', fixture.repos[0]!.path, target], { stdio: 'pipe' })
+    execFileSync('git', ['init', '-q', other], { stdio: 'pipe' })
+    git(other, '-c', 'user.name=t', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'other')
+    const script = `const { git } = await import(${JSON.stringify(hostModule)}); process.stdout.write(git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD']).trim())`
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, target],
+      { encoding: 'utf8', env: { ...process.env, GIT_DIR: join(other, '.git') } })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toBe(git(target, 'rev-parse', 'HEAD'))
+  })
+  it('git(): an inherited GIT_TRACE file is not written', () => {
+    const trace = join(dir, 'env-trace.log')
+    const script = `const { git } = await import(${JSON.stringify(hostModule)}); git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD'])`
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, fixture.repos[0]!.path],
+      { encoding: 'utf8', env: { ...process.env, GIT_TRACE: trace } })
+    expect(result.status, result.stderr).toBe(0)
+    expect(existsSync(trace)).toBe(false)
+  })
+  it('ownership: a branch carrying another full card id with the same ten-digit prefix is not ownership', async () => {
+    const repo = join(dir, 'prefix-repo')
+    execFileSync('git', ['clone', fixture.repos[0]!.path, repo], { stdio: 'pipe' })
+    git(repo, 'branch', 'card/9000000099000000777-other-card')
+    const file = join(dir, 'prefix.json')
+    writeFileSync(file, JSON.stringify({ ...exported, candidates: [{ ...exported.candidates[13], id: '9000000099000000100' }] }))
+    const run = async () => (await gatherFacts({ ...options(), cardsFile: file, repos: [{ name: 'app', path: repo, ref: 'HEAD' }] }) as Facts).cards[0]!.checks.ownership!
+    expect(await run()).toMatchObject({ status: 'done', result: 'pass' })
+    git(repo, 'branch', 'card/9000000099-own-short-form')
+    const owned = await run()
+    expect(owned).toMatchObject({ status: 'done', result: 'warn' })
+    expect(owned.evidence.join('\n')).toContain('card/9000000099-own-short-form')
+    expect(owned.evidence.join('\n')).not.toContain('9000000099000000777')
+  })
+})
+
 describe('wave facts commit and symbol limits', () => {
   it('commit-refs: an unresolved full sha is impossible when nothing else resolved', async () => {
     const sha = 'a'.repeat(40)
