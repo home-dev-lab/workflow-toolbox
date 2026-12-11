@@ -27,6 +27,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - `wt-second-opinion` on Windows no longer fails to build its repository snapshot with a Git configuration error: Git now reads an empty private config file instead of the null device, which Git for Windows cannot open.
 ### Added
 
+- wave-preparer agent: a read-only check of candidate cards before an orchestrator wave. It returns READY, FIX-FIRST or DROP per card, and marks each of its ten checks done, not done or impossible with evidence, so a READY that rests on an unrun check shows as 'READY (unverified: ...)'. wt-wave-facts.mjs gathers the deterministic facts it reads (board state, labels, Depends-on, definition of done, comment completeness, commit, path and symbol references, ownership, overlaps) from a board export or a live board, read-only.
+
 - `wt-lane` now stops a lane whose model relay refuses every request with HTTP 429, instead of
   letting it retry until its timeout. After three complete refusals with no upload byte still
   queued, the lane exits with code 123 and writes a receipt naming the refusals it saw. A 200
