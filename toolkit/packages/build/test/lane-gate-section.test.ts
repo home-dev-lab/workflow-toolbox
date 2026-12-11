@@ -1,9 +1,9 @@
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 // @ts-expect-error runtime .mjs launcher
 import { BRIEF_GATE_RUNNABLES, briefEvidenceLines, parse } from '../../../../plugin/bin/wt-lane.mjs'
@@ -699,7 +699,7 @@ describe('brief gate section: declared shell commands', () => {
     writeFileSync(f.brief, inGates(body))
     expect(briefGateSectionRefusal(readFileSync(f.brief, 'utf8')), body).not.toBeNull()
   })
-  it.each(['bun test', 'pnpm test'])('does not find a Gates heading inside another section fence: %s', (command) => {
+  it.each(['bun test'])('does not find a Gates heading inside another section fence: %s', (command) => {
     expect(briefGateSectionRefusal(`## Notes\n\`\`\`sh\n## Gates\n${command}\n\`\`\``)).not.toBeNull()
   })
   it('documents a declared shell fence in the refusal', () => {
@@ -1041,5 +1041,76 @@ describe('brief gate section: refused export inline remedies', () => {
     expect(refusal).toContain(`\nInline remedy: ${assignment} ${command}\n`)
     expect(refusal.length).toBeLessThanOrEqual(2_000)
     expect(briefGateSectionRefusal(inGates(`${assignment} ${command}`))).toBeNull()
+  })
+})
+
+const unclosedLegacyCases = [
+  ['heading inside Gates fence', '## Gates\n```sh\n## Notes\npnpm test', false],
+  ['Gates inside earlier fence', '```sh\n## Gates\npnpm test', true],
+  ['tilde fence heading', '## Gates\n~~~bash\n## Notes\npnpm lint', false],
+  ['tilde fence before Gates', '~~~console\n## Gates\npnpm quality', true],
+  ['reentered Gates', '## Gates\n```sh\n## Notes\n## Gates\npnpm typecheck', true],
+  ['wrong closing marker', '## Gates\n```sh\n~~~\n## Notes\nnode --test', false],
+  ['case-insensitive Gates', '```text\n## gAtEs\npnpm run test', true],
+] as const
+
+describe('brief gate section: reviewed declaration boundaries', () => {
+  it('preserves legacy admission of Gates inside a closed fence', () => {
+    expect(briefGateSectionRefusal('## Notes\n```sh\n## Gates\npnpm test\n```')).toBeNull()
+  })
+  it.each(['bun pm ls', 'bun install', 'bunx eslint .'])('requires a runnable Bun declaration: %s', (command) => {
+    expect(briefGateSectionRefusal(inGates(shellFence(command)))).not.toBeNull()
+  })
+  it.each(['printf', 'pwd', 'exit', 'sleep', 'ls', 'cat', 'date'])('does not declare a gate through %s', (program) => {
+    expect(briefGateSectionRefusal(inGates(shellFence(`bun --version\n${program}`)))).not.toBeNull()
+  })
+  it('rejects informational Bun plus printf output', () => {
+    expect(briefGateSectionRefusal(inGates(shellFence("bun --version\nprintf 'information only\\n'")))).not.toBeNull()
+  })
+  it.each(['Do not run `bun test`.', 'Never run `bunx tsc`.', 'Avoid `node scripts/check.mjs`.'])('rejects negated added spans: %s', (line) => {
+    expect(briefGateSectionRefusal(inGates(line))).not.toBeNull()
+  })
+  it.each(['bash title=x', 'Bash', 'SH extra', 'ZsH', 'console title=x'])('normalizes the declared language: %s', (info) => {
+    expect(briefGateSectionRefusal(inGates(`\`\`\`${info}\nbun test\n\`\`\``))).toBeNull()
+  })
+  it.each(['sh{.x}', '', 'python'])('requires an explicit shell language word: %s', (info) => {
+    expect(briefGateSectionRefusal(inGates(`\`\`\`${info}\nbun test\n\`\`\``))).not.toBeNull()
+  })
+  it.each(unclosedLegacyCases)('preserves unclosed legacy admission: %s', (_name, text, accepted) => {
+    expect(briefGateSectionRefusal(text) === null).toBe(accepted)
+  })
+})
+
+const legacyParityScratch: string[] = []
+afterAll(() => {
+  for (const root of legacyParityScratch) rmSync(root, { recursive: true, force: true })
+})
+
+async function legacyOnlyModule(file: string) {
+  const root = mkdtempSync(join(tmpdir(), 'gate-legacy-parity-'))
+  legacyParityScratch.push(root)
+  const source = readFileSync(file, 'utf8').replace(/(from\s+|import\()(['"])(\.\/[^'"]+)\2/g,
+    (_match, prefix: string, quote: string, relative: string) => `${prefix}${quote}${pathToFileURL(resolve(dirname(file), relative)).href}${quote}`)
+  const disableAdded = source.includes('function addedGateLine(')
+    ? '\naddedGateLine = () => false; declaredGateFence = () => false;\n' : '\n'
+  const target = join(root, 'legacy.mjs')
+  writeFileSync(target, `${source}${disableAdded}export { hasBriefGateSection as legacyOnlyVerdict };\n`)
+  return import(pathToFileURL(target).href)
+}
+
+const legacyParityModules = Promise.all([
+  legacyOnlyModule(process.env.WT_LANE_GATE_MODULE ?? fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))),
+  legacyOnlyModule(process.env.WT_LANE_GATE_BASE_MODULE ?? fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))),
+])
+const legacyParityCases = [
+  ...twoDirectionProbes.map(({ id, input }) => ({ id, input })),
+  ...unclosedLegacyCases.map(([id, input]) => ({ id, input })),
+]
+
+describe('brief gate section: base legacy-only parity', () => {
+  it.each(legacyParityCases)('matches the base line loop: $id', async ({ input }) => {
+    const [current, base] = await legacyParityModules
+    expect(current.legacyOnlyVerdict(input)).toBe(base.legacyOnlyVerdict(input))
+    expect(current.legacyOnlyVerdict(input)).toBe(developAccepts(input))
   })
 })

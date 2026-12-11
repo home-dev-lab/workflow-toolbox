@@ -147,16 +147,31 @@ function isRunnableGateLine(line) {
 }
 
 function hasBriefGateSection(text) {
-  const state = { inGates: false, fence: null, lines: [], runnable: false, legacy: false }
+  return hasLegacyBriefGateSection(text) || hasDeclaredBriefGateSection(text)
+}
+
+function hasLegacyBriefGateSection(text) {
+  let inGates = false
+  for (const line of text.split(/\r?\n/)) {
+    if (/^##\s+/.test(line)) {
+      inGates = /^##\s+Gates\b/i.test(line)
+      continue
+    }
+    if (inGates && isRunnableGateLine(line)) return true
+  }
+  return false
+}
+
+function hasDeclaredBriefGateSection(text) {
+  const state = { inGates: false, fence: null, lines: [], runnable: false }
   const metrics = { fenceSteps: 0 }
   const lines = text.split(/\r?\n/)
   for (const line of lines) scanDeclaredGateSectionLine(state, line, metrics)
-  if (state.inGates && state.fence) state.legacy ||= state.lines.some(isRunnableGateLine)
-  return state.legacy || state.runnable && !gateSectionSizeReason(lines)
+  return state.runnable && !gateSectionSizeReason(lines)
 }
 
 const DECLARED_GATE_LANGUAGES = /^(?:sh|bash|shell|zsh|console)$/
-const DECLARED_GATE_BUILTINS = gateOptionSet('cd export set echo true : source . pushd popd')
+const DECLARED_GATE_BUILTINS = gateOptionSet('cd export set echo true : source . pushd popd printf pwd exit sleep ls cat date')
 
 function scanDeclaredGateSectionLine(state, line, metrics) {
   const marker = gateFenceMarker(line, metrics)
@@ -166,14 +181,12 @@ function scanDeclaredGateSectionLine(state, line, metrics) {
   } else if (marker) state.fence = marker
   else if (/^##\s+/.test(line)) state.inGates = /^##\s+Gates\b/i.test(line)
   else if (state.inGates) {
-    state.legacy ||= isRunnableGateLine(line)
     state.runnable ||= addedGateLine(line)
   }
 }
 
 function closeDeclaredGateFence(state) {
   if (state.inGates) {
-    state.legacy ||= state.lines.some(isRunnableGateLine)
     state.runnable ||= declaredGateFence(state.lines, state.fence)
   }
   state.fence = null
@@ -182,19 +195,20 @@ function closeDeclaredGateFence(state) {
 
 function addedGateLine(line) {
   if (!/\b(?:bunx?|node)\b/.test(line)) return false
+  if (gateShapeNegation(line, gateLineShape(line), { steps: 0, negationSteps: 0 })) return false
   return addedGateCommand(line) || [...line.matchAll(/`([^`]+)`/g)].some((match) => addedGateCommand(match[1]))
 }
 
 function addedGateCommand(line) {
   const metrics = { steps: 0, negationSteps: 0 }
   const shape = gateLineShape(line)
-  if (!shape || gateShapeNegation(line, shape, metrics)) return false
+  if (!shape) return false
   const commands = gateScriptCommands(shape.text, metrics)
   return !!commands?.some((words) => runnableAddedGate(words.slice(unwrapGateCommand(words)))?.runnable)
 }
 
 function declaredGateFence(lines, fence) {
-  if (!DECLARED_GATE_LANGUAGES.test(fence.info.trim())) return false
+  if (!DECLARED_GATE_LANGUAGES.test(fence.info.trim().split(/\s+/, 1)[0].toLowerCase())) return false
   const metrics = { steps: 0, structureSteps: 0, joinSteps: 0 }
   const entries = lines.map((text, index) => ({ text: text.trim().replace(/^\$ /, ''), number: index + 1 }))
   if (gateBlockReason(entries, metrics, true)) return false
@@ -243,7 +257,7 @@ function knownDeclaredPackageGate([program, ...args]) {
 function declaredGateWords(words) {
   const command = words.slice(unwrapGateCommand(words))
   if (!command[0] || DECLARED_GATE_BUILTINS.has(command[0])) return false
-  if (/^bunx?$/.test(command[0]) && command.slice(1).some((arg) => /^(?:--help|--version|-h|-v|--dry-run)(?:=|$)/.test(arg))) return false
+  if (/^bunx?$/.test(command[0])) return !!runnableAddedGate(command)?.runnable
   return true
 }
 
