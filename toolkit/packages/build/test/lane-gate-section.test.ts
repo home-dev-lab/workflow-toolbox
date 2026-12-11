@@ -1114,3 +1114,17 @@ describe('brief gate section: base legacy-only parity', () => {
     expect(current.legacyOnlyVerdict(input)).toBe(developAccepts(input))
   })
 })
+
+describe('brief gate section: declared program basenames', () => {
+  it.each([
+    '/bin/ls', '/usr/bin/bun install', './node_modules/.bin/bun install', 'ls',
+    'C:\\tools\\bun.exe install', 'C:\\tools\\bun.CmD install',
+  ])('refuses excluded declared program: %s', (command) => {
+    expect(briefGateSectionRefusal(inGates(shellFence(command)))).not.toBeNull()
+  })
+  it.each([
+    './scripts/verify.sh', '/usr/bin/make test', '/usr/bin/bun test', 'bun.EXE test', 'bun.CmD test',
+  ])('accepts runnable declared program: %s', (command) => {
+    expect(briefGateSectionRefusal(inGates(shellFence(command)))).toBeNull()
+  })
+})

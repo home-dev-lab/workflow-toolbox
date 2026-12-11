@@ -256,8 +256,9 @@ function knownDeclaredPackageGate([program, ...args]) {
 
 function declaredGateWords(words) {
   const command = words.slice(unwrapGateCommand(words))
-  if (!command[0] || DECLARED_GATE_BUILTINS.has(command[0])) return false
-  if (/^bunx?$/.test(command[0])) return !!runnableAddedGate(command)?.runnable
+  const program = (command[0] ?? '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd)$/i, '')
+  if (!program || DECLARED_GATE_BUILTINS.has(program)) return false
+  if (/^bunx?$/.test(program)) return !!runnableAddedGate([program, ...command.slice(1)])?.runnable
   return true
 }
 
