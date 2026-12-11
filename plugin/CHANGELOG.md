@@ -5,6 +5,30 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [0.205.0] - 2026-12-11
+
+### Added
+
+- wave-preparer agent: a read-only check of candidate cards before an orchestrator wave. It returns READY, FIX-FIRST or DROP per card, and marks each of its ten checks done, not done or impossible with evidence, so a READY that rests on an unrun check shows as 'READY (unverified: ...)'. wt-wave-facts.mjs gathers the deterministic facts it reads (board state, labels, Depends-on, definition of done, comment completeness, commit, path and symbol references, ownership, overlaps) from a board export or a live board, read-only.
+
+- `wt-lane` now stops a lane whose model relay refuses every request with HTTP 429, instead of
+  letting it retry until its timeout. After three complete refusals with no upload byte still
+  queued, the lane exits with code 123 and writes a receipt naming the refusals it saw. A 200
+  response, a reject sent before the request body was read, or an upload still in flight keeps
+  the lane running. The observed model helper no longer inherits `NODE_DEBUG`,
+  `NODE_DEBUG_NATIVE` or `NODE_OPTIONS` from its parent.
+
+### Changed
+
+- The always-loaded delegation ladder keeps decision-time directives and points to its at-act companions for envelope costs, routing examples and fence expiry/lifting procedures. Existing directive sentences move verbatim.
+- In a project-scoped view, the pane no longer shows the suite-lock holder line from another
+  project. A liveness record without a worktree is shown only when a lifecycle, lane or spawn
+  record ties it to the project.
+- The lane orphan watcher no longer burns CPU scanning historical host directories for every
+  worktree and supervision slot. Sweeps read host state without creating directories and reuse
+  unchanged record contents. Deleted registered worktrees no longer abort the remaining orphan
+  scan.
+
 ### Fixed
 
 - The lane brief gate check accepts commands outside the known gate families when declared in a `sh`, `bash`, `shell`, `zsh` or `console` fence inside `## Gates`, and recognises Bun and `node scripts/` gates in ordinary command lines. Known gates retain their existing checks across the whole fence; split mixed known/custom commands into separate fences. Bun informational and dry-run commands do not qualify. A fenced `pnpm run build` is accepted as an explicit declaration; the same bare line remains refused.
@@ -26,19 +50,6 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - `wt-second-opinion` builds its read-only repository snapshot from the files Git tracks, so ignored files such as `.env` are no longer copied when Git is available. The copy refuses sockets, FIFOs, devices and symlinks that point outside the snapshot, and stops at a size, file-count and time budget (256 MB, 10,000 files, 30 s by default).
 - The quota watch no longer reports a one-point dip of a window whose reset time has not changed as a `QUOTA DROP`, and such a dip no longer re-arms a threshold already crossed; a fall of two points or more, or a new reset time, is still reported.
 - `wt-second-opinion` on Windows no longer fails to build its repository snapshot with a Git configuration error: Git now reads an empty private config file instead of the null device, which Git for Windows cannot open.
-### Added
-
-- wave-preparer agent: a read-only check of candidate cards before an orchestrator wave. It returns READY, FIX-FIRST or DROP per card, and marks each of its ten checks done, not done or impossible with evidence, so a READY that rests on an unrun check shows as 'READY (unverified: ...)'. wt-wave-facts.mjs gathers the deterministic facts it reads (board state, labels, Depends-on, definition of done, comment completeness, commit, path and symbol references, ownership, overlaps) from a board export or a live board, read-only.
-
-- `wt-lane` now stops a lane whose model relay refuses every request with HTTP 429, instead of
-  letting it retry until its timeout. After three complete refusals with no upload byte still
-  queued, the lane exits with code 123 and writes a receipt naming the refusals it saw. A 200
-  response, a reject sent before the request body was read, or an upload still in flight keeps
-  the lane running. The observed model helper no longer inherits `NODE_DEBUG`,
-  `NODE_DEBUG_NATIVE` or `NODE_OPTIONS` from its parent.
-
-### Fixed
-
 - The What is running pane no longer misses live worktrees when the worktrees directory holds
   thousands of idle entries. The collector now finds live work first, from processes whose
   working directory is inside a worktree and from liveness, lane and suite-lock records. Only
@@ -56,17 +67,6 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - Command lines shown in the pane are redacted per argument. Secret flags and the value that
   follows them, `key=value` pairs with secret names, credentials in URLs and authorization
   headers are all redacted.
-
-### Changed
-
-- The always-loaded delegation ladder keeps decision-time directives and points to its at-act companions for envelope costs, routing examples and fence expiry/lifting procedures. Existing directive sentences move verbatim.
-- In a project-scoped view, the pane no longer shows the suite-lock holder line from another
-  project. A liveness record without a worktree is shown only when a lifecycle, lane or spawn
-  record ties it to the project.
-- The lane orphan watcher no longer burns CPU scanning historical host directories for every
-  worktree and supervision slot. Sweeps read host state without creating directories and reuse
-  unchanged record contents. Deleted registered worktrees no longer abort the remaining orphan
-  scan.
 
 ## [0.204.0] - 2026-11-30
 
