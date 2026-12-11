@@ -462,3 +462,33 @@ test('suite-lock overlapping entry inherits the innermost active identity', (t) 
   assert.equal(events(f).length, 1)
   assert.equal(events({ ...f, id: second }).length, 2, 'inherited completion must route to the innermost identity')
 })
+
+// The newest identity seen and the innermost active identity differ once the newer call has left.
+function leftInnerOverlapBody(f, args, identities) {
+  return `${overlapHandshake()}
+    const args=${JSON.stringify(args)},identities=${JSON.stringify(identities)},calls=[];
+    const enter=async(index)=>{
+      if(identities[index]===null)delete process.env.WT_LAUNCHER_AGENT;
+      else process.env.WT_LAUNCHER_AGENT=identities[index];
+      process.env.WT_SUITE_LOCK_DIR=${JSON.stringify(f.root)}+'/queue-'+index;
+      calls[index]=m.runSuiteLockCliEntrypoint(args[index]);await ready('release-'+index+'.ready');
+    };
+    const leave=async(index)=>{fs.writeFileSync('release-'+index,'');assert.equal(await calls[index],23)};
+    try {
+      await enter(0);await enter(1);await leave(1);await enter(2);await leave(0);await leave(2);
+      assert.equal(process.env.WT_LAUNCHER_AGENT,identities[1],'last leave must restore the newest caller identity');
+    } finally {
+      for(let index=0;index<args.length;index++)fs.writeFileSync('release-'+index,'');
+      await Promise.allSettled(calls);
+    }`
+}
+
+test('suite-lock entry inherits the active identity, not a newer one whose call has left', (t) => {
+  const f = gateFixture(t), second = `${f.id}_second`
+  const args = [0, 1, 2].map((index) => isolatedOverlapArgs(f, index, false))
+  const result = runSuiteEntrypoint(f, leftInnerOverlapBody(f, args, [f.id, second, null]))
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.match(/CHILD_ID=none/g)?.length, 3)
+  assert.equal(events({ ...f, id: second }).length, 1, 'only the call that supplied the newer identity routes there')
+  assert.equal(events(f).length, 2, 'an entry with no identity must inherit the still-active outer identity')
+})
