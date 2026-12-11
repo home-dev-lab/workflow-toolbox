@@ -372,3 +372,93 @@ for (const withIdentity of [true, false]) {
     })
   }
 }
+
+function overlapHandshake() {
+  return `const assert=await import('node:assert/strict'),fs=await import('node:fs');
+    function ready(file){return new Promise((resolve,reject)=>{
+      const watcher=fs.watch('.',check),timer=setTimeout(()=>{watcher.close();reject(new Error('child readiness timeout'))},5000);
+      function check(){if(fs.existsSync(file)){clearTimeout(timer);watcher.close();resolve()}}check();
+    })}`
+}
+
+function overlapCommand(index, parked) {
+  return command(`const fs=await import('node:fs'),release='release-${index}';
+    const watcher=fs.watch('.',()=>{if(fs.existsSync(release)){
+      watcher.close();${parked ? 'fs.writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST,"synthetic park");' : ''}
+      process.exit(${parked ? 17 : 23});
+    }});setTimeout(()=>process.exit(98),5000).unref();fs.writeFileSync(release+'.ready','');`)
+}
+
+function isolatedOverlapArgs(f, index, parked) {
+  const flags = []
+  if (parked) {
+    const directory = path.join(f.root, `park-${index}`)
+    mkdirSync(directory, { mode: 0o700 })
+    writeFileSync(path.join(directory, 'key'), 'synthetic-park-key-at-least-thirty-two-bytes', { mode: 0o600 })
+    flags.push('--park-dir', directory, '--park-s', '60', '--park-owner-pid', String(process.pid))
+  }
+  return ['run', ...flags, '--', ...overlapCommand(index, parked)]
+}
+
+function controlledOverlapBody(f, args, identities, order, finalIdentity) {
+  return `${overlapHandshake()}
+    const args=${JSON.stringify(args)},identities=${JSON.stringify(identities)},order=${JSON.stringify(order)},calls=[];
+    try {
+      for(let index=0;index<args.length;index++){
+        if(identities[index]===null)delete process.env.WT_LAUNCHER_AGENT;
+        else process.env.WT_LAUNCHER_AGENT=identities[index];
+        process.env.WT_SUITE_LOCK_DIR=${JSON.stringify(f.root)}+'/queue-'+index;
+        calls.push(m.runSuiteLockCliEntrypoint(args[index]));await ready('release-'+index+'.ready');
+        assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),false,'each entry must clear caller identity');
+      }
+      for(const index of order){
+        fs.writeFileSync('release-'+index,'');const exit=await calls[index];
+        assert.equal(exit,args[index].includes('--park-dir')?17:23);
+        if(index!==order.at(-1))assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),false,'identity must remain absent while another call is active');
+      }
+      assert.equal(process.env.WT_LAUNCHER_AGENT,${JSON.stringify(finalIdentity) ?? 'undefined'},'last leave must restore the newest caller identity');
+    } finally {
+      for(let index=0;index<args.length;index++)fs.writeFileSync('release-'+index,'');
+      await Promise.allSettled(calls);
+    }`
+}
+
+for (const parked of [0, 1]) {
+  test(`suite-lock overlapping park state belongs to call ${parked}`, (t) => {
+    const f = gateFixture(t), args = [0, 1].map((index) => isolatedOverlapArgs(f, index, index === parked))
+    f.env.WT_SUITE_LOCK = '1'
+    const result = runSuiteEntrypoint(f, controlledOverlapBody(f, args, [f.id, null], [parked, 1 - parked], f.id))
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(readFileSync(path.join(f.root, `park-${parked}/outcome`), 'utf8'), /^parked /)
+    assert.equal(result.stdout.match(/CHILD_ID=none/g)?.length, 2)
+    const completed = events(f)
+    assert.equal(completed.length, 1, 'only the non-parked overlapping call must publish')
+    assert.match(completed[0].line, /emitter=wt-suite-lock exit=23 /, 'completion must carry the non-parked call exit')
+  })
+}
+
+for (const initialIdentity of [true, false]) {
+  for (const order of [[0, 1], [1, 0]]) {
+    test(`suite-lock overlapping distinct identities with initial ${initialIdentity} in finish order ${order}`, (t) => {
+      const f = gateFixture(t), second = `${f.id}_second`
+      const args = [0, 1].map((index) => isolatedOverlapArgs(f, index, false))
+      const result = runSuiteEntrypoint(f, controlledOverlapBody(f, args, [initialIdentity ? f.id : null, second], order, second))
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.stdout.match(/CHILD_ID=none/g)?.length, 2, 'both children must omit their caller identities')
+      assert.equal(events(f).length, initialIdentity ? 1 : 0, 'first completion must use its own identity or absence')
+      const completed = events({ ...f, id: second })
+      assert.equal(completed.length, 1, 'second completion must use the newly supplied identity')
+      assert.match(completed[0].line, /emitter=wt-suite-lock exit=23 /)
+    })
+  }
+}
+
+test('suite-lock overlapping entry inherits the innermost active identity', (t) => {
+  const f = gateFixture(t), second = `${f.id}_second`
+  const args = [0, 1, 2].map((index) => isolatedOverlapArgs(f, index, false))
+  const result = runSuiteEntrypoint(f, controlledOverlapBody(f, args, [f.id, second, null], [1, 0, 2], second))
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.match(/CHILD_ID=none/g)?.length, 3)
+  assert.equal(events(f).length, 1)
+  assert.equal(events({ ...f, id: second }).length, 2, 'inherited completion must route to the innermost identity')
+})
