@@ -47,7 +47,7 @@ export function validateOptions(options) {
   if (repos.some((repo) => !/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(repo.name))) throw new WaveUsageError('use filename-safe --repo names')
 }
 
-export function parseArgs(argv) {
+function parseArgs(argv) {
   const options = { repos: [] }
   const flags = { '--out': 'out', '--cards-file': 'cardsFile', '--board-url': 'boardUrl', '--board-id': 'boardId', '--now': 'now' }
   for (let index = 0; index < argv.length; index += 2) {

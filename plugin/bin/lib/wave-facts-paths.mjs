@@ -4,7 +4,7 @@ import { done, errorText, unavailable } from './wave-facts-checks.mjs'
 import { writeOutput } from './wave-facts-output.mjs'
 import { GIT_PATH_SEPARATOR, GIT_BACKSLASH } from './host/wave-facts.mjs'
 
-export function isPath(token) {
+function isPath(token) {
   return token.includes(GIT_PATH_SEPARATOR) || /\.(?:mjs|js|ts|tsx|json|md|sh|py|yml|yaml)(?::\d+(?::\d+)?)?$/i.test(token)
 }
 
@@ -14,7 +14,7 @@ function cleanPathToken(token) {
   return token.slice(0, end).replace(/^[([{]+/, '').replace(/:\d+(?::\d+)?$/, '')
 }
 
-export function pathTokens(description) {
+function pathTokens(description) {
   const tokens = String(description).split(/[\s`"'<>]+/).map(cleanPathToken)
   return [...new Set(tokens.filter((token) => isPath(token) && !token.includes('://')))]
 }
@@ -83,7 +83,7 @@ export function pathRefs(card, repos, out, matches) {
   return done('warn', 'named paths absent from all repos', evidence)
 }
 
-export function symbolTokens(description) {
+function symbolTokens(description) {
   return [...new Set([...description.matchAll(/(?<!`)`([^`\s]{4,60})`(?!`)/g)].map((match) => match[1])
     .filter((token) => !isPath(token) && !/^[a-f0-9]{7,40}$/i.test(token)))]
 }
