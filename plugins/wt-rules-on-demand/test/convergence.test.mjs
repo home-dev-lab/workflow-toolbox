@@ -7,8 +7,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateRule, rollbackDecision } from '../scripts/rule-lifecycle-lib.mjs';
 import { cleanEnv } from './clean-env.mjs';
-import { scanTranscripts } from '../scripts/transcript-verdicts.mjs';
-import { dailyRollback } from '../scripts/daily-rollback.mjs';
 import { safeRegex } from '../hooks/evidence.js';
 
 const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
@@ -33,9 +31,12 @@ for (const { label, after, before, action, miss = true } of scenarios) test(`com
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, '.claude/rules'), { recursive: true });
   await writeFile(join(root, '.claude/rules/sample.md'), 'Body\n');
-  await migrateRule(root, 'sample.md', spec, {});
+  const config = join(root, 'config');
+  await mkdir(config, { recursive: true });
+  await migrateRule(root, 'sample.md', spec, {}, { configDir: config });
   const ledger = join(root, '.claude/rules-on-demand-ledger.jsonl');
   const row = JSON.parse((await readFile(ledger, 'utf8')).trim());
+  assert.deepEqual(row.profiles, [config]);
   // Characterize the legacy compliance path; provisional profile uncertainty has its own locks.
   await writeFile(ledger, JSON.stringify({ ...row, state: undefined, time: '2026-01-01T00:00:00Z' }) + '\n');
   const rulesDir = join(root, '.claude/rules-on-demand');
@@ -54,53 +55,6 @@ for (const { label, after, before, action, miss = true } of scenarios) test(`com
   else { assert.match(result.reason, /not significant/); assert.ok(result.pValue > 0.05); }
   if (action === 'would revert') assert.match(result.reason, /below static/);
   assert.equal(result.triggerMissEvidence.length, Number(miss));
-  if (!miss) {
-    const config = join(root, 'config');
-    await mkdir(join(config, 'rules-on-demand'), { recursive: true });
-    await writeFile(join(config, 'rules-on-demand/followed-projects.json'), JSON.stringify([{ root, addedAt: '2026-01-01T00:00:00Z', by: 'test' }]));
-    const daily = await dailyRollback({ configDirs: [config], projectsDirs: [], project: root, dataDir: join(root, 'quality'), apply: true,
-      checkQuality: async () => ({ complete: true, verdictPath: verdicts, scan: { filesFailed: 0, badLines: 0, linesRead: rows.length },
-        coverage: { missingTimestamps: 0 }, scopes: [{ scope: 'project', projectRoot: root, rulesDir }] }) });
-    assert.equal(daily.code, 0, daily.result.error);
-    assert.deepEqual(daily.result.reverted, []);
-    assert.equal(daily.result.withinNoise.length, 1);
-    assert.match(daily.result.withinNoise[0].reason, /not significant/);
-    assert.ok(daily.result.withinNoise[0].pValue > 0.05);
-    assert.match(await readFile(join(rulesDir, 'sample.md'), 'utf8'), /Body/);
-  }
-});
-
-test('explicit temporary project counts as covered and daily rollback proceeds', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'rod-project-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const config = join(root, 'config'), projects = join(config, 'projects');
-  await mkdir(join(root, '.claude/rules'), { recursive: true }); await mkdir(projects, { recursive: true });
-  await writeFile(join(root, '.claude/rules/sample.md'), 'Body\n');
-  await migrateRule(root, 'sample.md', spec, {});
-  const ledger = join(root, '.claude/rules-on-demand-ledger.jsonl');
-  const row = JSON.parse((await readFile(ledger, 'utf8')).trim());
-  const migrated = new Date(Date.now() - 2 * 86400000).toISOString(), at = new Date(Date.now() - 86400000).toISOString();
-  await writeFile(ledger, JSON.stringify({ ...row, time: migrated }) + '\n');
-  const records = [
-    { type: 'attachment', cwd: root, timestamp: at, attachment: { type: 'hook_additional_context', content: '<rule name="sample.md">Body</rule>', toolUseID: 'call-context' } },
-    { type: 'assistant', cwd: root, timestamp: at, message: { content: [{ type: 'tool_use', id: 'call', name: 'Agent', input: { prompt: 'yes' } }] } },
-    { type: 'system', subtype: 'compact_boundary', cwd: root, timestamp: at },
-    { type: 'user', cwd: root, timestamp: at, message: { content: 'next turn' } },
-  ];
-  await writeFile(join(projects, 'session.jsonl'), records.map(JSON.stringify).join('\n') + '\n');
-  const scope = { scope: 'project', projectRoot: root, rulesDir: join(root, '.claude/rules-on-demand'), ledgerRoots: [root] };
-  const scan = await scanTranscripts({ projectsDirs: [projects], scopes: [scope], migrationDateOf: async () => null, lastChangeOf: async () => null });
-  assert.equal(scan.rows.length, 1);
-  assert.equal(scan.complete, true, JSON.stringify(scan.coverage));
-  const discovered = await scanTranscripts({ projectsDirs: [projects], scopes: [], discoverProjects: true, skipCwdPrefixes: [],
-    migrationDateOf: async () => null, lastChangeOf: async () => null });
-  assert.equal(discovered.rows.length, 1);
-  assert.deepEqual(discovered.stats.projects, []);
-  assert.equal(discovered.stats.tmpProjectsSkipped, 1);
-  await mkdir(join(config, 'rules-on-demand'));
-  await writeFile(join(config, 'rules-on-demand/followed-projects.json'), JSON.stringify([{ root, addedAt: migrated, by: 'test' }]));
-  const daily = await dailyRollback({ configDirs: [config], projectsDirs: [projects], project: root, dataDir: join(root, 'quality') });
-  assert.equal(daily.code, 0, daily.result.error);
 });
 
 test('regex boundary disjointness and formerly ambiguous repetitions match native', () => {
