@@ -406,8 +406,8 @@ describe('wave facts git isolation', () => {
     const { git: hostGit } = await import('../../../../plugin/bin/lib/host/wave-facts.mjs' as string)
     const repo = join(dir, 'env-repo')
     execFileSync('git', ['clone', fixture.repos[0]!.path, repo], { stdio: 'pipe' })
-    git(repo, 'config', 'alias.showenv', '!printenv GIT_NO_LAZY_FETCH GIT_TERMINAL_PROMPT GIT_OPTIONAL_LOCKS')
-    expect(hostGit({ name: 'app', path: repo }, ['showenv']).trim().split('\n')).toEqual(['1', '0', '0'])
+    git(repo, 'config', 'alias.showenv', `!printf '%s\\n' "$GIT_NO_LAZY_FETCH" "$GIT_TERMINAL_PROMPT" "$GIT_OPTIONAL_LOCKS"`)
+    expect(hostGit({ name: 'app', path: repo }, ['showenv']).split('\n').slice(0, -1)).toEqual(['1', '0', '0'])
   })
   it('symbol history does not run a textconv helper of the repository', async () => {
     const repo = join(dir, 'textconv-repo')
@@ -432,7 +432,7 @@ describe('wave facts inherited git environment and id prefixes', () => {
     execFileSync('git', ['clone', fixture.repos[0]!.path, target], { stdio: 'pipe' })
     execFileSync('git', ['init', '-q', other], { stdio: 'pipe' })
     git(other, '-c', 'user.name=t', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'other')
-    const script = `const { git } = await import(${JSON.stringify(hostModule)}); process.stdout.write(git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD']).trim())`
+    const script = `const { git } = await import(${JSON.stringify(pathToFileURL(hostModule).href)}); process.stdout.write(git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD']).trim())`
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, target],
       { encoding: 'utf8', env: sealedPluginCliEnv(join(dir, 'env-dir-seal'), { GIT_DIR: join(other, '.git') }) })
     expect(result.status, result.stderr).toBe(0)
@@ -440,7 +440,7 @@ describe('wave facts inherited git environment and id prefixes', () => {
   })
   it('git(): an inherited GIT_TRACE file is not written', () => {
     const trace = join(dir, 'env-trace.log')
-    const script = `const { git } = await import(${JSON.stringify(hostModule)}); git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD'])`
+    const script = `const { git } = await import(${JSON.stringify(pathToFileURL(hostModule).href)}); git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD'])`
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, fixture.repos[0]!.path],
       { encoding: 'utf8', env: sealedPluginCliEnv(join(dir, 'env-trace-seal'), { GIT_TRACE: trace }) })
     expect(result.status, result.stderr).toBe(0)
