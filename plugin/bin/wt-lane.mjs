@@ -65,6 +65,16 @@ const BRIEF_GATE_FAMILIES = Object.freeze([
   { legacy: ['pnpm test', 'pnpm typecheck', 'pnpm lint', 'pnpm quality', 'pnpm exec vitest run'] },
   { legacy: ['node --test', '.selftest.mjs', '.test.mjs', '.test.ts'] },
   {
+    example: 'bun test | bun run <script>', command: /^bun(?: |$)/, extension: true,
+    tasks: /^(?:test|run)$/, firstTask: true,
+    informational: /^(?:--help|--version|-h|-v)$/, dryRun: /^--dry-run$/,
+  },
+  {
+    example: 'bunx playwright test | bunx tsc --noEmit', command: /^bunx(?: |$)/, extension: true,
+    tasks: /^(?:playwright|tsc)$/, firstTask: true,
+    informational: /^(?:--help|--version|-h|-v)$/, dryRun: /^--dry-run$/,
+  },
+  {
     example: './gradlew test | gradle check | gradlew.bat build (also :module:task)',
     command: /^(?:\.\/gradlew|\.\\gradlew(?:\.bat)?|gradlew(?:\.bat)?|gradle)(?: |$)/,
     tasks: /^:?(?:[\w.-]+:)*(?:test|check|build)$/,
@@ -137,15 +147,104 @@ function isRunnableGateLine(line) {
 }
 
 function hasBriefGateSection(text) {
-  let inGates = false
-  for (const line of text.split(/\r?\n/)) {
-    if (/^##\s+/.test(line)) {
-      inGates = /^##\s+Gates\b/i.test(line)
-      continue
-    }
-    if (inGates && isRunnableGateLine(line)) return true
+  const state = { inGates: false, fence: null, lines: [], runnable: false, legacy: false }
+  const metrics = { fenceSteps: 0 }
+  const lines = text.split(/\r?\n/)
+  for (const line of lines) scanDeclaredGateSectionLine(state, line, metrics)
+  if (state.inGates && state.fence) state.legacy ||= state.lines.some(isRunnableGateLine)
+  return state.legacy || state.runnable && !gateSectionSizeReason(lines)
+}
+
+const DECLARED_GATE_LANGUAGES = /^(?:sh|bash|shell|zsh|console)$/
+const DECLARED_GATE_BUILTINS = gateOptionSet('cd export set echo true : source . pushd popd')
+
+function scanDeclaredGateSectionLine(state, line, metrics) {
+  const marker = gateFenceMarker(line, metrics)
+  if (state.fence) {
+    if (!gateFenceCloses(marker, state.fence)) { state.lines.push(line); return }
+    closeDeclaredGateFence(state)
+  } else if (marker) state.fence = marker
+  else if (/^##\s+/.test(line)) state.inGates = /^##\s+Gates\b/i.test(line)
+  else if (state.inGates) {
+    state.legacy ||= isRunnableGateLine(line)
+    state.runnable ||= addedGateLine(line)
   }
-  return false
+}
+
+function closeDeclaredGateFence(state) {
+  if (state.inGates) {
+    state.legacy ||= state.lines.some(isRunnableGateLine)
+    state.runnable ||= declaredGateFence(state.lines, state.fence)
+  }
+  state.fence = null
+  state.lines = []
+}
+
+function addedGateLine(line) {
+  if (!/\b(?:bunx?|node)\b/.test(line)) return false
+  return addedGateCommand(line) || [...line.matchAll(/`([^`]+)`/g)].some((match) => addedGateCommand(match[1]))
+}
+
+function addedGateCommand(line) {
+  const metrics = { steps: 0, negationSteps: 0 }
+  const shape = gateLineShape(line)
+  if (!shape || gateShapeNegation(line, shape, metrics)) return false
+  const commands = gateScriptCommands(shape.text, metrics)
+  return !!commands?.some((words) => runnableAddedGate(words.slice(unwrapGateCommand(words)))?.runnable)
+}
+
+function declaredGateFence(lines, fence) {
+  if (!DECLARED_GATE_LANGUAGES.test(fence.info.trim())) return false
+  const metrics = { steps: 0, structureSteps: 0, joinSteps: 0 }
+  const entries = lines.map((text, index) => ({ text: text.trim().replace(/^\$ /, ''), number: index + 1 }))
+  if (gateBlockReason(entries, metrics, true)) return false
+  const joined = gateJoinedLines(entries, metrics, true)
+  const commands = joined.flatMap(({ text }) => declaredGateLine(text, metrics))
+  if (joined.some(({ text }) => isRunnableGateLine(text)) || commands.some(knownDeclaredGateWords)) {
+    return strictDeclaredGateFence(entries, fence)
+  }
+  return commands.some(declaredGateWords)
+}
+
+function declaredGateLine(line, metrics) {
+  const text = line.trim()
+  if (!text || text.startsWith('#') || /^[-*]\s|^\d+\.\s/.test(text)) return []
+  return gateScriptCommands(text, metrics) ?? []
+}
+
+function strictDeclaredGateFence(entries, fence) {
+  const metrics = { runnable: false, commands: [], refusals: [], remedies: [],
+    steps: 0, structureSteps: 0, joinSteps: 0, lineSteps: 0 }
+  scanGateBlock(entries, { ...fence, accepted: true }, metrics)
+  return metrics.runnable
+}
+
+function knownDeclaredGateWords(words) {
+  const command = words.slice(unwrapGateCommand(words))
+  const count = declaredGateProgramWidth(command)
+  if (BRIEF_GATE_FAMILIES.some((family) => !family.legacy && !family.extension && family.command.test(command.slice(0, count).join(' ')))) return true
+  if (isRunnableGateLine(command.join(' '))) return true
+  if (['npm', 'pnpm'].includes(command[0])) return knownDeclaredPackageGate(command)
+  const script = ['bash', 'sh'].includes(command[0]) ? gateShellScript(command, 1) : null
+  return script !== null && (gateScriptCommands(script, { steps: 0 }) ?? []).some(knownDeclaredGateWords)
+}
+
+const declaredGateProgramWidth = (command) => /^python3?$/.test(command[0] ?? '') && command[1] === '-m' && command[2] === 'pytest' ? 3 : 1
+
+function knownDeclaredPackageGate([program, ...args]) {
+  const flags = new Set([...PACKAGE_GATE_OPTIONS.flags, ...gateOptionSet('--help --version -h -v --dry-run')])
+  const options = { ...packageGateOptions(program), flags, informational: null, dryRun: null }
+  const start = gateLeadingOptions(args, options)
+  const tail = args.slice(start < 0 ? 0 : start)
+  const script = tail[0] === 'run' ? tail[1] : tail[0]
+  return /^(?:test|typecheck|lint|quality)(?::[\w-]+)?$/.test(script ?? '')
+}
+
+function declaredGateWords(words) {
+  const command = words.slice(unwrapGateCommand(words))
+  if (!command[0] || DECLARED_GATE_BUILTINS.has(command[0])) return false
+  if (/^bunx?$/.test(command[0]) && command.slice(1).some((arg) => /^(?:--help|--version|-h|-v|--dry-run)(?:=|$)/.test(arg))) return false
+  return true
 }
 
 function gateOptionWidth(args, i, family) {
@@ -452,7 +551,8 @@ function runnableGateWords(words, scripts, environment) {
 }
 
 function runnableBuildGate(command, environment) {
-  for (const family of BRIEF_GATE_FAMILIES.filter((item) => !item.legacy)) {
+  // Keep the historical diagnostic scan separate from the fence-aware admission extensions.
+  for (const family of BRIEF_GATE_FAMILIES.filter((item) => !item.legacy && !item.extension)) {
     // Match executable words individually: one quoted executable containing blanks is not Python.
     const count = command[0]?.match(/^python3?$/) && command[1] === '-m' && command[2] === 'pytest' ? 3 : 1
     if (family.command.test(command.slice(0, count).join(' '))) {
@@ -461,6 +561,22 @@ function runnableBuildGate(command, environment) {
     }
   }
   return { valid: /^(?:cd|echo|printf|true|prepare|tee)$/.test(command[0] ?? ''), runnable: false }
+}
+
+function runnableAddedGate(command) {
+  const [program, task, script] = command
+  if (program === 'node' && /^(?:\.\/)?scripts[/\\].+/.test(task ?? '')) return { valid: true, runnable: true }
+  if (program === 'bun' || program === 'bunx') return runnableBunGate(program, task, script, command)
+  return null
+}
+
+function runnableBunGate(program, task, script, command) {
+  const family = BRIEF_GATE_FAMILIES.find((item) => item.command?.test(program))
+  const checked = runnableGateFamily(command.slice(1), family)
+  const runnable = program === 'bun'
+    ? task === 'test' || task === 'run' && !!script && !script.startsWith('-')
+    : task === 'tsc' || task === 'playwright' && script === 'test'
+  return { valid: checked.valid, runnable: runnable && checked.valid }
 }
 
 const gateFamilyEnvironment = (family, environment) => family.taskless ? environment?.pytestAddopts ?? [] : []
@@ -860,7 +976,7 @@ export function briefGateSectionRefusal(text, { owner, role, noGateSectionReason
   if (scan.sizeReason) return `wt-lane: Refused: ${scan.sizeReason}. Shorten the Gates section before launching.`
   const diagnosis = scan.found ? `has a gate section but no runnable gate.\n${[...scan.remedies, gateRefusalDetails(scan.refusals)].join('\n')}` : 'has no gate section.'
   const runnables = BRIEF_GATE_FAMILIES.flatMap((family) => family.legacy ?? [family.example]).join(', ')
-  const message = `wt-lane: Refused: brief ${brief.slice(0, 120)} ${diagnosis}\nAdd a repository gate:\n## Gates\nAccepted shapes:\n- \`./gradlew test\`\nTests: ./gradlew test\n./gradlew test\n\`\`\`sh\n./gradlew test\n\`\`\`\nFences: sh, bash, shell or untagged; every line must be a gate, comment, blank, cd <dir> or export NAME=value.\nRecognised runnable gates: ${runnables}, npm test (each pnpm script also as pnpm run <script>).\nPrefixes: nice, timeout, env, VAR=value, groups, bash/sh -c; example: nice -n 19 ./gradlew test. cmd /c and PowerShell prefixes are not recognised.\nGradle tasks: test, check, build (also :module:task). For another Gradle task, include a recognised gate command in Gates.\nExemptions: ${GATE_SECTION_EXEMPTIONS}.`
+  const message = `wt-lane: Refused: brief ${brief.slice(0, 120)} ${diagnosis}\nAdd a repository gate:\n## Gates\nAccepted shapes:\n- \`./gradlew test\`\nTests: ./gradlew test\n./gradlew test\n\`\`\`sh\n./gradlew test\n\`\`\`\nDeclare commands outside known gate families in a sh, bash, shell, zsh or console fence; example:\n\`\`\`sh\nbun test\n\`\`\`\nMixed known/custom fences keep the strict checks; split Bun and pytest commands into separate fences.\nRecognised runnable gates: ${runnables}, npm test (each pnpm script also as pnpm run <script>).\nPrefixes: nice, timeout, env, VAR=value, groups, bash/sh -c; example: nice -n 19 ./gradlew test. cmd /c and PowerShell prefixes are not recognised.\nGradle tasks: test, check, build (also :module:task). For another Gradle task, include a recognised gate command in Gates.\nExemptions: ${GATE_SECTION_EXEMPTIONS}.`
   return message.slice(0, GATE_REFUSAL_MAX_CHARS)
 }
 
@@ -900,7 +1016,7 @@ function launchRecoveryCondition(reason) {
 }
 
 function usage() {
-  return baseUsage() + '\n       WT_LANE_ALL_429_MIN_CALLS: positive integer (default 3); stop an observable all-429 lane with exit 123 (reason all-model-calls-429); the stop only works when the lane\'s traffic is model POSTs only.'
+  return baseUsage() + '\n       Declare repository commands inside ## Gates with a shell fence, for example:\n```sh\nbun test\n```\n       WT_LANE_ALL_429_MIN_CALLS: positive integer (default 3); stop an observable all-429 lane with exit 123 (reason all-model-calls-429); the stop only works when the lane\'s traffic is model POSTs only.'
 }
 
 function baseUsage() {

@@ -619,7 +619,7 @@ describe('brief gate section: bounded review-input families', () => {
   })
   it('classifies structural whitespace within the section bound', () => {
     const text = '## Gates\n```sh\necho;' + ' '.repeat(19_000) + 'x\n```'
-    expect(briefGateSectionRefusal(text)).toContain('no runnable gate')
+    expect(briefGateSectionRefusal(text)).toBeNull()
     expect(gateModule.briefGateSectionScan(text).sizeReason).toBeUndefined()
   })
   it('still joins supported continuations within the physical-line bound', () => {
@@ -663,6 +663,82 @@ type CompatibilityProbe = Readonly<{ id: string, input: string, round5: GateVerd
 const shellFence = (body: string) => `\`\`\`sh\n${body}\n\`\`\``
 const inGates = (body: string) => `## Gates\n${body}`
 const bothGateShapes = (bodies: readonly string[]) => bodies.flatMap((body) => [inGates(body), inGates(shellFence(body))])
+
+const declaredGateAccepts = [
+  shellFence('bun test'), '```bash\nCI=1 cargo test\n```', shellFence('pytest'),
+  shellFence('(cd app && bun test)'), '```console\n$ bunx playwright test\n```',
+  shellFence('node scripts/test-under-throwaway-home.mjs'), 'node scripts/test-under-throwaway-home.mjs',
+  'bun test', 'bun run quality', 'bunx playwright test', 'bunx tsc --noEmit',
+  shellFence('pnpm run build'), '~~~zsh\nmake check\n~~~',
+  shellFence('CI=1 custom-check'), shellFence('env CI=1 timeout 30 custom-check'),
+  shellFence('cd app; custom-check'), shellFence('cd app | custom-check'),
+  shellFence('echo ready\ncustom-check'), shellFence('bun test\n~~~\n```'),
+  shellFence('## Other\ncustom-check'), '- `bun test`', '- `node scripts/check.mjs`',
+  '`bun test`', '`node scripts/check.mjs`', 'bun run custom-check', '```sh\npnpm test',
+]
+const declaredGateRefusals = [
+  shellFence('cd toolkit'), shellFence('# comment\n# another comment'),
+  'Remember to check things.', '`docs/x.md`', '`origin/main`',
+  '```\nbun test\n```', '```python\nbun test\n```', '```sh\nbun test',
+  shellFence('## Other'), shellFence('cargo test --no-run'), shellFence('pytest --collect-only'),
+  'pnpm run build', 'bun run', 'bunx playwright --help',
+  shellFence('bun --version'), shellFence('bunx playwright test --help'),
+  shellFence('bun test\nexit 0\npytest'), shellFence('(cd app && make check)'),
+  ...['cd', 'export', 'set', 'echo', 'true', ':', 'source', '.', 'pushd', 'popd'].map(shellFence),
+  ...['gradle --help build', 'mvn --version', 'go test -n ./...', 'make -n test'].map(shellFence),
+]
+
+describe('brief gate section: declared shell commands', () => {
+  it.each(declaredGateAccepts)('accepts declared gate %j', (body) => {
+    const f = fixture()
+    writeFileSync(f.brief, inGates(body))
+    expect(briefGateSectionRefusal(readFileSync(f.brief, 'utf8')), body).toBeNull()
+  })
+  it.each(declaredGateRefusals)('refuses undeclared or non-running gate %j', (body) => {
+    const f = fixture()
+    writeFileSync(f.brief, inGates(body))
+    expect(briefGateSectionRefusal(readFileSync(f.brief, 'utf8')), body).not.toBeNull()
+  })
+  it.each(['bun test', 'pnpm test'])('does not find a Gates heading inside another section fence: %s', (command) => {
+    expect(briefGateSectionRefusal(`## Notes\n\`\`\`sh\n## Gates\n${command}\n\`\`\``)).not.toBeNull()
+  })
+  it('documents a declared shell fence in the refusal', () => {
+    expect(briefGateSectionRefusal('## Gates\nNothing runnable.')).toContain('```sh\nbun test\n```')
+  })
+  it('documents a declared shell fence in usage', () => {
+    const result = spawnSync(process.execPath, [launcher, '--help'], { encoding: 'utf8' })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('```sh\nbun test\n```')
+  })
+})
+
+describe('brief gate section: declaration compatibility boundary', () => {
+  it('preserves every historical corpus verdict', () => {
+    for (const row of twoDirectionProbes) {
+      const actual = briefGateSectionRefusal(row.input) === null ? 'accepted' : 'refused'
+      expect(actual, row.id).toBe(row.round8)
+    }
+  })
+})
+
+describe('brief gate section: known commands keep strict fence checks', () => {
+  it.each([
+    'bun test\npython -m pytest --collect-only', 'bun test\nbash -c "pytest"',
+    'bun test\nnpm --help run test', 'bun test\npnpm --filter core run quality --dry-run',
+  ])('refuses mixed fence %j', (body) => {
+    expect(briefGateSectionRefusal(inGates(shellFence(body)))).not.toBeNull()
+  })
+  it.each(['node --test --help', 'node gate.test.mjs --help'])('preserves legacy substring admission: %s', (command) => {
+    expect(briefGateSectionRefusal(inGates(shellFence(`bun test\n${command}`)))).toBeNull()
+  })
+  it('admits a custom fence separated from a refused known fence', () => {
+    expect(briefGateSectionRefusal(inGates(`${shellFence('bun test')}\n${shellFence('exit 0\npytest')}`))).toBeNull()
+  })
+  it('explains the mixed-fence remedy beside the declaration example', () => {
+    expect(briefGateSectionRefusal('## Gates\nNothing runnable.'))
+      .toContain('```sh\nbun test\n```\nMixed known/custom fences keep the strict checks; split Bun and pytest commands into separate fences.')
+  })
+})
 
 // Literal historical verdicts were captured once from the earlier recognizer, never loaded by these tests.
 // A = accepted, R = refused. A single letter applies to every row of a uniform group.
