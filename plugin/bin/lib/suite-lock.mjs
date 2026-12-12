@@ -286,7 +286,11 @@ function restoreAfterCleanupError(aside, lockDir, options, error) {
   throw error
 }
 
+// Set by a caller that retries a busy removal itself and names the outcome once, at its own bound.
+const QUIET_BUSY = Symbol('quiet busy')
+
 function reportReclaimBusy(outcome, options) {
+  if (options[QUIET_BUSY]) return false
   const line = `wt-suite-lock: reclamation busy (${outcome.code} after ${outcome.attempts} attempts); lock directory retained`
   if (options.onWait) options.onWait(line)
   else process.stderr.write(`${line}\n`)
@@ -513,7 +517,7 @@ function removePendingPublication(state, holder, options) {
   return withReclaimSection(state.root, () => {
     const current = readHolderIn(state.lockDir)
     if (!samePublication(current, holder)) return true
-    return removeJudgedInstance(state.lockDir, current, options, () => undefined) ? true : RECLAIM_BUSY
+    return removeJudgedInstance(state.lockDir, current, { ...options, [QUIET_BUSY]: true }, () => undefined) ? true : RECLAIM_BUSY
   })
 }
 

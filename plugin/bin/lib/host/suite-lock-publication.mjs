@@ -1,7 +1,6 @@
-import { closeSync, fstatSync, ftruncateSync, lstatSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, ftruncateSync, openSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { abandonEmptyLockDir, readHolderIn } from './suite-lock-queue.mjs'
-import { claimSuiteSection } from './suite-lock-section.mjs'
 
 // The same acquisition: leaseId names it, startedAt tells two publications of one lease apart.
 export const samePublication = (left, right) => Boolean(left?.leaseId) && left.leaseId === right?.leaseId && left.startedAt === right?.startedAt
@@ -23,40 +22,27 @@ export function publishHolderFile(lockDir, holder, options = {}) {
     options.afterHolderOpen?.()
     writeFileSync(fd, text)
   } catch (error) {
-    discardOwnHolder(fd, lockDir, file)
+    discardOwnHolder(fd)
     throw error
   }
   const closed = attempt(() => closeSync(fd))
   return closed && samePublication(readHolderIn(lockDir), holder) ? true : 'unconfirmed'
 }
 
-// Empties the file this writer created, then, inside the lock section, removes its name and the then-empty
-// lock.d only while that name still is this file. Reclaimers move lock.d only while they hold the section,
-// so the name checked there cannot be swapped before it is removed, however long this writer is paused.
-// When the section is busy or cannot be claimed, the empty file stays: an empty holder reads as
-// half-created and is cleared by that bound, a stall rather than a second grant. bigint keeps 64-bit
-// file ids exact where a number would round them.
-function discardOwnHolder(fd, lockDir, file) {
-  const descriptor = { fd, open: true }
+// Empties the file this writer created and closes it, through the descriptor only. Once holder.json exists,
+// the failure path never removes a holder by path: however long this writer is paused, a name it would
+// remove may by then belong to a holder a reclaimer published. The empty holder reads as half-created, so
+// the half-created bound clears it through the reclaim path (rename aside, compare, put back): a stall of up
+// to that bound, never a second grant.
+function discardOwnHolder(fd) {
   attempt(() => ftruncateSync(fd, 0))
-  attempt(() => claimSuiteSection(path.dirname(lockDir), () => removeOwnHolder(descriptor, lockDir, file)))
-  if (descriptor.open) attempt(() => closeSync(fd))
-}
-
-// Runs inside the lock section. The descriptor is closed before the unlink, so Windows can remove the
-// directory once the name is gone.
-function removeOwnHolder(descriptor, lockDir, file) {
-  const own = fstatSync(descriptor.fd, { bigint: true })
-  const named = lstatSync(file, { bigint: true, throwIfNoEntry: false })
-  if (!named || named.dev !== own.dev || named.ino !== own.ino) return
-  descriptor.open = false
-  closeSync(descriptor.fd)
-  unlinkSync(file)
-  abandonEmptyLockDir(lockDir)
+  attempt(() => closeSync(fd))
 }
 
 // After a failed publication: remove lock.d only while it is empty. A recursive removal here could
-// delete a replacement holder another acquirer published in the meantime.
+// delete a replacement holder another acquirer published in the meantime. While any holder.json is there
+// (an emptied one after a failed write included) this removes nothing; an empty lock.d of a newer acquirer
+// that has not created its holder yet costs that acquirer one attempt (its create fails), never a grant.
 export function abandonFailedPublication(lockDir) {
   attempt(() => abandonEmptyLockDir(lockDir))
 }
