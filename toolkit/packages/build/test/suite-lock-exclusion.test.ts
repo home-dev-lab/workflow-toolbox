@@ -219,7 +219,7 @@ const asides = (root: string) => readdirSync(root).filter((name) => name.startsW
 // `sleeps` counts the timers the acquisition scheduled; `clock: ['Date']` also moves Date.now with them,
 // from `at` when given.
 async function onFakeTimers<T>(start: () => Promise<T>, clock: 'Date'[] = [], at?: number) {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', ...clock], now: at })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', ...clock], ...(at === undefined ? {} : { now: at }) })
   const scheduled = vi.spyOn(globalThis, 'setTimeout')
   try {
     const pending = start()
@@ -231,6 +231,15 @@ async function onFakeTimers<T>(start: () => Promise<T>, clock: 'Date'[] = [], at
     vi.useRealTimers()
   }
 }
+
+describe('the fake clock of onFakeTimers', () => {
+  // A faked Date with no start time stays on the wall clock: an epoch-0 start would put every age bound out of reach.
+  it('starts at the current time when no start is given', async () => {
+    const before = Date.now()
+    const { result } = await onFakeTimers(async () => Date.now(), ['Date'])
+    expect(result).toBeGreaterThanOrEqual(before)
+  })
+})
 
 describe.skipIf(process.platform === 'win32')('a publication whose lock.d was moved aside mid-write', () => {
   it('is adopted once recovery puts that lock.d back', async () => {
@@ -254,7 +263,7 @@ describe.skipIf(process.platform === 'win32')('a publication whose lock.d was mo
 })
 
 // Replaces one node:fs function for the duration of `run`; ESM importers see it through syncBuiltinESMExports.
-async function withFsStub<T>(name: 'openSync' | 'closeSync' | 'lstatSync' | 'mkdirSync', stub: (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown, run: () => Promise<T>) {
+async function withFsStub<T>(name: 'openSync' | 'closeSync' | 'lstatSync' | 'mkdirSync' | 'writeFileSync', stub: (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown, run: () => Promise<T>) {
   const real = fs[name] as (...args: unknown[]) => unknown
   Object.defineProperty(fs, name, { configurable: true, writable: true, value: stub(real) })
   syncBuiltinESMExports()
@@ -319,6 +328,28 @@ describe('a failed publication leaves only what the half-created bound clears', 
     const start = () => acquire(root, { waitS: 60 })
     await expect(withFsStub('openSync', refuse, () => onFakeTimers(start, ['Date']))).rejects.toMatchObject({ code: 'EACCES' })
     expect(existsSync(join(root, 'lock.d'))).toBe(false)
+  })
+})
+
+// The truncate on the failure path: the write is the real one, then fails, so the whole holder is on disk first.
+describe('a write that fails after writing leaves only an empty holder', () => {
+  it('a write that fails after writing the whole holder leaves the file emptied, not removed', async () => {
+    const root = tempRoot('write-then-fail')
+    const error = diskFull()
+    let armed = false
+    let written = ''
+    const writeThenFail = (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+      if (!armed || typeof args[0] !== 'number') return real(...args)
+      armed = false
+      real(...args)
+      written = readFileSync(holderFile(root), 'utf8')
+      throw error
+    }
+    const start = () => acquire(root, { waitS: 60, afterHolderOpen: () => { armed = true } })
+    await expect(withFsStub('writeFileSync', writeThenFail, start)).rejects.toBe(error)
+    expect(JSON.parse(written).pid, 'the whole holder reached the file before the failure').toBe(process.pid)
+    expect(holderText(root), 'the failure path empties its own file and leaves it in place').toBe('')
+    await expect(acquire(root, { waitS: 0 })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
   })
 })
 
