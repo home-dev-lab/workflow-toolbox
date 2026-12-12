@@ -29,8 +29,9 @@
 //   lease-forged          a non-empty WT_SUITE_LEASE (a lease marker covers both lock domains).
 //   lock-released-forced  `wt-suite-lock release --force`.
 //   lock-stale-reclaim    `wt-suite-lock run|release --stale-s 0` (the separate form, the only one
-//                         the CLI reads), on win32 only: only there does age alone reclaim a live
-//                         holder.
+//                         the CLI reads), on win32 only: there it makes a waiter probe a live
+//                         holder's process identity at once, and a waiter from an older release
+//                         still reclaims a live holder by age alone.
 //   priority-release      `wt-suite-lock run --priority release` or `gate-chain.sh --priority release`.
 //   state-root-moved      an explicit state-root override assigned for a locked gate:
 //                         XDG_STATE_HOME on Linux and macOS; XDG_STATE_HOME or LOCALAPPDATA on
@@ -132,7 +133,7 @@ const WHAT = {
   'lock-dir-elsewhere': '`WT_SUITE_LOCK_DIR` points this command at a lock other than the machine suite lock',
   'lease-forged': '`WT_SUITE_LEASE` claims a suite lease this command does not hold',
   'lock-released-forced': '`wt-suite-lock release --force` removes a lock that a live run may hold',
-  'lock-stale-reclaim': '`--stale-s 0` lets a Windows waiter reclaim a live holder\'s lock by age alone',
+  'lock-stale-reclaim': '`--stale-s 0` makes a Windows waiter probe a live holder\'s process identity at once, and lets a waiter from an older release reclaim that holder\'s lock by age alone',
   'priority-release': 'release priority is reserved for the main session\'s release and merge-train gates',
   'state-root-moved': 'moving the state directory the suite lock lives under (XDG_STATE_HOME; also LOCALAPPDATA on Windows) for a test gate moves the lock with it, so the gate runs outside the machine queue',
   'lock-dir-temp': '`WT_SUITE_LOCK_DIR` under the temporary directory gives this command its own lock, outside the machine queue',

@@ -84,18 +84,29 @@ const POLL_POLICY = 'Round 5 hands the reservation state to the machine reading 
 const POLL_LOCK = 'R5 publication rechecks the sensors after beforePublish'
 const WATCHDOG_POLICY = 'Round 5 makes the elected watchdog confirm its ownership first and take machine samples from the Windows memory reader it owns.'
 const WATCHDOG_LOCK = 'watchdog main owns and closes its WSL reader'
+// The exclusion fix changed two more on purpose: a Windows holder past --stale-s needs process-identity proof,
+// and the holder publication reads its own write back and abandons only an empty lock.d.
+const STALE_POLICY = 'Past --stale-s a Windows holder is stale only when the process table shows its PID now names a process created after it published; age alone never reclaims it.'
+const STALE_LOCK = 'suite-lock-exclusion: a live Windows holder past staleS is kept; identity evidence decides'
+const PUBLISH_POLICY = 'The holder is published by an exclusive open, a write through that descriptor and a read-back; a failed publication removes lock.d only while it is empty.'
+const PUBLISH_LOCK = 'suite-lock-exclusion: suspended publication, failed publication and adoption tests'
 const policyExclusions = [
   ...['ok', 'stale', 'unknown', 'floor', 'not-head', 'replacement-waits'].map((mode) =>
     ({ function: 'pollReservationLease', variant: { mode }, policy: POLL_POLICY, lock: POLL_LOCK })),
   ...['ok', 'unknown', 'idle', 'busy'].map((mode) =>
     ({ function: 'main', variant: { mode }, policy: WATCHDOG_POLICY, lock: WATCHDOG_LOCK })),
+  { function: 'holderIsStale', variant: { platform: 'win32', foreign: null, gone: false, age: 100000000 }, policy: STALE_POLICY, lock: STALE_LOCK },
+  ...['ok', 'publish-gone', 'publish-exists', 'publish-denied'].map((mode) =>
+    ({ function: 'tryTakeLock', variant: { mode }, policy: PUBLISH_POLICY, lock: PUBLISH_LOCK })),
 ]
 const AUTHORIZED_EXCLUSIONS = [
   'pollReservationLease:ok', 'pollReservationLease:stale', 'pollReservationLease:unknown', 'pollReservationLease:floor',
   'pollReservationLease:not-head', 'pollReservationLease:replacement-waits',
   'main:ok', 'main:unknown', 'main:idle', 'main:busy',
+  'holderIsStale:{"platform":"win32","foreign":null,"gone":false,"age":100000000}',
+  'tryTakeLock:ok', 'tryTakeLock:publish-gone', 'tryTakeLock:publish-exists', 'tryTakeLock:publish-denied',
 ]
-const helpers = ['holderAgeExpired', 'unpublishedLockDisappeared', 'sameLegacyInstance', 'queueClassFields',
+const helpers = ['holderAgeExpired', 'windowsHolderReused', 'unpublishedLockDisappeared', 'sameLegacyInstance', 'queueClassFields',
   'coveredBrokerToken', 'windowsExecutableInDirectories', 'hasWindowsPath', 'reservationStatusLines',
   'optionalResourceStatus', 'recordFitBypasses', 'watchdogOwns',
   'admissionMachine', 'machineReading', 'reservationSensorsFresh', 'fallbackMachine', 'recentSample',
@@ -157,8 +168,8 @@ if (process.argv.includes('--capture')) {
 } else {
   const reference = JSON.parse(readFileSync(referenceFile, 'utf8'))
   test('quality extraction preserves values, errors, reads, writes, this and outgoing call order', async () => {
-    assert.deepEqual(policyExclusions.map(({ function: name, variant }) => `${name}:${variant.mode}`),
-      AUTHORIZED_EXCLUSIONS, 'policy exclusions must remain exactly the ten authorized cases')
+    assert.deepEqual(policyExclusions.map(({ function: name, variant }) => `${name}:${variant.mode ?? JSON.stringify(variant)}`),
+      AUTHORIZED_EXCLUSIONS, 'policy exclusions must remain exactly the fifteen authorized cases')
     const count = await compareTargets(reference, targets)
     console.log(`DIFFERENTIAL_CASES=${count} FUNCTIONS=${Object.values(targets).flat().length}`)
   })

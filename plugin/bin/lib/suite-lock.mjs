@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync } from 'node:fs'
 import { closeQueuedReplacement, finishQueuedReplacement, replacementQueueFields } from './host/suite-lock-replace.mjs'
 import path from 'node:path'
 import { foreignNamespaceStale, pidProvesGone, platformOf, ticketIsStale, TICKET_SILENCE_MS } from './host/suite-lock-liveness.mjs'
@@ -26,6 +26,8 @@ import { cleanSuiteRecoveryFiles, journalReclaimedHolder, reapSuiteTicket, remov
 import { claimSuiteSection, RECLAIM_BUSY, RECLAIM_DIR_STALE_MS, retrySuiteSection } from './host/suite-lock-section.mjs'
 import { pollReservationLease, readReservationState, releaseReservationLease, reservationLeaseHeld, reservationMarkerEnabled, reservationQueueStatus, reservationStateVisible, RESERVATION_PROTOCOL } from './host/suite-lock-reservations.mjs'
 import { publishReservationRetry } from './host/suite-lock-memory-retry.mjs'
+import { abandonFailedPublication, publishHolderFile, samePublication } from './host/suite-lock-publication.mjs'
+import { windowsPidReused } from './host/suite-lock-identity.mjs'
 import { prepareJournalTicket, takeJournalTicket } from './suite-lock-journal-lifecycle.mjs'
 export { LIGHT_BYPASS_MAX_GRANTS, P0_BYPASS_MAX_GRANTS } from './suite-lock-order.mjs'
 
@@ -114,9 +116,11 @@ export function readSuiteLockParked(queueDir, options = {}, now = suiteLockNow(o
 // A lock.d with no valid holder.json was left by an acquirer that died between `mkdir` and publishing
 // its holder (a live one publishes within milliseconds): reclaimable once this old.
 const HALF_CREATED_LOCK_MS = 60_000
-// Stale = positive proof the holder is gone, or, where its PID proves nothing (a host holder seen from
-// inside a sandbox, a signalable PID on Windows), the hard bound --stale-s (3 h by default). Never the
-// waiter's own --wait-s: a short-wait waiter reclaiming a live holder ran two suites at once.
+// Stale = positive proof the holder is gone. A host holder seen from inside a sandbox is never stale
+// there (its PID proves nothing from that side). On Windows a signalable PID proves nothing either:
+// --stale-s (3 h by default) only starts an identity probe, and the holder is stale only when its PID
+// now names a process created after it published. Never the waiter's own --wait-s: a short-wait waiter
+// reclaiming a live holder ran two suites at once.
 export function holderIsStale(lock, options = {}) {
   if (!lock.held) return false
   if (!Number.isSafeInteger(lock.holder?.pid) || lock.holder.pid <= 0) return lock.ageMs !== null && lock.ageMs >= HALF_CREATED_LOCK_MS
@@ -125,12 +129,13 @@ export function holderIsStale(lock, options = {}) {
   const foreign = foreignNamespaceStale(lock, options)
   if (foreign !== null) return foreign
   if (pidProvesGone(lock.holder, options)) return true
-  // Windows signalability does not prove process identity: after this conservative age bound,
-  // reclaiming avoids a recycled PID making a crashed holder permanent. POSIX never uses age alone.
-  return holderAgeExpired(lock, platform, staleMs)
+  // Windows signalability does not prove process identity: past the age bound, the process table decides
+  // (a recycled PID would otherwise make a crashed holder permanent). POSIX never reaches the probe.
+  return windowsHolderReused(lock, platform, staleMs, options)
 }
 
 const holderAgeExpired = (lock, platform, staleMs) => platform === 'win32' && lock.ageMs !== null && lock.ageMs >= staleMs
+const windowsHolderReused = (lock, platform, staleMs, options) => holderAgeExpired(lock, platform, staleMs) && windowsPidReused(lock.holder, options, suiteLockNow(options))
 
 // A holder record is read from a file any local process can write, then printed on a terminal and
 // into logs: control characters (escape sequences, newlines, C1, bidi overrides) are replaced and the
@@ -204,12 +209,14 @@ function queuePlace(queueDir, mine, mineRecord, counter, options) {
     reason: ranked.reason, rankLevel: ranked.effectiveLevel, admissions: readAdmissionCounter(path.dirname(queueDir)) })
 }
 
-// true: acquired. false: the lock is held. 'reclaim': a reclaimer is in flight, so the acquisition is
+// true: acquired. 'unconfirmed': the holder was written, but the read-back found another holder or none
+// (lock.d reclaimed or moved aside mid-write): not a grant, see pollQueue. false: the lock is held.
+// 'reclaim': a reclaimer is in flight, so the acquisition is
 // withdrawn (an acquirer that completes during a reclaim breaks the reclaimer's put-back; priority lets a
 // waiter other than the head acquire, so the head-only assumption no longer covers it). The order matters:
 // a reclaimer creates reclaim.d BEFORE it judges lock.d, so an acquirer that saw no reclaim.d after its
 // mkdir is judged by that reclaimer as a fresh, unpublished lock and left alone.
-function tryTakeLock(lockDir, holder, beforePublish) {
+function tryTakeLock(lockDir, holder, options) {
   try {
     mkdirSync(lockDir)
   } catch (error) {
@@ -221,16 +228,15 @@ function tryTakeLock(lockDir, holder, beforePublish) {
     return 'reclaim'
   }
   try {
-    beforePublish?.()
-    writeFileSync(path.join(lockDir, 'holder.json'), `${JSON.stringify(holder, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
+    options.beforePublish?.()
+    return publishHolderFile(lockDir, holder, options)
   } catch (error) {
     // Reclaimed as half-created while this acquirer was suspended: the lock is no longer mine, and the
     // lock.d now there may be someone else's.
     if (unpublishedLockDisappeared(error)) return false
-    rmSync(lockDir, { recursive: true, force: true })
+    abandonFailedPublication(lockDir)
     throw error
   }
-  return true
 }
 
 const unpublishedLockDisappeared = (error) => error?.code === 'ENOENT' || error?.code === 'EEXIST'
@@ -402,6 +408,7 @@ function pollQueue(state, options) {
   assertParkClaim(state)
   heartbeatTicket(queueDir, ticket, record, !state.resumed)
   const place = queuePlace(queueDir, ticket, record, readLightCounter(root), options)
+  if (pendingPublicationIsCanonical(state)) return admitPublishedLease(state, takePendingHolder(state), place, options)
   if (record.reservationProtocol === RESERVATION_PROTOCOL) return pollManagedReservation(state, place, options)
   if (place.ahead === 0) {
     const holder = journalHolder(record, options, suiteLockNow(options))
@@ -411,7 +418,8 @@ function pollQueue(state, options) {
     delete holder.p0GrantsGeneration
     delete holder.levelOrderVersion // queue-only: the order reads it from waiting tickets, never from the holder
     options.beforeAcquire?.() // test seam: runs between the placement and the attempt
-    const taken = tryTakeLock(lockDir, holder, options.beforePublish)
+    const taken = tryTakeLock(lockDir, holder, options)
+    notePublication(state, holder, taken)
     if (taken === true) return admitPublishedLease(state, holder, place, options)
     if (taken === 'reclaim') {
       removeDirectoryOlderThan(path.join(root, 'reclaim.d'), RECLAIM_DIR_STALE_MS)
@@ -450,6 +458,37 @@ function admitPublishedLease(state, holder, place, options) {
     if (error && typeof error === 'object') publishedFailures.add(error)
     throw error
   }
+}
+
+// A publication left unconfirmed (its lock.d was moved aside mid-write) becomes this acquirer's grant
+// once recovery puts that lock.d back as the canonical one.
+const pendingPublicationIsCanonical = (state) => Boolean(state.pendingHolder) && samePublication(readHolderIn(state.lockDir), state.pendingHolder)
+
+// The latest unconfirmed publication stays pending until a grant (its own adoption or a fresh one).
+function notePublication(state, holder, taken) {
+  if (taken === 'unconfirmed') state.pendingHolder = holder
+  else if (taken === true) state.pendingHolder = undefined
+}
+
+function takePendingHolder(state) {
+  const holder = state.pendingHolder
+  state.pendingHolder = undefined
+  return holder
+}
+
+// The acquisition ends without adopting its unconfirmed publication: put any saved lock.d back first,
+// then remove the canonical one only while it still carries that exact publication. Best effort; the
+// acquisition's own outcome (lease, timeout, abort) is never replaced by an error from here.
+function abandonPendingPublication(state, options) {
+  const holder = takePendingHolder(state)
+  if (!holder) return
+  try {
+    recoverSavedSuiteLocks(state.root, options)
+    withReclaimSection(state.root, () => {
+      const current = readHolderIn(state.lockDir)
+      if (samePublication(current, holder)) removeJudgedInstance(state.lockDir, current, options, () => undefined)
+    })
+  } catch { /* best effort, see above */ }
 }
 
 function headReclaimed(place, current, root, lockDir, options) {
@@ -503,6 +542,7 @@ async function acquireSuiteLock(options = {}) {
       await sleep(Math.min(delay, budget / 4, remaining), options.signal)
     }
   } finally {
+    abandonPendingPublication(state, options)
     try { finishQueuedReplacement(state) } finally { finishParkQueue(state, options.park, () => removeTicket(queueDir, ticket)) }
   }
 }

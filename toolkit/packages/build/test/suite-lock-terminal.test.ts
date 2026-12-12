@@ -349,13 +349,21 @@ it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/setpriv'))('reco
   }
 })
 
-it('records age-only Windows reclaim with explicit age proof', async () => {
+// Past --stale-s a Windows holder is reclaimed only when the (injected) process table shows its PID now names a
+// process created after the holder published; a live holder whose process predates it stays, whatever its age.
+it('records a Windows reclaim with process-identity proof, never on age alone', async () => {
   const root = scratch()
   const lease = await acquireSuiteLock({ root })
   // Filesystem timestamps can be ahead of integer-millisecond Date.now().
   const now = statSync(lease.lockDir).mtimeMs + 1000
-  operatorReleaseSuiteLock({ root, platform: 'win32', staleS: 1, now: () => now })
-  expect(ends(root, lease.holder.leaseId)).toEqual([expect.objectContaining({ event: 'release', cause: 'reclaimed', proof: 'age' })])
+  const published = Date.parse(lease.holder.startedAt)
+  const table = (startTime: number) => ({ readProcessSnapshot: () => ({ supported: true, processes: [{ pid: lease.holder.pid, startTime }] }) })
+  const release = (at: number, startTime: number) => operatorReleaseSuiteLock({ root, platform: 'win32', staleS: 1, now: () => at, hostAdapter: table(startTime) })
+  expect(release(now, published - 1000)).toMatchObject({ released: false, reason: 'live' })
+  expect(ends(root, lease.holder.leaseId)).toEqual([])
+  // The verdict above is cached for a minute per holder; read the table again once that has passed.
+  release(now + 60_000, published + 60_000)
+  expect(ends(root, lease.holder.leaseId)).toEqual([expect.objectContaining({ event: 'release', cause: 'reclaimed', proof: 'process-identity' })])
 })
 
 it.each(['linux', 'darwin', 'win32'])('does not treat negative fractional age as stale proof on %s', async (platform) => {

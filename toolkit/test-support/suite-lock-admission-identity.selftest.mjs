@@ -23,8 +23,8 @@ instrument('lib/host/suite-lock-reservations.mjs', 'child = spawn(process.execPa
   "process.stderr.write('identity-watchdog-spawn\\n'); child = spawn(process.execPath,")
 instrument('lib/host/suite-lock-reservations.mjs', 'function reservationSection(root, critical) {',
   "function reservationSection(root, critical) { process.stderr.write('identity-reservation-writer\\n');")
-instrument('lib/suite-lock.mjs', 'function tryTakeLock(lockDir, holder, beforePublish) {',
-  "function tryTakeLock(lockDir, holder, beforePublish) { process.stderr.write('identity-legacy-acquire\\n');")
+instrument('lib/suite-lock.mjs', 'function tryTakeLock(lockDir, holder, options) {',
+  "function tryTakeLock(lockDir, holder, options) { process.stderr.write('identity-legacy-acquire\\n');")
 instrument('lib/suite-lock.mjs', '  outcome = suiteLockReleaseOutcome(lease, outcome)',
   "  process.stderr.write('identity-legacy-release\\n'); outcome = suiteLockReleaseOutcome(lease, outcome)")
 const machine = { cores: 20, load: 0, loadLimit: 20, memMiB: 30000, totalMiB: 40000, availableMiB: 31024, floorMiB: 1024 }

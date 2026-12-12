@@ -11,6 +11,16 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   launcher event channel, using the final wrapper exit code. Nested commands do not inherit
   the recipient; attributed gates also write `.final-exit` beside the child `.exit` artifact.
 
+### Fixed
+
+- The machine suite lock no longer grants twice. An acquirer suspended between creating
+  `holder.json` and writing it now reads its holder back after the write and takes the lock only
+  if it is still the published one; a failed write removes `lock.d` only while empty, so it can no
+  longer delete another acquirer's holder. On Windows, a live holder older than `--stale-s` is no
+  longer reclaimed on age alone: the waiter reads the process table and reclaims only when the
+  holder's PID now names a process created after the holder recorded itself. Waiters from older
+  releases still reclaim by age on Windows.
+
 ## [0.205.0] - 2026-12-11
 
 ### Added

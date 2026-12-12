@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { foreignNamespaceStale, pidProvesGone, savedHolderProvesGone } from './suite-lock-liveness.mjs'
+import { foreignNamespaceStale, pidProvesGone, platformOf, savedHolderProvesGone } from './suite-lock-liveness.mjs'
 import { isSavedSuiteLockDirectory, readHolderIn, removeTicket } from './suite-lock-queue.mjs'
 import { suiteJournalEvent } from '../suite-lock-journal.mjs'
 import { claimSuiteSection } from './suite-lock-section.mjs'
@@ -88,10 +88,18 @@ function reclaimedHeldSeconds(holder, options, elapsedMs) {
   } catch { return null }
 }
 
+// pid-gone: the PID or its namespace proves the holder dead. process-identity: on Windows, past
+// --stale-s, the process table shows the PID now names a process created after the holder published.
+// age: a holder with no valid PID, reclaimed as half-created.
+function reclaimProof(holder, options) {
+  if (pidProvesGone(holder, options) || foreignNamespaceStale({ holder }, options) === true) return 'pid-gone'
+  return platformOf(options) === 'win32' && Number.isSafeInteger(holder?.pid) && holder.pid > 0 ? 'process-identity' : 'age'
+}
+
 export function journalReclaimedHolder(holder, options, elapsedMs) {
   if (!recoveryJournal(holder)) return
   const fields = { cause: 'force-release', exit: null, served: false, reclaimedBy: process.pid, heldS: reclaimedHeldSeconds(holder, options, elapsedMs), result: 'unknown' }
-  if (!options.force) Object.assign(fields, { cause: 'reclaimed', proof: pidProvesGone(holder, options) || foreignNamespaceStale({ holder }, options) === true ? 'pid-gone' : 'age' })
+  if (!options.force) Object.assign(fields, { cause: 'reclaimed', proof: reclaimProof(holder, options) })
   suiteJournalEvent(recoveryJournal(holder), 'release', fields)
 }
 
