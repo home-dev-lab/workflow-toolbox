@@ -54,7 +54,6 @@ export const spawningTestFiles = [
   'packages/build/test/adopt-ssh-sign-retry.test.ts',
   'packages/build/test/adopted-wt-lane-consent-parity.test.ts',
   'packages/build/test/agent-definition-guard-unresolved.test.ts',
-  'packages/build/test/agent-definitions.test.ts',
   'packages/build/test/artifact-server-context-hook.test.ts',
   'packages/build/test/artifact-server.test.ts',
   'packages/build/test/autonomy-arm.test.ts',
@@ -99,6 +98,7 @@ export const spawningTestFiles = [
   'packages/build/test/guard-recurrence-hook.test.ts',
   'packages/build/test/held-processes.test.ts',
   'packages/build/test/helpers/git-guard.integration.test.ts',
+  'packages/build/test/history-skip-default.integration.test.ts',
   'packages/build/test/hook-specific-output-event-family.test.ts',
   'packages/build/test/host-adapter.contract.test.ts',
   'packages/build/test/host-procfs-hook-loader.test.ts',
@@ -233,7 +233,6 @@ export const spawningTestFiles = [
   'packages/build/test/standing-authorizations.test.ts',
   'packages/build/test/stray-tool-markup-guard-hook.integration.test.ts',
   'packages/build/test/suite-lease-bypass.test.ts',
-  // Also registers the standalone admission-recovery selftests through this wrapper.
   'packages/build/test/suite-lock-admission.test.ts',
   'packages/build/test/suite-lock-broker.test.ts',
   'packages/build/test/suite-lock-bypass-guard-hook.test.ts',
