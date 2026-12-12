@@ -15,7 +15,7 @@
 //              (faulty module:line, and the import chain from the test file to it as structured edges).
 //              It names no commit: it has no git. A hand-rolled fan-out, not fanOutAndSynthesize: the
 //              per-file results ARE the output, and a dead synthesis agent would lose every diagnosis.
-//   Verify   — adversarialVerification, refute-first, one vote per cause part, on a read-only verifier that
+//   Refute   — adversarialVerification, refute-first, one vote per cause part, on a read-only verifier that
 //              re-derives the part from the ref tree and the logs (gate-red-repair-verify.ts). Only a
 //              confirmed or partially-confirmed part goes on; any other verdict is reported, never fixed.
 //   Attribute— plain code composes, per import edge and per cause line, a read-only `git log -S` /
@@ -31,7 +31,7 @@
 //              checker (a could-not-verify gets one re-check in the same iteration). A rejected
 //              attempt is reset to the tip before the next one. Causes of one branch chain in
 //              sequence; branches run in parallel.
-//   Rerun    — ONE mandatory runner: a fresh merge of the accepted commits at the gate ref, ONE
+//   Verify   — ONE mandatory runner: a fresh merge of the accepted commits at the gate ref, ONE
 //              job over every red file (a file red on base judged by test name), then, only when
 //              every file is green, a fast-forward landing on the card branches. Code reads its
 //              exit code against its per-file rows, merged commits and landings and fails the run
@@ -171,7 +171,7 @@ async function rerunAll(
   const worktree = `${input.worktreeRoot}/gate-red-repair-${input.runTag}-rerun`
   const log = `${input.reportDir}/rerun-${input.runTag}.log`
   const rerun = await rt.agent<RerunResult>(rerunPrompt({ input, gate, accepted, files, lenient, worktree, log }), {
-    schema: RERUN_SCHEMA, ...roleOpts(input, 'rerun', input.runTag, 'Rerun'),
+    schema: RERUN_SCHEMA, ...roleOpts(input, 'rerun', input.runTag, 'Verify'),
   })
   const { status, problems } = assessRerun(rerun, files, accepted.map((a) => a.commit), lenient.map((l) => l.file))
   if (rerun === null || problems.length > 0) {
@@ -222,7 +222,7 @@ async function run(rt0: WorkflowRuntime, input: GateRedRepairInput): Promise<Gat
   if (input.stopAfter === 'parse' || out.selection.selected.length === 0) return out
   rt.phase('Diagnose')
   out.diagnoses = await diagnoseAll(rt, input, gate, out.selection.selected, warnings)
-  rt.phase('Verify')
+  rt.phase('Refute')
   out.causeVerification = await verifyCauses(rt, input, gate, out.diagnoses, warnings)
   rt.phase('Attribute')
   const attribution = await attributeAll(rt, input, gate, out)
@@ -237,7 +237,7 @@ async function run(rt0: WorkflowRuntime, input: GateRedRepairInput): Promise<Gat
   out.fixes = await fixAll(rt, input, gate, grouped.causes.slice(0, input.maxCauses))
   if (out.qualityNotRun && out.fixes.length > 0) warn(rt, warnings, `gate-red-repair: ${out.qualityNotRunReason}`)
   if (input.stopAfter === 'fix') return out
-  rt.phase('Rerun')
+  rt.phase('Verify')
   const verified = await rerunAll(rt, input, gate, out)
   out.rerun = verified.rerun
   out.rerunStatus = verified.status
@@ -261,18 +261,18 @@ export default defineWorkflow({
       'the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, ' +
       'files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, ' +
       'qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter ' +
-      '(parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, verify, attribute, fix, ' +
+      '(parse|diagnose|fix|verify; verify = run through the final rerun), models/effort/agentTypes keyed by role (load, diagnose, verify, attribute, fix, ' +
       'check, rerun). Default agent types are shipped workflow-toolbox types; a private type is reachable only through ' +
       'agentTypes. Without qualityCommand the result says qualityNotRun. Run a sample first: maxFiles 2 with stopAfter diagnose.',
     phases: [
       { title: 'Fence', detail: 'withLeafFence: one probe; spawns that pin no type deny SendMessage' },
       { title: 'Parse', detail: 'One load agent (ref-tree head, gate lines when not inline); shape and count checks in code' },
       { title: 'Diagnose', detail: 'One read-only agent per batch-broke or different-failure file' },
-      { title: 'Verify', detail: 'adversarialVerification: one refute-first read-only verifier per cause part' },
+      { title: 'Refute', detail: 'adversarialVerification: one refute-first read-only verifier per cause part' },
       { title: 'Attribute', detail: 'Code composes git log -S/-L per import edge and cause line; one runner executes it; code picks the commit' },
       { title: 'Group', detail: 'Plain code: originating branch + faulty module' },
       { title: 'Fix', detail: 'Per cause: fixer on a scratch branch, code precheck, read-only checker (bounded loop)' },
-      { title: 'Rerun', detail: 'One runner: fresh merge, one job over all red files, land only when all green' },
+      { title: 'Verify', detail: 'One runner: fresh merge, one job over all red files, land only when all green' },
       { title: 'Report', detail: 'Plain code' },
     ],
   },

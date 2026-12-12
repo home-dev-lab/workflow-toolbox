@@ -122,6 +122,9 @@ export function gateProblems(g: ParsedGate): string[] {
   const red = new Set(g.red)
   const orphans = [...g.batchBroke, ...g.differentFailure].filter((f) => !red.has(f))
   if (orphans.length > 0) problems.push(`BASE-COMPARE file(s) with no RED line: ${orphans.join(', ')}`)
+  // A cause part is keyed `<file>#<index>`: one file diagnosed twice would make two parts share a key.
+  const twice = g.batchBroke.filter((f) => g.differentFailure.includes(f))
+  if (twice.length > 0) problems.push(`file(s) under more than one BASE-COMPARE verdict: ${twice.join(', ')}`)
   return problems
 }
 
@@ -163,6 +166,9 @@ export const MAX_CAUSES_PER_FILE = 3
  *  ROLE_ALLOWED_TYPES.verify holds no bridge. Widening that list to a bridge must raise this to 4. */
 export const VERIFY_AGENTS_PER_PART = 2
 
+/** The leaf-fence probe, plus the two manifest reads probeAgentType may spawn on a manifest-shaped reply. */
+export const FENCE_AGENTS = 3
+
 
 /** Worst-case agent count for one run. The load agent (gate lines + ref-tree head) always runs; one
  *  attribution agent runs whenever files are diagnosed; the rerun always runs when the run goes to verify. Causes are bounded by MAX_CAUSES_PER_FILE per diagnosed
@@ -178,7 +184,7 @@ export function projectAgents(
   const causes = fixing ? Math.min(diagnoseCount * MAX_CAUSES_PER_FILE, input.maxCauses) : 0
   const fixAndCheck = causes * input.maxIterations * 3
   const rerun = input.stopAfter === 'verify' && diagnoseCount > 0 ? 1 : 0
-  const parts = { fence: 1, load: 1, diagnose, verify, attribute, fixAndCheck, rerun }
+  const parts = { fence: FENCE_AGENTS, load: 1, diagnose, verify, attribute, fixAndCheck, rerun }
   return { ...parts, total: Object.values(parts).reduce((a, b) => a + b, 0) }
 }
 

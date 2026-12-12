@@ -1,8 +1,8 @@
-// gate-red-repair-verify.ts — the Verify stage (dev-review-fix's Verify phase): every diagnosed cause part
+// gate-red-repair-verify.ts — the Refute stage (dev-review-fix's Verify phase): every diagnosed cause part
 // goes through refute-first adversarialVerification, one vote, on a read-only verifier that re-derives the
 // claim from the ref tree and the logs, never from the diagnoser's summary. Only a confirmed or
-// partially-confirmed part reaches the fix stage; a refuted, unverifiable or unanswered part is reported
-// with the verifier's reason and is never attributed or fixed.
+// partially-confirmed part reaches grouping and the fix stage; a refuted, unverifiable or unanswered part is
+// reported with the verifier's reason and is never grouped or fixed (attribution still reports what git decided).
 
 import { adversarialVerification } from '@workflow-toolbox/patterns'
 import type { WorkflowRuntime } from '@workflow-toolbox/runtime'
@@ -33,7 +33,7 @@ export async function verifyCauses(
     claims,
     renderClaim: (c) => verifyClaimPrompt(input, gate, c),
     votes: 1, refuteThreshold: 1, minValidVotes: 1,
-    model: r.model, effort: r.effort, verifierType: r.agentType, phase: 'Verify',
+    model: r.model, effort: r.effort, verifierType: r.agentType, phase: 'Refute',
   })
   warnings.push(...res.warnings.map((w) => `gate-red-repair verify: ${w}`))
   // Decide on the raw vote: with one vote the pattern aggregates a lone `unverifiable` vote to
@@ -44,8 +44,8 @@ export async function verifyCauses(
   })
 }
 
-/** Fail-closed: a part the verifier did not confirm, or has no verdict for, is never attributed; the
- *  verifier's verdict and reason replace the git one. */
+/** Fail-closed: a part the verifier did not confirm, or has no verdict for, gets no commit in the map that feeds
+ *  grouping; the verifier's verdict and reason replace the git one there. */
 export function withVerification(attribution: AttributionMap, verdicts: readonly PartVerdict[]): AttributionMap {
   const byPart = new Map(verdicts.map((v) => [v.part, v]))
   const out = new Map(attribution)

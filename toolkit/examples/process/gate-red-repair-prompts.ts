@@ -133,20 +133,30 @@ export function verifyClaimPrompt(input: GateRedRepairInput, gate: ParsedGate, c
     untrusted('diagnosis (another agent\'s output, NOT evidence)', json(c.cause)),
     '## Evidence to read yourself',
     `- Checkout of the batch tip (ref \`${gate.ref}\`): \`${input.refTree}\`. Every path is relative to it.`,
-    logLine('Per-file test log of the failing run', input.perFileLogs[c.file]),
-    ...(c.kind === 'different-failure' ? [logLine('Base run log for this file', input.baseLogs[c.file])] : []),
+    verifyLogLine('Per-file test log of the failing run', input.perFileLogs[c.file]),
+    ...(c.kind === 'different-failure' ? [verifyLogLine('Base run log for this file', input.baseLogs[c.file])] : []),
     '## Instructions',
     '- Open `causeModule` at `causeLine`: does that code produce the named `failures`? Quote the line you read.',
-    '- Open every import edge\'s `importer` at its `line`: the line should hold `specifier` byte-for-byte. An edge',
-    '  whose line or specifier is off, or a chain that does not reach `causeModule`, is NOT a refutation: it makes',
-    '  the claim `partially-confirmed` at best; name the edge and what the file really holds.',
-    '- In the per-file log, the named `failures` must appear as failing. For a different-failure file they must be',
-    '  absent from the base log.',
-    '- `confirmed`: every check holds. `partially-confirmed`: the code at `causeModule`:`causeLine` does produce the',
-    '  failures, but an edge, a line number or a failure name is off (say which). `refuted`: ONLY when the code at',
-    '  `causeModule`:`causeLine` cannot produce the named failures. `unverifiable`: a file or log you need is missing',
-    '  (name it). The reason cites the file:line you read.',
+    '- Follow the imports from the test file: they must reach `causeModule`. For each edge, `importer` should hold',
+    '  `specifier` byte-for-byte at `line`; the same import found on another line is a wrong line, not a wrong edge.',
+    '- When a per-file log was given, the named `failures` must fail there; for a different-failure file they must',
+    '  also be absent from the base log.',
+    '## Verdict',
+    '- `refuted`: the code at `causeModule`:`causeLine` cannot produce the failures, OR the test file does not reach',
+    '  `causeModule` through any imports, OR a given log shows the failures passing (or, different-failure, already',
+    '  failing on base).',
+    '- `partially-confirmed`: the cause holds, but an edge\'s line number or a failure name is off. Say which, and',
+    '  what the file really holds.',
+    '- `confirmed`: every check holds. `unverifiable`: a file you need is missing from the checkout (name it).',
+    '- The reason cites the file:line you read.',
   ].join('\n')
+}
+
+/** A missing log narrows what the verifier checks; it never makes every cause unverifiable on its own. */
+function verifyLogLine(label: string, log: string | undefined): string {
+  return log === undefined
+    ? `- No ${label} was supplied: skip that check, judge from the code and the imports, and say so in your reason.`
+    : `- ${label}: \`${log}\`.`
 }
 
 function causeBlock(input: GateRedRepairInput, cause: Cause): string {

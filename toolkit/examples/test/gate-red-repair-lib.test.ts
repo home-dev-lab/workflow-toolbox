@@ -12,7 +12,7 @@ import { assertRefTree, assessRerun, precheckFix, rejectionContext, rerunWarning
 import { existsSync } from 'node:fs'
 import { FakeRuntime } from '@workflow-toolbox/runtime'
 import wf from '../process/gate-red-repair.workflow.js'
-import { parseInput } from '../process/gate-red-repair-input.js'
+import { parseInput, ROLE_ALLOWED_TYPES } from '../process/gate-red-repair-input.js'
 import { ROLES } from '../process/gate-red-repair-lib.js'
 import { attributeParts, pickCommit, planAttribution } from '../process/gate-red-repair-attribution.js'
 import { withVerification } from '../process/gate-red-repair-verify.js'
@@ -162,22 +162,22 @@ describe('normalizeModule', () => {
 describe('agent cap', () => {
   it('counts the mandatory load and rerun agents and three per fix iteration', () => {
     expect(projectAgents({ stopAfter: 'verify', maxCauses: 4, maxIterations: 2 }, 7)).toEqual({
-      fence: 1, load: 1, diagnose: 7, verify: 1 + 21 * 2, attribute: 1, fixAndCheck: 24, rerun: 1, total: 78,
+      fence: 3, load: 1, diagnose: 7, verify: 1 + 21 * 2, attribute: 1, fixAndCheck: 24, rerun: 1, total: 80,
     })
-    expect(projectAgents({ stopAfter: 'diagnose', maxCauses: 4, maxIterations: 2 }, 2).total).toBe(1 + 1 + 2 + 13 + 1)
-    expect(projectAgents({ stopAfter: 'parse', maxCauses: 4, maxIterations: 2 }, 2)).toMatchObject({ verify: 0, attribute: 0, total: 2 })
+    expect(projectAgents({ stopAfter: 'diagnose', maxCauses: 4, maxIterations: 2 }, 2).total).toBe(3 + 1 + 2 + 13 + 1)
+    expect(projectAgents({ stopAfter: 'parse', maxCauses: 4, maxIterations: 2 }, 2)).toMatchObject({ verify: 0, attribute: 0, total: 4 })
   })
 
   it('bounds causes by three per diagnosed file, not one', () => {
-    expect(projectAgents({ stopAfter: 'verify', maxCauses: 50, maxIterations: 2 }, 7).total).toBe(1 + 1 + 7 + 43 + 1 + 21 * 6 + 1)
+    expect(projectAgents({ stopAfter: 'verify', maxCauses: 50, maxIterations: 2 }, 7).total).toBe(3 + 1 + 7 + 43 + 1 + 21 * 6 + 1)
     expect(projectAgents({ stopAfter: 'fix', maxCauses: 50, maxIterations: 1 }, 1).fixAndCheck).toBe(9)
   })
 
   it('refuses a run whose worst case exceeds 1000 agents and admits one at the limit', () => {
     expect(() => assertWithinCap(projectAgents({ stopAfter: 'verify', maxCauses: 400, maxIterations: 3 }, 400))).toThrow(/1000/)
-    // fence 1 + load 1 + 60 diagnose + (1 + 60*3*2) verify + 1 attribute + 96 causes * 2 iterations * 3 = 1000 exactly.
-    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 96, maxIterations: 2 }, 60))).not.toThrow()
-    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 96, maxIterations: 2 }, 61))).toThrow(/1000/)
+    // fence 3 + load 1 + 58 diagnose + (1 + 58*3*2) verify + 1 attribute + 98 causes * 2 iterations * 3 = 1000 exactly.
+    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 98, maxIterations: 2 }, 58))).not.toThrow()
+    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 98, maxIterations: 2 }, 59))).toThrow(/1000/)
   })
 })
 
@@ -332,20 +332,25 @@ function callRole(label: string, prompt: string): string {
   return label.split(':')[1] ?? ''
 }
 
+type AgentCallArg = { prompt: string; opts?: { label?: string } | undefined }
+
+/** The scripted answer of every role; a test may wrap it to vary one role per call. */
+function answers(git: GitAnswer, fix: Record<string, unknown> = FIX_CLAIM, verifier: VerifierAnswer = CONFIRMED) {
+  return ({ prompt, opts }: AgentCallArg): unknown => {
+    const role = callRole(opts?.label ?? '', prompt)
+    if (role === 'probe') return 'PROBE_OK'
+    if (role === 'verify') return verifier
+    if (role === 'load') return { lines: [], refTreeHead: REF, couldNotVerify: 'none' }
+    if (role === 'diagnose') return RUN_DIAGNOSIS
+    if (role === 'attribute') return { output: fakeGit(prompt, git), couldNotVerify: 'none' }
+    if (role === 'fix') return fix
+    if (role === 'check') return { verdict: 'accept', perFile: [], failureSummary: '', couldNotVerify: 'none' }
+    return null
+  }
+}
+
 function fakeRun(git: GitAnswer, fix: Record<string, unknown> = FIX_CLAIM, verifier: VerifierAnswer = CONFIRMED): FakeRuntime {
-  return new FakeRuntime({
-    onAgent: ({ prompt, opts }) => {
-      const role = callRole(opts?.label ?? '', prompt)
-      if (role === 'probe') return 'PROBE_OK'
-      if (role === 'verify') return verifier
-      if (role === 'load') return { lines: [], refTreeHead: REF, couldNotVerify: 'none' }
-      if (role === 'diagnose') return RUN_DIAGNOSIS
-      if (role === 'attribute') return { output: fakeGit(prompt, git), couldNotVerify: 'none' }
-      if (role === 'fix') return fix
-      if (role === 'check') return { verdict: 'accept', perFile: [], failureSummary: '', couldNotVerify: 'none' }
-      return null
-    },
-  })
+  return new FakeRuntime({ onAgent: answers(git, fix, verifier) })
 }
 
 interface RunView {
@@ -479,7 +484,7 @@ describe('a cause is verified refute-first before it is attributed or fixed', ()
     expect(out.fixes.map((f) => f.status)).toEqual(['accepted'])
   })
 
-  it('neither attributes nor fixes a refuted cause, and says why', async () => {
+  it('neither groups nor fixes a refuted cause, says why, and still reports what git decided', async () => {
     const rt = fakeRun(SAMPLE1_GIT, FIX_CLAIM, { verdict: 'refuted', reason: 'line 167 holds no realpathSync call' })
     const out = await runView(rt, runArgs({ stopAfter: 'fix' }))
     expect(out.causes).toEqual([])
@@ -494,7 +499,7 @@ describe('a cause is verified refute-first before it is attributed or fixed', ()
       const rt = fakeRun(SAMPLE1_GIT, FIX_CLAIM, answer)
       const out = await runView(rt, runArgs({ stopAfter: 'fix' }))
       expect(out.fixes).toEqual([])
-      expect(out.unattributed[0]?.reason).toMatch(/not verified/)
+      expect(out.unattributed[0]?.reason).toMatch(answer === null ? /not verified.*the verifier returned nothing/ : /not verified \(unverifiable\): the per-file log is missing/)
       // The worst spawn path (a dead vote, then its salvage) for one part stays within the per-part projection.
       const verifyCalls = rt.calls.filter((c) => callRole(c.opts?.label ?? '', c.prompt) === 'verify').length
       expect(verifyCalls).toBeLessThanOrEqual(1 + VERIFY_AGENTS_PER_PART)
@@ -521,5 +526,42 @@ describe('verification is fail-closed per cause part', () => {
     expect([...out.entries()].map(([p, v]) => `${p}|${v.commit === null ? v.reason : 'kept'}`)).toEqual([
       'a#0|kept', 'a#1|kept', 'a#2|cause not verified (refuted): no such line', 'a#3|cause not verified: no verifier verdict',
     ])
+  })
+})
+
+describe('review round: duplicate files, per-file verdicts, verifier routing', () => {
+  it('refuses gate lines that put one file under two BASE-COMPARE verdicts (their cause parts would share keys)', () => {
+    const g = parseGateLines([
+      'RED scripts/a.test.mjs', 'BASE-COMPARE batch-broke scripts/a.test.mjs (green on base)',
+      'BASE-COMPARE different-failure scripts/a.test.mjs (differs)', `VERDICT=red base=${BASE} ref=${REF} red=1`,
+    ])
+    expect(gateProblems(g).join('; ')).toMatch(/more than one BASE-COMPARE verdict: scripts\/a\.test\.mjs/)
+  })
+
+  it('keeps each file\'s verdict to its own cause part when two files share one cause', async () => {
+    const lines = [
+      'RED scripts/a.test.mjs', 'RED scripts/b.test.mjs',
+      'BASE-COMPARE batch-broke scripts/a.test.mjs (green on base)', 'BASE-COMPARE batch-broke scripts/b.test.mjs (green on base)',
+      `VERDICT=red base=${BASE} ref=${REF} red=2`,
+    ]
+    const rt = new FakeRuntime({
+      onAgent: ({ prompt, opts }) => {
+        const role = callRole(opts?.label ?? '', prompt)
+        if (role === 'verify') {
+          return prompt.includes('`scripts/b.test.mjs`') ? { verdict: 'refuted', reason: 'b does not reach the module' } : CONFIRMED
+        }
+        return answers(SAMPLE1_GIT)({ prompt, opts })
+      },
+    })
+    const out = await runView(rt, runArgs({ stopAfter: 'diagnose', gateLines: lines }))
+    expect(out.causeVerification?.map((v) => `${v.part}|${v.verdict}`)).toEqual([
+      'scripts/a.test.mjs#0|confirmed', 'scripts/b.test.mjs#0|refuted',
+    ])
+    expect(out.causes.map((c) => (c as unknown as { files: string[] }).files)).toEqual([['scripts/a.test.mjs']])
+    expect(out.unattributed.map((u) => u.file)).toEqual(['scripts/b.test.mjs'])
+  })
+
+  it('allows the verify role no external bridge type (the per-part spawn bound assumes none)', () => {
+    expect(ROLE_ALLOWED_TYPES.verify.filter((t) => /opencode|codex|envelope/i.test(t))).toEqual([])
   })
 })

@@ -1,7 +1,7 @@
 export const meta = {
   "name": "gate-red-repair",
   "description": "Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and different-failure files with their base log), diagnose each with a read-only agent (cause and import chain), verify each cause refute-first with a read-only verifier (only confirmed causes go on), attribute each cause to the batch commit git shows introduced its chain, group by originating branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, one test file at a time, signed commit) under an independent read-only checker, then one mandatory rerun of every red file on a fresh merge that lands accepted fixes only when all are green.",
-  "whenToUse": "After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, verify, attribute, fix, check, rerun). Default agent types are shipped workflow-toolbox types; a private type is reachable only through agentTypes. Without qualityCommand the result says qualityNotRun. Run a sample first: maxFiles 2 with stopAfter diagnose.",
+  "whenToUse": "After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify; verify = run through the final rerun), models/effort/agentTypes keyed by role (load, diagnose, verify, attribute, fix, check, rerun). Default agent types are shipped workflow-toolbox types; a private type is reachable only through agentTypes. Without qualityCommand the result says qualityNotRun. Run a sample first: maxFiles 2 with stopAfter diagnose.",
   "phases": [
     {
       "title": "Fence",
@@ -16,7 +16,7 @@ export const meta = {
       "detail": "One read-only agent per batch-broke or different-failure file"
     },
     {
-      "title": "Verify",
+      "title": "Refute",
       "detail": "adversarialVerification: one refute-first read-only verifier per cause part"
     },
     {
@@ -32,7 +32,7 @@ export const meta = {
       "detail": "Per cause: fixer on a scratch branch, code precheck, read-only checker (bounded loop)"
     },
     {
-      "title": "Rerun",
+      "title": "Verify",
       "detail": "One runner: fresh merge, one job over all red files, land only when all green"
     },
     {
@@ -1942,6 +1942,8 @@ ${request.renderClaim(request.claim)}`;
     const red = new Set(g.red);
     const orphans = [...g.batchBroke, ...g.differentFailure].filter((f) => !red.has(f));
     if (orphans.length > 0) problems.push(`BASE-COMPARE file(s) with no RED line: ${orphans.join(", ")}`);
+    const twice = g.batchBroke.filter((f) => g.differentFailure.includes(f));
+    if (twice.length > 0) problems.push(`file(s) under more than one BASE-COMPARE verdict: ${twice.join(", ")}`);
     return problems;
   }
   function diagnoseTargets(g, baseLogs) {
@@ -1960,6 +1962,7 @@ ${request.renderClaim(request.claim)}`;
   }
   var MAX_CAUSES_PER_FILE = 3;
   var VERIFY_AGENTS_PER_PART = 2;
+  var FENCE_AGENTS = 3;
   function projectAgents(input, diagnoseCount) {
     const diagnose = input.stopAfter === "parse" ? 0 : diagnoseCount;
     const attribute = diagnose > 0 ? 1 : 0;
@@ -1968,7 +1971,7 @@ ${request.renderClaim(request.claim)}`;
     const causes = fixing ? Math.min(diagnoseCount * MAX_CAUSES_PER_FILE, input.maxCauses) : 0;
     const fixAndCheck = causes * input.maxIterations * 3;
     const rerun = input.stopAfter === "verify" && diagnoseCount > 0 ? 1 : 0;
-    const parts = { fence: 1, load: 1, diagnose, verify, attribute, fixAndCheck, rerun };
+    const parts = { fence: FENCE_AGENTS, load: 1, diagnose, verify, attribute, fixAndCheck, rerun };
     return { ...parts, total: Object.values(parts).reduce((a, b) => a + b, 0) };
   }
   function assertWithinCap(p) {
@@ -2379,20 +2382,26 @@ ${request.renderClaim(request.claim)}`;
       untrusted("diagnosis (another agent's output, NOT evidence)", json(c.cause)),
       "## Evidence to read yourself",
       `- Checkout of the batch tip (ref \`${gate.ref}\`): \`${input.refTree}\`. Every path is relative to it.`,
-      logLine("Per-file test log of the failing run", input.perFileLogs[c.file]),
-      ...c.kind === "different-failure" ? [logLine("Base run log for this file", input.baseLogs[c.file])] : [],
+      verifyLogLine("Per-file test log of the failing run", input.perFileLogs[c.file]),
+      ...c.kind === "different-failure" ? [verifyLogLine("Base run log for this file", input.baseLogs[c.file])] : [],
       "## Instructions",
       "- Open `causeModule` at `causeLine`: does that code produce the named `failures`? Quote the line you read.",
-      "- Open every import edge's `importer` at its `line`: the line should hold `specifier` byte-for-byte. An edge",
-      "  whose line or specifier is off, or a chain that does not reach `causeModule`, is NOT a refutation: it makes",
-      "  the claim `partially-confirmed` at best; name the edge and what the file really holds.",
-      "- In the per-file log, the named `failures` must appear as failing. For a different-failure file they must be",
-      "  absent from the base log.",
-      "- `confirmed`: every check holds. `partially-confirmed`: the code at `causeModule`:`causeLine` does produce the",
-      "  failures, but an edge, a line number or a failure name is off (say which). `refuted`: ONLY when the code at",
-      "  `causeModule`:`causeLine` cannot produce the named failures. `unverifiable`: a file or log you need is missing",
-      "  (name it). The reason cites the file:line you read."
+      "- Follow the imports from the test file: they must reach `causeModule`. For each edge, `importer` should hold",
+      "  `specifier` byte-for-byte at `line`; the same import found on another line is a wrong line, not a wrong edge.",
+      "- When a per-file log was given, the named `failures` must fail there; for a different-failure file they must",
+      "  also be absent from the base log.",
+      "## Verdict",
+      "- `refuted`: the code at `causeModule`:`causeLine` cannot produce the failures, OR the test file does not reach",
+      "  `causeModule` through any imports, OR a given log shows the failures passing (or, different-failure, already",
+      "  failing on base).",
+      "- `partially-confirmed`: the cause holds, but an edge's line number or a failure name is off. Say which, and",
+      "  what the file really holds.",
+      "- `confirmed`: every check holds. `unverifiable`: a file you need is missing from the checkout (name it).",
+      "- The reason cites the file:line you read."
     ].join("\n");
+  }
+  function verifyLogLine(label, log) {
+    return log === void 0 ? `- No ${label} was supplied: skip that check, judge from the code and the imports, and say so in your reason.` : `- ${label}: \`${log}\`.`;
   }
   function causeBlock(input, cause) {
     return untrusted("diagnoses", json(cause.diagnoses.map((d) => ({
@@ -2976,7 +2985,7 @@ ${request.renderClaim(request.claim)}`;
       model: r.model,
       effort: r.effort,
       verifierType: r.agentType,
-      phase: "Verify"
+      phase: "Refute"
     });
     warnings.push(...res.warnings.map((w) => `gate-red-repair verify: ${w}`));
     return res.value.map((v) => {
@@ -3048,7 +3057,7 @@ ${request.renderClaim(request.claim)}`;
     const log = `${input.reportDir}/rerun-${input.runTag}.log`;
     const rerun = await rt.agent(rerunPrompt({ input, gate, accepted, files, lenient, worktree, log }), {
       schema: RERUN_SCHEMA,
-      ...roleOpts(input, "rerun", input.runTag, "Rerun")
+      ...roleOpts(input, "rerun", input.runTag, "Verify")
     });
     const { status, problems } = assessRerun(rerun, files, accepted.map((a) => a.commit), lenient.map((l) => l.file));
     if (rerun === null || problems.length > 0) {
@@ -3108,7 +3117,7 @@ ${request.renderClaim(request.claim)}`;
     if (input.stopAfter === "parse" || out.selection.selected.length === 0) return out;
     rt.phase("Diagnose");
     out.diagnoses = await diagnoseAll(rt, input, gate, out.selection.selected, warnings);
-    rt.phase("Verify");
+    rt.phase("Refute");
     out.causeVerification = await verifyCauses(rt, input, gate, out.diagnoses, warnings);
     rt.phase("Attribute");
     const attribution = await attributeAll(rt, input, gate, out);
@@ -3123,7 +3132,7 @@ ${request.renderClaim(request.claim)}`;
     out.fixes = await fixAll(rt, input, gate, grouped.causes.slice(0, input.maxCauses));
     if (out.qualityNotRun && out.fixes.length > 0) warn(rt, warnings, `gate-red-repair: ${out.qualityNotRunReason}`);
     if (input.stopAfter === "fix") return out;
-    rt.phase("Rerun");
+    rt.phase("Verify");
     const verified = await rerunAll(rt, input, gate, out);
     out.rerun = verified.rerun;
     out.rerunStatus = verified.status;
@@ -3134,16 +3143,16 @@ ${request.renderClaim(request.claim)}`;
     meta: {
       name: "gate-red-repair",
       description: "Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and different-failure files with their base log), diagnose each with a read-only agent (cause and import chain), verify each cause refute-first with a read-only verifier (only confirmed causes go on), attribute each cause to the batch commit git shows introduced its chain, group by originating branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, one test file at a time, signed commit) under an independent read-only checker, then one mandatory rerun of every red file on a fresh merge that lands accepted fixes only when all are green.",
-      whenToUse: "After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, verify, attribute, fix, check, rerun). Default agent types are shipped workflow-toolbox types; a private type is reachable only through agentTypes. Without qualityCommand the result says qualityNotRun. Run a sample first: maxFiles 2 with stopAfter diagnose.",
+      whenToUse: "After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify; verify = run through the final rerun), models/effort/agentTypes keyed by role (load, diagnose, verify, attribute, fix, check, rerun). Default agent types are shipped workflow-toolbox types; a private type is reachable only through agentTypes. Without qualityCommand the result says qualityNotRun. Run a sample first: maxFiles 2 with stopAfter diagnose.",
       phases: [
         { title: "Fence", detail: "withLeafFence: one probe; spawns that pin no type deny SendMessage" },
         { title: "Parse", detail: "One load agent (ref-tree head, gate lines when not inline); shape and count checks in code" },
         { title: "Diagnose", detail: "One read-only agent per batch-broke or different-failure file" },
-        { title: "Verify", detail: "adversarialVerification: one refute-first read-only verifier per cause part" },
+        { title: "Refute", detail: "adversarialVerification: one refute-first read-only verifier per cause part" },
         { title: "Attribute", detail: "Code composes git log -S/-L per import edge and cause line; one runner executes it; code picks the commit" },
         { title: "Group", detail: "Plain code: originating branch + faulty module" },
         { title: "Fix", detail: "Per cause: fixer on a scratch branch, code precheck, read-only checker (bounded loop)" },
-        { title: "Rerun", detail: "One runner: fresh merge, one job over all red files, land only when all green" },
+        { title: "Verify", detail: "One runner: fresh merge, one job over all red files, land only when all green" },
         { title: "Report", detail: "Plain code" }
       ]
     },
