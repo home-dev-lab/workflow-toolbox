@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+// @ts-expect-error the dependency-free production parser is JavaScript
+import { settingsHookScripts } from '../../../../plugin/bin/lib/settings-hook-command.mjs'
+// @ts-expect-error the dependency-free production classifier is JavaScript
+import { pluginRootState } from '../../../../plugin/bin/lib/plugin-root-state.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_ROOT = join(REPO_ROOT, 'plugin')
@@ -373,26 +377,54 @@ function nestingEvidence() {
   })
 }
 
+/**
+ * A plugin root on a short path, so each of the 150k registered paths costs the classifier as few
+ * path components to resolve as possible. Its manifest is the real one, so it declares the same hooks.
+ */
+function shortOwnRoot() {
+  const ownRoot = realpathSync(mkdtempSync(join(tmpdir(), 'w-')))
+  roots.push(ownRoot)
+  mkdirSync(join(ownRoot, '.claude-plugin'), { recursive: true })
+  mkdirSync(join(ownRoot, 'bin'), { recursive: true })
+  writeFileSync(join(ownRoot, '.claude-plugin/plugin.json'), MANIFEST)
+  writeFileSync(join(ownRoot, 'bin/wt-session-start-registry-hook.mjs'), '')
+  return ownRoot
+}
+
+/** The same classification the SessionStart hook runs, in-process, on a very wide settings command. */
+function expectWideDuplicate(wrap: (body: string) => string) {
+  const { configDir, root } = fixture()
+  const ownRoot = shortOwnRoot()
+  const command = wrap(`node "${join(ownRoot, 'bin/wt-session-start-registry-hook.mjs')}" ;`.repeat(150_000))
+  writeJson(join(configDir, 'settings.json'), {
+    enabledPlugins: { [KEY]: true },
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] },
+  })
+  const state = pluginRootState({ ownRoot, projectDir: projectOf(root), event: 'SessionStart',
+    env: { CLAUDE_CONFIG_DIR: configDir, CLAUDE_PROJECT_DIR: projectOf(root), HOME: root } })
+  expect(state.kind).toBe('settings-double')
+  expect(state.duplicates).toContain('SessionStart: bin/wt-session-start-registry-hook.mjs')
+}
+
 function widthEvidence() {
   it('collects a very wide command substitution without overflowing the stack', () => {
-    const { configDir, root } = fixture()
-    writeJson(join(configDir, 'settings.json'), {
-      enabledPlugins: { [KEY]: true },
-      hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `echo $(${`node "${HOOK}" ;`.repeat(150_000)})` }] }] },
-    })
-    const result = run(configDir, undefined, root, undefined, { event: null })
-    expect(result.status).toBe(0)
-    expect(result.stdout).toContain('DUPLICATE HOOK REGISTRATION')
+    const command = `echo $(${`node "${HOOK}" ;`.repeat(150_000)})`
+    const scripts = settingsHookScripts(command)
+    expect(scripts).toHaveLength(150_000)
+    expect(scripts.every((script: string) => script === HOOK)).toBe(true)
   })
   it('collects a very wide backtick substitution without overflowing the stack', () => {
-    const { configDir, root } = fixture()
-    writeJson(join(configDir, 'settings.json'), {
-      enabledPlugins: { [KEY]: true },
-      hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `echo \`${`node "${HOOK}" ;`.repeat(150_000)}\`` }] }] },
-    })
-    const result = run(configDir, undefined, root, undefined, { event: null })
-    expect(result.status).toBe(0)
-    expect(result.stdout).toContain('DUPLICATE HOOK REGISTRATION')
+    const command = `echo \`${`node "${HOOK}" ;`.repeat(150_000)}\``
+    const scripts = settingsHookScripts(command)
+    expect(scripts).toHaveLength(150_000)
+    expect(scripts.every((script: string) => script === HOOK)).toBe(true)
+  })
+  // Detection has its own tests, so the classifier's parse and path resolution get the whole bound instead of sharing it with a second parse.
+  it('detects the duplicate SessionStart registration on a very wide command substitution', () => {
+    expectWideDuplicate(body => `echo $(${body})`)
+  })
+  it('detects the duplicate SessionStart registration on a very wide backtick substitution', () => {
+    expectWideDuplicate(body => `echo \`${body}\``)
   })
 }
 

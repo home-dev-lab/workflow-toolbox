@@ -220,7 +220,11 @@ describe('adopted script shim contract', () => {
 })
 
 function hook(f: ReturnType<typeof fixture>, source = 'startup') {
-  const result = spawnSync(process.execPath, [HOOK], { env: f.env, cwd: f.project, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'SessionStart', source, cwd: f.project }) })
+  // Exercise the real installer to completion; its production watchdog is not a drift oracle.
+  const runner = `import { spawnSync } from 'node:child_process';
+    const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)});
+    main({ now: () => 0, spawnSync: (command, args, { timeout: _timeout, ...options }) => spawnSync(command, args, options) });`
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', runner], { env: f.env, cwd: f.project, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'SessionStart', source, cwd: f.project }) })
   expect(result.status).toBe(0)
   return result.stdout
 }
@@ -235,20 +239,6 @@ describe('scripts adoption notice', () => {
     expect(startup).toContain('--force')
     expect(startup).toContain('--fail-on-drift')
   })
-  it.each(FILES)('reports every drifting state of %s with actionable commands', (file) => {
-    const f = fixture(); adopt(f); const target = join(f.scripts, file), original = readFileSync(target, 'utf8')
-    for (const state of ['edited', 'stale', 'hand-authored', 'missing']) {
-      writeFileSync(target, original)
-      if (state === 'edited') writeFileSync(target, original + '// edit\n')
-      if (state === 'stale') age(target)
-      if (state === 'hand-authored') writeFileSync(target, '// manual\n')
-      if (state === 'missing') rmSync(join(f.plugin, 'bin', file))
-      const message = hook(f); expect(message).toContain(file); expect(message).toContain('--set scripts')
-      expect(message).toContain('--fail-on-drift')
-      if (state !== 'missing') expect(message).toContain('--install')
-      if (state === 'missing') expect(message).toContain('TARGET-MISSING')
-    }
-  })
   it('is silent about current and absent scripts and ignores project scripts', () => {
     const f = fixture()
     const rules = spawnSync(process.execPath, [INSTALLER, '--set', 'rules', '--install', '--dir', join(f.config, 'rules/wt')], { env: f.env, cwd: f.project, encoding: 'utf8' })
@@ -257,6 +247,37 @@ describe('scripts adoption notice', () => {
     adopt(f); expect(hook(f)).toBe('')
     mkdirSync(join(f.project, '.claude/scripts'), { recursive: true }); writeFileSync(join(f.project, '.claude/scripts/wt-lane.mjs'), '// local\n')
     expect(hook(f)).toBe('')
+  })
+})
+
+const DRIFT_STATES = ['edited', 'stale', 'hand-authored', 'missing'] as const
+function scriptsHook(f: ReturnType<typeof fixture>) {
+  // The real installer still checks the scripts set; the rules and agents sets, which this
+  // family does not observe, answer "nothing adopted" so each case starts one installer, not nine.
+  const runner = `import { spawnSync } from 'node:child_process';
+    const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)});
+    const quiet = { status: 0, signal: null, stdout: '', stderr: '' };
+    main({ now: () => 0, spawnSync: (command, args, { timeout: _timeout, ...options }) =>
+      args.includes('--check') && args[args.indexOf('--set') + 1] !== 'scripts' ? quiet : spawnSync(command, args, options) });`
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', runner], { env: f.env, cwd: f.project, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd: f.project }) })
+  expect(result.status, result.stderr).toBe(0)
+  return result.stdout
+}
+function driftTo(f: ReturnType<typeof fixture>, file: string, state: typeof DRIFT_STATES[number]) {
+  const target = join(f.scripts, file), original = readFileSync(target, 'utf8')
+  if (state === 'edited') writeFileSync(target, original + '// edit\n')
+  if (state === 'stale') age(target)
+  if (state === 'hand-authored') writeFileSync(target, '// manual\n')
+  if (state === 'missing') rmSync(join(f.plugin, 'bin', file))
+}
+describe('scripts adoption notice per drift state', () => {
+  const cases = FILES.flatMap(file => DRIFT_STATES.map(state => [file, state] as const))
+  it.each(cases)('reports every drifting state of %s with actionable commands (%s)', (file, state) => {
+    const f = fixture(); adopt(f); driftTo(f, file, state)
+    const message = scriptsHook(f); expect(message).toContain(file); expect(message).toContain('--set scripts')
+    expect(message).toContain('--fail-on-drift')
+    if (state !== 'missing') expect(message).toContain('--install')
+    if (state === 'missing') expect(message).toContain('TARGET-MISSING')
   })
 })
 

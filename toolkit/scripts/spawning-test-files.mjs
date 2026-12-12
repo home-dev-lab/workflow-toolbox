@@ -12,6 +12,7 @@ const CHILD_PROCESS_MODULES = new Set([
   '../../../test-support/suite-lock-admission-fixtures.mjs',
   '../../../test-support/quality-changed-runner.mjs',
   './helpers/launcher-gate-fixtures.mjs',
+  './helpers/producer-completion.js',
 ])
 const PROCESS_FUNCTIONS = new Set([
   'exec',
@@ -26,6 +27,7 @@ const PROCESS_FUNCTIONS = new Set([
   // quality-changed-runner.mjs: the real CLI invokes Git inside the current process.
   'runQualityFixture',
   'runCli',
+  'producerCompletion',
 ])
 
 // This is the scheduling-policy boundary. `--check` makes additions fail until
