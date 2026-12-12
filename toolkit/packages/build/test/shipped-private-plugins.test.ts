@@ -1,9 +1,12 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import type { SpawnSyncReturns } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { producerCompletion } from './helpers/producer-completion.js'
+// @ts-expect-error Plain ESM test-support script has no TypeScript declarations.
+import { reapHeld } from '../../../test-support/held-processes.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGINS = ['wt-secret-guard']
@@ -45,12 +48,37 @@ const RECOVERY_LOCKS = [
 const SELFTEST_BUDGET_MS = 180_000
 const HOOK_MARGIN_MS = 15_000
 
-function runSelftest(plugin: string): SpawnSyncReturns<string> {
-  return spawnSync(process.execPath, [join(REPO_ROOT, 'plugins', plugin, 'hooks', 'hooks.selftest.mjs')], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    timeout: SELFTEST_BUDGET_MS,
-    killSignal: 'SIGKILL',
+// The selftest is CPU-bound: its shards run as concurrent processes, so a loaded machine still gives the whole
+// selftest several cores' worth of time inside one budget.
+const SELFTEST_SHARDS = 4
+const RESULT_LINE = /^(?:PASS|SKIP|FAIL) /gm
+const SHARD_SUMMARY = /^SELFTEST SHARD (\d+)\/(\d+) CASES (\d+) SWEEPS (\d+) BULK (\d+)$/m
+// The selftest's bulk vault fixtures (selftest-isolation.mjs BULK_FIXTURE); each shard reports the ones it ran.
+const SELFTEST_BULK_FIXTURES = 6
+
+function runSelftestShard(plugin: string, shard: number) {
+  return producerCompletion(process.execPath, [join(REPO_ROOT, 'plugins', plugin, 'hooks', 'hooks.selftest.mjs')], {
+    cwd: REPO_ROOT, env: { ...process.env, WT_SELFTEST_SHARD: `${shard}/${SELFTEST_SHARDS}` },
+  })
+}
+
+function runSelftest(plugin: string) {
+  return Promise.all(Array.from({ length: SELFTEST_SHARDS }, (_, shard) => runSelftestShard(plugin, shard)))
+}
+
+/** One result for the lock checks: the first failing shard's status and signal, every shard's output. */
+function mergedRun(shards: SpawnSyncReturns<string>[]): SpawnSyncReturns<string> {
+  const failed = shards.find(run => run.status !== 0) ?? shards[0]!
+  const stdout = shards.map(run => run.stdout).join('\n')
+  const stderr = shards.map(run => run.stderr).join('\n')
+  return { ...failed, stdout, stderr, output: [null, stdout, stderr] }
+}
+
+/** Each shard's announced case total and how many results it printed. */
+function shardCounts(shards: SpawnSyncReturns<string>[]) {
+  return shards.map((run) => {
+    const summary = SHARD_SUMMARY.exec(run.stdout ?? '')
+    return { summary: summary ? summary.slice(1).map(Number) : null, results: (run.stdout ?? '').match(RESULT_LINE)?.length ?? 0 }
   })
 }
 
@@ -247,14 +275,34 @@ const SELFTEST_LOCKS = [
   ...RECOVERY_LOCKS,
 ]
 
+function registerShardCoverageLock(plugin: string, shards: () => SpawnSyncReturns<string>[]): void {
+  it(`${plugin} selftest shards together run every case once and every sweep in each shard`, () => {
+    const counts = shardCounts(shards())
+    const [, , cases = 0, sweeps = 0] = counts[0]?.summary ?? []
+    expect(cases).toBeGreaterThan(0)
+    expect(sweeps).toBeGreaterThan(0)
+    expect(counts.map(count => count.summary?.slice(0, 4))).toEqual(counts.map((_, shard) => [shard, SELFTEST_SHARDS, cases, sweeps]))
+    expect(counts.every(count => count.results > sweeps)).toBe(true)
+    expect(counts.reduce((sum, count) => sum + count.results, 0)).toBe(cases + SELFTEST_SHARDS * sweeps)
+    expect(counts.reduce((sum, count) => sum + (count.summary?.[4] ?? 0), 0)).toBe(SELFTEST_BULK_FIXTURES)
+  })
+}
+
 function registerSelftestLocks(plugin: string): void {
+  let shards: SpawnSyncReturns<string>[] = []
   let selftest: SpawnSyncReturns<string>
 
-  beforeAll(() => { selftest = runSelftest(plugin) }, SELFTEST_BUDGET_MS + HOOK_MARGIN_MS)
+  beforeAll(async () => {
+    shards = await runSelftest(plugin)
+    selftest = mergedRun(shards)
+  }, SELFTEST_BUDGET_MS + HOOK_MARGIN_MS)
+  // afterEach reaping never runs when beforeAll itself times out: stop the selftest here too.
+  afterAll(() => { reapHeld() })
 
   it(`${plugin} selftest exits successfully`, () => {
     expect(selftest.status, selftestFailure(selftest)).toBe(0)
   })
+  registerShardCoverageLock(plugin, () => shards)
 
   for (const lock of SELFTEST_LOCKS) it(`${plugin}: ${lock}`, () => expect(selftest.stdout).toContain(`PASS ${lock}`))
 }

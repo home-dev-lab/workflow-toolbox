@@ -102,7 +102,10 @@ function failure(p: Project, extra: Record<string, unknown> = {}) {
     lastOutcome: 'unavailable', lastReason: 'refresh-timeout', ...extra }))
 }
 function stop(p: Project, cwd = p.cwd) {
-  const result = spawnSync(process.execPath, [GATE], { env: p.env, encoding: 'utf8', timeout: 2000,
+  const now = Date.now()
+  const clock = `data:text/javascript,Date.now=()=>${now}`
+  const args = (p.env as NodeJS.ProcessEnv).NODE_OPTIONS ? [GATE] : ['--import', clock, GATE]
+  const result = spawnSync(process.execPath, args, { env: p.env, encoding: 'utf8',
     input: JSON.stringify({ hook_event_name: 'Stop', cwd, session_id: 'test', transcript_path: p.transcript }) })
   expect(result.status).toBe(0)
   return result.stdout ? JSON.parse(result.stdout) : {}
@@ -240,8 +243,9 @@ function collect(p: Project, source: string) {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'depends-on-parser.mjs'), `import { writeFileSync } from 'node:fs';
       writeFileSync(${JSON.stringify(marker)}, 'yes'); process.stdout.write(${JSON.stringify(reply === 'valid' ? '{"ids":[],"unparseable":[]}' : 'not json')})`)
-    expect(produce(p, { deadlineAt: Date.now() + 1000 }, `import { existsSync } from 'node:fs';
-      const originalNow = Date.now; Date.now = () => originalNow() + (existsSync(${JSON.stringify(marker)}) ? 2000 : 0)`).status).toBe(0)
+    const now = Date.now()
+    expect(produce(p, { deadlineAt: now + 1000 }, `import { existsSync } from 'node:fs';
+      Date.now = () => ${now} + (existsSync(${JSON.stringify(marker)}) ? 2000 : 0)`).status).toBe(0)
     expect(existsSync(marker)).toBe(true)
     expect(json(`${p.prefix}.json`).at).toBe(at)
     expect(json(`${p.prefix}.project-state.json`).lastReason).toBe('refresh-timeout')

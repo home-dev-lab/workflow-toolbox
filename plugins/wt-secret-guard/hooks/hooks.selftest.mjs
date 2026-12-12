@@ -188,7 +188,16 @@ const attachment = hooks.find((hook) => hook.event === 'prompt.attachment')?.hoo
 const call = (command, output) => bash($, { tool: 'Bash', command }, async (event) => ({ result: { stdout: output ?? event.command, stderr: '' }, text: output ?? event.command }));
 let failures = 0;
 class SkipTest extends Error {}
-async function test(name, fn) { try { await runSelftestCase(name, fn); console.log(`PASS ${name}`); } catch (error) { if (error instanceof SkipTest) console.log(`SKIP ${name}: ${error.message}`); else { failures += 1; console.log(`FAIL ${name}: ${error.message}`); } } }
+// WT_SELFTEST_SHARD=k/n runs every n-th case starting at k, so n concurrent processes share the CPU-bound run.
+// A sweep (a case that checks the side effects of every earlier case) runs in every shard, at its place, so the
+// union of the shards still checks every earlier case's side effects.
+const [shardIndex, shardCount] = (process.env.WT_SELFTEST_SHARD ?? '0/1').split('/').map(Number);
+if (!(shardCount >= 1 && shardIndex >= 0 && shardIndex < shardCount)) throw new Error(`invalid WT_SELFTEST_SHARD: ${process.env.WT_SELFTEST_SHARD}`);
+let caseCount = 0;
+let sweepCount = 0;
+async function test(name, fn) { const index = caseCount++; if (index % shardCount === shardIndex) await runCase(name, fn); }
+async function sweep(name, fn) { sweepCount += 1; await runCase(name, fn); }
+async function runCase(name, fn) { try { await runSelftestCase(name, fn); console.log(`PASS ${name}`); } catch (error) { if (error instanceof SkipTest) console.log(`SKIP ${name}: ${error.message}`); else { failures += 1; console.log(`FAIL ${name}: ${error.message}`); } } }
 
 const github = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 const aws = 'AKIA1234567890ABCDEF';
@@ -621,9 +630,9 @@ await test('a long high-entropy run that no detector holds adds no note to a too
 await test('UUID Exa API key in a provider client constructor is scrubbed', async () => { const result = await call('node app.mjs', `const client = new Exa("${exa}");`); assert.equal(result.text.includes(exa), false, 'Exa UUID API key reached the tool result'); assert.match(result.text, /secret:credential-uuid#/); });
 await test('bare UUID in a plain log line stays untouched', async () => { const input = `run id ${exa} completed`; const result = await call('cat run.log', input); assert.equal(result.text, input); });
 await test('Brave API key shape is scrubbed', async () => { const result = await call('env', `BRAVE_API_KEY=${brave}`); assert.equal(result.text.includes(brave), false, 'Brave API key reached the tool result'); assert.match(result.text, /secret:brave-api-key#/); });
-await test('logs contain no secret value', async () => { for (const value of [github, aws, "file-secret value with ' quote", 'second-file-secret', 'read-result-secret', 'mcp-result-secret']) assert(logs.every((line) => !line.includes(value))); });
-await test('detection table in the store carries tokens, kinds and salted hashes, never values', async () => { const publication = calls.filter((call) => call.capability === 'store.set' && call.key === 'detections').at(-1); assert(publication); const table = publication.value; const text = JSON.stringify(table); assert.equal(table.version, 1); assert(table.entries.length >= 2); assert(table.entries.every((entry) => entry.kind && /^secret:/.test(entry.token) && /^[a-f0-9]{64}$/.test(entry.sha256))); assert(!text.includes(github) && !text.includes(aws)); const saltWrite = calls.find((call) => call.capability === 'store.set' && call.key === 'salt'); assert(saltWrite); assert.equal(sha256(`${saltWrite.value}:${github}`), table.entries.find((entry) => entry.kind === 'github-classic').sha256); assert.notEqual(sha256(github), table.entries.find((entry) => entry.kind === 'github-classic').sha256); });
-await test('persistent store never carries a value; tokens only under the detections key', async () => { const writes = calls.filter((call) => call.capability === 'store.set'); assert(writes.length >= 3); for (const value of [github, aws, "file-secret value with ' quote", 'second-file-secret', 'read-result-secret', 'mcp-result-secret']) assert(writes.every((call) => !JSON.stringify(call.value).includes(value))); assert(writes.filter((call) => call.key !== 'detections').every((call) => !JSON.stringify(call.value).includes('secret:'))); });
+await sweep('logs contain no secret value', async () => { for (const value of [github, aws, "file-secret value with ' quote", 'second-file-secret', 'read-result-secret', 'mcp-result-secret']) assert(logs.every((line) => !line.includes(value))); });
+await sweep('detection table in the store carries tokens, kinds and salted hashes, never values', async () => { await call('env', `GITHUB_TOKEN=${github}\nAWS_ACCESS_KEY_ID=${aws}`); const publication = calls.filter((call) => call.capability === 'store.set' && call.key === 'detections').at(-1); assert(publication); const table = publication.value; const text = JSON.stringify(table); assert.equal(table.version, 1); assert(table.entries.length >= 2); assert(table.entries.every((entry) => entry.kind && /^secret:/.test(entry.token) && /^[a-f0-9]{64}$/.test(entry.sha256))); assert(!text.includes(github) && !text.includes(aws)); const saltWrite = calls.find((call) => call.capability === 'store.set' && call.key === 'salt'); assert(saltWrite); assert.equal(sha256(`${saltWrite.value}:${github}`), table.entries.find((entry) => entry.kind === 'github-classic').sha256); assert.notEqual(sha256(github), table.entries.find((entry) => entry.kind === 'github-classic').sha256); });
+await sweep('persistent store never carries a value; tokens only under the detections key', async () => { const writes = calls.filter((call) => call.capability === 'store.set'); assert(writes.length >= 3); for (const value of [github, aws, "file-secret value with ' quote", 'second-file-secret', 'read-result-secret', 'mcp-result-secret']) assert(writes.every((call) => !JSON.stringify(call.value).includes(value))); assert(writes.filter((call) => call.key !== 'detections').every((call) => !JSON.stringify(call.value).includes('secret:'))); });
 await test('op resolver runs the configured binary and logs a fixed counts-only line when it fails', async () => { const { configure } = await import('./hooks.js'); configure({ opBinary: 'op.exe' }); const before = calls.length; await bash($, { tool: 'Bash', command: 'echo op://Private/item/pw2' }, async () => ({ text: 'x' })); const run = calls.slice(before).find((call) => call.capability === 'process.run' && call.argv[0] === 'op.exe'); assert(run); const failing = { ...$, process: { run: async () => { const e = new Error('spawn op ENOENT'); e.code = 'ENOENT'; throw e; } } }; const r = await resolveReference(failing, 'op://v/i/f'); assert.equal(r.token, null); assert(logs.some((line) => line === 'wt-secret-guard: op resolve failed to start (1 reference)')); assert(logs.every((line) => !line.includes('op-fake-value'))); configure({}); });
 await test('op resolver returns a token, never its value', async () => { const result = await resolveReference($, 'op://vault/item/field'); assert.match(result.token, /^secret:onepassword#/); assert(!JSON.stringify(result).includes('op-fake-value')); assert.equal(testState().get(result.token).value, 'op-fake-value'); });
 await test('a scrubbed prompt carries the redaction note as context and keeps its text free of the note', async () => {
@@ -770,6 +779,10 @@ await test('not-found prompt storage warns exactly once without revealing the se
 await test('malformed prompt history is left untouched and does not repeat the storage notice', async () => {
   const raw = `ghp_${'m'.repeat(36)}`;
   const original = `${JSON.stringify({ display: raw, pastedContents: {} })}\nnot-json\n`;
+  // The storage notice has already been shown once in this process (for another value), whichever cases ran before.
+  files.delete(historyPath);
+  files.delete(transcriptPath);
+  await prompt($, { text: `ghp_${'w'.repeat(36)}`, origin: { kind: 'sdk' }, wait: false }, async () => ({}));
   setFile(historyPath, original);
   const beforeLogs = logs.length;
   await prompt($, { text: raw, origin: { kind: 'composer' }, wait: false }, async () => ({}));
@@ -777,7 +790,7 @@ await test('malformed prompt history is left untouched and does not repeat the s
   const notices = logs.slice(beforeLogs).filter((line) => line.includes('prompt storage'));
   assert.equal(notices.length, 0);
 });
-await test('compare-then-write mismatch writes nothing and keeps one secret-free notice', async () => {
+await sweep('compare-then-write mismatch writes nothing and keeps one secret-free notice', async () => {
   const raw = `ghp_${'x'.repeat(36)}`;
   const changed = `ghp_${'y'.repeat(36)}`;
   setFile(historyPath, `${JSON.stringify({ display: raw, pastedContents: {} })}\n`);
@@ -5163,8 +5176,10 @@ await test('every tool.call hook finalizes its own early refusal', () => freshVa
   }
   assert.deepEqual(leaks, [], `tool.call hooks whose early refusal is not finalized: ${leaks.join('; ')}`);
 }));
-await test('bulk vault fixtures restore their entry count before later hook tests', () => {
-  assert.equal(bulkFixtureCounts.length, 6, 'all bulk vault fixtures must exercise isolation');
+await sweep('bulk vault fixtures restore their entry count before later hook tests', () => {
+  // A shard runs only some bulk fixtures; the shards' BULK totals must add up to the same 6.
+  if (shardCount === 1) assert.equal(bulkFixtureCounts.length, 6, 'all bulk vault fixtures must exercise isolation');
   for (const { name, before, after } of bulkFixtureCounts) assert.equal(after, before, `${name} leaked bulk vault entries`);
 });
+console.log(`SELFTEST SHARD ${shardIndex}/${shardCount} CASES ${caseCount} SWEEPS ${sweepCount} BULK ${bulkFixtureCounts.length}`);
 process.exit(failures ? 1 : 0);
