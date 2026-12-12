@@ -1184,7 +1184,8 @@ ${lines.join("\n")}${extras}`;
       `- Checkout of the batch tip (ref \`${gate.ref}\`, base \`${gate.base}\`): \`${input.refTree}\`. Read files there.`,
       logLine("Per-file test log of the failing run", input.perFileLogs[target.file]),
       ...baseRule(target, input),
-      "- The commits this batch merged, each with its card branch and the files it changed:",
+      "- The commits this batch merged, each with its card branch and the files it changed (context to find the",
+      "  changed code; a changed-file match is NOT evidence of which commit caused the red):",
       commitBlock(input.commits),
       "## Instructions",
       "- List the failing test names (`not ok` lines). None failed by name (load error, crash, timeout) \u2192",
@@ -1193,10 +1194,10 @@ ${lines.join("\n")}${extras}`;
       "  entries. Each entry: `failures` it explains; `causeModule`, the repository-relative path of the module whose",
       "  code is wrong (not the test file, unless the test file itself is what the batch broke); `causeLine` (0 only",
       "  when no line can be named); `summary`; `attributionEvidence`, the file:line facts tying them.",
-      "- `importChain`: every import edge from the red test file down to `causeModule`, in order. One edge per",
-      "  import: `importer` (repository-relative file holding the import), `line` (its line number there) and",
-      "  `specifier`, copied byte-for-byte from that import statement (e.g. `./launcher-notify.mjs`). Empty when the",
-      "  faulty code is in the test file itself.",
+      "- Inside each cause entry, `importChain`: every import edge from the red test file down to its `causeModule`,",
+      "  in order. One edge per import: `importer` (repository-relative file holding the import), `line` (its line",
+      "  number there) and `specifier`, copied byte-for-byte from that import statement (e.g. `./helper.mjs`). Empty",
+      "  when the faulty code is in the test file itself.",
       "- Do NOT name an originating commit: you have no git. A later step decides it from git history, edge by edge.",
       "- You can only read. A diagnosis that needs a run you cannot do \u2192 `could-not-diagnose`, saying why.",
       "## Output",
@@ -1784,16 +1785,21 @@ ${lines.join("\n")}${extras}`;
     if (lost > 0) warn(rt, warnings, `gate-red-repair: ${lost} of ${targets.length} diagnose agents returned nothing`);
     return targets.map((t, i) => ({ file: t.file, kind: t.kind, diagnosis: results[i] ?? null }));
   }
+  async function runAttribution(rt, input, plan, warnings) {
+    if (plan.refused !== "" || plan.queries.length === 0) return { output: "", couldNotVerify: "none" };
+    const res = await rt.agent(attributePrompt(input, attributionScript(plan)), { schema: ATTRIBUTE_SCHEMA, ...roleOpts(input, "attribute", input.runTag, "Attribute") });
+    if (res !== null) return { output: res.output, couldNotVerify: res.couldNotVerify };
+    warn(rt, warnings, "gate-red-repair: the attribution agent returned nothing; every cause is unattributed");
+    return { output: null, couldNotVerify: "the attribution agent returned nothing" };
+  }
   async function attributeAll(rt, input, gate, out) {
     const plan = planAttribution({ repo: input.repo, base: gate.base, ref: gate.ref, refTree: input.refTree }, out.diagnoses, input.commits);
-    const needed = plan.refused === "" && plan.queries.length > 0;
-    const res = needed ? await rt.agent(attributePrompt(input, attributionScript(plan)), { schema: ATTRIBUTE_SCHEMA, ...roleOpts(input, "attribute", input.runTag, "Attribute") }) : null;
-    if (needed && res === null) warn(rt, out.warnings, "gate-red-repair: the attribution agent returned nothing; every cause is unattributed");
-    const verdicts = attributeParts(plan, needed ? res?.output ?? null : "", input.commits);
+    const ran = await runAttribution(rt, input, plan, out.warnings);
+    const verdicts = attributeParts(plan, ran.output, input.commits);
     out.attribution = {
       queries: plan.queries,
       parts: [...verdicts.entries()].map(([part, v]) => ({ part, commit: v.commit?.sha ?? null, reason: v.reason })),
-      couldNotVerify: res?.couldNotVerify ?? (needed ? "the attribution agent returned nothing" : "none")
+      couldNotVerify: ran.couldNotVerify
     };
     return verdicts;
   }

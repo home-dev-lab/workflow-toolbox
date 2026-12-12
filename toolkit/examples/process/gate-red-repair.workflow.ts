@@ -45,7 +45,7 @@ import { warn } from '@workflow-toolbox/patterns'
 import type { WorkflowRuntime } from '@workflow-toolbox/runtime'
 import { assertRefTree, assessRerun, rerunWarnings } from './gate-red-repair-assess.js'
 import { attributeParts, attributionScript, planAttribution } from './gate-red-repair-attribution.js'
-import type { GitQuery, Verdict } from './gate-red-repair-attribution.js'
+import type { AttributionPlan, GitQuery, Verdict } from './gate-red-repair-attribution.js'
 import type { RerunStatus } from './gate-red-repair-assess.js'
 import { fixAll } from './gate-red-repair-fix.js'
 import type { FixOutcome } from './gate-red-repair-fix.js'
@@ -107,20 +107,28 @@ async function diagnoseAll(
   return targets.map((t, i) => ({ file: t.file, kind: t.kind, diagnosis: results[i] ?? null }))
 }
 
+/** Run the composed git script through ONE runner agent. `''` when nothing needed running (the picker then
+ *  reports why per part); `null` when the agent returned nothing. */
+async function runAttribution(
+  rt: WorkflowRuntime, input: GateRedRepairInput, plan: AttributionPlan, warnings: string[],
+): Promise<{ output: string | null; couldNotVerify: string }> {
+  if (plan.refused !== '' || plan.queries.length === 0) return { output: '', couldNotVerify: 'none' }
+  const res = await rt.agent<AttributeResult>(attributePrompt(input, attributionScript(plan)), { schema: ATTRIBUTE_SCHEMA, ...roleOpts(input, 'attribute', input.runTag, 'Attribute') })
+  if (res !== null) return { output: res.output, couldNotVerify: res.couldNotVerify }
+  warn(rt, warnings, 'gate-red-repair: the attribution agent returned nothing; every cause is unattributed')
+  return { output: null, couldNotVerify: 'the attribution agent returned nothing' }
+}
+
 async function attributeAll(
   rt: WorkflowRuntime, input: GateRedRepairInput, gate: ParsedGate, out: GateRedRepairOutput,
 ): Promise<AttributionMap> {
   const plan = planAttribution({ repo: input.repo, base: gate.base, ref: gate.ref, refTree: input.refTree }, out.diagnoses, input.commits)
-  const needed = plan.refused === '' && plan.queries.length > 0
-  const res = needed
-    ? await rt.agent<AttributeResult>(attributePrompt(input, attributionScript(plan)), { schema: ATTRIBUTE_SCHEMA, ...roleOpts(input, 'attribute', input.runTag, 'Attribute') })
-    : null
-  if (needed && res === null) warn(rt, out.warnings, 'gate-red-repair: the attribution agent returned nothing; every cause is unattributed')
-  const verdicts: Map<string, Verdict> = attributeParts(plan, needed ? (res?.output ?? null) : '', input.commits)
+  const ran = await runAttribution(rt, input, plan, out.warnings)
+  const verdicts: Map<string, Verdict> = attributeParts(plan, ran.output, input.commits)
   out.attribution = {
     queries: plan.queries,
     parts: [...verdicts.entries()].map(([part, v]) => ({ part, commit: v.commit?.sha ?? null, reason: v.reason })),
-    couldNotVerify: res?.couldNotVerify ?? (needed ? 'the attribution agent returned nothing' : 'none'),
+    couldNotVerify: ran.couldNotVerify,
   }
   return verdicts
 }
