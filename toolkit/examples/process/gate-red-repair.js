@@ -1,6 +1,6 @@
 export const meta = {
   "name": "gate-red-repair",
-  "description": "Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and different-failure files with their base log), diagnose each with a read-only agent, group by originating branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, one test file at a time, signed commit) under an independent read-only checker, then one mandatory rerun that lands accepted fixes and reruns every red file on a fresh merge.",
+  "description": "Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and different-failure files with their base log), diagnose each with a read-only agent, group by originating branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, one test file at a time, signed commit) under an independent read-only checker, then one mandatory rerun of every red file on a fresh merge that lands accepted fixes only when all are green.",
   "whenToUse": "After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, fix, check, rerun). Run a sample first: maxFiles 2 with stopAfter diagnose.",
   "phases": [
     {
@@ -21,7 +21,7 @@ export const meta = {
     },
     {
       "title": "Verify",
-      "detail": "One runner: land accepted fixes, fresh merge, one job over all red files"
+      "detail": "One runner: fresh merge, one job over all red files, land only when all green"
     },
     {
       "title": "Report",
@@ -789,10 +789,11 @@ ${lines.join("\n")}${extras}`;
     const chosen = new Set(selected.map((t) => t.file));
     return { selected, skippedByLimit: targets.filter((t) => !chosen.has(t.file)).map((t) => t.file) };
   }
+  var MAX_CAUSES_PER_FILE = 3;
   function projectAgents(input, diagnoseCount) {
     const diagnose = input.stopAfter === "parse" ? 0 : diagnoseCount;
     const fixing = input.stopAfter === "fix" || input.stopAfter === "verify";
-    const causes = fixing ? Math.min(diagnoseCount, input.maxCauses) : 0;
+    const causes = fixing ? Math.min(diagnoseCount * MAX_CAUSES_PER_FILE, input.maxCauses) : 0;
     const fixAndCheck = causes * input.maxIterations * 3;
     const rerun = input.stopAfter === "verify" && diagnoseCount > 0 ? 1 : 0;
     return { load: 1, diagnose, fixAndCheck, rerun, total: 1 + diagnose + fixAndCheck + rerun };
@@ -822,36 +823,44 @@ ${lines.join("\n")}${extras}`;
     while (p.startsWith("./")) p = p.slice(2);
     return p;
   }
-  function unattributedReason(commits, d) {
+  function fileReason(d) {
     const x = d.diagnosis;
     if (x === null) return "diagnose agent returned nothing";
     if (x.outcome === "could-not-diagnose") return `could not diagnose: ${x.couldNotVerify}`;
     if (d.kind === "different-failure" && x.newFailures.length === 0) return "no failure absent on base: not this batch";
-    if (x.causeModule.trim() === "") return "no cause module named";
-    if (findCommit(commits, x.originatingCommit) === void 0) {
-      return `originating commit "${x.originatingCommit}" is not one of the batch commits`;
+    if (x.causes.length === 0) return "no cause named";
+    return null;
+  }
+  function partReason(commits, p) {
+    if (p.causeModule.trim() === "") return "no cause module named";
+    if (findCommit(commits, p.originatingCommit) === void 0) {
+      return `originating commit "${p.originatingCommit}" is not one of the batch commits`;
     }
     return null;
   }
-  function addToCause(byKey, d, diagnosis, commit, module) {
+  function addToCause(byKey, d, p, commit, module) {
     const key = `${commit.branch}|${module}`;
     const cause = byKey.get(key) ?? { id: `cause-${byKey.size + 1}`, branch: commit.branch, causeModule: module, commits: [], files: [], diagnoses: [] };
     if (!cause.commits.includes(commit.sha)) cause.commits.push(commit.sha);
-    cause.files.push(d.file);
-    cause.diagnoses.push({ file: d.file, kind: d.kind, diagnosis });
+    if (!cause.files.includes(d.file)) cause.files.push(d.file);
+    cause.diagnoses.push({ file: d.file, kind: d.kind, part: p });
     byKey.set(key, cause);
   }
   function groupCauses(commits, diagnosed, refTree) {
     const byKey = /* @__PURE__ */ new Map();
     const unattributed = [];
     for (const d of diagnosed) {
-      const reason = unattributedReason(commits, d);
-      const commit = d.diagnosis === null ? void 0 : findCommit(commits, d.diagnosis.originatingCommit);
-      if (reason !== null || d.diagnosis === null || commit === void 0) {
+      const reason = fileReason(d);
+      if (reason !== null || d.diagnosis === null) {
         unattributed.push({ file: d.file, reason: reason ?? "unattributed" });
         continue;
       }
-      addToCause(byKey, d, d.diagnosis, commit, normalizeModule(d.diagnosis.causeModule, refTree));
+      for (const p of d.diagnosis.causes.slice(0, MAX_CAUSES_PER_FILE)) {
+        const commit = findCommit(commits, p.originatingCommit);
+        const why = partReason(commits, p);
+        if (why !== null || commit === void 0) unattributed.push({ file: d.file, reason: `${p.failures.join(", ")}: ${why ?? "unattributed"}` });
+        else addToCause(byKey, d, p, commit, normalizeModule(p.causeModule, refTree));
+      }
     }
     return { causes: [...byKey.values()], unattributed };
   }
@@ -878,13 +887,21 @@ ${lines.join("\n")}${extras}`;
       `gate-red-repair: refTree HEAD is "${value.slice(0, 80)}", not the gate ref ${ref} \u2014 pass a checkout detached at the gate ref (git worktree add --detach <path> <ref>)`
     );
   }
-  function precheckFix(fix, qualityRequired) {
+  function placeProblem(fix, want) {
+    if (fix.worktree.trim() !== want.worktree) return `worked in worktree "${fix.worktree}", not the assigned ${want.worktree}`;
+    if (fix.scratchBranch.trim() !== want.scratchBranch) return `committed on branch "${fix.scratchBranch}", not the assigned ${want.scratchBranch}`;
+    if (fix.tipSha.trim() === "" || shaMatches(fix.tipSha, fix.commitSha)) {
+      return `the reported tip "${fix.tipSha}" is empty or is the fix commit itself: report the unpatched tip`;
+    }
+    return null;
+  }
+  function precheckFix(fix, want) {
     if (fix.status !== "fixed") return null;
     if (!fix.testFirst || fix.redLogFiles.length === 0) return "no red proof on the unpatched tip: run the red files (or a new focused test) before the fix";
     if (fix.greenLogFiles.length === 0) return "no green log after the fix";
     if (fix.commitSha.trim() === "") return "claimed fixed but no commit sha was reported";
-    if (qualityRequired && fix.qualityExit !== 0) return `the quality command exited ${fix.qualityExit}, not 0`;
-    return null;
+    if (want.qualityRequired && fix.qualityExit !== 0) return `the quality command exited ${fix.qualityExit}, not 0`;
+    return placeProblem(fix, want);
   }
   function rejectionContext(check) {
     const summary = check.failureSummary.trim();
@@ -900,7 +917,15 @@ ${lines.join("\n")}${extras}`;
   function notRunProblems(r) {
     return r.ran || r.exitCode !== -1 ? [`the rerun reports ran=${r.ran} exit ${r.exitCode} although it did not run`] : [];
   }
-  function ranProblems(r, files, commits) {
+  function landedEarly(r, allGreen) {
+    const early = r.landed.filter((l) => l.landed).map((l) => l.branch);
+    return !allGreen && early.length > 0 ? [`landed on ${early.join(", ")} although the rerun is not green`] : [];
+  }
+  function exitProblem(r, allGreen, lenient) {
+    const agrees = lenient ? r.exitCode !== 0 || allGreen : r.exitCode === 0 === allGreen;
+    return agrees ? [] : [`exit ${r.exitCode} disagrees with the per-file rows (all green: ${allGreen})`];
+  }
+  function ranProblems(r, files, commits, lenientFiles2) {
     const problems = [];
     const rows = new Map(r.perFile.map((row) => [row.file, row.green]));
     const missing = files.filter((f) => !rows.has(f));
@@ -908,12 +933,20 @@ ${lines.join("\n")}${extras}`;
     const extra = [...rows.keys()].filter((f) => !files.includes(f));
     if (extra.length > 0) problems.push(`per-file results for files not rerun: ${extra.join(", ")}`);
     const allGreen = missing.length === 0 && [...rows.values()].every((g) => g);
-    if (r.exitCode === 0 !== allGreen) problems.push(`exit ${r.exitCode} disagrees with the per-file rows (all green: ${allGreen})`);
+    problems.push(...exitProblem(r, allGreen, lenientFiles2.some((f) => files.includes(f))), ...landedEarly(r, allGreen));
     const unmerged = commits.filter((c) => !r.merged.some((m) => shaMatches(m, c)));
     if (unmerged.length > 0) problems.push(`fix commit(s) not merged before the run: ${unmerged.join(", ")}`);
     return problems;
   }
-  function assessRerun(r, files, commits) {
+  function rerunWarnings(r) {
+    const out = [];
+    if (!r.worktreeRemoved) out.push("gate-red-repair: the rerun worktree was not removed");
+    for (const l of r.landed.filter((x) => !x.landed)) out.push(`gate-red-repair: ${l.commit} not landed on ${l.branch}: ${l.output}`);
+    const cnv = r.couldNotVerify.trim();
+    if (cnv !== "" && cnv !== "none") out.push(`gate-red-repair: rerun could not verify: ${cnv}`);
+    return out;
+  }
+  function assessRerun(r, files, commits, lenientFiles2 = []) {
     if (r === null) return { status: "inconsistent", problems: ["the rerun agent returned nothing"] };
     if (!r.admitted) {
       const problems2 = notRunProblems(r);
@@ -924,9 +957,9 @@ ${lines.join("\n")}${extras}`;
       return { status: problems2.length === 0 ? "merge-failed" : "inconsistent", problems: problems2 };
     }
     if (!r.ran) return { status: "inconsistent", problems: ["admitted and merged, yet the rerun did not run"] };
-    const problems = ranProblems(r, files, commits);
+    const problems = ranProblems(r, files, commits, lenientFiles2);
     if (problems.length > 0) return { status: "inconsistent", problems };
-    return { status: r.exitCode === 0 ? "green" : "red", problems: [] };
+    return { status: r.perFile.every((row) => row.green) ? "green" : "red", problems: [] };
   }
 
   // gate-red-repair-prompts.ts
@@ -995,25 +1028,40 @@ ${lines.join("\n")}${extras}`;
       "## Instructions",
       "- List the failing test names (`not ok` lines). None failed by name (load error, crash, timeout) \u2192",
       "  `outcome: file-level-error`, quote the error, and use the file itself as the failing test.",
-      "- Follow the test file's imports to the FAULTY code. `causeModule` is the repository-relative path of the",
+      "- `causes`: one entry per DISTINCT faulty code (at most 3). Failures from two different commits or modules",
+      "  are two entries. Each entry: `failures` it explains; `causeModule`, the repository-relative path of the",
       "  module whose code is wrong (not the test file, unless the test file itself is what the batch broke);",
-      "  `causeLine` its line (0 only when no line can be named).",
-      "- `originatingCommit`: the sha, copied from the list, of the commit whose changed files include the faulty",
-      "  code; `unknown` when no listed commit is supported. `attributionEvidence`: the file:line tying them.",
+      "  `causeLine` (0 only when no line can be named); `summary`; `originatingCommit`, the sha copied from the",
+      "  list of the commit whose changed files include that code (`unknown` when none is supported);",
+      "  `attributionEvidence`, the file:line tying them.",
       "- You can only read. A diagnosis that needs a run you cannot do \u2192 `could-not-diagnose`, saying why.",
       "## Output",
       OUT_RULE
     ].join("\n");
   }
-  function causeBlock(cause) {
-    return untrusted("diagnoses", json(cause.diagnoses.map((d) => ({ file: d.file, kind: d.kind, ...d.diagnosis }))));
+  function causeBlock(input, cause) {
+    return untrusted("diagnoses", json(cause.diagnoses.map((d) => ({
+      file: d.file,
+      kind: d.kind,
+      baseLog: input.baseLogs[d.file] ?? null,
+      ...d.part
+    }))));
+  }
+  function greenRule(cause) {
+    const lenient = cause.diagnoses.filter((d) => d.kind === "different-failure");
+    const rows = lenient.map((d) => `   - \`${d.file}\`: green = ${d.part.failures.map((f) => `\`${f}\``).join(", ")} pass by name, and no failing test is absent from its base log (its EXIT may stay non-zero).`);
+    return [
+      "   A batch-broke file is green only when its last log line reads `EXIT=0`.",
+      ...rows.length === 0 ? [] : ["   A file that was already red on base is judged by test name:", ...rows]
+    ];
   }
   function setupSteps(a) {
-    if (a.prior !== null) {
+    if (a.attempt > 1) {
       return [
-        `1. Work in your worktree \`${a.prior.worktree}\` (branch \`${a.scratchBranch}\`). RESET it to the unpatched tip:`,
-        `   \`git -C ${a.prior.worktree} reset --hard ${a.prior.tipSha}\` then \`git -C ${a.prior.worktree} clean -fd\`.`,
-        `   Report \`tipSha\` = \`${a.prior.tipSha}\`. The previous attempt is discarded; never touch the card branch.`
+        `1. When \`${a.worktree}\` exists and is on branch \`${a.scratchBranch}\`, RESET it to the unpatched tip:`,
+        `   \`git -C ${a.worktree} reset --hard ${a.startPoint}\` then \`git -C ${a.worktree} clean -fd\`.`,
+        `   When it does not exist, create it as a first attempt would: \`git -C ${a.input.repo} worktree add -B ${a.scratchBranch} ${a.worktree} ${a.startPoint}\`.`,
+        `   Report \`tipSha\` = \`git -C ${a.input.repo} rev-parse ${a.startPoint}\`. The previous attempt is discarded; never touch the card branch.`
       ];
     }
     return [
@@ -1034,8 +1082,8 @@ ${lines.join("\n")}${extras}`;
       "   focused test that fails for the diagnosed cause and log its red run the same way. None possible \u2192 `blocked`.",
       "3. Fix the ROOT cause with the smallest change. Never weaken, skip or delete an assertion; never add",
       "   `eslint-disable`, `@ts-expect-error` or an exception list.",
-      `4. GREEN: rerun the same commands one at a time (admission before each), logging to \`${a.input.reportDir}/${a.stem}-green-<n>.log\`;`,
-      "   every last line must read `EXIT=0`."
+      `4. GREEN: rerun the same commands one at a time (admission before each), logging to \`${a.input.reportDir}/${a.stem}-green-<n>.log\`.`,
+      ...greenRule(a.cause)
     ];
   }
   function commitSteps(a) {
@@ -1060,7 +1108,7 @@ ${lines.join("\n")}${extras}`;
       "## Context",
       `- Repository: \`${a.input.repo}\`. Batch tip checkout (read-only for you): \`${a.input.refTree}\`.`,
       `- Faulty module: \`${a.cause.causeModule}\`. Red files: ${a.cause.files.map((f) => `\`${f}\``).join(", ")}.`,
-      causeBlock(a.cause),
+      causeBlock(a.input, a.cause),
       a.input.commitNote === "" ? "" : untrusted("commit note", a.input.commitNote),
       ...previousFailure(a.lastFailure),
       detachedRunRule(),
@@ -1071,7 +1119,8 @@ ${lines.join("\n")}${extras}`;
       ...redGreenSteps(a),
       ...commitSteps(a),
       "## Output",
-      "- `status`: `fixed` only when step 4 is all `EXIT=0` and step 6 committed; `testFirst`: step 2 showed red on the tip.",
+      "- `status`: `fixed` only when every file is green by step 4's rule and step 6 committed; `testFirst`: step 2 showed red on the tip.",
+      `- \`worktree\` and \`scratchBranch\`: exactly \`${a.worktree}\` and \`${a.scratchBranch}\`; \`tipSha\`: the UNPATCHED tip, never your commit.`,
       "- `admissionRefused`: true when admission refused 10 times (then `status: blocked`).",
       OUT_RULE
     ].join("\n");
@@ -1081,7 +1130,7 @@ ${lines.join("\n")}${extras}`;
       "## Role",
       "Independent, refute-first checker of ONE fix. Assume it is wrong until the files prove otherwise. You only read.",
       "## Context",
-      causeBlock(cause),
+      causeBlock(input, cause),
       untrusted("fixer claims (NOT evidence)", json(fix)),
       ...cause.files.map((f) => logLine(`Failing gate log for ${f}`, input.perFileLogs[f])),
       recheck === "" ? "" : untrusted("your previous pass could not verify", recheck),
@@ -1090,7 +1139,8 @@ ${lines.join("\n")}${extras}`;
       `- Signature file: its \`commit\` line is \`${fix.commitSha}\` and it shows a GOOD signature; the patch is the diff`,
       `  from \`${fix.tipSha}\` to that commit.`,
       "- Red logs: last line `EXIT=` non-zero, failing for the diagnosed reason (or a new focused test for it).",
-      "- Green logs: last line `EXIT=0`, and the tests that failed before now pass by name.",
+      "- Green logs: the tests that failed before now pass by name, under this rule:",
+      ...greenRule(cause),
       "- Patch: changes the diagnosed cause (or explains why elsewhere); weakens, skips or deletes no assertion;",
       "  adds no `eslint-disable`, `@ts-expect-error` or exception list.",
       "- `reject` with a precise `failureSummary` the fixer can act on; `could-not-verify` only when a file is missing.",
@@ -1099,10 +1149,15 @@ ${lines.join("\n")}${extras}`;
       OUT_RULE
     ].join("\n");
   }
+  function rowRule(a) {
+    const rows = a.lenient.map((l) => `   - \`${l.file}\` was red on base: \`green\` when ${l.failures.map((f) => `\`${f}\``).join(", ")} pass by name and no failing test is absent from \`${a.input.baseLogs[l.file] ?? "its base log"}\`.`);
+    return ["   Every other file: `green` only when it passed whole.", ...rows];
+  }
   function landSteps(a) {
-    if (a.accepted.length === 0) return ["1. No accepted fix: land nothing (`landed: []`)."];
+    if (a.accepted.length === 0) return ["8. No accepted fix: land nothing (`landed: []`)."];
     return [
-      "1. LAND each checker-accepted commit on its card branch, fast-forward only, never in someone's worktree:",
+      "8. ONLY when step 3 ran and EVERY `perFile` row is green, LAND each accepted commit on its card branch,",
+      "   fast-forward only, never in someone's worktree (otherwise `landed: []`):",
       ...a.accepted.map((x) => `   - branch \`${x.branch}\` \u2192 \`${x.commit}\``),
       `   For each: when \`git -C ${a.input.repo} worktree list --porcelain\` shows the branch checked out, do not land`,
       `   (\`landed: false\`, say where). Else \`old=$(git -C ${a.input.repo} rev-parse refs/heads/<branch>)\`;`,
@@ -1112,28 +1167,31 @@ ${lines.join("\n")}${extras}`;
   }
   function runSteps(a) {
     return [
-      `3. \`${a.worktree}\` must NOT exist; then \`git -C ${a.input.repo} worktree add --detach ${a.worktree} ${a.gate.ref}\`.`,
-      "4. Merge each accepted commit, in order, ALONE, and read its output (record each in `merged`):",
+      `2. \`${a.worktree}\` must NOT exist; then \`git -C ${a.input.repo} worktree add --detach ${a.worktree} ${a.gate.ref}\`.`,
+      "3. Merge each accepted commit, in order, ALONE, and read its output (record each in `merged`):",
       ...a.accepted.map((x) => `   - \`git -C ${a.worktree} merge --no-ff --no-edit ${x.commit}\``),
       "   Conflict \u2192 `git merge --abort`, `mergeOk: false`, quote it in `mergeOutput`, skip to step 7.",
-      `5. ONE detached job over every red file, logging to \`${a.log}\`:`,
+      `4. ONE detached job over every red file, logging to \`${a.log}\`:`,
       `   \`${fillFiles(a.input.rerunCommand, a.files)}\``,
-      "6. Read per-file results from that log: one `perFile` row per red file, no other row.",
+      "5. Read per-file results from that log: one `perFile` row per red file, no other row.",
+      ...rowRule(a),
+      "6. `exitCode`: the `EXIT=` value of step 4.",
       `7. \`git -C ${a.input.repo} worktree remove --force ${a.worktree}\`; set \`worktreeRemoved\`.`
     ];
   }
   function rerunPrompt(a) {
-    const admit = a.input.admitCommand === null ? '2. No admission command: `admitted: true`, `admitOutput: "none"`.' : `2. Run \`${a.input.admitCommand}\` (retry after \`sleep 60\`, at most 10 times). Still refused \u2192 \`admitted: false\`, \`ran: false\`, \`exitCode: -1\`, skip to the output.`;
+    const admit = a.input.admitCommand === null ? '1. No admission command: `admitted: true`, `admitOutput: "none"`.' : `1. Run \`${a.input.admitCommand}\` (retry after \`sleep 60\`, at most 10 times). Still refused \u2192 \`admitted: false\`, \`ran: false\`, \`exitCode: -1\`, \`landed: []\`, skip to the output.`;
     return [
       "## Role",
-      "Runner of ONE host rerun: land accepted fixes, then a fresh merge at the gate ref and one job over all red files.",
+      "Runner of ONE host rerun: a fresh merge of the accepted fixes at the gate ref, one job over all red files, then",
+      "landing on the card branches only when every file is green.",
       detachedRunRule(),
       "## Steps",
-      ...landSteps(a),
       admit,
       ...runSteps(a),
+      ...landSteps(a),
       "## Output",
-      "- `exitCode`: the `EXIT=` value of step 5 (-1 when it did not run). `mergedHead`: HEAD after step 4.",
+      "- `exitCode`: -1 when step 4 did not run. `mergedHead`: HEAD after step 3.",
       OUT_RULE
     ].join("\n");
   }
@@ -1156,30 +1214,29 @@ ${lines.join("\n")}${extras}`;
     required: ["lines", "refTreeHead", "couldNotVerify"],
     additionalProperties: false
   };
+  var CAUSE_PART = {
+    type: "object",
+    properties: {
+      failures: { type: "array", maxItems: 50, items: { type: "string", maxLength: 300 } },
+      causeModule: { type: "string", maxLength: 512 },
+      causeLine: { type: "integer", minimum: 0 },
+      summary: { type: "string", maxLength: 800 },
+      originatingCommit: { type: "string", maxLength: 64 },
+      attributionEvidence: { type: "string", maxLength: 800 }
+    },
+    required: ["failures", "causeModule", "causeLine", "summary", "originatingCommit", "attributionEvidence"],
+    additionalProperties: false
+  };
   var DIAGNOSE_SCHEMA = {
     type: "object",
     properties: {
       outcome: { type: "string", enum: ["diagnosed", "file-level-error", "could-not-diagnose"] },
       failingTests: { type: "array", maxItems: 50, items: { type: "string", maxLength: 300 } },
       newFailures: { type: "array", maxItems: 50, items: { type: "string", maxLength: 300 } },
-      causeModule: { type: "string", maxLength: 512 },
-      causeLine: { type: "integer", minimum: 0 },
-      causeSummary: { type: "string", maxLength: 800 },
-      originatingCommit: { type: "string", maxLength: 64 },
-      attributionEvidence: { type: "string", maxLength: 800 },
+      causes: { type: "array", maxItems: 3, items: CAUSE_PART },
       couldNotVerify: COULD_NOT_VERIFY
     },
-    required: [
-      "outcome",
-      "failingTests",
-      "newFailures",
-      "causeModule",
-      "causeLine",
-      "causeSummary",
-      "originatingCommit",
-      "attributionEvidence",
-      "couldNotVerify"
-    ],
+    required: ["outcome", "failingTests", "newFailures", "causes", "couldNotVerify"],
     additionalProperties: false
   };
   var FIX_SCHEMA = {
@@ -1300,15 +1357,17 @@ ${lines.join("\n")}${extras}`;
   };
 
   // gate-red-repair-fix.ts
-  function afterFix(input, state, fix) {
-    if (fix === null) return { ...state, stop: "agent-died" };
-    if (fix.status === "blocked") return { ...state, fix, stop: fix.admissionRefused ? "not-admitted" : "blocked" };
-    if (fix.status === "not-fixed") return { ...state, fix, lastFailure: `the fixer reported not-fixed: ${fix.note}` };
-    const refused = precheckFix(fix, input.qualityCommand !== null);
-    return refused === null ? null : { ...state, fix, lastFailure: refused };
+  function afterFix(c, state, fix) {
+    const fresh = { ...state, check: null };
+    if (fix === null) return { ...fresh, stop: "agent-died" };
+    if (fix.status === "blocked") return { ...fresh, fix, stop: fix.admissionRefused ? "not-admitted" : "blocked" };
+    if (fix.status === "not-fixed") return { ...fresh, fix, lastFailure: `the fixer reported not-fixed: ${fix.note}` };
+    const want = { qualityRequired: c.input.qualityCommand !== null, worktree: c.worktree, scratchBranch: c.scratchBranch };
+    const refused = precheckFix(fix, want);
+    return refused === null ? null : { ...fresh, fix, lastFailure: refused };
   }
   function afterCheck(state, fix, check) {
-    if (check === null) return { ...state, fix, lastFailure: "the checker returned nothing; keep every evidence file in place" };
+    if (check === null) return { ...state, fix, check: null, lastFailure: "the checker returned nothing; keep every evidence file in place" };
     if (check.verdict === "accept") return { ...state, fix, check, stop: "accepted" };
     if (check.verdict === "could-not-verify") return { ...state, fix, check, stop: "could-not-verify" };
     return { ...state, fix, check, lastFailure: rejectionContext(check) };
@@ -1323,10 +1382,10 @@ ${lines.join("\n")}${extras}`;
   async function iterate(rt, c, state, iteration) {
     const stem = `${c.input.runTag}-${c.cause.id}-iter${iteration}`;
     const fix = await rt.agent(
-      fixPrompt({ ...c, stem, lastFailure: state.lastFailure, prior: state.fix }),
+      fixPrompt({ ...c, stem, lastFailure: state.lastFailure, attempt: iteration }),
       { schema: FIX_SCHEMA, ...roleOpts(c.input, "fix", stem, "Fix") }
     );
-    const early = afterFix(c.input, state, fix);
+    const early = afterFix(c, state, fix);
     if (early !== null || fix === null) return { state: early ?? state, done: early?.stop != null, progressed: fix !== null };
     const next = afterCheck(state, fix, await runCheck(rt, c, fix, stem));
     return { state: next, done: next.stop !== null, progressed: true };
@@ -1542,18 +1601,24 @@ ${lines.join("\n")}${extras}`;
     for (const f of fixes) if (f.status === "accepted" && f.fix !== null) byBranch.set(f.branch, f.fix.commitSha);
     return [...byBranch.entries()].map(([branch, commit]) => ({ branch, commit }));
   }
-  async function rerunAll(rt, input, gate, files, fixes) {
-    const accepted = acceptedCommits(fixes);
+  function lenientFiles(diagnoses, files) {
+    return diagnoses.filter((d) => d.kind === "different-failure" && files.includes(d.file)).map((d) => ({ file: d.file, failures: d.diagnosis?.newFailures ?? [] }));
+  }
+  async function rerunAll(rt, input, gate, out) {
+    const accepted = acceptedCommits(out.fixes);
+    const files = out.selection.selected.map((t) => t.file);
+    const lenient = lenientFiles(out.diagnoses, files);
     const worktree = `${input.worktreeRoot}/gate-red-repair-${input.runTag}-rerun`;
     const log = `${input.reportDir}/rerun-${input.runTag}.log`;
-    const rerun = await rt.agent(rerunPrompt({ input, gate, accepted, files, worktree, log }), {
+    const rerun = await rt.agent(rerunPrompt({ input, gate, accepted, files, lenient, worktree, log }), {
       schema: RERUN_SCHEMA,
       ...roleOpts(input, "rerun", input.runTag, "Verify")
     });
-    const { status, problems } = assessRerun(rerun, files, accepted.map((a) => a.commit));
+    const { status, problems } = assessRerun(rerun, files, accepted.map((a) => a.commit), lenient.map((l) => l.file));
     if (rerun === null || problems.length > 0) {
       throw new Error(`gate-red-repair: rerun report refused \u2014 ${problems.join("; ")}; accepted fixes: ${JSON.stringify(accepted)}`);
     }
+    for (const w of rerunWarnings(rerun)) warn(rt, out.warnings, w);
     return { rerun, status };
   }
   function baseOutput(input, gate, needsBaseEvidence, selection, projection, loadCouldNotVerify, warnings) {
@@ -1607,7 +1672,7 @@ ${lines.join("\n")}${extras}`;
     out.fixes = await fixAll(rt, input, gate, grouped.causes.slice(0, input.maxCauses));
     if (input.stopAfter === "fix") return out;
     rt.phase("Verify");
-    const verified = await rerunAll(rt, input, gate, out.selection.selected.map((t) => t.file), out.fixes);
+    const verified = await rerunAll(rt, input, gate, out);
     out.rerun = verified.rerun;
     out.rerunStatus = verified.status;
     rt.phase("Report");
@@ -1616,14 +1681,14 @@ ${lines.join("\n")}${extras}`;
   var gate_red_repair_workflow_default = defineWorkflow({
     meta: {
       name: "gate-red-repair",
-      description: "Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and different-failure files with their base log), diagnose each with a read-only agent, group by originating branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, one test file at a time, signed commit) under an independent read-only checker, then one mandatory rerun that lands accepted fixes and reruns every red file on a fresh merge.",
+      description: "Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and different-failure files with their base log), diagnose each with a read-only agent, group by originating branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, one test file at a time, signed commit) under an independent read-only checker, then one mandatory rerun of every red file on a fresh merge that lands accepted fixes only when all are green.",
       whenToUse: "After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, fix, check, rerun). Run a sample first: maxFiles 2 with stopAfter diagnose.",
       phases: [
         { title: "Parse", detail: "One load agent (ref-tree head, gate lines when not inline); shape and count checks in code" },
         { title: "Diagnose", detail: "One read-only agent per batch-broke or different-failure file" },
         { title: "Group", detail: "Plain code: originating branch + faulty module" },
         { title: "Fix", detail: "Per cause: fixer on a scratch branch, code precheck, read-only checker (bounded loop)" },
-        { title: "Verify", detail: "One runner: land accepted fixes, fresh merge, one job over all red files" },
+        { title: "Verify", detail: "One runner: fresh merge, one job over all red files, land only when all green" },
         { title: "Report", detail: "Plain code" }
       ]
     },

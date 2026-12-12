@@ -153,15 +153,18 @@ export function selectTargets(targets: readonly DiagnoseTarget[], fileOffset: nu
 
 export interface Projection { load: number; diagnose: number; fixAndCheck: number; rerun: number; total: number }
 
+/** A diagnosed file may name up to this many causes (one red file can carry failures from several branches). */
+export const MAX_CAUSES_PER_FILE = 3
+
 /** Worst-case agent count for one run. The load agent (gate lines + ref-tree head) always runs; the
- *  rerun always runs when the run goes to verify. Causes are bounded by the diagnosed files and by
- *  maxCauses; each fix iteration is a fixer plus at most two checker calls. */
+ *  rerun always runs when the run goes to verify. Causes are bounded by MAX_CAUSES_PER_FILE per diagnosed
+ *  file and by maxCauses; each fix iteration is a fixer plus at most two checker calls. */
 export function projectAgents(
   input: Pick<GateRedRepairInput, 'stopAfter' | 'maxCauses' | 'maxIterations'>, diagnoseCount: number,
 ): Projection {
   const diagnose = input.stopAfter === 'parse' ? 0 : diagnoseCount
   const fixing = input.stopAfter === 'fix' || input.stopAfter === 'verify'
-  const causes = fixing ? Math.min(diagnoseCount, input.maxCauses) : 0
+  const causes = fixing ? Math.min(diagnoseCount * MAX_CAUSES_PER_FILE, input.maxCauses) : 0
   const fixAndCheck = causes * input.maxIterations * 3
   const rerun = input.stopAfter === 'verify' && diagnoseCount > 0 ? 1 : 0
   return { load: 1, diagnose, fixAndCheck, rerun, total: 1 + diagnose + fixAndCheck + rerun }
@@ -201,16 +204,22 @@ export function normalizeModule(path: string, refTree: string): string {
   return p
 }
 
+/** One cause a diagnoser names inside a red file: the failures it explains and where the faulty code is. */
+export interface CausePart {
+  failures: string[]
+  causeModule: string
+  causeLine: number
+  summary: string
+  originatingCommit: string
+  attributionEvidence: string
+}
+
 /** The diagnose result fields grouping reads (structurally the DIAGNOSE_SCHEMA result). */
 export interface Diagnosis {
   outcome: string
   failingTests: string[]
   newFailures: string[]
-  causeModule: string
-  causeLine: number
-  causeSummary: string
-  originatingCommit: string
-  attributionEvidence: string
+  causes: CausePart[]
   couldNotVerify: string
 }
 
@@ -222,46 +231,56 @@ export interface Cause {
   causeModule: string
   commits: string[]
   files: string[]
-  diagnoses: Array<{ file: string; kind: TargetKind; diagnosis: Diagnosis }>
+  diagnoses: Array<{ file: string; kind: TargetKind; part: CausePart }>
 }
 
 export interface Unattributed { file: string; reason: string }
 
-function unattributedReason(commits: readonly BatchCommit[], d: Diagnosed): string | null {
+function fileReason(d: Diagnosed): string | null {
   const x = d.diagnosis
   if (x === null) return 'diagnose agent returned nothing'
   if (x.outcome === 'could-not-diagnose') return `could not diagnose: ${x.couldNotVerify}`
   if (d.kind === 'different-failure' && x.newFailures.length === 0) return 'no failure absent on base: not this batch'
-  if (x.causeModule.trim() === '') return 'no cause module named'
-  if (findCommit(commits, x.originatingCommit) === undefined) {
-    return `originating commit "${x.originatingCommit}" is not one of the batch commits`
+  if (x.causes.length === 0) return 'no cause named'
+  return null
+}
+
+function partReason(commits: readonly BatchCommit[], p: CausePart): string | null {
+  if (p.causeModule.trim() === '') return 'no cause module named'
+  if (findCommit(commits, p.originatingCommit) === undefined) {
+    return `originating commit "${p.originatingCommit}" is not one of the batch commits`
   }
   return null
 }
 
-function addToCause(byKey: Map<string, Cause>, d: Diagnosed, diagnosis: Diagnosis, commit: BatchCommit, module: string): void {
+function addToCause(byKey: Map<string, Cause>, d: Diagnosed, p: CausePart, commit: BatchCommit, module: string): void {
   const key = `${commit.branch}|${module}`
   const cause = byKey.get(key) ?? { id: `cause-${byKey.size + 1}`, branch: commit.branch, causeModule: module, commits: [], files: [], diagnoses: [] }
   if (!cause.commits.includes(commit.sha)) cause.commits.push(commit.sha)
-  cause.files.push(d.file)
-  cause.diagnoses.push({ file: d.file, kind: d.kind, diagnosis })
+  if (!cause.files.includes(d.file)) cause.files.push(d.file)
+  cause.diagnoses.push({ file: d.file, kind: d.kind, part: p })
   byKey.set(key, cause)
 }
 
-/** Group diagnosed files by (originating BRANCH, normalised cause module) — plain code, no agent. */
+/** Group every cause a diagnoser named by (originating BRANCH, normalised cause module) — plain code, no
+ *  agent. One red file may feed several causes; a part that cannot be attributed is listed, never dropped. */
 export function groupCauses(
   commits: readonly BatchCommit[], diagnosed: readonly Diagnosed[], refTree: string,
 ): { causes: Cause[]; unattributed: Unattributed[] } {
   const byKey = new Map<string, Cause>()
   const unattributed: Unattributed[] = []
   for (const d of diagnosed) {
-    const reason = unattributedReason(commits, d)
-    const commit = d.diagnosis === null ? undefined : findCommit(commits, d.diagnosis.originatingCommit)
-    if (reason !== null || d.diagnosis === null || commit === undefined) {
+    const reason = fileReason(d)
+    if (reason !== null || d.diagnosis === null) {
       unattributed.push({ file: d.file, reason: reason ?? 'unattributed' })
       continue
     }
-    addToCause(byKey, d, d.diagnosis, commit, normalizeModule(d.diagnosis.causeModule, refTree))
+    for (const p of d.diagnosis.causes.slice(0, MAX_CAUSES_PER_FILE)) {
+      const commit = findCommit(commits, p.originatingCommit)
+      const why = partReason(commits, p)
+      if (why !== null || commit === undefined) unattributed.push({ file: d.file, reason: `${p.failures.join(', ')}: ${why ?? 'unattributed'}` })
+      else addToCause(byKey, d, p, commit, normalizeModule(p.causeModule, refTree))
+    }
   }
   return { causes: [...byKey.values()], unattributed }
 }

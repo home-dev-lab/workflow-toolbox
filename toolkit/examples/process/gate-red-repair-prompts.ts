@@ -5,7 +5,6 @@
 import { untrusted } from '@workflow-toolbox/patterns'
 import type { BatchCommit, Cause, DiagnoseTarget, GateRedRepairInput, ParsedGate } from './gate-red-repair-lib.js'
 import { fillFile, fillFiles } from './gate-red-repair-lib.js'
-import type { FixResult } from './gate-red-repair-schemas.js'
 
 const OUT_RULE =
   '- State what you could NOT verify in `couldNotVerify` ("none" only when every claim was checked).'
@@ -86,19 +85,32 @@ export function diagnosePrompt(input: GateRedRepairInput, gate: ParsedGate, targ
     '## Instructions',
     '- List the failing test names (`not ok` lines). None failed by name (load error, crash, timeout) →',
     '  `outcome: file-level-error`, quote the error, and use the file itself as the failing test.',
-    '- Follow the test file\'s imports to the FAULTY code. `causeModule` is the repository-relative path of the',
+    '- `causes`: one entry per DISTINCT faulty code (at most 3). Failures from two different commits or modules',
+    '  are two entries. Each entry: `failures` it explains; `causeModule`, the repository-relative path of the',
     '  module whose code is wrong (not the test file, unless the test file itself is what the batch broke);',
-    '  `causeLine` its line (0 only when no line can be named).',
-    '- `originatingCommit`: the sha, copied from the list, of the commit whose changed files include the faulty',
-    '  code; `unknown` when no listed commit is supported. `attributionEvidence`: the file:line tying them.',
+    '  `causeLine` (0 only when no line can be named); `summary`; `originatingCommit`, the sha copied from the',
+    '  list of the commit whose changed files include that code (`unknown` when none is supported);',
+    '  `attributionEvidence`, the file:line tying them.',
     '- You can only read. A diagnosis that needs a run you cannot do → `could-not-diagnose`, saying why.',
     '## Output',
     OUT_RULE,
   ].join('\n')
 }
 
-function causeBlock(cause: Cause): string {
-  return untrusted('diagnoses', json(cause.diagnoses.map((d) => ({ file: d.file, kind: d.kind, ...d.diagnosis }))))
+function causeBlock(input: GateRedRepairInput, cause: Cause): string {
+  return untrusted('diagnoses', json(cause.diagnoses.map((d) => ({
+    file: d.file, kind: d.kind, baseLog: input.baseLogs[d.file] ?? null, ...d.part,
+  }))))
+}
+
+/** What "green" means per red file: a file already red on base stays red after a correct fix. */
+function greenRule(cause: Cause): string[] {
+  const lenient = cause.diagnoses.filter((d) => d.kind === 'different-failure')
+  const rows = lenient.map((d) => `   - \`${d.file}\`: green = ${d.part.failures.map((f) => `\`${f}\``).join(', ')} pass by name, and no failing test is absent from its base log (its EXIT may stay non-zero).`)
+  return [
+    '   A batch-broke file is green only when its last log line reads `EXIT=0`.',
+    ...(rows.length === 0 ? [] : ['   A file that was already red on base is judged by test name:', ...rows]),
+  ]
 }
 
 export interface FixPromptArgs {
@@ -110,15 +122,16 @@ export interface FixPromptArgs {
   startPoint: string
   stem: string
   lastFailure: string
-  prior: FixResult | null
+  attempt: number
 }
 
 function setupSteps(a: FixPromptArgs): string[] {
-  if (a.prior !== null) {
+  if (a.attempt > 1) {
     return [
-      `1. Work in your worktree \`${a.prior.worktree}\` (branch \`${a.scratchBranch}\`). RESET it to the unpatched tip:`,
-      `   \`git -C ${a.prior.worktree} reset --hard ${a.prior.tipSha}\` then \`git -C ${a.prior.worktree} clean -fd\`.`,
-      `   Report \`tipSha\` = \`${a.prior.tipSha}\`. The previous attempt is discarded; never touch the card branch.`,
+      `1. When \`${a.worktree}\` exists and is on branch \`${a.scratchBranch}\`, RESET it to the unpatched tip:`,
+      `   \`git -C ${a.worktree} reset --hard ${a.startPoint}\` then \`git -C ${a.worktree} clean -fd\`.`,
+      `   When it does not exist, create it as a first attempt would: \`git -C ${a.input.repo} worktree add -B ${a.scratchBranch} ${a.worktree} ${a.startPoint}\`.`,
+      `   Report \`tipSha\` = \`git -C ${a.input.repo} rev-parse ${a.startPoint}\`. The previous attempt is discarded; never touch the card branch.`,
     ]
   }
   return [
@@ -140,8 +153,8 @@ function redGreenSteps(a: FixPromptArgs): string[] {
     '   focused test that fails for the diagnosed cause and log its red run the same way. None possible → `blocked`.',
     '3. Fix the ROOT cause with the smallest change. Never weaken, skip or delete an assertion; never add',
     '   `eslint-disable`, `@ts-expect-error` or an exception list.',
-    `4. GREEN: rerun the same commands one at a time (admission before each), logging to \`${a.input.reportDir}/${a.stem}-green-<n>.log\`;`,
-    '   every last line must read `EXIT=0`.',
+    `4. GREEN: rerun the same commands one at a time (admission before each), logging to \`${a.input.reportDir}/${a.stem}-green-<n>.log\`.`,
+    ...greenRule(a.cause),
   ]
 }
 
@@ -171,7 +184,7 @@ export function fixPrompt(a: FixPromptArgs): string {
     '## Context',
     `- Repository: \`${a.input.repo}\`. Batch tip checkout (read-only for you): \`${a.input.refTree}\`.`,
     `- Faulty module: \`${a.cause.causeModule}\`. Red files: ${a.cause.files.map((f) => `\`${f}\``).join(', ')}.`,
-    causeBlock(a.cause),
+    causeBlock(a.input, a.cause),
     a.input.commitNote === '' ? '' : untrusted('commit note', a.input.commitNote),
     ...previousFailure(a.lastFailure),
     detachedRunRule(),
@@ -180,18 +193,19 @@ export function fixPrompt(a: FixPromptArgs): string {
     '## Steps',
     ...setupSteps(a), ...redGreenSteps(a), ...commitSteps(a),
     '## Output',
-    '- `status`: `fixed` only when step 4 is all `EXIT=0` and step 6 committed; `testFirst`: step 2 showed red on the tip.',
+    '- `status`: `fixed` only when every file is green by step 4\'s rule and step 6 committed; `testFirst`: step 2 showed red on the tip.',
+    `- \`worktree\` and \`scratchBranch\`: exactly \`${a.worktree}\` and \`${a.scratchBranch}\`; \`tipSha\`: the UNPATCHED tip, never your commit.`,
     '- `admissionRefused`: true when admission refused 10 times (then `status: blocked`).',
     OUT_RULE,
   ].join('\n')
 }
 
-export function checkPrompt(input: GateRedRepairInput, cause: Cause, fix: FixResult, recheck: string): string {
+export function checkPrompt(input: GateRedRepairInput, cause: Cause, fix: FixClaims, recheck: string): string {
   return [
     '## Role',
     'Independent, refute-first checker of ONE fix. Assume it is wrong until the files prove otherwise. You only read.',
     '## Context',
-    causeBlock(cause),
+    causeBlock(input, cause),
     untrusted('fixer claims (NOT evidence)', json(fix)),
     ...cause.files.map((f) => logLine(`Failing gate log for ${f}`, input.perFileLogs[f])),
     recheck === '' ? '' : untrusted('your previous pass could not verify', recheck),
@@ -200,7 +214,8 @@ export function checkPrompt(input: GateRedRepairInput, cause: Cause, fix: FixRes
     `- Signature file: its \`commit\` line is \`${fix.commitSha}\` and it shows a GOOD signature; the patch is the diff`,
     `  from \`${fix.tipSha}\` to that commit.`,
     '- Red logs: last line `EXIT=` non-zero, failing for the diagnosed reason (or a new focused test for it).',
-    '- Green logs: last line `EXIT=0`, and the tests that failed before now pass by name.',
+    '- Green logs: the tests that failed before now pass by name, under this rule:',
+    ...greenRule(cause),
     '- Patch: changes the diagnosed cause (or explains why elsewhere); weakens, skips or deletes no assertion;',
     '  adds no `eslint-disable`, `@ts-expect-error` or exception list.',
     '- `reject` with a precise `failureSummary` the fixer can act on; `could-not-verify` only when a file is missing.',
@@ -210,19 +225,29 @@ export function checkPrompt(input: GateRedRepairInput, cause: Cause, fix: FixRes
   ].join('\n')
 }
 
+/** The fixer result fields the checker prompt shows (structurally the FIX_SCHEMA result). */
+export interface FixClaims { commitSha: string; tipSha: string; [key: string]: unknown }
+
 export interface RerunPromptArgs {
   input: GateRedRepairInput
   gate: ParsedGate
   accepted: Array<{ branch: string; commit: string }>
   files: string[]
+  lenient: Array<{ file: string; failures: string[] }>
   worktree: string
   log: string
 }
 
+function rowRule(a: RerunPromptArgs): string[] {
+  const rows = a.lenient.map((l) => `   - \`${l.file}\` was red on base: \`green\` when ${l.failures.map((f) => `\`${f}\``).join(', ')} pass by name and no failing test is absent from \`${a.input.baseLogs[l.file] ?? 'its base log'}\`.`)
+  return ['   Every other file: `green` only when it passed whole.', ...rows]
+}
+
 function landSteps(a: RerunPromptArgs): string[] {
-  if (a.accepted.length === 0) return ['1. No accepted fix: land nothing (`landed: []`).']
+  if (a.accepted.length === 0) return ['8. No accepted fix: land nothing (`landed: []`).']
   return [
-    '1. LAND each checker-accepted commit on its card branch, fast-forward only, never in someone\'s worktree:',
+    '8. ONLY when step 3 ran and EVERY `perFile` row is green, LAND each accepted commit on its card branch,',
+    '   fast-forward only, never in someone\'s worktree (otherwise `landed: []`):',
     ...a.accepted.map((x) => `   - branch \`${x.branch}\` → \`${x.commit}\``),
     `   For each: when \`git -C ${a.input.repo} worktree list --porcelain\` shows the branch checked out, do not land`,
     `   (\`landed: false\`, say where). Else \`old=$(git -C ${a.input.repo} rev-parse refs/heads/<branch>)\`;`,
@@ -233,31 +258,34 @@ function landSteps(a: RerunPromptArgs): string[] {
 
 function runSteps(a: RerunPromptArgs): string[] {
   return [
-    `3. \`${a.worktree}\` must NOT exist; then \`git -C ${a.input.repo} worktree add --detach ${a.worktree} ${a.gate.ref}\`.`,
-    '4. Merge each accepted commit, in order, ALONE, and read its output (record each in `merged`):',
+    `2. \`${a.worktree}\` must NOT exist; then \`git -C ${a.input.repo} worktree add --detach ${a.worktree} ${a.gate.ref}\`.`,
+    '3. Merge each accepted commit, in order, ALONE, and read its output (record each in `merged`):',
     ...a.accepted.map((x) => `   - \`git -C ${a.worktree} merge --no-ff --no-edit ${x.commit}\``),
     '   Conflict → `git merge --abort`, `mergeOk: false`, quote it in `mergeOutput`, skip to step 7.',
-    `5. ONE detached job over every red file, logging to \`${a.log}\`:`,
+    `4. ONE detached job over every red file, logging to \`${a.log}\`:`,
     `   \`${fillFiles(a.input.rerunCommand, a.files)}\``,
-    '6. Read per-file results from that log: one `perFile` row per red file, no other row.',
+    '5. Read per-file results from that log: one `perFile` row per red file, no other row.',
+    ...rowRule(a),
+    '6. `exitCode`: the `EXIT=` value of step 4.',
     `7. \`git -C ${a.input.repo} worktree remove --force ${a.worktree}\`; set \`worktreeRemoved\`.`,
   ]
 }
 
 export function rerunPrompt(a: RerunPromptArgs): string {
   const admit = a.input.admitCommand === null
-    ? '2. No admission command: `admitted: true`, `admitOutput: "none"`.'
-    : `2. Run \`${a.input.admitCommand}\` (retry after \`sleep 60\`, at most 10 times). Still refused → \`admitted: false\`, \`ran: false\`, \`exitCode: -1\`, skip to the output.`
+    ? '1. No admission command: `admitted: true`, `admitOutput: "none"`.'
+    : `1. Run \`${a.input.admitCommand}\` (retry after \`sleep 60\`, at most 10 times). Still refused → \`admitted: false\`, \`ran: false\`, \`exitCode: -1\`, \`landed: []\`, skip to the output.`
   return [
     '## Role',
-    'Runner of ONE host rerun: land accepted fixes, then a fresh merge at the gate ref and one job over all red files.',
+    'Runner of ONE host rerun: a fresh merge of the accepted fixes at the gate ref, one job over all red files, then',
+    'landing on the card branches only when every file is green.',
     detachedRunRule(),
     '## Steps',
-    ...landSteps(a),
     admit,
     ...runSteps(a),
+    ...landSteps(a),
     '## Output',
-    '- `exitCode`: the `EXIT=` value of step 5 (-1 when it did not run). `mergedHead`: HEAD after step 4.',
+    '- `exitCode`: -1 when step 4 did not run. `mergedHead`: HEAD after step 3.',
     OUT_RULE,
   ].join('\n')
 }

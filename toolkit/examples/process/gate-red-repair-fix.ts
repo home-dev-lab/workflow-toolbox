@@ -38,16 +38,18 @@ interface CauseCtx {
 }
 
 /** A fixer result that ends or redirects the iteration before any checker is spent, or null. */
-function afterFix(input: GateRedRepairInput, state: LoopState, fix: FixResult | null): LoopState | null {
-  if (fix === null) return { ...state, stop: 'agent-died' }
-  if (fix.status === 'blocked') return { ...state, fix, stop: fix.admissionRefused ? 'not-admitted' : 'blocked' }
-  if (fix.status === 'not-fixed') return { ...state, fix, lastFailure: `the fixer reported not-fixed: ${fix.note}` }
-  const refused = precheckFix(fix, input.qualityCommand !== null)
-  return refused === null ? null : { ...state, fix, lastFailure: refused }
+function afterFix(c: CauseCtx, state: LoopState, fix: FixResult | null): LoopState | null {
+  const fresh = { ...state, check: null }
+  if (fix === null) return { ...fresh, stop: 'agent-died' }
+  if (fix.status === 'blocked') return { ...fresh, fix, stop: fix.admissionRefused ? 'not-admitted' : 'blocked' }
+  if (fix.status === 'not-fixed') return { ...fresh, fix, lastFailure: `the fixer reported not-fixed: ${fix.note}` }
+  const want = { qualityRequired: c.input.qualityCommand !== null, worktree: c.worktree, scratchBranch: c.scratchBranch }
+  const refused = precheckFix(fix, want)
+  return refused === null ? null : { ...fresh, fix, lastFailure: refused }
 }
 
 function afterCheck(state: LoopState, fix: FixResult, check: CheckResult | null): LoopState {
-  if (check === null) return { ...state, fix, lastFailure: 'the checker returned nothing; keep every evidence file in place' }
+  if (check === null) return { ...state, fix, check: null, lastFailure: 'the checker returned nothing; keep every evidence file in place' }
   if (check.verdict === 'accept') return { ...state, fix, check, stop: 'accepted' }
   if (check.verdict === 'could-not-verify') return { ...state, fix, check, stop: 'could-not-verify' }
   return { ...state, fix, check, lastFailure: rejectionContext(check) }
@@ -65,10 +67,10 @@ async function runCheck(rt: WorkflowRuntime, c: CauseCtx, fix: FixResult, stem: 
 async function iterate(rt: WorkflowRuntime, c: CauseCtx, state: LoopState, iteration: number) {
   const stem = `${c.input.runTag}-${c.cause.id}-iter${iteration}`
   const fix = await rt.agent<FixResult>(
-    fixPrompt({ ...c, stem, lastFailure: state.lastFailure, prior: state.fix }),
+    fixPrompt({ ...c, stem, lastFailure: state.lastFailure, attempt: iteration }),
     { schema: FIX_SCHEMA, ...roleOpts(c.input, 'fix', stem, 'Fix') },
   )
-  const early = afterFix(c.input, state, fix)
+  const early = afterFix(c, state, fix)
   if (early !== null || fix === null) return { state: early ?? state, done: early?.stop != null, progressed: fix !== null }
   const next = afterCheck(state, fix, await runCheck(rt, c, fix, stem))
   return { state: next, done: next.stop !== null, progressed: true }

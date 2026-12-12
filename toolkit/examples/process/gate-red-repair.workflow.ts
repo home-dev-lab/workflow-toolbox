@@ -9,9 +9,10 @@
 //              against the verdict. `batch-broke` files go on; `different-failure` files go on
 //              WITH their base log (only failures absent on base are this batch's); every other
 //              verdict is listed as "not this batch's" with no agent spent.
-//   Diagnose — one READ-ONLY agent per target: failing tests, new failures, faulty module:line,
-//              originating commit chosen from the batch's commit list (sha, branch, files).
-//   Group    — plain code: (originating branch, normalised faulty module) → one cause.
+//   Diagnose — one READ-ONLY agent per target: failing tests, new failures, and up to three causes
+//              (faulty module:line, originating commit chosen from the batch's commit list).
+//   Group    — plain code: (originating branch, normalised faulty module) → one cause; one red
+//              file may feed several causes.
 //   Fix      — per cause, a bounded loop: a fixer (the only role that edits code) on a SCRATCH
 //              branch off the originating tip, in its own new worktree; red first on the unpatched
 //              tip, one test file at a time behind the admission check, signed commit; code refuses
@@ -19,9 +20,10 @@
 //              checker (a could-not-verify gets one re-check in the same iteration). A rejected
 //              attempt is reset to the tip before the next one. Causes of one branch chain in
 //              sequence; branches run in parallel.
-//   Verify   — ONE mandatory runner: lands accepted commits on their card branches (fast-forward
-//              only), then a fresh merge at the gate ref and ONE job over every red file. Code
-//              reads its exit code against its per-file rows and merged commits and fails the run
+//   Verify   — ONE mandatory runner: a fresh merge of the accepted commits at the gate ref, ONE
+//              job over every red file (a file red on base judged by test name), then, only when
+//              every file is green, a fast-forward landing on the card branches. Code reads its
+//              exit code against its per-file rows, merged commits and landings and fails the run
 //              on any mismatch; an admission refusal is its own status, never a red.
 //
 // Sampling and batching: `maxFiles` + `fileOffset` window the targets, `maxCauses` bounds the fix
@@ -31,7 +33,7 @@
 import { defineWorkflow } from '@workflow-toolbox/build/define'
 import { warn } from '@workflow-toolbox/patterns'
 import type { WorkflowRuntime } from '@workflow-toolbox/runtime'
-import { assertRefTree, assessRerun } from './gate-red-repair-assess.js'
+import { assertRefTree, assessRerun, rerunWarnings } from './gate-red-repair-assess.js'
 import type { RerunStatus } from './gate-red-repair-assess.js'
 import { fixAll } from './gate-red-repair-fix.js'
 import type { FixOutcome } from './gate-red-repair-fix.js'
@@ -95,19 +97,29 @@ function acceptedCommits(fixes: readonly FixOutcome[]): Array<{ branch: string; 
   return [...byBranch.entries()].map(([branch, commit]) => ({ branch, commit }))
 }
 
+/** Files red on base, with the failures this batch added (from every cause that names them). */
+function lenientFiles(diagnoses: readonly Diagnosed[], files: readonly string[]): Array<{ file: string; failures: string[] }> {
+  return diagnoses
+    .filter((d) => d.kind === 'different-failure' && files.includes(d.file))
+    .map((d) => ({ file: d.file, failures: d.diagnosis?.newFailures ?? [] }))
+}
+
 async function rerunAll(
-  rt: WorkflowRuntime, input: GateRedRepairInput, gate: ParsedGate, files: string[], fixes: FixOutcome[],
+  rt: WorkflowRuntime, input: GateRedRepairInput, gate: ParsedGate, out: GateRedRepairOutput,
 ): Promise<{ rerun: RerunResult; status: RerunStatus }> {
-  const accepted = acceptedCommits(fixes)
+  const accepted = acceptedCommits(out.fixes)
+  const files = out.selection.selected.map((t) => t.file)
+  const lenient = lenientFiles(out.diagnoses, files)
   const worktree = `${input.worktreeRoot}/gate-red-repair-${input.runTag}-rerun`
   const log = `${input.reportDir}/rerun-${input.runTag}.log`
-  const rerun = await rt.agent<RerunResult>(rerunPrompt({ input, gate, accepted, files, worktree, log }), {
+  const rerun = await rt.agent<RerunResult>(rerunPrompt({ input, gate, accepted, files, lenient, worktree, log }), {
     schema: RERUN_SCHEMA, ...roleOpts(input, 'rerun', input.runTag, 'Verify'),
   })
-  const { status, problems } = assessRerun(rerun, files, accepted.map((a) => a.commit))
+  const { status, problems } = assessRerun(rerun, files, accepted.map((a) => a.commit), lenient.map((l) => l.file))
   if (rerun === null || problems.length > 0) {
     throw new Error(`gate-red-repair: rerun report refused — ${problems.join('; ')}; accepted fixes: ${JSON.stringify(accepted)}`)
   }
+  for (const w of rerunWarnings(rerun)) warn(rt, out.warnings, w)
   return { rerun, status }
 }
 
@@ -154,7 +166,7 @@ async function run(rt: WorkflowRuntime, input: GateRedRepairInput): Promise<Gate
   out.fixes = await fixAll(rt, input, gate, grouped.causes.slice(0, input.maxCauses))
   if (input.stopAfter === 'fix') return out
   rt.phase('Verify')
-  const verified = await rerunAll(rt, input, gate, out.selection.selected.map((t) => t.file), out.fixes)
+  const verified = await rerunAll(rt, input, gate, out)
   out.rerun = verified.rerun
   out.rerunStatus = verified.status
   rt.phase('Report')
@@ -169,7 +181,7 @@ export default defineWorkflow({
       'different-failure files with their base log), diagnose each with a read-only agent, group by originating ' +
       'branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, ' +
       'one test file at a time, signed commit) under an independent read-only checker, then one mandatory ' +
-      'rerun that lands accepted fixes and reruns every red file on a fresh merge.',
+      'rerun of every red file on a fresh merge that lands accepted fixes only when all are green.',
     whenToUse:
       'After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at ' +
       'the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, ' +
@@ -182,7 +194,7 @@ export default defineWorkflow({
       { title: 'Diagnose', detail: 'One read-only agent per batch-broke or different-failure file' },
       { title: 'Group', detail: 'Plain code: originating branch + faulty module' },
       { title: 'Fix', detail: 'Per cause: fixer on a scratch branch, code precheck, read-only checker (bounded loop)' },
-      { title: 'Verify', detail: 'One runner: land accepted fixes, fresh merge, one job over all red files' },
+      { title: 'Verify', detail: 'One runner: fresh merge, one job over all red files, land only when all green' },
       { title: 'Report', detail: 'Plain code' },
     ],
   },

@@ -19,23 +19,30 @@ export const LOAD_SCHEMA = {
 } as const satisfies JsonSchema
 export type LoadResult = FromSchema<typeof LOAD_SCHEMA>
 
+const CAUSE_PART = {
+  type: 'object',
+  properties: {
+    failures: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 300 } },
+    causeModule: { type: 'string', maxLength: 512 },
+    causeLine: { type: 'integer', minimum: 0 },
+    summary: { type: 'string', maxLength: 800 },
+    originatingCommit: { type: 'string', maxLength: 64 },
+    attributionEvidence: { type: 'string', maxLength: 800 },
+  },
+  required: ['failures', 'causeModule', 'causeLine', 'summary', 'originatingCommit', 'attributionEvidence'],
+  additionalProperties: false,
+} as const
+
 export const DIAGNOSE_SCHEMA = {
   type: 'object',
   properties: {
     outcome: { type: 'string', enum: ['diagnosed', 'file-level-error', 'could-not-diagnose'] },
     failingTests: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 300 } },
     newFailures: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 300 } },
-    causeModule: { type: 'string', maxLength: 512 },
-    causeLine: { type: 'integer', minimum: 0 },
-    causeSummary: { type: 'string', maxLength: 800 },
-    originatingCommit: { type: 'string', maxLength: 64 },
-    attributionEvidence: { type: 'string', maxLength: 800 },
+    causes: { type: 'array', maxItems: 3, items: CAUSE_PART },
     couldNotVerify: COULD_NOT_VERIFY,
   },
-  required: [
-    'outcome', 'failingTests', 'newFailures', 'causeModule', 'causeLine', 'causeSummary',
-    'originatingCommit', 'attributionEvidence', 'couldNotVerify',
-  ],
+  required: ['outcome', 'failingTests', 'newFailures', 'causes', 'couldNotVerify'],
   additionalProperties: false,
 } as const satisfies JsonSchema
 export type DiagnoseResult = FromSchema<typeof DIAGNOSE_SCHEMA>

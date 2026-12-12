@@ -7,8 +7,8 @@ import {
   assertWithinCap, diagnoseTargets, findCommit, gateProblems, groupCauses, normalizeModule,
   parseGateLines, projectAgents, selectTargets, shaMatches,
 } from '../process/gate-red-repair-lib.js'
-import type { BatchCommit, Diagnosis } from '../process/gate-red-repair-lib.js'
-import { assertRefTree, assessRerun, precheckFix, rejectionContext } from '../process/gate-red-repair-assess.js'
+import type { BatchCommit, CausePart, Diagnosis } from '../process/gate-red-repair-lib.js'
+import { assertRefTree, assessRerun, precheckFix, rejectionContext, rerunWarnings } from '../process/gate-red-repair-assess.js'
 
 const BASE = '591c078608f660fd925b1ac27b3555d1fefc94b8'
 const REF = '84a8f7d84323cba4de0e59d39e56aedb5bc12385'
@@ -83,11 +83,12 @@ describe('sha matching', () => {
   })
 })
 
-function diag(over: Partial<Diagnosis>): Diagnosis {
-  return {
-    outcome: 'diagnosed', failingTests: ['t1'], newFailures: ['t1'], causeModule: 'scripts/x.mjs', causeLine: 10,
-    causeSummary: 's', originatingCommit: 'aaa9fc5f2', attributionEvidence: 'e', couldNotVerify: 'none', ...over,
-  }
+function part(over: Partial<CausePart>): CausePart {
+  return { failures: ['t1'], causeModule: 'scripts/x.mjs', causeLine: 10, summary: 's', originatingCommit: 'aaa9fc5f2', attributionEvidence: 'e', ...over }
+}
+
+function diag(over: Partial<CausePart>, top: Partial<Diagnosis> = {}): Diagnosis {
+  return { outcome: 'diagnosed', failingTests: ['t1'], newFailures: ['t1'], causes: [part(over)], couldNotVerify: 'none', ...top }
 }
 
 describe('groupCauses', () => {
@@ -106,7 +107,7 @@ describe('groupCauses', () => {
 
   it('leaves a different-failure file with no failure absent on base unattributed', () => {
     const { causes, unattributed } = groupCauses(COMMITS, [
-      { file: 'scripts/c.test.mjs', kind: 'different-failure', diagnosis: diag({ newFailures: [] }) },
+      { file: 'scripts/c.test.mjs', kind: 'different-failure', diagnosis: diag({}, { newFailures: [] }) },
       { file: 'scripts/f.test.mjs', kind: 'batch-broke', diagnosis: diag({ originatingCommit: 'unknown' }) },
       { file: 'scripts/g.test.mjs', kind: 'batch-broke', diagnosis: null },
     ], '/r/tree')
@@ -114,6 +115,29 @@ describe('groupCauses', () => {
     expect(unattributed.map((u) => u.file)).toEqual(['scripts/c.test.mjs', 'scripts/f.test.mjs', 'scripts/g.test.mjs'])
   })
 
+})
+
+describe('groupCauses with several causes in one file', () => {
+  it('splits one different-failure file whose new failures come from two branches into two causes', () => {
+    const twoBranches = diag({}, { causes: [
+      part({ failures: ['n1'], causeModule: 'scripts/launcher-notify.mjs', originatingCommit: 'aaa9fc5f2' }),
+      part({ failures: ['n2'], causeModule: 'scripts/lib/flock.mjs', originatingCommit: 'edbe06bfd' }),
+      part({ failures: ['n3'], causeModule: 'scripts/z.mjs', originatingCommit: 'unknown' }),
+    ] })
+    const { causes, unattributed } = groupCauses(COMMITS, [
+      { file: 'scripts/c.test.mjs', kind: 'different-failure', diagnosis: twoBranches },
+    ], '/r/tree')
+    expect(causes.map((c) => `${c.branch}|${c.causeModule}|${c.files.join(',')}`)).toEqual([
+      'card/1-gate|scripts/launcher-notify.mjs|scripts/c.test.mjs', 'card/2-bound|scripts/lib/flock.mjs|scripts/c.test.mjs',
+    ])
+    expect(causes[1]?.diagnoses[0]?.part.failures).toEqual(['n2'])
+    expect(unattributed.map((u) => u.file)).toEqual(['scripts/c.test.mjs'])
+    expect(groupCauses(COMMITS, [{ file: 'scripts/d.test.mjs', kind: 'batch-broke', diagnosis: diag({}, { causes: [] }) }], '/r').unattributed.length).toBe(1)
+  })
+
+})
+
+describe('normalizeModule', () => {
   it('normalises a module path from any spelling to repository-relative', () => {
     expect(normalizeModule('.\\scripts\\x.mjs:12:3', '/r/tree')).toBe('scripts/x.mjs')
     expect(normalizeModule('/r/tree/scripts//x.mjs', '/r/tree')).toBe('scripts/x.mjs')
@@ -128,6 +152,11 @@ describe('agent cap', () => {
     expect(projectAgents({ stopAfter: 'diagnose', maxCauses: 4, maxIterations: 2 }, 2).total).toBe(3)
   })
 
+  it('bounds causes by three per diagnosed file, not one', () => {
+    expect(projectAgents({ stopAfter: 'verify', maxCauses: 50, maxIterations: 2 }, 7).total).toBe(1 + 7 + 21 * 6 + 1)
+    expect(projectAgents({ stopAfter: 'fix', maxCauses: 50, maxIterations: 1 }, 1).fixAndCheck).toBe(9)
+  })
+
   it('refuses a run whose worst case exceeds 1000 agents and admits one at the limit', () => {
     expect(() => assertWithinCap(projectAgents({ stopAfter: 'verify', maxCauses: 400, maxIterations: 3 }, 400))).toThrow(/1000/)
     expect(() => assertWithinCap(projectAgents({ stopAfter: 'verify', maxCauses: 142, maxIterations: 2 }, 142))).not.toThrow()
@@ -135,13 +164,25 @@ describe('agent cap', () => {
 })
 
 describe('fix assessment', () => {
-  const fix = { status: 'fixed', commitSha: 'abc1234', testFirst: true, qualityExit: 0, redLogFiles: ['r'], greenLogFiles: ['g'] }
+  const fix = {
+    status: 'fixed', commitSha: 'abc1234', tipSha: 'def5678', worktree: '/w/a', scratchBranch: 's/a',
+    testFirst: true, qualityExit: 0, redLogFiles: ['r'], greenLogFiles: ['g'],
+  }
+  const strict = { qualityRequired: true, worktree: '/w/a', scratchBranch: 's/a' }
+  const lax = { ...strict, qualityRequired: false }
   it('rejects a claimed fix without red proof, commit or clean quality before any checker runs', () => {
-    expect(precheckFix(fix, true)).toBeNull()
-    expect(precheckFix({ ...fix, testFirst: false }, false)).toMatch(/red/)
-    expect(precheckFix({ ...fix, commitSha: '' }, false)).toMatch(/commit/)
-    expect(precheckFix({ ...fix, qualityExit: 1 }, true)).toMatch(/quality/)
-    expect(precheckFix({ ...fix, qualityExit: 1 }, false)).toBeNull()
+    expect(precheckFix(fix, strict)).toBeNull()
+    expect(precheckFix({ ...fix, testFirst: false }, lax)).toMatch(/red/)
+    expect(precheckFix({ ...fix, commitSha: '' }, lax)).toMatch(/commit/)
+    expect(precheckFix({ ...fix, qualityExit: 1 }, strict)).toMatch(/quality/)
+    expect(precheckFix({ ...fix, qualityExit: 1 }, lax)).toBeNull()
+  })
+
+  it('rejects a fix whose tip is its own commit or that worked outside its assigned worktree or branch', () => {
+    expect(precheckFix({ ...fix, tipSha: 'ABC1234' }, lax)).toMatch(/tip/)
+    expect(precheckFix({ ...fix, tipSha: '' }, lax)).toMatch(/tip/)
+    expect(precheckFix({ ...fix, worktree: '/repo' }, lax)).toMatch(/worktree/)
+    expect(precheckFix({ ...fix, scratchBranch: 'card/1-gate' }, lax)).toMatch(/branch/)
   })
 
   it('keeps rejection context when the summary is empty', () => {
@@ -158,11 +199,12 @@ describe('rerun assessment', () => {
   const files = ['scripts/a.test.mjs', 'scripts/b.test.mjs']
   const ok = {
     admitted: true, mergeOk: true, merged: ['abc1234'], ran: true, exitCode: 0,
-    perFile: files.map((file) => ({ file, green: true })), worktreeRemoved: true,
+    perFile: files.map((file) => ({ file, green: true })), worktreeRemoved: true, couldNotVerify: 'none',
+    landed: [{ branch: 'card/1-gate', commit: 'abc1234', landed: true, output: 'ok' }],
   }
   it('reports green, red and not-admitted as distinct statuses', () => {
     expect(assessRerun(ok, files, ['abc1234'])).toEqual({ status: 'green', problems: [] })
-    const red = { ...ok, exitCode: 1, perFile: [{ file: files[0] ?? '', green: false }, { file: files[1] ?? '', green: true }] }
+    const red = { ...ok, exitCode: 1, landed: [], perFile: [{ file: files[0] ?? '', green: false }, { file: files[1] ?? '', green: true }] }
     expect(assessRerun(red, files, ['abc1234']).status).toBe('red')
     const refused = { ...ok, admitted: false, ran: false, exitCode: -1, perFile: [] }
     expect(assessRerun(refused, files, ['abc1234'])).toEqual({ status: 'not-admitted', problems: [] })
@@ -176,6 +218,20 @@ describe('rerun assessment', () => {
     expect(problems.some((p) => p.includes('abc1234'))).toBe(true)
     expect(assessRerun(null, files, []).problems.length).toBe(1)
     expect(assessRerun({ ...ok, admitted: false }, files, ['abc1234']).problems.length).toBeGreaterThan(0)
+  })
+
+  it('judges a file red on base by its rows, never by the job exit code alone', () => {
+    const lenient = { ...ok, exitCode: 1 }
+    expect(assessRerun(lenient, files, ['abc1234'], ['scripts/b.test.mjs'])).toEqual({ status: 'green', problems: [] })
+    expect(assessRerun(lenient, files, ['abc1234']).status).toBe('inconsistent')
+  })
+
+  it('refuses a landing the rerun did not earn and warns on what it left behind', () => {
+    const red = { ...ok, exitCode: 1, perFile: [{ file: files[0] ?? '', green: false }, { file: files[1] ?? '', green: true }] }
+    expect(assessRerun(red, files, ['abc1234']).problems.some((p) => p.includes('landed'))).toBe(true)
+    const left = { ...ok, worktreeRemoved: false, couldNotVerify: 'merge output', landed: [{ branch: 'b', commit: 'c', landed: false, output: 'checked out in /w' }] }
+    expect(rerunWarnings(left).length).toBe(3)
+    expect(rerunWarnings(ok)).toEqual([])
   })
 })
 
