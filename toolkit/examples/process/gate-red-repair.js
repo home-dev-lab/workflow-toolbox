@@ -1018,7 +1018,8 @@ ${lines.join("\n")}${extras}`;
       `1. Run \`git -C ${input.repo} worktree list --porcelain\`. When branch \`${cause.commit.branch}\` is already`,
       "   checked out in a worktree, work there and report its path. Otherwise run",
       `   \`git -C ${input.repo} worktree add ${worktree} ${cause.commit.branch}\` and work in \`${worktree}\`.`,
-      "   Record `git rev-parse HEAD` BEFORE any edit as `branchHead`.",
+      "   When the branch does not exist, stop with `status: blocked` and say so in `note`.",
+      `   Create \`${input.reportDir}\` if it is missing. Record \`git rev-parse HEAD\` BEFORE any edit as \`branchHead\`.`,
       "   Never create, reset, rebase or merge a branch; never `git stash`; never push."
     ];
   }
@@ -1307,11 +1308,19 @@ ${lines.join("\n")}${extras}`;
   }
   function mergeCommits(fixes) {
     const byBranch = /* @__PURE__ */ new Map();
-    for (const f of fixes) if (f.status === "accepted" && f.fix !== null) byBranch.set(f.branch, f.fix.commitSha);
-    return [...byBranch.values()];
+    const tainted = /* @__PURE__ */ new Set();
+    for (const f of fixes) {
+      if (f.status === "accepted" && f.fix !== null) byBranch.set(f.branch, f.fix.commitSha);
+      else if (f.fix !== null && f.fix.commitSha !== "") tainted.add(f.branch);
+    }
+    for (const b of tainted) byBranch.delete(b);
+    return { commits: [...byBranch.values()], tainted: [...tainted] };
   }
-  async function rerunAll(rt, input, gate, files, fixes) {
-    const commits = mergeCommits(fixes);
+  async function rerunAll(rt, input, gate, files, fixes, warnings) {
+    const { commits, tainted } = mergeCommits(fixes);
+    if (tainted.length > 0) {
+      warn(rt, warnings, `gate-red-repair: branches left out of the rerun merge (a commit the checker did not accept): ${tainted.join(", ")}`);
+    }
     if (commits.length === 0) return null;
     const ref12 = gate.ref.slice(0, 12);
     const worktree = `${input.worktreeRoot}/gate-red-repair-rerun-${ref12}`;
@@ -1358,10 +1367,12 @@ ${lines.join("\n")}${extras}`;
     out.unattributed = grouped.unattributed;
     if (input.stopAfter === "diagnose") return out;
     rt.phase("Fix");
+    const dropped = grouped.causes.length - input.maxCauses;
+    if (dropped > 0) warn(rt, warnings, `gate-red-repair: ${dropped} cause(s) beyond maxCauses ${input.maxCauses} not fixed in this run`);
     out.fixes = await fixAll(rt, input, gate, grouped.causes.slice(0, input.maxCauses));
     if (input.stopAfter === "fix") return out;
     rt.phase("Verify");
-    out.rerun = await rerunAll(rt, input, gate, selection.selected, out.fixes);
+    out.rerun = await rerunAll(rt, input, gate, selection.selected, out.fixes, warnings);
     rt.phase("Report");
     return out;
   }

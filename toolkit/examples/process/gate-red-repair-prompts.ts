@@ -85,7 +85,8 @@ function fixSetupSteps(input: GateRedRepairInput, cause: Cause, worktree: string
     `1. Run \`git -C ${input.repo} worktree list --porcelain\`. When branch \`${cause.commit.branch}\` is already`,
     '   checked out in a worktree, work there and report its path. Otherwise run',
     `   \`git -C ${input.repo} worktree add ${worktree} ${cause.commit.branch}\` and work in \`${worktree}\`.`,
-    '   Record `git rev-parse HEAD` BEFORE any edit as `branchHead`.',
+    '   When the branch does not exist, stop with `status: blocked` and say so in `note`.',
+    `   Create \`${input.reportDir}\` if it is missing. Record \`git rev-parse HEAD\` BEFORE any edit as \`branchHead\`.`,
     '   Never create, reset, rebase or merge a branch; never `git stash`; never push.',
   ]
 }

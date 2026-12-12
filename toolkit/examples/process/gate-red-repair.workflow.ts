@@ -153,17 +153,28 @@ async function fixAll(
   return lanes.flatMap((l) => l ?? [])
 }
 
-/** The commit each branch contributes to the fresh merge: its LAST accepted fix (it contains the earlier ones). */
-function mergeCommits(fixes: readonly FixOutcome[]): string[] {
+/** The commit each branch contributes to the fresh merge: its LAST accepted fix (it contains the earlier
+ *  ones). A branch where any cause ended NOT accepted yet left a commit is excluded: its tip would carry
+ *  code the checker did not accept. */
+function mergeCommits(fixes: readonly FixOutcome[]): { commits: string[]; tainted: string[] } {
   const byBranch = new Map<string, string>()
-  for (const f of fixes) if (f.status === 'accepted' && f.fix !== null) byBranch.set(f.branch, f.fix.commitSha)
-  return [...byBranch.values()]
+  const tainted = new Set<string>()
+  for (const f of fixes) {
+    if (f.status === 'accepted' && f.fix !== null) byBranch.set(f.branch, f.fix.commitSha)
+    else if (f.fix !== null && f.fix.commitSha !== '') tainted.add(f.branch)
+  }
+  for (const b of tainted) byBranch.delete(b)
+  return { commits: [...byBranch.values()], tainted: [...tainted] }
 }
 
 async function rerunAll(
   rt: WorkflowRuntime, input: GateRedRepairInput, gate: ParsedGate, files: string[], fixes: FixOutcome[],
+  warnings: string[],
 ): Promise<RerunResult | null> {
-  const commits = mergeCommits(fixes)
+  const { commits, tainted } = mergeCommits(fixes)
+  if (tainted.length > 0) {
+    warn(rt, warnings, `gate-red-repair: branches left out of the rerun merge (a commit the checker did not accept): ${tainted.join(', ')}`)
+  }
   if (commits.length === 0) return null
   const ref12 = gate.ref.slice(0, 12)
   const worktree = `${input.worktreeRoot}/gate-red-repair-rerun-${ref12}`
@@ -203,10 +214,12 @@ async function run(rt: WorkflowRuntime, input: GateRedRepairInput): Promise<Gate
   out.unattributed = grouped.unattributed
   if (input.stopAfter === 'diagnose') return out
   rt.phase('Fix')
+  const dropped = grouped.causes.length - input.maxCauses
+  if (dropped > 0) warn(rt, warnings, `gate-red-repair: ${dropped} cause(s) beyond maxCauses ${input.maxCauses} not fixed in this run`)
   out.fixes = await fixAll(rt, input, gate, grouped.causes.slice(0, input.maxCauses))
   if (input.stopAfter === 'fix') return out
   rt.phase('Verify')
-  out.rerun = await rerunAll(rt, input, gate, selection.selected, out.fixes)
+  out.rerun = await rerunAll(rt, input, gate, selection.selected, out.fixes, warnings)
   rt.phase('Report')
   return out
 }
