@@ -1,0 +1,34 @@
+import { spawn } from 'node:child_process'
+
+const GROUPS = process.platform !== 'win32'
+const held = new Set()
+let exitHookInstalled = false
+
+export function spawnHeld(command, args = [], options = {}) {
+  const child = spawn(command, args, GROUPS ? { ...options, detached: true } : options)
+  held.add(child)
+  child.once('exit', () => { if (!GROUPS) held.delete(child) })
+  if (!exitHookInstalled) {
+    exitHookInstalled = true
+    process.on('exit', () => { reapHeld() })
+  }
+  return child
+}
+
+export function stopHeld(child, signal = 'SIGKILL') {
+  held.delete(child)
+  if (child.pid === undefined) return
+  if (!GROUPS) {
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal)
+    return
+  }
+  try { process.kill(-child.pid, signal) } catch (error) {
+    if (error.code !== 'ESRCH') throw error
+  }
+}
+
+export function reapHeld() {
+  for (const child of [...held]) {
+    try { stopHeld(child) } catch { /* Reaping is best effort: one failure must not keep the others alive. */ }
+  }
+}
