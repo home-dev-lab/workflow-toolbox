@@ -5,6 +5,12 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Added
+
+- Gate and suite-lock wrappers route completion to `WT_LAUNCHER_AGENT` through the durable
+  launcher event channel, using the final wrapper exit code. Nested commands do not inherit
+  the recipient; attributed gates also write `.final-exit` beside the child `.exit` artifact.
+
 ## [0.205.0] - 2026-12-11
 
 ### Added

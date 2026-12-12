@@ -610,7 +610,11 @@ spawner's raw `LIVENESS_AGENT_ID` to `wt-lane.mjs --launcher-agent <id>`; reques
 arrived. The launcher waiter (`wt-lane-wait.mjs --launcher-agent <id>`) is your wake channel
 for lane-exit events. Arm it as your own background Bash call
 (`run_in_background:true`) before yielding, then handle each event and re-arm until your owned
-work is finished. Set `WT_LAUNCHER_AGENT=<id>` per command for direct gate or suite-lock wrappers.
+work is finished. Set `WT_LAUNCHER_AGENT=<id>` only on commands rooted at `wt-run-gate` or
+`wt-suite-lock run`. These wrappers remove the id from child environments, including any lane
+launched inside the gate. To receive wakes reliably, the delegate must be spawned anonymously
+or named with isolation; a named spawn without isolation is unreliable. On waiter exit 125,
+read the `.final-exit` and `.exit` files for every in-flight gate before re-arming.
 Bound each background wait to 55 minutes or less and re-arm it on expiry; a foreground call
 never exceeds five minutes.
 Consume the final events before marking liveness complete, so handled work stays out of main.

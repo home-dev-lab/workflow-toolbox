@@ -16,7 +16,9 @@ const cli = fileURLToPath(new URL('../../plugin/bin/wt-suite-lock.mjs', import.m
 // Opt in only for scripts that ran unleased before static scheduling was introduced.
 const direct = flags.includes('--unleased-when-disabled') && flags.includes('--static') && !staticLaneEnabled()
 const command = direct ? args : [process.execPath, cli, 'run', ...flags.filter((flag) => flag !== '--unleased-when-disabled'), '--', ...args]
-const child = spawn(command[0], command.slice(1), { stdio: 'inherit', shell: spawnNeedsShell(command[0]) })
+const env = { ...process.env }
+if (direct) delete env.WT_LAUNCHER_AGENT
+const child = spawn(command[0], command.slice(1), { stdio: 'inherit', shell: spawnNeedsShell(command[0]), env })
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
 child.once('error', (error) => { process.stderr.write(`suite lease: ${error.message}\n`); process.exitCode = 2 })
 child.once('exit', (code, signal) => { process.exitCode = code ?? (signal === 'SIGINT' ? 130 : 143) })
