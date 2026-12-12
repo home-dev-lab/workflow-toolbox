@@ -332,19 +332,22 @@ test('run-gate check without a value exits 2 without publishing', (t) => {
 function overlappingEntrypointBody(identity, order) {
   const child = `const fs=await import('node:fs');const release=process.argv[1];
     const watcher=fs.watch('.',()=>{if(fs.existsSync(release)){watcher.close();process.exit(0)}});
-    setTimeout(()=>process.exit(98),5000).unref();fs.writeFileSync(release+'.ready','');`
+    fs.writeFileSync(release+'.ready','');`
   const args = [0, 1].map((index) => ['run', '--', ...command(child), `release-${index}`])
   return `const assert=await import('node:assert/strict'),fs=await import('node:fs');
     const previous=process.env.WT_LAUNCHER_AGENT,identity=${JSON.stringify(identity) ?? 'undefined'};
     const args=${JSON.stringify(args)},order=${JSON.stringify(order)};let calls=[];
-    function ready(file){return new Promise((resolve,reject)=>{
-      const watcher=fs.watch('.',check),timer=setTimeout(()=>{watcher.close();reject(new Error('child readiness timeout'))},5000);
-      function check(){if(fs.existsSync(file)){clearTimeout(timer);watcher.close();resolve()}}check();
+    function ready(file,call){return new Promise((resolve,reject)=>{
+      const watcher=fs.watch('.',check);
+      function check(){if(fs.existsSync(file)){watcher.close();resolve()}}check();
+      Promise.resolve(call).then((code)=>{watcher.close();
+        if(fs.existsSync(file))resolve();else reject(new Error('child exited before ready: '+code))},
+      (error)=>{watcher.close();reject(error)});
     })}
     try {
       if(identity===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=identity;
       calls=args.map(argv=>m.runSuiteLockCliEntrypoint(argv));
-      await Promise.all([0,1].map(index=>ready('release-'+index+'.ready')));
+      await Promise.all([0,1].map(index=>ready('release-'+index+'.ready',calls[index])));
       assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),false,'overlapping calls must keep identity cleared');
       fs.writeFileSync('release-'+order[0],'');assert.equal(await calls[order[0]],0);
       assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),false,'identity must stay cleared until the last overlapping call exits');
@@ -375,9 +378,12 @@ for (const withIdentity of [true, false]) {
 
 function overlapHandshake() {
   return `const assert=await import('node:assert/strict'),fs=await import('node:fs');
-    function ready(file){return new Promise((resolve,reject)=>{
-      const watcher=fs.watch('.',check),timer=setTimeout(()=>{watcher.close();reject(new Error('child readiness timeout'))},5000);
-      function check(){if(fs.existsSync(file)){clearTimeout(timer);watcher.close();resolve()}}check();
+    function ready(file,call){return new Promise((resolve,reject)=>{
+      const watcher=fs.watch('.',check);
+      function check(){if(fs.existsSync(file)){watcher.close();resolve()}}check();
+      Promise.resolve(call).then((code)=>{watcher.close();
+        if(fs.existsSync(file))resolve();else reject(new Error('child exited before ready: '+code))},
+      (error)=>{watcher.close();reject(error)});
     })}`
 }
 
@@ -386,7 +392,7 @@ function overlapCommand(index, parked) {
     const watcher=fs.watch('.',()=>{if(fs.existsSync(release)){
       watcher.close();${parked ? 'fs.writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST,"synthetic park");' : ''}
       process.exit(${parked ? 17 : 23});
-    }});setTimeout(()=>process.exit(98),5000).unref();fs.writeFileSync(release+'.ready','');`)
+    }});fs.writeFileSync(release+'.ready','');`)
 }
 
 function isolatedOverlapArgs(f, index, parked) {
@@ -408,7 +414,7 @@ function controlledOverlapBody(f, args, identities, order, finalIdentity) {
         if(identities[index]===null)delete process.env.WT_LAUNCHER_AGENT;
         else process.env.WT_LAUNCHER_AGENT=identities[index];
         process.env.WT_SUITE_LOCK_DIR=${JSON.stringify(f.root)}+'/queue-'+index;
-        calls.push(m.runSuiteLockCliEntrypoint(args[index]));await ready('release-'+index+'.ready');
+        calls.push(m.runSuiteLockCliEntrypoint(args[index]));await ready('release-'+index+'.ready',calls[index]);
         assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),false,'each entry must clear caller identity');
       }
       for(const index of order){
@@ -471,7 +477,7 @@ function leftInnerOverlapBody(f, args, identities) {
       if(identities[index]===null)delete process.env.WT_LAUNCHER_AGENT;
       else process.env.WT_LAUNCHER_AGENT=identities[index];
       process.env.WT_SUITE_LOCK_DIR=${JSON.stringify(f.root)}+'/queue-'+index;
-      calls[index]=m.runSuiteLockCliEntrypoint(args[index]);await ready('release-'+index+'.ready');
+      calls[index]=m.runSuiteLockCliEntrypoint(args[index]);await ready('release-'+index+'.ready',calls[index]);
     };
     const leave=async(index)=>{fs.writeFileSync('release-'+index,'');assert.equal(await calls[index],23)};
     try {

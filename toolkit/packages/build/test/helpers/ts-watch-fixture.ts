@@ -16,6 +16,7 @@ type Message = { method?: string; id?: number; params?: { pid?: number; request_
 
 function collect(child: ChildProcessWithoutNullStreams) {
   const messages: Message[] = [], events = new EventEmitter()
+  child.once('close', () => events.emit('closed'))
   let buffered = Buffer.alloc(0)
   child.stdout.on('data', (chunk: Buffer) => {
     buffered = Buffer.concat([buffered, chunk])
@@ -36,10 +37,11 @@ function waitFor(check: () => Message | undefined, events: EventEmitter, detail:
   const ready = check()
   if (ready) return Promise.resolve(ready)
   return new Promise<Message>((resolve, reject) => {
-    const cleanup = () => { clearTimeout(timer); events.off('message', receive) }
+    const cleanup = () => { events.off('message', receive); events.off('closed', ended) }
     const receive = () => { const value = check(); if (value) { cleanup(); resolve(value) } }
-    const timer = setTimeout(() => { cleanup(); reject(new Error(`tsserver fixture deadline: ${detail()}`)) }, 25_000)
+    const ended = () => { cleanup(); reject(new Error(`tsserver fixture closed before its reply: ${detail()}`)) }
     events.on('message', receive)
+    events.once('closed', ended)
   })
 }
 
