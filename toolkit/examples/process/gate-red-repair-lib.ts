@@ -158,8 +158,10 @@ export interface Projection {
 /** A diagnosed file may name up to this many causes (one red file can carry failures from several branches). */
 export const MAX_CAUSES_PER_FILE = 3
 
-/** Worst case per verified cause part with one vote: the attempt, its schema salvage, one retry and its salvage. */
-export const VERIFY_AGENTS_PER_PART = 4
+/** Worst case per verified cause part with one vote: the attempt and its schema salvage. The pattern's retry
+ *  burst fires only on a provenance disqualification, which only an external-CLI bridge verifier can trigger, and
+ *  ROLE_ALLOWED_TYPES.verify holds no bridge. Widening that list to a bridge must raise this to 4. */
+export const VERIFY_AGENTS_PER_PART = 2
 
 
 /** Worst-case agent count for one run. The load agent (gate lines + ref-tree head) always runs; one

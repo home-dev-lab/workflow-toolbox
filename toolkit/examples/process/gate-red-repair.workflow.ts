@@ -83,7 +83,8 @@ interface GateRedRepairOutput {
   causeVerification: PartVerdict[]
   /** The leaf fence's probe outcome: null resolvedAgentType means the fence degraded (reported, never assumed). */
   routing: { leafFence: LeafFenceReport }
-  /** The git queries attribution ran and, per cause part (`<file>#<index>`), the commit they decided or why none. */
+  /** The git queries attribution ran and, per cause part (`<file>#<index>`), the commit git decided or why none,
+   *  before verification gates it (a refused part shows its git commit here and its refusal in `unattributed`). */
   attribution: { queries: GitQuery[]; parts: Array<{ part: string; commit: string | null; reason: string }>; couldNotVerify: string }
   causes: Array<Omit<Cause, 'diagnoses'>>
   unattributed: Unattributed[]
@@ -137,13 +138,14 @@ async function attributeAll(
 ): Promise<AttributionMap> {
   const plan = planAttribution({ repo: input.repo, base: gate.base, ref: gate.ref, refTree: input.refTree }, out.diagnoses, input.commits)
   const ran = await runAttribution(rt, input, plan, out.warnings)
-  const verdicts = withVerification(attributeParts(plan, ran.output, input.commits), out.causeVerification)
+  const fromGit = attributeParts(plan, ran.output, input.commits)
   out.attribution = {
     queries: plan.queries,
-    parts: [...verdicts.entries()].map(([part, v]) => ({ part, commit: v.commit?.sha ?? null, reason: v.reason })),
+    parts: [...fromGit.entries()].map(([part, v]) => ({ part, commit: v.commit?.sha ?? null, reason: v.reason })),
     couldNotVerify: ran.couldNotVerify,
   }
-  return verdicts
+  // What git decided stays reported as is; only what feeds grouping (and so the fix stage) is gated by verification.
+  return withVerification(fromGit, out.causeVerification)
 }
 
 /** Per branch, its LAST accepted commit (a later cause on the branch started from the earlier one). */

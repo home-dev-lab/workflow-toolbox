@@ -1959,7 +1959,7 @@ ${request.renderClaim(request.claim)}`;
     return { selected, skippedByLimit: targets.filter((t) => !chosen.has(t.file)).map((t) => t.file) };
   }
   var MAX_CAUSES_PER_FILE = 3;
-  var VERIFY_AGENTS_PER_PART = 4;
+  var VERIFY_AGENTS_PER_PART = 2;
   function projectAgents(input, diagnoseCount) {
     const diagnose = input.stopAfter === "parse" ? 0 : diagnoseCount;
     const attribute = diagnose > 0 ? 1 : 0;
@@ -2383,13 +2383,15 @@ ${request.renderClaim(request.claim)}`;
       ...c.kind === "different-failure" ? [logLine("Base run log for this file", input.baseLogs[c.file])] : [],
       "## Instructions",
       "- Open `causeModule` at `causeLine`: does that code produce the named `failures`? Quote the line you read.",
-      "- Open every import edge's `importer` at its `line`: the line must hold `specifier` byte-for-byte. An edge",
-      "  that does not, or a chain that does not reach `causeModule` from the test file, refutes the claim; name it.",
+      "- Open every import edge's `importer` at its `line`: the line should hold `specifier` byte-for-byte. An edge",
+      "  whose line or specifier is off, or a chain that does not reach `causeModule`, is NOT a refutation: it makes",
+      "  the claim `partially-confirmed` at best; name the edge and what the file really holds.",
       "- In the per-file log, the named `failures` must appear as failing. For a different-failure file they must be",
       "  absent from the base log.",
-      "- `confirmed`: every check holds. `partially-confirmed`: the module and line are right but an edge or a failure",
-      "  name is off (say which). `refuted`: the code there cannot produce the failures. `unverifiable`: a file or log",
-      "  you need is missing (name it). The reason cites the file:line you read."
+      "- `confirmed`: every check holds. `partially-confirmed`: the code at `causeModule`:`causeLine` does produce the",
+      "  failures, but an edge, a line number or a failure name is off (say which). `refuted`: ONLY when the code at",
+      "  `causeModule`:`causeLine` cannot produce the named failures. `unverifiable`: a file or log you need is missing",
+      "  (name it). The reason cites the file:line you read."
     ].join("\n");
   }
   function causeBlock(input, cause) {
@@ -3022,13 +3024,13 @@ ${request.renderClaim(request.claim)}`;
   async function attributeAll(rt, input, gate, out) {
     const plan = planAttribution({ repo: input.repo, base: gate.base, ref: gate.ref, refTree: input.refTree }, out.diagnoses, input.commits);
     const ran = await runAttribution(rt, input, plan, out.warnings);
-    const verdicts = withVerification(attributeParts(plan, ran.output, input.commits), out.causeVerification);
+    const fromGit = attributeParts(plan, ran.output, input.commits);
     out.attribution = {
       queries: plan.queries,
-      parts: [...verdicts.entries()].map(([part, v]) => ({ part, commit: v.commit?.sha ?? null, reason: v.reason })),
+      parts: [...fromGit.entries()].map(([part, v]) => ({ part, commit: v.commit?.sha ?? null, reason: v.reason })),
       couldNotVerify: ran.couldNotVerify
     };
-    return verdicts;
+    return withVerification(fromGit, out.causeVerification);
   }
   function acceptedCommits(fixes) {
     const byBranch = /* @__PURE__ */ new Map();

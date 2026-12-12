@@ -137,13 +137,15 @@ export function verifyClaimPrompt(input: GateRedRepairInput, gate: ParsedGate, c
     ...(c.kind === 'different-failure' ? [logLine('Base run log for this file', input.baseLogs[c.file])] : []),
     '## Instructions',
     '- Open `causeModule` at `causeLine`: does that code produce the named `failures`? Quote the line you read.',
-    '- Open every import edge\'s `importer` at its `line`: the line must hold `specifier` byte-for-byte. An edge',
-    '  that does not, or a chain that does not reach `causeModule` from the test file, refutes the claim; name it.',
+    '- Open every import edge\'s `importer` at its `line`: the line should hold `specifier` byte-for-byte. An edge',
+    '  whose line or specifier is off, or a chain that does not reach `causeModule`, is NOT a refutation: it makes',
+    '  the claim `partially-confirmed` at best; name the edge and what the file really holds.',
     '- In the per-file log, the named `failures` must appear as failing. For a different-failure file they must be',
     '  absent from the base log.',
-    '- `confirmed`: every check holds. `partially-confirmed`: the module and line are right but an edge or a failure',
-    '  name is off (say which). `refuted`: the code there cannot produce the failures. `unverifiable`: a file or log',
-    '  you need is missing (name it). The reason cites the file:line you read.',
+    '- `confirmed`: every check holds. `partially-confirmed`: the code at `causeModule`:`causeLine` does produce the',
+    '  failures, but an edge, a line number or a failure name is off (say which). `refuted`: ONLY when the code at',
+    '  `causeModule`:`causeLine` cannot produce the named failures. `unverifiable`: a file or log you need is missing',
+    '  (name it). The reason cites the file:line you read.',
   ].join('\n')
 }
 

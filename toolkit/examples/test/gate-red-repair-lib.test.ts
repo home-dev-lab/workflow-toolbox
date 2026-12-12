@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   assertWithinCap, diagnoseTargets, findCommit, gateProblems, groupCauses, normalizeModule,
-  parseGateLines, projectAgents, selectTargets, shaMatches,
+  parseGateLines, projectAgents, selectTargets, shaMatches, VERIFY_AGENTS_PER_PART,
 } from '../process/gate-red-repair-lib.js'
 import type { AttributionMap, BatchCommit, CausePart, Diagnosis } from '../process/gate-red-repair-lib.js'
 import { assertRefTree, assessRerun, precheckFix, rejectionContext, rerunWarnings } from '../process/gate-red-repair-assess.js'
@@ -162,22 +162,22 @@ describe('normalizeModule', () => {
 describe('agent cap', () => {
   it('counts the mandatory load and rerun agents and three per fix iteration', () => {
     expect(projectAgents({ stopAfter: 'verify', maxCauses: 4, maxIterations: 2 }, 7)).toEqual({
-      fence: 1, load: 1, diagnose: 7, verify: 1 + 21 * 4, attribute: 1, fixAndCheck: 24, rerun: 1, total: 120,
+      fence: 1, load: 1, diagnose: 7, verify: 1 + 21 * 2, attribute: 1, fixAndCheck: 24, rerun: 1, total: 78,
     })
-    expect(projectAgents({ stopAfter: 'diagnose', maxCauses: 4, maxIterations: 2 }, 2).total).toBe(1 + 1 + 2 + 25 + 1)
+    expect(projectAgents({ stopAfter: 'diagnose', maxCauses: 4, maxIterations: 2 }, 2).total).toBe(1 + 1 + 2 + 13 + 1)
     expect(projectAgents({ stopAfter: 'parse', maxCauses: 4, maxIterations: 2 }, 2)).toMatchObject({ verify: 0, attribute: 0, total: 2 })
   })
 
   it('bounds causes by three per diagnosed file, not one', () => {
-    expect(projectAgents({ stopAfter: 'verify', maxCauses: 50, maxIterations: 2 }, 7).total).toBe(1 + 1 + 7 + 85 + 1 + 21 * 6 + 1)
+    expect(projectAgents({ stopAfter: 'verify', maxCauses: 50, maxIterations: 2 }, 7).total).toBe(1 + 1 + 7 + 43 + 1 + 21 * 6 + 1)
     expect(projectAgents({ stopAfter: 'fix', maxCauses: 50, maxIterations: 1 }, 1).fixAndCheck).toBe(9)
   })
 
   it('refuses a run whose worst case exceeds 1000 agents and admits one at the limit', () => {
     expect(() => assertWithinCap(projectAgents({ stopAfter: 'verify', maxCauses: 400, maxIterations: 3 }, 400))).toThrow(/1000/)
-    // fence 1 + load 1 + 36 diagnose + (1 + 36*3*4) verify + 1 attribute + 88 causes * 2 iterations * 3 = 1000 exactly.
-    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 88, maxIterations: 2 }, 36))).not.toThrow()
-    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 88, maxIterations: 2 }, 37))).toThrow(/1000/)
+    // fence 1 + load 1 + 60 diagnose + (1 + 60*3*2) verify + 1 attribute + 96 causes * 2 iterations * 3 = 1000 exactly.
+    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 96, maxIterations: 2 }, 60))).not.toThrow()
+    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 96, maxIterations: 2 }, 61))).toThrow(/1000/)
   })
 })
 
@@ -349,6 +349,7 @@ function fakeRun(git: GitAnswer, fix: Record<string, unknown> = FIX_CLAIM, verif
 }
 
 interface RunView {
+  attribution?: { parts: Array<{ part: string; commit: string | null }> }
   routing?: { leafFence: { resolvedAgentType: string | null } }
   causeVerification?: Array<{ part: string; verdict: string; reason: string }>
   causes: Array<{ branch: string; commits: string[] }>
@@ -452,14 +453,16 @@ const LEAF = 'workflow-toolbox:leaf'
 const READONLY = 'workflow-toolbox:leaf-readonly'
 
 describe('every agent the run spawns is pinned to a type allowed for its role', () => {
-  it('pins load, diagnose, verify, attribute, fix and check to their default types and the probe to the leaf', async () => {
+  it('pins load, diagnose, verify, attribute, fix and check to their default type, model and effort, and the probe to the leaf', async () => {
     const rt = fakeRun(SAMPLE1_GIT)
     await runView(rt, runArgs({ stopAfter: 'fix' }))
     const routing = parseInput(JSON.parse(runArgs({})) as unknown).routing
     const seen = rt.calls.map((c) => {
       const role = callRole(c.opts?.label ?? '', c.prompt)
-      const want = role === 'probe' ? LEAF : routing[role as keyof typeof routing].agentType
-      return `${role}:${c.opts?.agentType === want ? 'pinned' : `UNPINNED(${String(c.opts?.agentType)})`}`
+      const r = routing[(role === 'probe' ? 'load' : role) as keyof typeof routing]
+      const want = { agentType: role === 'probe' ? LEAF : r.agentType, model: r.model, effort: r.effort }
+      const got = { agentType: c.opts?.agentType, model: c.opts?.model, effort: c.opts?.effort }
+      return `${role}:${JSON.stringify(got) === JSON.stringify(want) ? 'pinned' : `UNPINNED(${JSON.stringify(got)})`}`
     })
     expect([...new Set(seen)].sort()).toEqual(
       ['attribute', 'check', 'diagnose', 'fix', 'load', 'probe', 'verify'].map((r) => `${r}:pinned`),
@@ -482,14 +485,19 @@ describe('a cause is verified refute-first before it is attributed or fixed', ()
     expect(out.causes).toEqual([])
     expect(out.fixes).toEqual([])
     expect(out.unattributed[0]?.reason).toMatch(/refuted.*line 167 holds no realpathSync/)
+    expect(out.attribution?.parts.map((p) => `${p.part}|${p.commit}`)).toEqual([`scripts/merge-train.test.mjs#0|${ROUTE_SHA}`])
     expect(rt.calls.some((c) => callRole(c.opts?.label ?? '', c.prompt) === 'fix')).toBe(false)
   })
 
   it('treats a verifier that could not verify, or returned nothing, as not verified', async () => {
     for (const answer of [{ verdict: 'unverifiable', reason: 'the per-file log is missing' }, null]) {
-      const out = await runView(fakeRun(SAMPLE1_GIT, FIX_CLAIM, answer), runArgs({ stopAfter: 'fix' }))
+      const rt = fakeRun(SAMPLE1_GIT, FIX_CLAIM, answer)
+      const out = await runView(rt, runArgs({ stopAfter: 'fix' }))
       expect(out.fixes).toEqual([])
       expect(out.unattributed[0]?.reason).toMatch(/not verified/)
+      // The worst spawn path (a dead vote, then its salvage) for one part stays within the per-part projection.
+      const verifyCalls = rt.calls.filter((c) => callRole(c.opts?.label ?? '', c.prompt) === 'verify').length
+      expect(verifyCalls).toBeLessThanOrEqual(1 + VERIFY_AGENTS_PER_PART)
     }
   })
 })
