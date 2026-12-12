@@ -84,28 +84,25 @@ const POLL_POLICY = 'Round 5 hands the reservation state to the machine reading 
 const POLL_LOCK = 'R5 publication rechecks the sensors after beforePublish'
 const WATCHDOG_POLICY = 'Round 5 makes the elected watchdog confirm its ownership first and take machine samples from the Windows memory reader it owns.'
 const WATCHDOG_LOCK = 'watchdog main owns and closes its WSL reader'
-// The exclusion fix changed two more on purpose: a Windows holder past --stale-s needs process-identity proof,
-// and the holder publication reads its own write back and abandons only an empty lock.d.
+// The exclusion fix changed one more on purpose: a Windows holder past --stale-s needs process-identity proof.
+// Its tryTakeLock change is recorded instead (--capture-publication), so that function is compared in full.
 const STALE_POLICY = 'Past --stale-s a Windows holder is stale only when the process table shows its PID now names a process created after it published; age alone never reclaims it.'
 const STALE_LOCK = 'suite-lock-exclusion: a live Windows holder past staleS is kept; identity evidence decides'
-const PUBLISH_POLICY = 'tryTakeLock now takes options and hands the publication to publishHolderFile (exclusive open, write through that descriptor, read-back), so its outgoing calls differ; its result or error stays the recorded one, which sameOutcome asserts.'
-const DENIED_POLICY = 'A failed publication no longer removes lock.d recursively: abandonFailedPublication keeps a replacement holder; the thrown error stays the recorded one, which sameOutcome asserts.'
-const PUBLISH_LOCK = 'suite-lock-exclusion: suspended publication, failed publication and adoption tests'
 const policyExclusions = [
   ...['ok', 'stale', 'unknown', 'floor', 'not-head', 'replacement-waits'].map((mode) =>
     ({ function: 'pollReservationLease', variant: { mode }, policy: POLL_POLICY, lock: POLL_LOCK })),
   ...['ok', 'unknown', 'idle', 'busy'].map((mode) =>
     ({ function: 'main', variant: { mode }, policy: WATCHDOG_POLICY, lock: WATCHDOG_LOCK })),
-  { function: 'holderIsStale', variant: { platform: 'win32', foreign: null, gone: false, age: 100000000 }, policy: STALE_POLICY, lock: STALE_LOCK },
-  ...['ok', 'publish-gone', 'publish-exists', 'publish-denied'].map((mode) => ({ function: 'tryTakeLock', variant: { mode },
-    policy: mode === 'publish-denied' ? DENIED_POLICY : PUBLISH_POLICY, lock: PUBLISH_LOCK, sameOutcome: true })),
+  // The fixture's process table proves nothing, so the new policy keeps the holder: pinned, so a broken
+  // fixture (a missing stub throwing) cannot pass as a difference.
+  { function: 'holderIsStale', variant: { platform: 'win32', foreign: null, gone: false, age: 100000000 }, policy: STALE_POLICY, lock: STALE_LOCK,
+    outcome: { result: false } },
 ]
 const AUTHORIZED_EXCLUSIONS = [
   'pollReservationLease:ok', 'pollReservationLease:stale', 'pollReservationLease:unknown', 'pollReservationLease:floor',
   'pollReservationLease:not-head', 'pollReservationLease:replacement-waits',
   'main:ok', 'main:unknown', 'main:idle', 'main:busy',
   'holderIsStale:{"platform":"win32","foreign":null,"gone":false,"age":100000000}',
-  'tryTakeLock:ok', 'tryTakeLock:publish-gone', 'tryTakeLock:publish-exists', 'tryTakeLock:publish-denied',
 ]
 const helpers = ['holderAgeExpired', 'windowsHolderReused', 'unpublishedLockDisappeared', 'sameLegacyInstance', 'queueClassFields',
   'coveredBrokerToken', 'windowsExecutableInDirectories', 'hasWindowsPath', 'reservationStatusLines',
@@ -166,11 +163,18 @@ if (process.argv.includes('--capture')) {
   reference[file].recordCommandSignal = current[file].recordCommandSignal
   writeFileSync(referenceFile, JSON.stringify(reference, null, 2) + '\n')
   console.log('Captured signal-forwarding extraction reference; earlier references retained.')
+} else if (process.argv.includes('--capture-publication')) {
+  const reference = JSON.parse(readFileSync(referenceFile, 'utf8'))
+  const file = 'suite-lock.mjs'
+  reference[file].tryTakeLock = current[file].tryTakeLock
+  reference[file].unpublishedLockDisappeared = current[file].unpublishedLockDisappeared
+  writeFileSync(referenceFile, JSON.stringify(reference, null, 2) + '\n')
+  console.log('Captured holder-publication reference; earlier references retained.')
 } else {
   const reference = JSON.parse(readFileSync(referenceFile, 'utf8'))
   test('quality extraction preserves values, errors, reads, writes, this and outgoing call order', async () => {
     assert.deepEqual(policyExclusions.map(({ function: name, variant }) => `${name}:${variant.mode ?? JSON.stringify(variant)}`),
-      AUTHORIZED_EXCLUSIONS, 'policy exclusions must remain exactly the fifteen authorized cases')
+      AUTHORIZED_EXCLUSIONS, 'policy exclusions must remain exactly the eleven authorized cases')
     const count = await compareTargets(reference, targets)
     console.log(`DIFFERENTIAL_CASES=${count} FUNCTIONS=${Object.values(targets).flat().length}`)
   })
@@ -191,9 +195,7 @@ async function compareTargets(reference, selected) {
   for (const [file, names] of Object.entries(selected)) {
       for (const name of names) {
         for (const variant of variants(name)) {
-          const beforeHelpers = reference === roundSevenReference ? { ...current[file], ...reference[file] }
-            : name === 'forward' ? { recordCommandSignal: reference[file].recordCommandSignal } : {}
-          const before = await execute(reference[file][name], name, beforeHelpers, variant)
+          const before = await execute(reference[file][name], name, recordedHelpers(reference, file, name), variant)
           const body = comparisonBody(file, name)
           const after = await execute(body, name, current[file], variant)
           const exclusion = policyExclusions.find((entry) => entry.function === name && JSON.stringify(entry.variant) === JSON.stringify(variant))
@@ -213,13 +215,21 @@ async function compareTargets(reference, selected) {
   return count
 }
 
-// An excluded case must still differ; one whose policy changed only its calls must keep its recorded result.
+// The helpers a recorded body runs with: those recorded beside it, never the current ones.
+function recordedHelpers(reference, file, name) {
+  if (reference === roundSevenReference) return { ...current[file], ...reference[file] }
+  if (name === 'forward') return { recordCommandSignal: reference[file].recordCommandSignal }
+  if (name === 'tryTakeLock') return { unpublishedLockDisappeared: reference[file].unpublishedLockDisappeared }
+  return {}
+}
+
+// An excluded case must still differ; one with a pinned outcome must reach exactly that result, without error.
 function checkExclusion(exclusion, after, before) {
   const name = exclusion.function
   assert.notDeepEqual(after, before, `${name} exclusion must still differ; remove an obsolete policy exclusion`)
-  if (!exclusion.sameOutcome) return
-  assert.deepEqual({ result: after.result, error: after.error }, { result: before.result, error: before.error },
-    `${name} ${JSON.stringify(exclusion.variant)} changed only its calls; its result and error must stay the recorded ones`)
+  if (!exclusion.outcome) return
+  assert.deepEqual({ result: after.result, error: after.error }, { result: exclusion.outcome.result, error: undefined },
+    `${name} ${JSON.stringify(exclusion.variant)} must reach its pinned outcome`)
 }
 
 function comparisonBody(file, name) {
@@ -261,7 +271,7 @@ function legacyVariants(name) {
     .flatMap((left) => [null, undefined, {}, { leaseId: 'x' }, { pid: 2, startedAt: 'a' }].map((right) => ({ left, right })))
   if (name === 'holderIsStale') return ['linux', 'win32'].flatMap((platform) => [null, true, false].flatMap((foreign) =>
     [false, true].flatMap((gone) => [0, 100_000_000].map((age) => ({ platform, foreign, gone, age })))))
-  if (name === 'tryTakeLock') return ['ok', 'exists', 'denied', 'reclaim', 'publish-gone', 'publish-exists', 'publish-denied'].map((mode) => ({ mode }))
+  if (name === 'tryTakeLock') return ['ok', 'exists', 'denied', 'reclaim', 'publish-gone', 'publish-exists', 'publish-denied', 'publish-unconfirmed'].map((mode) => ({ mode }))
   if (name === 'waiterRecord') return [true, false].flatMap((light) => ['release', 'P1', 'P2'].map((priority) => ({ light, priority })))
   if (name === 'coveredSuiteLease') return ['none', 'broker', 'broker-static', 'main', 'reservation', 'static', 'lost'].flatMap((mode) => [true, false].map((staticRequest) => ({ mode, staticRequest })))
   if (name === 'resolveWindowsExecutable') return ['node', 'dir/node', 'dir\\node', 'absent'].flatMap((executable) => [true, false].map((found) => ({ executable, found })))
@@ -286,7 +296,7 @@ const copy = (value) => value === undefined ? '[undefined]' : JSON.parse(JSON.st
 
 async function execute(body, name, extra, variant) {
   const trace = []
-  const environment = fixture(name, variant, trace, body)
+  const environment = fixture(name, variant, trace)
   const helperCode = helpers.filter((helper) => helper !== name && extra[helper]).map((helper) => extra[helper]).join('\n')
   const run = vm.runInNewContext(`${helperCode}\n${body}\n${name}`, environment.globals)
   let result
@@ -297,7 +307,7 @@ async function execute(body, name, extra, variant) {
   return { result: result === undefined ? '[undefined]' : copy(result), error, calls, effects: copy(environment.effects) }
 }
 
-function fixture(name, variant, trace, body) {
+function fixture(name, variant, trace) {
   const effects = {}
   const call = (key, implementation = () => undefined) => function (...args) {
     const receiver = this === undefined ? 'undefined' : Object.keys(this).sort().join('|')
@@ -314,8 +324,6 @@ function fixture(name, variant, trace, body) {
   })
   const args = Object.values(roundSevenTargets).flat().includes(name)
     ? roundSevenFixture(name, variant, globals, call, trace) : functionFixture(name, variant, globals, call, effects, trace)
-  // The recorded tryTakeLock took the publication hook itself as its third argument; the current one takes options.
-  if (name === 'tryTakeLock' && !/^function tryTakeLock\([^)]*\boptions\)/.test(body)) args[2] = args[2].beforePublish
   return { globals, args, effects }
 }
 
@@ -438,10 +446,11 @@ function forwardFixture(v, g, call, effects, trace) {
 
 function lockFixture(v, g, call) {
   const fail = (code) => { throw Object.assign(new Error(code), { code }) }
-  const publish = () => { if (v.mode.startsWith('publish-')) fail({ 'publish-gone': 'ENOENT', 'publish-exists': 'EEXIST', 'publish-denied': 'EACCES' }[v.mode]) }
+  const refusal = { 'publish-gone': 'ENOENT', 'publish-exists': 'EEXIST', 'publish-denied': 'EACCES' }[v.mode]
+  const publish = () => { if (refusal) fail(refusal) }
   Object.assign(g, { mkdirSync: call('mkdir', () => { if (v.mode === 'exists') fail('EEXIST'); if (v.mode === 'denied') fail('EACCES') }),
     reclaimInFlight: call('reclaim', () => v.mode === 'reclaim'), abandonEmptyLockDir: call('abandon'), rmSync: call('remove'),
-    writeFileSync: call('write', publish), publishHolderFile: call('publish', () => publish() ?? true),
+    writeFileSync: call('write', publish), publishHolderFile: call('publish', () => publish() ?? (v.mode === 'publish-unconfirmed' ? 'unconfirmed' : true)),
     abandonFailedPublication: call('abandonFailed') })
   return ['/root/lock.d', { leaseId: 'fixture' }, { beforePublish: call('before') }]
 }

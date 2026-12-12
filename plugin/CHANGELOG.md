@@ -15,15 +15,20 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 - The machine suite lock's holder publication no longer grants twice. An acquirer suspended
   between creating `holder.json` and writing it now writes through the descriptor that created the
-  file, reads its holder back, and takes the lock only if it is still the published one. Otherwise
-  the publication stays pending: it is adopted if a put-back makes it the lock again, or removed
-  when the acquirer stops waiting (retried for up to three seconds while the lock section is busy,
-  with a stderr line if it gives up). A failed close also keeps the publication pending. A failed
-  write no longer leaves a `lock.d` that blocks every waiter for a minute: the holder is serialised
-  before the file is created, and on a write error the acquirer removes its own file only while
-  that name still is its file, then removes `lock.d` only while empty, so it never deletes another
-  acquirer's holder. The fix covers acquirers' holder publication; the reservation fence and the
-  static semaphore root fence still write `holder.json` without the read-back.
+  file, reads its holder back, and takes the lock only if it is still the published one. Otherwise,
+  or when closing the file failed, the publication stays pending: it is adopted if a put-back makes
+  it the lock again, or removed when the acquirer stops waiting. That removal is retried while the
+  lock section is busy, a lock directory is still set aside, moving `lock.d` aside stays busy, or a
+  transient `EPERM`, `EACCES` or `EBUSY` occurs; new attempts start for up to three seconds, and one
+  attempt can run longer while a put-back waits. At that bound, or on any other error, a final line
+  says that the unconfirmed publication may remain. The holder is now serialised before its file is created.
+  On a write error the acquirer empties its own file, then, inside the lock section that reclaimers
+  hold while they move `lock.d`, removes the file only while that name still is its file and
+  removes `lock.d` only while empty. When the section is busy or the name no longer matches, the
+  empty file stays and the one-minute bound for a half-created `lock.d` clears it: a stall, never a
+  second grant. The section's own one-minute expiry bounds that guarantee, as it does for reclaims.
+  The fix covers acquirers' holder publication; the reservation fence and the static semaphore root
+  fence still write `holder.json` without the read-back.
 - On Windows, a live holder older than `--stale-s` is no longer reclaimed on age alone: the waiter
   reads the process table and reclaims only when the holder's PID now names a process created more
   than five seconds after the holder recorded itself (the tolerance absorbs clock differences).

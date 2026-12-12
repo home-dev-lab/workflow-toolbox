@@ -13,6 +13,7 @@ import { suiteLockEnv } from './helpers/suite-lock-env.js'
 // mutated or not, can reach a live queue or start a process.
 const lock = await import(new URL('../../../../plugin/bin/lib/suite-lock.mjs', import.meta.url).href)
 const publication = await import(new URL('../../../../plugin/bin/lib/host/suite-lock-publication.mjs', import.meta.url).href)
+const lockSection = await import(new URL('../../../../plugin/bin/lib/host/suite-lock-section.mjs', import.meta.url).href)
 
 type Options = Record<string, unknown>
 type Row = { pid: number, startTime?: number }
@@ -252,7 +253,7 @@ describe.skipIf(process.platform === 'win32')('a publication whose lock.d was mo
 })
 
 // Replaces one node:fs function for the duration of `run`; ESM importers see it through syncBuiltinESMExports.
-async function withFsStub<T>(name: 'openSync' | 'closeSync', stub: (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown, run: () => Promise<T>) {
+async function withFsStub<T>(name: 'openSync' | 'closeSync' | 'lstatSync' | 'mkdirSync', stub: (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown, run: () => Promise<T>) {
   const real = fs[name] as (...args: unknown[]) => unknown
   Object.defineProperty(fs, name, { configurable: true, writable: true, value: stub(real) })
   syncBuiltinESMExports()
@@ -264,6 +265,19 @@ async function withFsStub<T>(name: 'openSync' | 'closeSync', stub: (real: (...ar
 
 const failure = (code: string) => Object.assign(new Error(`test: ${code}`), { code })
 
+// Fails the next closeSync once armed (the descriptor is still closed), then runs `then`.
+function closeFailsOnce(then: () => void = () => undefined) {
+  let armed = false
+  const stub = (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+    if (!armed) return real(...args)
+    armed = false
+    real(...args)
+    then()
+    throw failure('EIO')
+  }
+  return { arm: () => { armed = true }, stub }
+}
+
 describe('a failed publication leaves nothing behind', () => {
   it('a write failure removes its own holder file and lock.d at once', async () => {
     const root = tempRoot('write-fails')
@@ -272,10 +286,18 @@ describe('a failed publication leaves nothing behind', () => {
     expect(existsSync(join(root, 'lock.d'))).toBe(false)
   })
 
-  it('a holder that cannot be serialised never creates the holder file', () => {
+  it('a holder that cannot be serialised never opens the holder file', async () => {
     const lockDir = join(tempRoot('unserialisable'), 'lock.d')
     mkdirSync(lockDir)
-    expect(() => publication.publishHolderFile(lockDir, { leaseId: 'big', size: 1n })).toThrow(TypeError)
+    let opened = 0
+    const count = (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+      if (String(args[0]).startsWith(lockDir)) opened += 1
+      return real(...args)
+    }
+    await withFsStub('openSync', count, async () => {
+      expect(() => publication.publishHolderFile(lockDir, { leaseId: 'big', size: 1n })).toThrow(TypeError)
+    })
+    expect(opened, 'serialisation fails before the exclusive open').toBe(0)
     expect(readdirSync(lockDir)).toEqual([])
   })
 
@@ -288,18 +310,18 @@ describe('a failed publication leaves nothing behind', () => {
     await expect(withFsStub('openSync', refuse, () => onFakeTimers(start, ['Date']))).rejects.toMatchObject({ code: 'EACCES' })
     expect(existsSync(join(root, 'lock.d'))).toBe(false)
   })
+})
 
-  it('a failed close keeps the publication pending, so the acquirer adopts it', async () => {
+describe('a failed close is not a grant', () => {
+  it('keeps the publication pending, so the acquirer adopts it on a later poll', async () => {
     const root = tempRoot('close-fails')
-    let armed = false
-    const failOnce = (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
-      if (!armed) return real(...args)
-      armed = false
-      real(...args)
-      throw failure('EIO')
-    }
-    const start = () => acquire(root, { waitS: 0.2, staleS: 0.2, pollMs: 1, afterHolderOpen: () => { armed = true } })
-    const { result: lease } = await withFsStub('closeSync', failOnce, () => onFakeTimers(start))
+    const events: string[] = []
+    const close = closeFailsOnce(() => events.push('close failed'))
+    const start = () => acquire(root, { waitS: 0.2, staleS: 0.2, pollMs: 1, afterHolderOpen: close.arm,
+      onQueuePlace: () => events.push('poll'), afterPublish: () => events.push('grant') })
+    const { result: lease } = await withFsStub('closeSync', close.stub, () => onFakeTimers(start))
+    expect(events.slice(events.indexOf('close failed'), events.indexOf('grant') + 1), 'a poll runs between the failed close and the grant')
+      .toEqual(['close failed', 'poll', 'grant'])
     expect(lock.readSuiteLock({ root }).holder?.leaseId).toBe(lease.holder.leaseId)
   })
 })
@@ -330,5 +352,115 @@ describe.skipIf(process.platform === 'win32')('abandoning a pending publication 
     expect(pauses, 'the section was busy at least once').toBeGreaterThan(0)
     expect(existsSync(join(root, 'lock.d'))).toBe(false)
     expect(asides(root)).toEqual([])
+  })
+})
+
+// A reclaimer moves lock.d only while it holds the lock section (as removeJudgedInstance does), then another
+// acquirer publishes there. Returns the section's answer: RECLAIM_BUSY while someone else holds it.
+function reclaimAndRepublish(root: string, replacement: string) {
+  return lockSection.claimSuiteSection(root, () => {
+    renameSync(join(root, 'lock.d'), join(root, 'lock.d.reclaimed-test'))
+    mkdirSync(join(root, 'lock.d'))
+    writeFileSync(holderFile(root), replacement)
+    return true
+  })
+}
+
+const holderText = (root: string) => existsSync(holderFile(root)) ? readFileSync(holderFile(root), 'utf8') : null
+
+// POSIX only: Windows refuses to rename lock.d while holder.json is open.
+describe.skipIf(process.platform === 'win32')('a failed publication removes its holder only inside the lock section', () => {
+  const replacement = `${JSON.stringify(liveHolder('replacement'), null, 2)}\n`
+
+  it('a reclaim between its identity check and its removal cannot delete a holder published meanwhile', async () => {
+    const root = tempRoot('discard-race')
+    const error = diskFull()
+    let armed = false
+    let reclaim: unknown
+    const reclaimAfterCheck = (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+      const stat = real(...args)
+      if (armed && String(args[0]) === holderFile(root)) { armed = false; reclaim = reclaimAndRepublish(root, replacement) }
+      return stat
+    }
+    const start = () => acquire(root, { waitS: 60, afterHolderOpen: () => { armed = true; throw error } })
+    await expect(withFsStub('lstatSync', reclaimAfterCheck, start)).rejects.toBe(error)
+    expect(holderText(root), 'a holder published meanwhile survives').toBe(reclaim === lockSection.RECLAIM_BUSY ? null : replacement)
+    expect(reclaim, 'the reclaimer waits for the section the failing publisher holds').toBe(lockSection.RECLAIM_BUSY)
+  })
+
+  it('a busy section leaves the emptied holder file in place', async () => {
+    const root = tempRoot('discard-busy')
+    const error = diskFull()
+    const afterHolderOpen = () => { mkdirSync(join(root, 'reclaim.d')); throw error }
+    await expect(acquire(root, { waitS: 60, afterHolderOpen })).rejects.toBe(error)
+    expect(holderText(root), 'only the empty file is left, for the half-created bound to clear').toBe('')
+  })
+})
+
+// A canonical pending publication (its close failed) whose acquisition is aborted before the next poll.
+// `sectionNow` and `sectionPause` keep the bounded retry on a fake clock; each pause records itself.
+function abortedPendingPublication(root: string, onAbort: () => void = () => undefined) {
+  const controller = new AbortController()
+  const close = closeFailsOnce(() => { controller.abort(); onAbort() })
+  const clock = { now: 0, pauses: 0, notices: [] as string[] }
+  const options = { waitS: 60, signal: controller.signal, afterHolderOpen: close.arm, onWait: (line: string) => clock.notices.push(line),
+    sectionNow: () => clock.now, sectionPause: (ms: number) => { clock.pauses += 1; clock.now += ms } }
+  const run = (extra: Options = {}) => withFsStub('closeSync', close.stub, () => onFakeTimers(() => acquire(root, { ...options, ...extra })))
+  return { clock, run }
+}
+
+describe.skipIf(process.platform === 'win32')('abandoning a canonical pending publication retries until it is removed', () => {
+  it('retries while the lock section is busy', async () => {
+    const root = tempRoot('abandon-section-busy')
+    const pending = abortedPendingPublication(root, () => mkdirSync(join(root, 'reclaim.d')))
+    const sectionPause = (ms: number) => { pending.clock.pauses += 1; pending.clock.now += ms; rmSync(join(root, 'reclaim.d'), { recursive: true, force: true }) }
+    await expect(pending.run({ sectionPause })).rejects.toMatchObject({ code: 'ABORT_ERR' })
+    expect(pending.clock.pauses, 'the section was busy at least once').toBeGreaterThan(0)
+    expect(existsSync(join(root, 'lock.d'))).toBe(false)
+  })
+
+  it('retries when moving the lock directory aside stays busy', async () => {
+    const root = tempRoot('abandon-rename-busy')
+    let refusals = 4
+    const reclaimRename = (from: string, to: string) => { if (refusals-- > 0) throw failure('EBUSY'); renameSync(from, to) }
+    // The rename retry's own short pause is stubbed, so the test never sleeps.
+    const wait = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out')
+    const pending = abortedPendingPublication(root)
+    let waits = 0
+    try {
+      await expect(pending.run({ reclaimRename })).rejects.toMatchObject({ code: 'ABORT_ERR' })
+    } finally { waits = wait.mock.calls.length; wait.mockRestore() }
+    expect(waits, 'the busy rename paused between attempts').toBeGreaterThan(0)
+    expect(pending.clock.pauses, 'one busy removal, then a retry').toBeGreaterThan(0)
+    expect(existsSync(join(root, 'lock.d'))).toBe(false)
+  })
+})
+
+// Refuses creating the lock section with `code`, `times` times, once armed.
+function sectionRefused(root: string, code: string, times: number) {
+  const state = { armed: false, left: times }
+  const stub = (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+    if (state.armed && state.left > 0 && String(args[0]) === join(root, 'reclaim.d')) { state.left -= 1; throw failure(code) }
+    return real(...args)
+  }
+  return { state, stub }
+}
+
+describe.skipIf(process.platform === 'win32')('abandoning a pending publication when the lock section throws', () => {
+  it('retries a transient refusal, then removes the publication', async () => {
+    const root = tempRoot('abandon-transient')
+    const refusal = sectionRefused(root, 'EPERM', 1)
+    const pending = abortedPendingPublication(root, () => { refusal.state.armed = true })
+    await expect(withFsStub('mkdirSync', refusal.stub, () => pending.run())).rejects.toMatchObject({ code: 'ABORT_ERR' })
+    expect(refusal.state.left, 'the transient refusal happened').toBe(0)
+    expect(existsSync(join(root, 'lock.d'))).toBe(false)
+  })
+
+  it('names the leftover when another error stops it, and keeps the acquisition\'s own outcome', async () => {
+    const root = tempRoot('abandon-error')
+    const refusal = sectionRefused(root, 'EINVAL', Number.POSITIVE_INFINITY)
+    const pending = abortedPendingPublication(root, () => { refusal.state.armed = true })
+    await expect(withFsStub('mkdirSync', refusal.stub, () => pending.run())).rejects.toMatchObject({ code: 'ABORT_ERR' })
+    expect(pending.clock.notices.filter((line) => line.includes('unconfirmed holder publication'))).toHaveLength(1)
   })
 })

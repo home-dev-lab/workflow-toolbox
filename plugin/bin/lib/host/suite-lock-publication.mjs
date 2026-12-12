@@ -1,6 +1,7 @@
 import { closeSync, fstatSync, ftruncateSync, lstatSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { abandonEmptyLockDir, readHolderIn } from './suite-lock-queue.mjs'
+import { claimSuiteSection } from './suite-lock-section.mjs'
 
 // The same acquisition: leaseId names it, startedAt tells two publications of one lease apart.
 export const samePublication = (left, right) => Boolean(left?.leaseId) && left.leaseId === right?.leaseId && left.startedAt === right?.startedAt
@@ -22,24 +23,36 @@ export function publishHolderFile(lockDir, holder, options = {}) {
     options.afterHolderOpen?.()
     writeFileSync(fd, text)
   } catch (error) {
-    discardOwnHolder(fd, file)
+    discardOwnHolder(fd, lockDir, file)
     throw error
   }
   const closed = attempt(() => closeSync(fd))
   return closed && samePublication(readHolderIn(lockDir), holder) ? true : 'unconfirmed'
 }
 
-// Empties the file this writer created, removes its name only while that name still is this file
-// (never a replacement another acquirer published there), then closes it, so the caller can remove
-// the then-empty lock.d. bigint keeps 64-bit file ids exact where a number would round them.
-function discardOwnHolder(fd, file) {
+// Empties the file this writer created, then, inside the lock section, removes its name and the then-empty
+// lock.d only while that name still is this file. Reclaimers move lock.d only while they hold the section,
+// so the name checked there cannot be swapped before it is removed, however long this writer is paused.
+// When the section is busy or cannot be claimed, the empty file stays: an empty holder reads as
+// half-created and is cleared by that bound, a stall rather than a second grant. bigint keeps 64-bit
+// file ids exact where a number would round them.
+function discardOwnHolder(fd, lockDir, file) {
+  const descriptor = { fd, open: true }
   attempt(() => ftruncateSync(fd, 0))
-  attempt(() => {
-    const own = fstatSync(fd, { bigint: true })
-    const named = lstatSync(file, { bigint: true, throwIfNoEntry: false })
-    if (named && named.dev === own.dev && named.ino === own.ino) unlinkSync(file)
-  })
-  attempt(() => closeSync(fd))
+  attempt(() => claimSuiteSection(path.dirname(lockDir), () => removeOwnHolder(descriptor, lockDir, file)))
+  if (descriptor.open) attempt(() => closeSync(fd))
+}
+
+// Runs inside the lock section. The descriptor is closed before the unlink, so Windows can remove the
+// directory once the name is gone.
+function removeOwnHolder(descriptor, lockDir, file) {
+  const own = fstatSync(descriptor.fd, { bigint: true })
+  const named = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!named || named.dev !== own.dev || named.ino !== own.ino) return
+  descriptor.open = false
+  closeSync(descriptor.fd)
+  unlinkSync(file)
+  abandonEmptyLockDir(lockDir)
 }
 
 // After a failed publication: remove lock.d only while it is empty. A recursive removal here could

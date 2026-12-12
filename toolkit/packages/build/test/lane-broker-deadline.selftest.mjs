@@ -261,23 +261,37 @@ test('native-aggregate: provisional mutex ownership never pauses through a publi
   broker = createSuiteLockBroker({ runId: '1-1', env: { WT_SUITE_LOCK_DIR: h.lock, WT_SUITE_LOCK_STATIC_LANE: '0' } })
   const socket = join(h.root, 'broker.sock'), lockDir = join(h.lock, 'lock.d')
   broker.listen(socket); await once(broker, 'listening')
-  const write = fs.writeFileSync, remove = fs.rmSync
-  let provisional = false
-  t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-    if (file === join(lockDir, 'holder.json')) { provisional = true; throw Object.assign(new Error('fixture publication denied'), { code: 'EPERM' }) }
-    return write(file, ...args)
+  const holderFile = join(lockDir, 'holder.json'), open = fs.openSync, write = fs.writeFileSync, unlink = fs.unlinkSync
+  let provisional = false, cleanupDenied = false, holderFd
+  // The holder is created exclusively, then written through its descriptor: fail that write, then deny
+  // the removal of the half-created holder, so the lock directory stays behind.
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = open(file, ...args)
+    if (file === holderFile) holderFd = fd
+    return fd
   })
-  t.mock.method(fs, 'rmSync', (file, ...args) => { if (file === lockDir) throw Object.assign(new Error('fixture cleanup denied'), { code: 'EPERM' }); return remove(file, ...args) })
+  t.mock.method(fs, 'writeFileSync', (target, ...args) => {
+    if (holderFd !== undefined && target === holderFd) { provisional = true; throw Object.assign(new Error('fixture publication denied'), { code: 'EPERM' }) }
+    return write(target, ...args)
+  })
+  t.mock.method(fs, 'unlinkSync', (file, ...args) => {
+    if (file === holderFile) { cleanupDenied = true; throw Object.assign(new Error('fixture cleanup denied'), { code: 'EPERM' }) }
+    return unlink(file, ...args)
+  })
   syncBuiltinESMExports()
   h.evidence(() => broker.queueState('1-1'))
   client = net.createConnection(socket)
-  client.on('data', () => {})
+  let received = ''
+  client.on('data', (chunk) => { received += chunk })
   await once(client, 'connect')
   client.write(`${JSON.stringify({ argv: ['fixture'], waitS: 1 })}\n`)
   await until(() => provisional)
   assert.equal(h.terminal.length, 0)
   await h.tick(450)
   assert.equal(provisional, true, 'the real acquisition must have taken its private provisional mutex')
+  assert.equal(cleanupDenied, true, 'the failed publication must have tried, and been denied, its cleanup')
+  await until(() => received.includes('fixture publication denied'))
+  assert.doesNotMatch(received, /granted/, 'a failed publication must reach the client as its error, never as a grant')
   assert.equal(h.terminal[0]?.[0], 126, 'a provisional owner must not masquerade as a queued request')
 })
 

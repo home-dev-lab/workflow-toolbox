@@ -477,16 +477,34 @@ function takePendingHolder(state) {
 }
 
 // The acquisition ends without adopting its unconfirmed publication: put any saved lock.d back first,
-// then remove the canonical one only while it still carries that exact publication. A busy section or
-// a lock.d still set aside is retried for a bounded time; at the bound the leftover is named on stderr.
-// The acquisition's own outcome (lease, timeout, abort) is never replaced by an error from here.
+// then remove the canonical one only while it still carries that exact publication. A busy section, a
+// lock.d still set aside, a busy rename or a transient filesystem error is retried for a bounded time;
+// at the bound, or on any other error, the leftover is named once. The acquisition's own outcome (lease,
+// timeout, abort) is never replaced by an error from here.
 function abandonPendingPublication(state, options) {
   const holder = takePendingHolder(state)
   if (!holder) return
+  let outcome
   try {
-    const outcome = retryWhileBusy(() => removePendingPublication(state, holder, options),
+    outcome = retryWhileBusy(() => attemptPendingRemoval(state, holder, options),
       { sectionNow: options.sectionNow, sectionPause: options.sectionPause })
-    if (outcome === RECLAIM_BUSY) process.stderr.write('wt-suite-lock: lock section busy; an unconfirmed holder publication may remain until its process exits or release --force\n')
+  } catch { /* reported below */ }
+  if (outcome !== true) reportPendingLeftover(options)
+}
+
+const PENDING_REMOVAL_FAILED = Symbol('pending removal failed')
+
+function attemptPendingRemoval(state, holder, options) {
+  try { return removePendingPublication(state, holder, options) } catch (error) {
+    return TRANSIENT_FS_CODES.has(error?.code) ? RECLAIM_BUSY : PENDING_REMOVAL_FAILED
+  }
+}
+
+function reportPendingLeftover(options) {
+  const line = 'wt-suite-lock: an unconfirmed holder publication may remain until its process exits or release --force'
+  try {
+    if (options.onWait) options.onWait(line)
+    else process.stderr.write(`${line}\n`)
   } catch { /* best effort, see above */ }
 }
 
@@ -494,8 +512,8 @@ function removePendingPublication(state, holder, options) {
   if (!recoverSavedSuiteLocks(state.root, options)) return RECLAIM_BUSY
   return withReclaimSection(state.root, () => {
     const current = readHolderIn(state.lockDir)
-    if (samePublication(current, holder)) removeJudgedInstance(state.lockDir, current, options, () => undefined)
-    return true
+    if (!samePublication(current, holder)) return true
+    return removeJudgedInstance(state.lockDir, current, options, () => undefined) ? true : RECLAIM_BUSY
   })
 }
 
