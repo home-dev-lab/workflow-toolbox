@@ -16,6 +16,7 @@ import { parseInput, ROLE_ALLOWED_TYPES } from '../process/gate-red-repair-input
 import { ROLES } from '../process/gate-red-repair-lib.js'
 import { attributeParts, pickCommit, planAttribution } from '../process/gate-red-repair-attribution.js'
 import { withVerification } from '../process/gate-red-repair-verify.js'
+import { verifyClaimPrompt } from '../process/gate-red-repair-prompts.js'
 
 const BASE = '591c078608f660fd925b1ac27b3555d1fefc94b8'
 const REF = '84a8f7d84323cba4de0e59d39e56aedb5bc12385'
@@ -563,5 +564,26 @@ describe('review round: duplicate files, per-file verdicts, verifier routing', (
 
   it('allows the verify role no external bridge type (the per-part spawn bound assumes none)', () => {
     expect(ROLE_ALLOWED_TYPES.verify.filter((t) => /opencode|codex|envelope/i.test(t))).toEqual([])
+  })
+})
+
+describe('verifier prompt: what refutes, and a missing log', () => {
+  const claim = { part: 'scripts/merge-train.test.mjs#0', file: 'scripts/merge-train.test.mjs', kind: 'batch-broke' as const, cause: RUN_DIAGNOSIS.causes[0] as CausePart }
+  const gate = parseGateLines(JSON.parse(runArgs({})).gateLines as string[])
+  /** One verdict bullet with its continuation lines, e.g. head '- `refuted`'. */
+  const section = (p: string, head: string): string => p.split('\n- ').find((l) => l.startsWith(head.slice(2))) ?? ''
+
+  it('refutes a claim whose test file does not reach the cause module, or whose log contradicts it', () => {
+    const p = verifyClaimPrompt(parseInput(JSON.parse(runArgs({ perFileLogs: { 'scripts/merge-train.test.mjs': '/r/f.log' } }))), gate, claim)
+    const refuted = section(p, '- `refuted`')
+    expect(refuted).toMatch(/does not reach/)
+    expect(refuted).toMatch(/log shows the failures passing/)
+    expect(section(p, '- `partially-confirmed`')).not.toMatch(/does not reach/)
+  })
+
+  it('narrows the checks when no per-file log was given, and names no field the verifier schema lacks', () => {
+    const p = verifyClaimPrompt(parseInput(JSON.parse(runArgs({}))), gate, claim)
+    expect(p).toMatch(/No Per-file test log of the failing run was supplied: skip that check/)
+    expect(p).not.toMatch(/couldNotVerify/)
   })
 })
