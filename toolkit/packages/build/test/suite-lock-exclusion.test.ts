@@ -1,5 +1,5 @@
 import childProcess from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +12,7 @@ import { suiteLockEnv } from './helpers/suite-lock-env.js'
 // host adapter; process launchers are replaced for the whole file, so no variant of the lock code,
 // mutated or not, can reach a live queue or start a process.
 const lock = await import(new URL('../../../../plugin/bin/lib/suite-lock.mjs', import.meta.url).href)
+const publication = await import(new URL('../../../../plugin/bin/lib/host/suite-lock-publication.mjs', import.meta.url).href)
 
 type Options = Record<string, unknown>
 type Row = { pid: number, startTime?: number }
@@ -214,9 +215,9 @@ const asides = (root: string) => readdirSync(root).filter((name) => name.startsW
 
 // POSIX only: Windows refuses to rename lock.d while holder.json is open.
 // Runs an acquisition on fake timers: a poll interval elapses only when the test advances it, never in real time.
-// `sleeps` counts the timers the acquisition scheduled.
-async function onFakeTimers<T>(start: () => Promise<T>) {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+// `sleeps` counts the timers the acquisition scheduled; `clock: ['Date']` also moves Date.now with them.
+async function onFakeTimers<T>(start: () => Promise<T>, clock: 'Date'[] = []) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', ...clock] })
   const scheduled = vi.spyOn(globalThis, 'setTimeout')
   try {
     const pending = start()
@@ -247,5 +248,87 @@ describe.skipIf(process.platform === 'win32')('a publication whose lock.d was mo
     const { result: next, sleeps } = await onFakeTimers(() => acquire(root, { waitS: 0.2, staleS: 0.2, pollMs: 1 }))
     expect(sleeps, "the next acquisition needs no poll sleep").toBe(0)
     expect(lock.readSuiteLock({ root }).holder?.leaseId).toBe(next.holder.leaseId)
+  })
+})
+
+// Replaces one node:fs function for the duration of `run`; ESM importers see it through syncBuiltinESMExports.
+async function withFsStub<T>(name: 'openSync' | 'closeSync', stub: (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown, run: () => Promise<T>) {
+  const real = fs[name] as (...args: unknown[]) => unknown
+  Object.defineProperty(fs, name, { configurable: true, writable: true, value: stub(real) })
+  syncBuiltinESMExports()
+  try { return await run() } finally {
+    Object.defineProperty(fs, name, { configurable: true, writable: true, value: real })
+    syncBuiltinESMExports()
+  }
+}
+
+const failure = (code: string) => Object.assign(new Error(`test: ${code}`), { code })
+
+describe('a failed publication leaves nothing behind', () => {
+  it('a write failure removes its own holder file and lock.d at once', async () => {
+    const root = tempRoot('write-fails')
+    const error = diskFull()
+    await expect(acquire(root, { waitS: 60, afterHolderOpen: () => { throw error } })).rejects.toBe(error)
+    expect(existsSync(join(root, 'lock.d'))).toBe(false)
+  })
+
+  it('a holder that cannot be serialised never creates the holder file', () => {
+    const lockDir = join(tempRoot('unserialisable'), 'lock.d')
+    mkdirSync(lockDir)
+    expect(() => publication.publishHolderFile(lockDir, { leaseId: 'big', size: 1n })).toThrow(TypeError)
+    expect(readdirSync(lockDir)).toEqual([])
+  })
+
+  // EACCES is retried as transient for a few seconds; Date is faked so that window elapses without real time.
+  it('an exclusive open refused with EACCES removes the acquirer\'s own empty lock.d', async () => {
+    const root = tempRoot('open-denied')
+    const refuse = (real: (...args: unknown[]) => unknown) => (...args: unknown[]) =>
+      String(args[0]).startsWith(join(root, 'lock.d')) ? (() => { throw failure('EACCES') })() : real(...args)
+    const start = () => acquire(root, { waitS: 60 })
+    await expect(withFsStub('openSync', refuse, () => onFakeTimers(start, ['Date']))).rejects.toMatchObject({ code: 'EACCES' })
+    expect(existsSync(join(root, 'lock.d'))).toBe(false)
+  })
+
+  it('a failed close keeps the publication pending, so the acquirer adopts it', async () => {
+    const root = tempRoot('close-fails')
+    let armed = false
+    const failOnce = (real: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+      if (!armed) return real(...args)
+      armed = false
+      real(...args)
+      throw failure('EIO')
+    }
+    const start = () => acquire(root, { waitS: 0.2, staleS: 0.2, pollMs: 1, afterHolderOpen: () => { armed = true } })
+    const { result: lease } = await withFsStub('closeSync', failOnce, () => onFakeTimers(start))
+    expect(lock.readSuiteLock({ root }).holder?.leaseId).toBe(lease.holder.leaseId)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('the read-back tells two publications of one lease apart', () => {
+  // The requeue path reuses its leaseId, so only startedAt distinguishes an earlier publication.
+  it('a canonical holder with the same leaseId but another startedAt is not this grant', () => {
+    const root = tempRoot('requeued')
+    const lockDir = join(root, 'lock.d')
+    mkdirSync(lockDir)
+    const holder = liveHolder('requeued')
+    const earlier = { ...holder, startedAt: new Date(START - 1000).toISOString() }
+    const replaceWithEarlier = () => { renameSync(lockDir, join(root, 'lock.d.reclaimed-test')); placeHolder(root, earlier) }
+    expect(publication.publishHolderFile(lockDir, holder, { afterHolderOpen: replaceWithEarlier })).toBe('unconfirmed')
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('abandoning a pending publication retries a busy lock section', () => {
+  it('removes the publication once the section frees up', async () => {
+    const root = tempRoot('abandon-busy')
+    const section = join(root, 'reclaim.d')
+    const controller = new AbortController()
+    const afterHolderOpen = moveAsideOnce(root, () => { controller.abort(); mkdirSync(section) })
+    let pauses = 0
+    const sectionPause = () => { pauses += 1; rmSync(section, { recursive: true, force: true }) }
+    await expect(onFakeTimers(() => acquire(root, { waitS: 60, signal: controller.signal, afterHolderOpen, sectionPause })))
+      .rejects.toMatchObject({ code: 'ABORT_ERR' })
+    expect(pauses, 'the section was busy at least once').toBeGreaterThan(0)
+    expect(existsSync(join(root, 'lock.d'))).toBe(false)
+    expect(asides(root)).toEqual([])
   })
 })

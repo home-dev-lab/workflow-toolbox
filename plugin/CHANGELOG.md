@@ -13,13 +13,22 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
-- The machine suite lock no longer grants twice. An acquirer suspended between creating
-  `holder.json` and writing it now reads its holder back after the write and takes the lock only
-  if it is still the published one; a failed write removes `lock.d` only while empty, so it can no
-  longer delete another acquirer's holder. On Windows, a live holder older than `--stale-s` is no
-  longer reclaimed on age alone: the waiter reads the process table and reclaims only when the
-  holder's PID now names a process created after the holder recorded itself. Waiters from older
-  releases still reclaim by age on Windows.
+- The machine suite lock's holder publication no longer grants twice. An acquirer suspended
+  between creating `holder.json` and writing it now writes through the descriptor that created the
+  file, reads its holder back, and takes the lock only if it is still the published one. Otherwise
+  the publication stays pending: it is adopted if a put-back makes it the lock again, or removed
+  when the acquirer stops waiting (retried for up to three seconds while the lock section is busy,
+  with a stderr line if it gives up). A failed close also keeps the publication pending. A failed
+  write no longer leaves a `lock.d` that blocks every waiter for a minute: the holder is serialised
+  before the file is created, and on a write error the acquirer removes its own file only while
+  that name still is its file, then removes `lock.d` only while empty, so it never deletes another
+  acquirer's holder. The fix covers acquirers' holder publication; the reservation fence and the
+  static semaphore root fence still write `holder.json` without the read-back.
+- On Windows, a live holder older than `--stale-s` is no longer reclaimed on age alone: the waiter
+  reads the process table and reclaims only when the holder's PID now names a process created more
+  than five seconds after the holder recorded itself (the tolerance absorbs clock differences).
+  `status` no longer reports such a holder as stale, and `release` without `--force` no longer
+  removes it. Waiters from older releases still reclaim by age on Windows.
 
 ## [0.205.0] - 2026-12-11
 

@@ -2,7 +2,7 @@ import { hostAdapter } from './adapter.mjs'
 
 // A process that existed when the holder published started before startedAt; clock skew between the
 // process table and the holder's own clock stays well under this.
-export const WIN32_REUSE_TOLERANCE_MS = 5000
+const WIN32_REUSE_TOLERANCE_MS = 5000
 const VERDICT_TTL_MS = 60_000
 const verdicts = new Map()
 

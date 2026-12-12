@@ -23,7 +23,7 @@ import { acquireJournalLease, finishBrokerLease, finishSuiteResourceSample, hand
 import { assertParkClaim, finishParkQueue, grantParkState, liveParkedTickets, parkQueueMetadata, parkStatusEntries, suiteLeaseWithPark, takeParkTicket } from './suite-lock-park.mjs'
 import { staticLaneEnabled, staticLeaseRoot, staticRunCommand, withStaticLaneSnapshot } from './suite-lock-static.mjs'
 import { cleanSuiteRecoveryFiles, journalReclaimedHolder, reapSuiteTicket, removeLeaseTickets } from './host/suite-lock-recovery.mjs'
-import { claimSuiteSection, RECLAIM_BUSY, RECLAIM_DIR_STALE_MS, retrySuiteSection } from './host/suite-lock-section.mjs'
+import { claimSuiteSection, RECLAIM_BUSY, RECLAIM_DIR_STALE_MS, retrySuiteSection, retryWhileBusy } from './host/suite-lock-section.mjs'
 import { pollReservationLease, readReservationState, releaseReservationLease, reservationLeaseHeld, reservationMarkerEnabled, reservationQueueStatus, reservationStateVisible, RESERVATION_PROTOCOL } from './host/suite-lock-reservations.mjs'
 import { publishReservationRetry } from './host/suite-lock-memory-retry.mjs'
 import { abandonFailedPublication, publishHolderFile, samePublication } from './host/suite-lock-publication.mjs'
@@ -477,18 +477,26 @@ function takePendingHolder(state) {
 }
 
 // The acquisition ends without adopting its unconfirmed publication: put any saved lock.d back first,
-// then remove the canonical one only while it still carries that exact publication. Best effort; the
-// acquisition's own outcome (lease, timeout, abort) is never replaced by an error from here.
+// then remove the canonical one only while it still carries that exact publication. A busy section or
+// a lock.d still set aside is retried for a bounded time; at the bound the leftover is named on stderr.
+// The acquisition's own outcome (lease, timeout, abort) is never replaced by an error from here.
 function abandonPendingPublication(state, options) {
   const holder = takePendingHolder(state)
   if (!holder) return
   try {
-    recoverSavedSuiteLocks(state.root, options)
-    withReclaimSection(state.root, () => {
-      const current = readHolderIn(state.lockDir)
-      if (samePublication(current, holder)) removeJudgedInstance(state.lockDir, current, options, () => undefined)
-    })
+    const outcome = retryWhileBusy(() => removePendingPublication(state, holder, options),
+      { sectionNow: options.sectionNow, sectionPause: options.sectionPause })
+    if (outcome === RECLAIM_BUSY) process.stderr.write('wt-suite-lock: lock section busy; an unconfirmed holder publication may remain until its process exits or release --force\n')
   } catch { /* best effort, see above */ }
+}
+
+function removePendingPublication(state, holder, options) {
+  if (!recoverSavedSuiteLocks(state.root, options)) return RECLAIM_BUSY
+  return withReclaimSection(state.root, () => {
+    const current = readHolderIn(state.lockDir)
+    if (samePublication(current, holder)) removeJudgedInstance(state.lockDir, current, options, () => undefined)
+    return true
+  })
 }
 
 function headReclaimed(place, current, root, lockDir, options) {

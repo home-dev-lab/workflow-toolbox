@@ -1,4 +1,4 @@
-import { closeSync, ftruncateSync, openSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, ftruncateSync, lstatSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { abandonEmptyLockDir, readHolderIn } from './suite-lock-queue.mjs'
 
@@ -8,35 +8,47 @@ export const samePublication = (left, right) => Boolean(left?.leaseId) && left.l
 /**
  * Creates lock.d/holder.json exclusively and writes the holder through the same descriptor, then
  * reads the canonical holder back. True when it is this holder; 'unconfirmed' when the lock.d was
- * reclaimed or moved aside while this writer was suspended between the create and the write: the
- * bytes then went to a file that is no longer, or not yet again, the lock. ENOENT or EEXIST from the
- * create are thrown for the caller to treat as a lost race. `afterHolderOpen` is a test seam
- * between the create and the write.
+ * reclaimed or moved aside while this writer was suspended between the create and the write (the
+ * bytes then went to a file that is no longer, or not yet again, the lock), or when closing the
+ * descriptor failed (the caller keeps the publication pending, so it is adopted or removed, never
+ * left untracked). ENOENT or EEXIST from the create are thrown for the caller to treat as a lost
+ * race. `afterHolderOpen` is a test seam between the create and the write.
  */
 export function publishHolderFile(lockDir, holder, options = {}) {
-  const fd = openSync(path.join(lockDir, 'holder.json'), 'wx', 0o600)
-  let open = true
+  const file = path.join(lockDir, 'holder.json')
+  const text = `${JSON.stringify(holder, null, 2)}\n`
+  const fd = openSync(file, 'wx', 0o600)
   try {
     options.afterHolderOpen?.()
-    writeFileSync(fd, `${JSON.stringify(holder, null, 2)}\n`)
-    open = false
-    closeSync(fd)
+    writeFileSync(fd, text)
   } catch (error) {
-    // Empty the file this writer created (never a path: a replacement may now sit there), so what
-    // remains reads as half-created rather than as a live holder.
-    if (open) quietly(() => ftruncateSync(fd, 0))
-    if (open) quietly(() => closeSync(fd))
+    discardOwnHolder(fd, file)
     throw error
   }
-  return samePublication(readHolderIn(lockDir), holder) ? true : 'unconfirmed'
+  const closed = attempt(() => closeSync(fd))
+  return closed && samePublication(readHolderIn(lockDir), holder) ? true : 'unconfirmed'
+}
+
+// Empties the file this writer created, removes its name only while that name still is this file
+// (never a replacement another acquirer published there), then closes it, so the caller can remove
+// the then-empty lock.d. bigint keeps 64-bit file ids exact where a number would round them.
+function discardOwnHolder(fd, file) {
+  attempt(() => ftruncateSync(fd, 0))
+  attempt(() => {
+    const own = fstatSync(fd, { bigint: true })
+    const named = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+    if (named && named.dev === own.dev && named.ino === own.ino) unlinkSync(file)
+  })
+  attempt(() => closeSync(fd))
 }
 
 // After a failed publication: remove lock.d only while it is empty. A recursive removal here could
 // delete a replacement holder another acquirer published in the meantime.
 export function abandonFailedPublication(lockDir) {
-  quietly(() => abandonEmptyLockDir(lockDir))
+  attempt(() => abandonEmptyLockDir(lockDir))
 }
 
-function quietly(cleanup) {
-  try { cleanup() } catch { /* best effort: the original error is the one to report */ }
+// Best effort: true when the step ran, false when it threw; the caller's error is the one to report.
+function attempt(step) {
+  try { step(); return true } catch { return false }
 }
