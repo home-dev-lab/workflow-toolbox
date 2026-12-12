@@ -21,6 +21,7 @@ const IMPLEMENTER_SONNET = 'workflow-toolbox:wt-implementer-sonnet'
 export const ROLE_DEFAULTS: Record<Role, RoleRouting> = {
   load: { model: 'haiku', effort: 'low', agentType: READONLY_AGENT_TYPE },
   diagnose: { model: 'sonnet', effort: 'high', agentType: READONLY_AGENT_TYPE },
+  verify: { model: 'opus', effort: 'high', agentType: READONLY_AGENT_TYPE },
   attribute: { model: 'haiku', effort: 'low', agentType: LEAF_AGENT_TYPE },
   fix: { model: 'opus', effort: 'medium', agentType: IMPLEMENTER_OPUS },
   check: { model: 'opus', effort: 'high', agentType: READONLY_AGENT_TYPE },
@@ -32,6 +33,7 @@ export const ROLE_DEFAULTS: Record<Role, RoleRouting> = {
 export const ROLE_ALLOWED_TYPES: Record<Role, readonly string[]> = {
   load: [READONLY_AGENT_TYPE],
   diagnose: [READONLY_AGENT_TYPE, 'o-lean-reader'],
+  verify: [READONLY_AGENT_TYPE, 'o-lean-reader'],
   attribute: [LEAF_AGENT_TYPE, 'lean-helper'],
   fix: [IMPLEMENTER_OPUS, IMPLEMENTER_SONNET, 'o-implementer', 's-implementer'],
   check: [READONLY_AGENT_TYPE, 'o-lean-reader'],

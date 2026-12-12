@@ -11,7 +11,7 @@
 import type { EffortAlias, ModelAlias } from '@workflow-toolbox/runtime'
 
 export const AGENT_CAP = 1000
-export const ROLES = ['load', 'diagnose', 'attribute', 'fix', 'check', 'rerun'] as const
+export const ROLES = ['load', 'diagnose', 'verify', 'attribute', 'fix', 'check', 'rerun'] as const
 export type Role = (typeof ROLES)[number]
 export const STOP_AFTER = ['parse', 'diagnose', 'fix', 'verify'] as const
 export type StopAfter = (typeof STOP_AFTER)[number]
@@ -151,10 +151,16 @@ export function selectTargets(targets: readonly DiagnoseTarget[], fileOffset: nu
   return { selected, skippedByLimit: targets.filter((t) => !chosen.has(t.file)).map((t) => t.file) }
 }
 
-export interface Projection { load: number; diagnose: number; attribute: number; fixAndCheck: number; rerun: number; total: number }
+export interface Projection {
+  fence: number; load: number; diagnose: number; verify: number; attribute: number; fixAndCheck: number; rerun: number; total: number
+}
 
 /** A diagnosed file may name up to this many causes (one red file can carry failures from several branches). */
 export const MAX_CAUSES_PER_FILE = 3
+
+/** Worst case per verified cause part with one vote: the attempt, its schema salvage, one retry and its salvage. */
+export const VERIFY_AGENTS_PER_PART = 4
+
 
 /** Worst-case agent count for one run. The load agent (gate lines + ref-tree head) always runs; one
  *  attribution agent runs whenever files are diagnosed; the rerun always runs when the run goes to verify. Causes are bounded by MAX_CAUSES_PER_FILE per diagnosed
@@ -164,11 +170,14 @@ export function projectAgents(
 ): Projection {
   const diagnose = input.stopAfter === 'parse' ? 0 : diagnoseCount
   const attribute = diagnose > 0 ? 1 : 0
+  // One cache-warm call, then every cause part a diagnosed file may name.
+  const verify = diagnose > 0 ? 1 + diagnose * MAX_CAUSES_PER_FILE * VERIFY_AGENTS_PER_PART : 0
   const fixing = input.stopAfter === 'fix' || input.stopAfter === 'verify'
   const causes = fixing ? Math.min(diagnoseCount * MAX_CAUSES_PER_FILE, input.maxCauses) : 0
   const fixAndCheck = causes * input.maxIterations * 3
   const rerun = input.stopAfter === 'verify' && diagnoseCount > 0 ? 1 : 0
-  return { load: 1, diagnose, attribute, fixAndCheck, rerun, total: 1 + diagnose + attribute + fixAndCheck + rerun }
+  const parts = { fence: 1, load: 1, diagnose, verify, attribute, fixAndCheck, rerun }
+  return { ...parts, total: Object.values(parts).reduce((a, b) => a + b, 0) }
 }
 
 export function assertWithinCap(p: Projection): void {
@@ -242,7 +251,7 @@ export interface Cause {
 
 export interface Unattributed { file: string; reason: string }
 
-function fileReason(d: Diagnosed): string | null {
+export function fileReason(d: Diagnosed): string | null {
   const x = d.diagnosis
   if (x === null) return 'diagnose agent returned nothing'
   if (x.outcome === 'could-not-diagnose') return `could not diagnose: ${x.couldNotVerify}`

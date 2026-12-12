@@ -15,6 +15,7 @@ import wf from '../process/gate-red-repair.workflow.js'
 import { parseInput } from '../process/gate-red-repair-input.js'
 import { ROLES } from '../process/gate-red-repair-lib.js'
 import { attributeParts, pickCommit, planAttribution } from '../process/gate-red-repair-attribution.js'
+import { withVerification } from '../process/gate-red-repair-verify.js'
 
 const BASE = '591c078608f660fd925b1ac27b3555d1fefc94b8'
 const REF = '84a8f7d84323cba4de0e59d39e56aedb5bc12385'
@@ -161,20 +162,22 @@ describe('normalizeModule', () => {
 describe('agent cap', () => {
   it('counts the mandatory load and rerun agents and three per fix iteration', () => {
     expect(projectAgents({ stopAfter: 'verify', maxCauses: 4, maxIterations: 2 }, 7)).toEqual({
-      load: 1, diagnose: 7, attribute: 1, fixAndCheck: 24, rerun: 1, total: 34,
+      fence: 1, load: 1, diagnose: 7, verify: 1 + 21 * 4, attribute: 1, fixAndCheck: 24, rerun: 1, total: 120,
     })
-    expect(projectAgents({ stopAfter: 'diagnose', maxCauses: 4, maxIterations: 2 }, 2).total).toBe(4)
-    expect(projectAgents({ stopAfter: 'parse', maxCauses: 4, maxIterations: 2 }, 2).attribute).toBe(0)
+    expect(projectAgents({ stopAfter: 'diagnose', maxCauses: 4, maxIterations: 2 }, 2).total).toBe(1 + 1 + 2 + 25 + 1)
+    expect(projectAgents({ stopAfter: 'parse', maxCauses: 4, maxIterations: 2 }, 2)).toMatchObject({ verify: 0, attribute: 0, total: 2 })
   })
 
   it('bounds causes by three per diagnosed file, not one', () => {
-    expect(projectAgents({ stopAfter: 'verify', maxCauses: 50, maxIterations: 2 }, 7).total).toBe(1 + 7 + 1 + 21 * 6 + 1)
+    expect(projectAgents({ stopAfter: 'verify', maxCauses: 50, maxIterations: 2 }, 7).total).toBe(1 + 1 + 7 + 85 + 1 + 21 * 6 + 1)
     expect(projectAgents({ stopAfter: 'fix', maxCauses: 50, maxIterations: 1 }, 1).fixAndCheck).toBe(9)
   })
 
   it('refuses a run whose worst case exceeds 1000 agents and admits one at the limit', () => {
     expect(() => assertWithinCap(projectAgents({ stopAfter: 'verify', maxCauses: 400, maxIterations: 3 }, 400))).toThrow(/1000/)
-    expect(() => assertWithinCap(projectAgents({ stopAfter: 'verify', maxCauses: 142, maxIterations: 2 }, 142))).not.toThrow()
+    // fence 1 + load 1 + 36 diagnose + (1 + 36*3*4) verify + 1 attribute + 88 causes * 2 iterations * 3 = 1000 exactly.
+    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 88, maxIterations: 2 }, 36))).not.toThrow()
+    expect(() => assertWithinCap(projectAgents({ stopAfter: 'fix', maxCauses: 88, maxIterations: 2 }, 37))).toThrow(/1000/)
   })
 })
 
@@ -319,10 +322,22 @@ function runArgs(over: Record<string, unknown>): string {
   })
 }
 
-function fakeRun(git: GitAnswer, fix: Record<string, unknown> = FIX_CLAIM): FakeRuntime {
+type VerifierAnswer = { verdict: string; reason: string } | null
+const CONFIRMED: VerifierAnswer = { verdict: 'confirmed', reason: 'read scripts/suite-client-resolve.mjs:167 and every edge line' }
+
+/** Which role a recorded call plays: our own labels carry it; the pattern's verifier and the fence probe are named by theirs. */
+function callRole(label: string, prompt: string): string {
+  if (prompt.includes('PROBE_OK')) return 'probe'
+  if (label.startsWith('adversarialVerification')) return 'verify'
+  return label.split(':')[1] ?? ''
+}
+
+function fakeRun(git: GitAnswer, fix: Record<string, unknown> = FIX_CLAIM, verifier: VerifierAnswer = CONFIRMED): FakeRuntime {
   return new FakeRuntime({
     onAgent: ({ prompt, opts }) => {
-      const role = (opts?.label ?? '').split(':')[1]
+      const role = callRole(opts?.label ?? '', prompt)
+      if (role === 'probe') return 'PROBE_OK'
+      if (role === 'verify') return verifier
       if (role === 'load') return { lines: [], refTreeHead: REF, couldNotVerify: 'none' }
       if (role === 'diagnose') return RUN_DIAGNOSIS
       if (role === 'attribute') return { output: fakeGit(prompt, git), couldNotVerify: 'none' }
@@ -334,6 +349,8 @@ function fakeRun(git: GitAnswer, fix: Record<string, unknown> = FIX_CLAIM): Fake
 }
 
 interface RunView {
+  routing?: { leafFence: { resolvedAgentType: string | null } }
+  causeVerification?: Array<{ part: string; verdict: string; reason: string }>
   causes: Array<{ branch: string; commits: string[] }>
   unattributed: Array<{ file: string; reason: string }>
   fixes: Array<{ status: string; quality?: string }>
@@ -423,5 +440,78 @@ describe('the attribution picker reads git output, never the agent', () => {
     ])
     const refused = planAttribution({ repo: '/r', base: 'HEAD; rm -rf /', ref: 'b'.repeat(40), refTree: '/r/tree' }, diagnosed, [A, B])
     expect(attributeParts(refused, '', [A, B]).get('t.test.mjs#0')?.reason).toMatch(/not a sha/)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Round 4 (Composer re-take): every spawn is pinned to a type allowed for its role, a cause is verified
+// refute-first before it is attributed or fixed, and the leaf fence runs first with its report in the result.
+// ---------------------------------------------------------------------------
+
+const LEAF = 'workflow-toolbox:leaf'
+const READONLY = 'workflow-toolbox:leaf-readonly'
+
+describe('every agent the run spawns is pinned to a type allowed for its role', () => {
+  it('pins load, diagnose, verify, attribute, fix and check to their default types and the probe to the leaf', async () => {
+    const rt = fakeRun(SAMPLE1_GIT)
+    await runView(rt, runArgs({ stopAfter: 'fix' }))
+    const routing = parseInput(JSON.parse(runArgs({})) as unknown).routing
+    const seen = rt.calls.map((c) => {
+      const role = callRole(c.opts?.label ?? '', c.prompt)
+      const want = role === 'probe' ? LEAF : routing[role as keyof typeof routing].agentType
+      return `${role}:${c.opts?.agentType === want ? 'pinned' : `UNPINNED(${String(c.opts?.agentType)})`}`
+    })
+    expect([...new Set(seen)].sort()).toEqual(
+      ['attribute', 'check', 'diagnose', 'fix', 'load', 'probe', 'verify'].map((r) => `${r}:pinned`),
+    )
+    expect(callRole(rt.calls[0]?.opts?.label ?? '', rt.calls[0]?.prompt ?? '')).toBe('probe')
+    expect(routing.verify.agentType).toBe(READONLY)
+  })
+})
+
+describe('a cause is verified refute-first before it is attributed or fixed', () => {
+  it('reports the verifier verdict per cause part and fixes a confirmed cause', async () => {
+    const out = await runView(fakeRun(SAMPLE1_GIT), runArgs({ stopAfter: 'fix' }))
+    expect(out.causeVerification?.map((v) => `${v.part}|${v.verdict}`)).toEqual(['scripts/merge-train.test.mjs#0|confirmed'])
+    expect(out.fixes.map((f) => f.status)).toEqual(['accepted'])
+  })
+
+  it('neither attributes nor fixes a refuted cause, and says why', async () => {
+    const rt = fakeRun(SAMPLE1_GIT, FIX_CLAIM, { verdict: 'refuted', reason: 'line 167 holds no realpathSync call' })
+    const out = await runView(rt, runArgs({ stopAfter: 'fix' }))
+    expect(out.causes).toEqual([])
+    expect(out.fixes).toEqual([])
+    expect(out.unattributed[0]?.reason).toMatch(/refuted.*line 167 holds no realpathSync/)
+    expect(rt.calls.some((c) => callRole(c.opts?.label ?? '', c.prompt) === 'fix')).toBe(false)
+  })
+
+  it('treats a verifier that could not verify, or returned nothing, as not verified', async () => {
+    for (const answer of [{ verdict: 'unverifiable', reason: 'the per-file log is missing' }, null]) {
+      const out = await runView(fakeRun(SAMPLE1_GIT, FIX_CLAIM, answer), runArgs({ stopAfter: 'fix' }))
+      expect(out.fixes).toEqual([])
+      expect(out.unattributed[0]?.reason).toMatch(/not verified/)
+    }
+  })
+})
+
+describe('the leaf fence runs first and its report is in the result', () => {
+  it('reports the resolved leaf type', async () => {
+    const out = await runView(fakeRun(SAMPLE1_GIT), runArgs({}))
+    expect(out.routing?.leafFence.resolvedAgentType).toBe(LEAF)
+  })
+})
+
+describe('verification is fail-closed per cause part', () => {
+  it('keeps the git verdict only for a confirmed or partially-confirmed part', () => {
+    const commit = RUN_COMMITS[0] as BatchCommit
+    const git: AttributionMap = new Map(['a#0', 'a#1', 'a#2', 'a#3'].map((p) => [p, { commit, reason: '' }]))
+    const out = withVerification(git, [
+      { part: 'a#0', verdict: 'confirmed', reason: 'ok' },
+      { part: 'a#1', verdict: 'partially-confirmed', reason: 'edge 2 off' },
+      { part: 'a#2', verdict: 'refuted', reason: 'no such line' },
+    ])
+    expect([...out.entries()].map(([p, v]) => `${p}|${v.commit === null ? v.reason : 'kept'}`)).toEqual([
+      'a#0|kept', 'a#1|kept', 'a#2|cause not verified (refuted): no such line', 'a#3|cause not verified: no verifier verdict',
+    ])
   })
 })

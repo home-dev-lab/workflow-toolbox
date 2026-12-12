@@ -3,7 +3,7 @@
 // with untrusted() (composition rule 8).
 
 import { untrusted } from '@workflow-toolbox/patterns'
-import type { BatchCommit, Cause, DiagnoseTarget, GateRedRepairInput, ParsedGate } from './gate-red-repair-lib.js'
+import type { BatchCommit, Cause, CausePart, DiagnoseTarget, GateRedRepairInput, ParsedGate, TargetKind } from './gate-red-repair-lib.js'
 import { fillFile, fillFiles } from './gate-red-repair-lib.js'
 
 const OUT_RULE =
@@ -116,6 +116,34 @@ export function diagnosePrompt(input: GateRedRepairInput, gate: ParsedGate, targ
     '- You can only read. A diagnosis that needs a run you cannot do → `could-not-diagnose`, saying why.',
     '## Output',
     OUT_RULE,
+  ].join('\n')
+}
+
+/** One diagnosed cause part, as the refute-first verifier receives it (the pattern prefixes its own
+ *  "try to refute, default to refuted" line). The diagnosis is agent output: fenced, never evidence. */
+export interface VerifyClaim { part: string; file: string; kind: TargetKind; cause: CausePart }
+
+export function verifyClaimPrompt(input: GateRedRepairInput, gate: ParsedGate, c: VerifyClaim): string {
+  return [
+    '## Role',
+    'Read-only verifier of ONE diagnosed cause of a red test file. You can only Read, Grep and Glob.',
+    '## Claim',
+    `- Red test file \`${c.file}\` (gate classification \`${c.kind}\`) fails because of the code at the cause module`,
+    '  and line below, reached from the test file through the import chain below.',
+    untrusted('diagnosis (another agent\'s output, NOT evidence)', json(c.cause)),
+    '## Evidence to read yourself',
+    `- Checkout of the batch tip (ref \`${gate.ref}\`): \`${input.refTree}\`. Every path is relative to it.`,
+    logLine('Per-file test log of the failing run', input.perFileLogs[c.file]),
+    ...(c.kind === 'different-failure' ? [logLine('Base run log for this file', input.baseLogs[c.file])] : []),
+    '## Instructions',
+    '- Open `causeModule` at `causeLine`: does that code produce the named `failures`? Quote the line you read.',
+    '- Open every import edge\'s `importer` at its `line`: the line must hold `specifier` byte-for-byte. An edge',
+    '  that does not, or a chain that does not reach `causeModule` from the test file, refutes the claim; name it.',
+    '- In the per-file log, the named `failures` must appear as failing. For a different-failure file they must be',
+    '  absent from the base log.',
+    '- `confirmed`: every check holds. `partially-confirmed`: the module and line are right but an edge or a failure',
+    '  name is off (say which). `refuted`: the code there cannot produce the failures. `unverifiable`: a file or log',
+    '  you need is missing (name it). The reason cites the file:line you read.',
   ].join('\n')
 }
 

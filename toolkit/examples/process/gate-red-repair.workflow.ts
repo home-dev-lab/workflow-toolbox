@@ -9,9 +9,15 @@
 //              against the verdict. `batch-broke` files go on; `different-failure` files go on
 //              WITH their base log (only failures absent on base are this batch's); every other
 //              verdict is listed as "not this batch's" with no agent spent.
+//   Fence    — withLeafFence first (the scaffold default): one probe; every spawn that pins no type of its
+//              own denies SendMessage. Every role below pins its own allow-listed type, so this is a floor.
 //   Diagnose — one READ-ONLY agent per target: failing tests, new failures, and up to three causes
 //              (faulty module:line, and the import chain from the test file to it as structured edges).
-//              It names no commit: it has no git.
+//              It names no commit: it has no git. A hand-rolled fan-out, not fanOutAndSynthesize: the
+//              per-file results ARE the output, and a dead synthesis agent would lose every diagnosis.
+//   Verify   — adversarialVerification, refute-first, one vote per cause part, on a read-only verifier that
+//              re-derives the part from the ref tree and the logs (gate-red-repair-verify.ts). Only a
+//              confirmed or partially-confirmed part goes on; any other verdict is reported, never fixed.
 //   Attribute— plain code composes, per import edge and per cause line, a read-only `git log -S` /
 //              `git log -L` over base..ref; ONE runner agent executes that script verbatim; plain code
 //              picks the originating commit from the output (rule: gate-red-repair-attribution.ts).
@@ -25,7 +31,7 @@
 //              checker (a could-not-verify gets one re-check in the same iteration). A rejected
 //              attempt is reset to the tip before the next one. Causes of one branch chain in
 //              sequence; branches run in parallel.
-//   Verify   — ONE mandatory runner: a fresh merge of the accepted commits at the gate ref, ONE
+//   Rerun    — ONE mandatory runner: a fresh merge of the accepted commits at the gate ref, ONE
 //              job over every red file (a file red on base judged by test name), then, only when
 //              every file is green, a fast-forward landing on the card branches. Code reads its
 //              exit code against its per-file rows, merged commits and landings and fails the run
@@ -41,11 +47,12 @@
 // computed before the first diagnose agent and the run refuses above the 1000-agent lifetime cap.
 
 import { defineWorkflow } from '@workflow-toolbox/build/define'
-import { warn } from '@workflow-toolbox/patterns'
+import { warn, withLeafFence } from '@workflow-toolbox/patterns'
+import type { LeafFenceReport } from '@workflow-toolbox/patterns'
 import type { WorkflowRuntime } from '@workflow-toolbox/runtime'
 import { assertRefTree, assessRerun, rerunWarnings } from './gate-red-repair-assess.js'
 import { attributeParts, attributionScript, planAttribution } from './gate-red-repair-attribution.js'
-import type { AttributionPlan, GitQuery, Verdict } from './gate-red-repair-attribution.js'
+import type { AttributionPlan, GitQuery } from './gate-red-repair-attribution.js'
 import type { RerunStatus } from './gate-red-repair-assess.js'
 import { fixAll } from './gate-red-repair-fix.js'
 import type { FixOutcome } from './gate-red-repair-fix.js'
@@ -57,6 +64,8 @@ import {
 import { attributePrompt, diagnosePrompt, loadPrompt, rerunPrompt } from './gate-red-repair-prompts.js'
 import { roleOpts } from './gate-red-repair-routing.js'
 import type { AttributeResult, DiagnoseResult, LoadResult, RerunResult } from './gate-red-repair-schemas.js'
+import { verifyCauses, withVerification } from './gate-red-repair-verify.js'
+import type { PartVerdict } from './gate-red-repair-verify.js'
 import { ATTRIBUTE_SCHEMA, DIAGNOSE_SCHEMA, LOAD_SCHEMA, RERUN_SCHEMA } from './gate-red-repair-schemas.js'
 
 interface GateRedRepairOutput {
@@ -70,6 +79,10 @@ interface GateRedRepairOutput {
   projection: Projection
   loadCouldNotVerify: string
   diagnoses: Diagnosed[]
+  /** The refute-first verifier's verdict per cause part (`<file>#<index>`); only confirmed parts are fixed. */
+  causeVerification: PartVerdict[]
+  /** The leaf fence's probe outcome: null resolvedAgentType means the fence degraded (reported, never assumed). */
+  routing: { leafFence: LeafFenceReport }
   /** The git queries attribution ran and, per cause part (`<file>#<index>`), the commit they decided or why none. */
   attribution: { queries: GitQuery[]; parts: Array<{ part: string; commit: string | null; reason: string }>; couldNotVerify: string }
   causes: Array<Omit<Cause, 'diagnoses'>>
@@ -124,7 +137,7 @@ async function attributeAll(
 ): Promise<AttributionMap> {
   const plan = planAttribution({ repo: input.repo, base: gate.base, ref: gate.ref, refTree: input.refTree }, out.diagnoses, input.commits)
   const ran = await runAttribution(rt, input, plan, out.warnings)
-  const verdicts: Map<string, Verdict> = attributeParts(plan, ran.output, input.commits)
+  const verdicts = withVerification(attributeParts(plan, ran.output, input.commits), out.causeVerification)
   out.attribution = {
     queries: plan.queries,
     parts: [...verdicts.entries()].map(([part, v]) => ({ part, commit: v.commit?.sha ?? null, reason: v.reason })),
@@ -156,7 +169,7 @@ async function rerunAll(
   const worktree = `${input.worktreeRoot}/gate-red-repair-${input.runTag}-rerun`
   const log = `${input.reportDir}/rerun-${input.runTag}.log`
   const rerun = await rt.agent<RerunResult>(rerunPrompt({ input, gate, accepted, files, lenient, worktree, log }), {
-    schema: RERUN_SCHEMA, ...roleOpts(input, 'rerun', input.runTag, 'Verify'),
+    schema: RERUN_SCHEMA, ...roleOpts(input, 'rerun', input.runTag, 'Rerun'),
   })
   const { status, problems } = assessRerun(rerun, files, accepted.map((a) => a.commit), lenient.map((l) => l.file))
   if (rerun === null || problems.length > 0) {
@@ -179,7 +192,7 @@ function baseOutput(
     gate: { verdict: gate.verdict, base: gate.base, ref: gate.ref, redCount: gate.redCount },
     batchBroke: gate.batchBroke, differentFailure: gate.differentFailure, needsBaseEvidence, selection,
     notThisBatch: gate.notThisBatch, unclassifiedRed: gate.unclassifiedRed, projection, loadCouldNotVerify,
-    diagnoses: [], attribution: { queries: [], parts: [], couldNotVerify: 'none' }, causes: [], unattributed: [], fixes: [],
+    diagnoses: [], causeVerification: [], routing: { leafFence: { resolvedAgentType: null, probe: null } }, attribution: { queries: [], parts: [], couldNotVerify: 'none' }, causes: [], unattributed: [], fixes: [],
     rerun: null, rerunStatus: 'not-run', rerunCommand: fillFiles(input.rerunCommand, selection.selected.map((t) => t.file)),
     ...qualityReport(input), stoppedAfter: input.stopAfter, warnings,
   }
@@ -198,12 +211,17 @@ async function parsePhase(rt: WorkflowRuntime, input: GateRedRepairInput, warnin
   return { gate, out: baseOutput(input, gate, needsBaseEvidence, selection, projection, couldNotVerify, warnings) }
 }
 
-async function run(rt: WorkflowRuntime, input: GateRedRepairInput): Promise<GateRedRepairOutput> {
+async function run(rt0: WorkflowRuntime, input: GateRedRepairInput): Promise<GateRedRepairOutput> {
   const warnings: string[] = []
+  const probeModel = { model: input.routing.load.model, effort: input.routing.load.effort }
+  const { rt, report: leafFence } = await withLeafFence(rt0, { phase: 'Fence', perAgent: probeModel })
   const { gate, out } = await parsePhase(rt, input, warnings)
+  out.routing = { leafFence }
   if (input.stopAfter === 'parse' || out.selection.selected.length === 0) return out
   rt.phase('Diagnose')
   out.diagnoses = await diagnoseAll(rt, input, gate, out.selection.selected, warnings)
+  rt.phase('Verify')
+  out.causeVerification = await verifyCauses(rt, input, gate, out.diagnoses, warnings)
   rt.phase('Attribute')
   const attribution = await attributeAll(rt, input, gate, out)
   rt.phase('Group')
@@ -217,7 +235,7 @@ async function run(rt: WorkflowRuntime, input: GateRedRepairInput): Promise<Gate
   out.fixes = await fixAll(rt, input, gate, grouped.causes.slice(0, input.maxCauses))
   if (out.qualityNotRun && out.fixes.length > 0) warn(rt, warnings, `gate-red-repair: ${out.qualityNotRunReason}`)
   if (input.stopAfter === 'fix') return out
-  rt.phase('Verify')
+  rt.phase('Rerun')
   const verified = await rerunAll(rt, input, gate, out)
   out.rerun = verified.rerun
   out.rerunStatus = verified.status
@@ -231,6 +249,7 @@ export default defineWorkflow({
     description:
       'Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and ' +
       'different-failure files with their base log), diagnose each with a read-only agent (cause and import chain), ' +
+      'verify each cause refute-first with a read-only verifier (only confirmed causes go on), ' +
       'attribute each cause to the batch commit git shows introduced its chain, group by originating branch and ' +
       'faulty module in code, fix each cause on a scratch branch off its originating tip (red first, ' +
       'one test file at a time, signed commit) under an independent read-only checker, then one mandatory ' +
@@ -240,16 +259,18 @@ export default defineWorkflow({
       'the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, ' +
       'files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, ' +
       'qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter ' +
-      '(parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, attribute, fix, check, ' +
-      'rerun). Default agent types are shipped workflow-toolbox types; a private type is reachable only through ' +
+      '(parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, verify, attribute, fix, ' +
+      'check, rerun). Default agent types are shipped workflow-toolbox types; a private type is reachable only through ' +
       'agentTypes. Without qualityCommand the result says qualityNotRun. Run a sample first: maxFiles 2 with stopAfter diagnose.',
     phases: [
+      { title: 'Fence', detail: 'withLeafFence: one probe; spawns that pin no type deny SendMessage' },
       { title: 'Parse', detail: 'One load agent (ref-tree head, gate lines when not inline); shape and count checks in code' },
       { title: 'Diagnose', detail: 'One read-only agent per batch-broke or different-failure file' },
+      { title: 'Verify', detail: 'adversarialVerification: one refute-first read-only verifier per cause part' },
       { title: 'Attribute', detail: 'Code composes git log -S/-L per import edge and cause line; one runner executes it; code picks the commit' },
       { title: 'Group', detail: 'Plain code: originating branch + faulty module' },
       { title: 'Fix', detail: 'Per cause: fixer on a scratch branch, code precheck, read-only checker (bounded loop)' },
-      { title: 'Verify', detail: 'One runner: fresh merge, one job over all red files, land only when all green' },
+      { title: 'Rerun', detail: 'One runner: fresh merge, one job over all red files, land only when all green' },
       { title: 'Report', detail: 'Plain code' },
     ],
   },
