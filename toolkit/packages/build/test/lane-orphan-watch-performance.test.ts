@@ -1,18 +1,19 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { files } from '../../../test-support/virtual-file-operations.mjs'
+// @ts-expect-error test-only isolated module adapter
+import { fixedDate, importPlugin } from '../../../test-support/in-process-plugin.mjs'
+const { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } = files
+const tmpdir = () => '/virtual/tmp'
+const Date = fixedDate()
+const process = { platform: 'linux' }
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-// @ts-expect-error runtime module
-import { createWatcherRecordReader } from '../../../../plugin/bin/lib/host/lane-watch-records.mjs'
-// @ts-expect-error runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
-// @ts-expect-error runtime module
-import { createLaneRecordCache } from '../../../../plugin/bin/lib/host/lane-record-cache.mjs'
-// @ts-expect-error runtime module
-import { createExitNoticeStore } from '../../../../plugin/bin/lib/host/lane-exit-store.mjs'
+const { createWatcherRecordReader } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-watch-records.mjs', import.meta.url))
+const { laneHostDir } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url))
+const { createLaneRecordCache } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-record-cache.mjs', import.meta.url))
+const { createExitNoticeStore } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-exit-store.mjs', import.meta.url))
 
 const roots: string[] = []
-// File stamps come from the real clock; a reader one minute later treats them as settled.
+// Virtual file stamps and the reader share one fixed epoch.
 const later = () => Date.now() + 60_000
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture() {

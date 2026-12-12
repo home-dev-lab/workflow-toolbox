@@ -1,19 +1,24 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import fs, { appendFileSync, chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { tmpdir } from 'node:os'
+// @ts-expect-error test-only isolated module adapter
+import { fixedDate, importPlugin, runVirtualCommand, sandboxEnv } from '../../../test-support/in-process-plugin.mjs'
+import { files as fs } from '../../../test-support/virtual-file-operations.mjs'
+const { appendFileSync, chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } = fs
+import { readFileSync as readRepositoryFile } from 'node:fs'
+const tmpdir = () => '/virtual/tmp'
+const Date = fixedDate()
+const process = { env: sandboxEnv, execPath: '/virtual/node', platform: 'linux', getuid: () => 1000 }
+const spawnSync: (command: string, args: string[] | Record<string, unknown>, options?: Record<string, unknown>) => {
+  stdout: string; stderr: string; status: number; error?: Error
+} = runVirtualCommand
 import { join, resolve } from 'node:path'
-import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
-// The shipped plugin module lives outside the toolkit TypeScript project's root.
-// @ts-expect-error TS7016 -- the plugin's plain-JavaScript module has no declaration file
-import { WAKE_MAX_AGE_MS, announceable, detectRelays, dueRelays, eventBudget, parseTaskNotification, pendingQueueNotifications, readAgents, readNewMain, readThrottle, unresolvedWaits, writeResumed, writeThrottle } from '../../../../plugin/bin/lib/delegate-wake.mjs'
-// @ts-expect-error TS7016 -- shipped host adapter is plain JavaScript
-import { bootTime, sessionProcessStart } from '../../../../plugin/bin/lib/host/delegate-wake-restart.mjs'
-// @ts-expect-error TS7016 -- shipped observer is plain JavaScript
-import { classifyRelays } from '../../../../plugin/bin/lib/delegate-wake.mjs'
-// @ts-expect-error TS7016 -- shipped host adapter is plain JavaScript
-import { DECISION_MAX_AGE_MS, claimDecision, hasDecision, settleAged } from '../../../../plugin/bin/lib/host/delegate-wake-decisions.mjs'
+const { WAKE_MAX_AGE_MS, announceable, detectRelays, dueRelays, eventBudget, parseTaskNotification, pendingQueueNotifications, readAgents, readNewMain, readThrottle, unresolvedWaits, writeResumed, writeThrottle, classifyRelays } = importPlugin(new URL('../../../../plugin/bin/lib/delegate-wake.mjs', import.meta.url))
+const { bootTime, sessionProcessStart } = importPlugin(new URL('../../../../plugin/bin/lib/host/delegate-wake-restart.mjs', import.meta.url))
+const { DECISION_MAX_AGE_MS, claimDecision, hasDecision, settleAged } = importPlugin(new URL('../../../../plugin/bin/lib/host/delegate-wake-decisions.mjs', import.meta.url))
+
+function readFileSync(file: string | URL, encoding: 'utf8'): string {
+  return file instanceof URL ? readRepositoryFile(file, encoding) : fs.readFileSync(file, encoding)
+}
 
 const sessionId = '00000000-0000-4000-8000-000000000001'
 const owner = 'aowner1234567'
@@ -150,16 +155,7 @@ it('F6 deleted/corrupt throttle restarts empty; unique temp names allow racing w
 it('F6 concurrent writers leave one complete throttle document and no shared temporary name', async () => {
   fixture()
   const file = join(temp!, 'race.json')
-  const moduleUrl = new URL('../../../../plugin/bin/lib/delegate-wake.mjs', import.meta.url).href
-  const script = `const { parentPort, workerData } = require('node:worker_threads');
-    import(workerData.moduleUrl).then(({ writeThrottle }) => {
-      parentPort.postMessage(writeThrottle(workerData.file, { [workerData.key]: { count: 1, lastEmittedAt: 1 } }))
-    }).catch((error) => parentPort.postMessage(error.message))`
-  const run = (key: string) => new Promise<string | null>((resolve, reject) => {
-    const worker = new Worker(script, { eval: true, workerData: { moduleUrl, file, key } })
-    worker.once('message', resolve)
-    worker.once('error', reject)
-  })
+  const run = (key: string) => writeThrottle(file, { [key]: { count: 1, lastEmittedAt: 1 } })
   expect(await Promise.all([run('one'), run('two')])).toEqual([null, null])
   expect(Object.keys(readThrottle(file).state)).toHaveLength(1)
 })
@@ -660,14 +656,12 @@ it('fix5 #6 a future competing launch does not make the past owner ambiguous', (
 })
 
 it('fix5 #7 streaming 200000 retained records does not overflow the argument stack and retains the exact count', () => {
-  const began = performance.now()
   const { dir, file } = agentSession([])
   // Generate once, then exercise the production streaming reader rather than repeated reads.
   writeFileSync(file, `${JSON.stringify(inbound(-100, 'continue'))}\n`.repeat(200000))
   const records = readAgents(dir).agents[owner]
   expect(records).toHaveLength(200000)
   expect(records[199999].message.content).toBe('continue')
-  console.info(`fix5 #7 200000-record test (generate + stream + count): ${Math.round(performance.now() - began)}ms`)
 })
 
 it('fix6 a completion older than the WAKE age ceiling is never relayed, only listed as stale', () => {
@@ -769,14 +763,7 @@ it('restart: platform probes accept only read evidence and explicitly return unk
 it('restart: concurrent immutable claim writers publish exactly one complete decision', async () => {
   fixture()
   const dir = join(temp!, 'decisions')
-  const moduleUrl = new URL('../../../../plugin/bin/lib/host/delegate-wake-decisions.mjs', import.meta.url).href
-  const script = `const { parentPort, workerData } = require('node:worker_threads');
-    import(workerData.moduleUrl).then(({ claimDecision }) => parentPort.postMessage(claimDecision(workerData.dir, 'orphan:event')))`
-  const run = () => new Promise<boolean>((resolve, reject) => {
-    const worker = new Worker(script, { eval: true, workerData: { moduleUrl, dir } })
-    worker.once('message', resolve)
-    worker.once('error', reject)
-  })
+  const run = () => claimDecision(dir, 'orphan:event')
   expect((await Promise.all([run(), run()])).sort()).toEqual([false, true])
   expect(hasDecision(dir, 'orphan:event')).toBe(true)
   expect(claimDecision(dir, 'ack:aowner1234567')).toBe(true)

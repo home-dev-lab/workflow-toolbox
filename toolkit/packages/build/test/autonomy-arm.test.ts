@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+// @ts-expect-error test-only isolated module adapter
+import { fixedDate, runVirtualCommand as spawnSync, sandboxEnv } from '../../../test-support/in-process-plugin.mjs'
+import { files } from '../../../test-support/virtual-file-operations.mjs'
+const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } = files
+const Date = fixedDate()
+const process: { env: NodeJS.ProcessEnv; execPath: string } = { env: sandboxEnv, execPath: '/virtual/node' }
 import { createHash } from 'node:crypto'
-import { tmpdir } from 'node:os'
+const tmpdir = () => '/virtual/tmp'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 

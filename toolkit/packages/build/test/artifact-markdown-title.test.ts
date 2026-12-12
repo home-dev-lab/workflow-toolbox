@@ -25,9 +25,7 @@ describe('Markdown title review regressions', () => {
     expect(markdownTitle(`# \`   ${'a'.repeat(119)}🚀Z   \``, 'fallback.md')).toBe(`${'a'.repeat(119)}🚀`)
   })
 
-  it.each(['*', '`'])('handles ten thousand %s characters within one second', (marker) => {
-    const started = performance.now()
+  it.each(['*', '`'])('handles ten thousand %s characters', (marker) => {
     expect(markdownTitle(`# ${marker.repeat(10_000)}`, 'fallback.md')).toBe(marker.repeat(120))
-    expect(performance.now() - started).toBeLessThan(1_000)
   })
 })

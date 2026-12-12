@@ -1,8 +1,13 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+// @ts-expect-error test-only in-process adapter
+import { fixedDate, importPlugin, runPlugin, sandboxEnv } from '../../../test-support/in-process-plugin.mjs'
+import { files } from '../../../test-support/virtual-file-operations.mjs'
+const { chmodSync, existsSync, mkdtempSync, mkdirSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } = files
+const tmpdir = () => '/virtual/tmp'
+const Date = fixedDate()
+const process = { env: sandboxEnv }
+import { readFileSync as readRepositoryFile } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -27,9 +32,8 @@ function slug(cwd: string): string {
 }
 
 function runHook(payload: unknown, env: NodeJS.ProcessEnv): { code: number | null; stderr: string; stdout: string } {
-  const res = spawnSync(process.execPath, [HOOK], {
+  const res = runPlugin(HOOK, {
     input: JSON.stringify(payload),
-    encoding: 'utf8',
     env,
   })
   return {
@@ -37,6 +41,10 @@ function runHook(payload: unknown, env: NodeJS.ProcessEnv): { code: number | nul
     stderr: (res.stderr ?? '').trim(),
     stdout: (res.stdout ?? '').trim(),
   }
+}
+
+function readFileSync(file: string, encoding: 'utf8'): string {
+  return file === MANIFEST ? readRepositoryFile(file, encoding) : files.readFileSync(file, encoding)
 }
 
 // The hook now emits its block text as stdout JSON (hookSpecificOutput.additionalContext, see
@@ -129,14 +137,7 @@ function readManifest() {
 }
 
 function runDecide(input: unknown): Record<string, unknown> {
-  const script = [
-    `import { decide } from ${JSON.stringify(pathToFileURL(CORE).href)}`,
-    `const result = decide(${JSON.stringify(input)})`,
-    'process.stdout.write(JSON.stringify(result))',
-  ].join('\n')
-  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' })
-  if (res.status !== 0) throw new Error(res.stderr || 'runDecide failed')
-  return JSON.parse(res.stdout) as Record<string, unknown>
+  return importPlugin(CORE).decide(JSON.parse(JSON.stringify(input))) as Record<string, unknown>
 }
 
 describe('actionability-core', () => {
