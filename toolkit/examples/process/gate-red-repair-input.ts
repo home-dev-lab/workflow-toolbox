@@ -1,7 +1,7 @@
 // gate-red-repair-input.ts — fail-fast validation of the workflow args, before any
 // agent is spawned. Every refusal names the field and what would satisfy it.
 
-import { LEAF_AGENT_TYPE, READONLY_AGENT_TYPE } from '@workflow-toolbox/patterns'
+import { READONLY_AGENT_TYPE } from '@workflow-toolbox/patterns'
 import type { EffortAlias, ModelAlias } from '@workflow-toolbox/runtime'
 import type { BatchCommit, GateRedRepairInput, Role, RoleRouting, StopAfter } from './gate-red-repair-lib.js'
 import { ROLES, STOP_AFTER } from './gate-red-repair-lib.js'
@@ -10,15 +10,26 @@ type Obj = Record<string, unknown>
 
 const EFFORTS: readonly EffortAlias[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
-/** Per-role defaults: read-only roles on the shipped allow-list type; the two roles that need a
- *  shell (fix writes code, rerun merges and runs) on the shipped leaf type. A launch narrows them
- *  with `agentTypes.<role>` to a registered type whose tool list fits. */
+/** Per-role defaults. Read-only roles run on the shipped Read/Grep/Glob type. The two roles that need a
+ *  shell run on registered types whose allow-list is exactly what they use: the fixer edits code and
+ *  runs tests, the rerun lands, merges and runs. These two are this machine's agent types, so the
+ *  workflow refuses to start where they are not registered (the runtime throws on an unknown type). */
 export const ROLE_DEFAULTS: Record<Role, RoleRouting> = {
   load: { model: 'haiku', effort: 'low', agentType: READONLY_AGENT_TYPE },
   diagnose: { model: 'sonnet', effort: 'high', agentType: READONLY_AGENT_TYPE },
-  fix: { model: 'opus', effort: 'medium', agentType: LEAF_AGENT_TYPE },
+  fix: { model: 'opus', effort: 'medium', agentType: 'o-implementer' },
   check: { model: 'opus', effort: 'high', agentType: READONLY_AGENT_TYPE },
-  rerun: { model: 'haiku', effort: 'low', agentType: LEAF_AGENT_TYPE },
+  rerun: { model: 'haiku', effort: 'low', agentType: 'lean-helper' },
+}
+
+/** The only agent types a launch may route each role to: every one carries a tool allow-list that
+ *  fits the role (read-only roles get no shell and no write). */
+export const ROLE_ALLOWED_TYPES: Record<Role, readonly string[]> = {
+  load: [READONLY_AGENT_TYPE],
+  diagnose: [READONLY_AGENT_TYPE, 'o-lean-reader'],
+  fix: ['o-implementer', 's-implementer'],
+  check: [READONLY_AGENT_TYPE, 'o-lean-reader'],
+  rerun: ['lean-helper'],
 }
 
 function fail(field: string, want: string): never {
@@ -64,12 +75,9 @@ function parseCommit(raw: unknown, i: number): BatchCommit {
   const { sha, subject, branch, files } = raw
   if (typeof sha !== 'string' || !/^[0-9a-f]{7,64}$/i.test(sha)) fail(`commits[${i}].sha`, 'a hex sha is required')
   if (typeof branch !== 'string' || branch === '') fail(`commits[${i}].branch`, 'the commit\'s card branch is required')
-  return {
-    sha,
-    subject: typeof subject === 'string' ? subject : '',
-    branch,
-    files: stringArray(files ?? [], `commits[${i}].files`),
-  }
+  const changed = stringArray(files, `commits[${i}].files`)
+  if (changed.length === 0) fail(`commits[${i}].files`, 'the commit\'s changed files are required (git show --name-only --format= <sha>)')
+  return { sha, subject: typeof subject === 'string' ? subject : '', branch, files: changed }
 }
 
 function parseCommits(v: unknown): BatchCommit[] {
@@ -77,12 +85,12 @@ function parseCommits(v: unknown): BatchCommit[] {
   return v.map(parseCommit)
 }
 
-function parsePerFileLogs(v: unknown): Record<string, string> {
+function parseLogMap(v: unknown, field: string): Record<string, string> {
   if (v === undefined) return {}
-  if (!isObj(v)) fail('perFileLogs', 'an object { "<red file>": "<absolute log path>" } is required')
+  if (!isObj(v)) fail(field, 'an object { "<red file>": "<absolute log path>" } is required')
   const out: Record<string, string> = {}
   for (const [file, log] of Object.entries(v)) {
-    if (typeof log !== 'string' || !isAbsolute(log)) fail(`perFileLogs["${file}"]`, 'an absolute path is required')
+    if (typeof log !== 'string' || !isAbsolute(log)) fail(`${field}["${file}"]`, 'an absolute path is required')
     out[file] = log
   }
   return out
@@ -103,11 +111,9 @@ function parseRouting(o: Obj): Record<Role, RoleRouting> {
     const d = ROLE_DEFAULTS[role]
     const effort = roleValue(o['effort'], role, 'effort') ?? d.effort
     if (!(EFFORTS as readonly string[]).includes(effort)) fail(`effort.${role}`, `one of ${EFFORTS.join(', ')}`)
-    out[role] = {
-      model: (roleValue(o['models'], role, 'models') ?? d.model) as ModelAlias,
-      effort: effort as EffortAlias,
-      agentType: roleValue(o['agentTypes'], role, 'agentTypes') ?? d.agentType,
-    }
+    const agentType = roleValue(o['agentTypes'], role, 'agentTypes') ?? d.agentType
+    if (!ROLE_ALLOWED_TYPES[role].includes(agentType)) fail(`agentTypes.${role}`, `one of ${ROLE_ALLOWED_TYPES[role].join(', ')}`)
+    out[role] = { model: (roleValue(o['models'], role, 'models') ?? d.model) as ModelAlias, effort: effort as EffortAlias, agentType }
   }
   return out
 }
@@ -120,13 +126,30 @@ function parseStopAfter(o: Obj): StopAfter {
   return v as StopAfter
 }
 
-function parseTemplates(o: Obj): Pick<GateRedRepairInput, 'testCommand' | 'rerunCommand' | 'qualityCommand' | 'commitNote'> {
+type Templates = Pick<GateRedRepairInput, 'testCommand' | 'rerunCommand' | 'admitCommand' | 'qualityCommand' | 'commitNote'>
+
+function optCommand(o: Obj, key: string): string | null {
+  const v = optString(o, key, '')
+  return v === '' ? null : v
+}
+
+function parseTemplates(o: Obj): Templates {
   const testCommand = optString(o, 'testCommand', 'node --test {file}')
   const rerunCommand = optString(o, 'rerunCommand', 'node --test {files}')
   if (!testCommand.includes('{file}')) fail('testCommand', 'must contain the {file} placeholder')
   if (!rerunCommand.includes('{files}')) fail('rerunCommand', 'must contain the {files} placeholder')
-  const quality = optString(o, 'qualityCommand', '')
-  return { testCommand, rerunCommand, qualityCommand: quality === '' ? null : quality, commitNote: optString(o, 'commitNote', '') }
+  return {
+    testCommand, rerunCommand, admitCommand: optCommand(o, 'admitCommand'), qualityCommand: optCommand(o, 'qualityCommand'),
+    commitNote: optString(o, 'commitNote', ''),
+  }
+}
+
+function parseRunTag(o: Obj): string {
+  const v = o['runTag']
+  if (typeof v !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/.test(v)) {
+    fail('runTag', 'a tag unique to this run, [A-Za-z0-9-], at most 40 characters (names its worktrees and scratch branches)')
+  }
+  return v
 }
 
 export function parseInput(raw: unknown): GateRedRepairInput {
@@ -136,10 +159,12 @@ export function parseInput(raw: unknown): GateRedRepairInput {
     refTree: absPath(raw, 'refTree'),
     gateLogPath: absPath(raw, 'gateLogPath'),
     gateLines: raw['gateLines'] === undefined ? null : stringArray(raw['gateLines'], 'gateLines'),
-    perFileLogs: parsePerFileLogs(raw['perFileLogs']),
+    perFileLogs: parseLogMap(raw['perFileLogs'], 'perFileLogs'),
+    baseLogs: parseLogMap(raw['baseLogs'], 'baseLogs'),
     commits: parseCommits(raw['commits']),
     worktreeRoot: absPath(raw, 'worktreeRoot'),
     reportDir: absPath(raw, 'reportDir'),
+    runTag: parseRunTag(raw),
     ...parseTemplates(raw),
     maxFiles: intIn(raw, 'maxFiles', 50, 1, 400),
     fileOffset: intIn(raw, 'fileOffset', 0, 0, 100000),

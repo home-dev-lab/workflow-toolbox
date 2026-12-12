@@ -1,12 +1,12 @@
-// gate-red-repair-lib.ts — the PURE half of gate-red-repair: gate-log parsing,
-// file selection, agent projection, command filling. No agent, no I/O; every
-// function here is deterministic so the sandbox can replay it and a unit test can
-// pin it.
+// gate-red-repair-lib.ts — the PURE half of gate-red-repair: gate-line parsing,
+// diagnose targets, sha matching, cause grouping, agent projection, command filling.
+// No agent, no I/O; every function is deterministic so the sandbox can replay it and
+// a unit test can pin it.
 //
 // Gate log contract (the lines this workflow consumes; every other line is ignored):
 //   RED <file> (<reason>)
-//   BASE-COMPARE <verdict> <file> (<reason>)      verdict: batch-broke | different-failure | not-reproduced | …
-//   VERDICT=<v> base=<sha> ref=<sha> [key=value …]
+//   BASE-COMPARE <verdict> <file> (<reason>)   verdict: batch-broke | different-failure | not-reproduced | …
+//   VERDICT=<v> base=<sha> ref=<sha> [red=<n> …]
 
 import type { EffortAlias, ModelAlias } from '@workflow-toolbox/runtime'
 
@@ -26,11 +26,14 @@ export interface GateRedRepairInput {
   gateLogPath: string
   gateLines: string[] | null
   perFileLogs: Record<string, string>
+  baseLogs: Record<string, string>
   commits: BatchCommit[]
   worktreeRoot: string
   reportDir: string
+  runTag: string
   testCommand: string
   rerunCommand: string
+  admitCommand: string | null
   qualityCommand: string | null
   commitNote: string
   maxFiles: number
@@ -47,17 +50,20 @@ export interface ParsedGate {
   verdict: string
   base: string
   ref: string
+  redCount: number | null
   red: string[]
   batchBroke: string[]
+  differentFailure: string[]
   notThisBatch: CompareEntry[]
   unclassifiedRed: string[]
+  malformed: string[]
 }
 
-const RED_RE = /^RED (\S+)(?: \((.*)\))?\s*$/
-const COMPARE_RE = /^BASE-COMPARE (\S+) (\S+)(?: \((.*)\))?\s*$/
+const RED_RE = /^RED (\S+)(?: \((.*)\))?$/
+const COMPARE_RE = /^BASE-COMPARE (\S+) (\S+)(?: \((.*)\))?$/
 const VERDICT_RE = /^VERDICT=(\S+)(.*)$/
 
-interface LineAccumulator { red: string[]; compares: CompareEntry[]; verdictLine: string }
+interface LineAccumulator { red: string[]; compares: CompareEntry[]; verdictLine: string; malformed: string[] }
 
 function verdictField(rest: string, key: string): string {
   const m = new RegExp(`(?:^|\\s)${key}=(\\S+)`).exec(rest)
@@ -72,52 +78,93 @@ function absorbLine(line: string, acc: LineAccumulator): void {
     acc.compares.push({ verdict: cmp[1], file: cmp[2], reason: cmp[3] ?? '' })
     return
   }
-  if (VERDICT_RE.test(line)) acc.verdictLine = line
+  if (VERDICT_RE.test(line)) { acc.verdictLine = line; return }
+  if (line !== '') acc.malformed.push(line)
 }
 
-/** Parse the filtered gate lines. The LAST `VERDICT=` line wins (the gate prints it twice). */
+function filesWith(compares: readonly CompareEntry[], verdict: string): string[] {
+  return [...new Set(compares.filter((c) => c.verdict === verdict).map((c) => c.file))]
+}
+
+/** Parse the FILTERED gate lines. The LAST `VERDICT=` line wins (the gate prints it twice). Any non-empty
+ *  line that has none of the three shapes is kept in `malformed`: the input must be the filtered lines only. */
 export function parseGateLines(lines: readonly string[]): ParsedGate {
-  const acc: LineAccumulator = { red: [], compares: [], verdictLine: '' }
+  const acc: LineAccumulator = { red: [], compares: [], verdictLine: '', malformed: [] }
   for (const raw of lines) absorbLine(raw.trim(), acc)
   const vm = VERDICT_RE.exec(acc.verdictLine)
-  if (vm === null) {
-    throw new Error('gate-red-repair: no "VERDICT=<v> base=<sha> ref=<sha>" line in the gate log lines')
-  }
+  if (vm === null) throw new Error('gate-red-repair: no "VERDICT=<v> base=<sha> ref=<sha>" line in the gate lines')
   const rest = vm[2] ?? ''
   const red = [...new Set(acc.red)]
   const compared = new Set(acc.compares.map((c) => c.file))
+  const redField = verdictField(rest, 'red')
   return {
     verdict: vm[1] ?? '',
     base: verdictField(rest, 'base'),
     ref: verdictField(rest, 'ref'),
+    redCount: /^\d+$/.test(redField) ? Number(redField) : null,
     red,
-    batchBroke: [...new Set(acc.compares.filter((c) => c.verdict === 'batch-broke').map((c) => c.file))],
-    notThisBatch: acc.compares.filter((c) => c.verdict !== 'batch-broke'),
+    batchBroke: filesWith(acc.compares, 'batch-broke'),
+    differentFailure: filesWith(acc.compares, 'different-failure'),
+    notThisBatch: acc.compares.filter((c) => c.verdict !== 'batch-broke' && c.verdict !== 'different-failure'),
     unclassifiedRed: red.filter((f) => !compared.has(f)),
+    malformed: acc.malformed,
   }
 }
 
-export interface Selection { selected: string[]; skippedByLimit: string[] }
+/** Every reason the parsed lines cannot be trusted as a faithful copy of the gate's verdict. */
+export function gateProblems(g: ParsedGate): string[] {
+  const problems: string[] = []
+  if (g.malformed.length > 0) problems.push(`malformed gate line(s): ${g.malformed.join(' | ')}`)
+  if (g.redCount !== null && g.redCount !== g.red.length) {
+    problems.push(`the verdict says red=${g.redCount} but ${g.red.length} RED line(s) were read`)
+  }
+  if (!isSha(g.ref)) problems.push(`the verdict line carries no ref sha ("${g.ref}")`)
+  const red = new Set(g.red)
+  const orphans = [...g.batchBroke, ...g.differentFailure].filter((f) => !red.has(f))
+  if (orphans.length > 0) problems.push(`BASE-COMPARE file(s) with no RED line: ${orphans.join(', ')}`)
+  return problems
+}
 
-/** The batch-broke files this run diagnoses: the window [fileOffset, fileOffset + maxFiles). */
-export function selectFiles(batchBroke: readonly string[], fileOffset: number, maxFiles: number): Selection {
-  const selected = batchBroke.slice(fileOffset, fileOffset + maxFiles)
-  const chosen = new Set(selected)
-  return { selected, skippedByLimit: batchBroke.filter((f) => !chosen.has(f)) }
+export type TargetKind = 'batch-broke' | 'different-failure'
+export interface DiagnoseTarget { file: string; kind: TargetKind }
+
+/** batch-broke files are diagnosed as they are; a different-failure file only with its base log,
+ *  because only the failures ABSENT on base are this batch's. */
+export function diagnoseTargets(
+  g: ParsedGate, baseLogs: Readonly<Record<string, string>>,
+): { targets: DiagnoseTarget[]; needsBaseEvidence: string[] } {
+  const targets: DiagnoseTarget[] = g.batchBroke.map((file) => ({ file, kind: 'batch-broke' }))
+  const needsBaseEvidence: string[] = []
+  for (const file of g.differentFailure) {
+    if (baseLogs[file] === undefined) needsBaseEvidence.push(file)
+    else targets.push({ file, kind: 'different-failure' })
+  }
+  return { targets, needsBaseEvidence }
+}
+
+export interface Selection { selected: DiagnoseTarget[]; skippedByLimit: string[] }
+
+/** The targets this run diagnoses: the window [fileOffset, fileOffset + maxFiles). */
+export function selectTargets(targets: readonly DiagnoseTarget[], fileOffset: number, maxFiles: number): Selection {
+  const selected = targets.slice(fileOffset, fileOffset + maxFiles)
+  const chosen = new Set(selected.map((t) => t.file))
+  return { selected, skippedByLimit: targets.filter((t) => !chosen.has(t.file)).map((t) => t.file) }
 }
 
 export interface Projection { load: number; diagnose: number; fixAndCheck: number; rerun: number; total: number }
 
-/** Worst-case agent count for one run. Causes are bounded by the diagnosed file count
- *  (one cause per file at worst) and by maxCauses; each fix iteration is two agents. */
-export function projectAgents(input: GateRedRepairInput, diagnoseCount: number): Projection {
-  const load = input.gateLines === null ? 1 : 0
+/** Worst-case agent count for one run. The load agent (gate lines + ref-tree head) always runs; the
+ *  rerun always runs when the run goes to verify. Causes are bounded by the diagnosed files and by
+ *  maxCauses; each fix iteration is a fixer plus at most two checker calls. */
+export function projectAgents(
+  input: Pick<GateRedRepairInput, 'stopAfter' | 'maxCauses' | 'maxIterations'>, diagnoseCount: number,
+): Projection {
   const diagnose = input.stopAfter === 'parse' ? 0 : diagnoseCount
   const fixing = input.stopAfter === 'fix' || input.stopAfter === 'verify'
   const causes = fixing ? Math.min(diagnoseCount, input.maxCauses) : 0
-  const fixAndCheck = causes * input.maxIterations * 2
-  const rerun = input.stopAfter === 'verify' && causes > 0 ? 1 : 0
-  return { load, diagnose, fixAndCheck, rerun, total: load + diagnose + fixAndCheck + rerun }
+  const fixAndCheck = causes * input.maxIterations * 3
+  const rerun = input.stopAfter === 'verify' && diagnoseCount > 0 ? 1 : 0
+  return { load: 1, diagnose, fixAndCheck, rerun, total: 1 + diagnose + fixAndCheck + rerun }
 }
 
 export function assertWithinCap(p: Projection): void {
@@ -129,11 +176,37 @@ export function assertWithinCap(p: Projection): void {
   )
 }
 
+function isSha(value: string): boolean {
+  return /^[0-9a-f]{7,64}$/i.test(value.trim())
+}
+
+/** Two shas name the same commit when both are hex of 7+ characters and one is a prefix of the other. */
+export function shaMatches(a: string, b: string): boolean {
+  if (!isSha(a) || !isSha(b)) return false
+  const x = a.trim().toLowerCase()
+  const y = b.trim().toLowerCase()
+  return x.startsWith(y) || y.startsWith(x)
+}
+
+export function findCommit(commits: readonly BatchCommit[], sha: string): BatchCommit | undefined {
+  return commits.find((c) => shaMatches(c.sha, sha))
+}
+
+/** A module path in any spelling (backslashes, `./`, absolute under refTree, `:line[:col]`) → repository-relative. */
+export function normalizeModule(path: string, refTree: string): string {
+  let p = path.trim().replace(/\\/g, '/').replace(/:\d+(?::\d+)?$/, '').replace(/\/{2,}/g, '/')
+  const root = refTree.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (root !== '' && p.startsWith(`${root}/`)) p = p.slice(root.length + 1)
+  while (p.startsWith('./')) p = p.slice(2)
+  return p
+}
+
 /** The diagnose result fields grouping reads (structurally the DIAGNOSE_SCHEMA result). */
 export interface Diagnosis {
   outcome: string
   failingTests: string[]
-  causeFile: string
+  newFailures: string[]
+  causeModule: string
   causeLine: number
   causeSummary: string
   originatingCommit: string
@@ -141,60 +214,62 @@ export interface Diagnosis {
   couldNotVerify: string
 }
 
+export interface Diagnosed { file: string; kind: TargetKind; diagnosis: Diagnosis | null }
+
 export interface Cause {
   id: string
-  commit: BatchCommit
-  causeFile: string
+  branch: string
+  causeModule: string
+  commits: string[]
   files: string[]
-  diagnoses: Array<{ file: string; diagnosis: Diagnosis }>
+  diagnoses: Array<{ file: string; kind: TargetKind; diagnosis: Diagnosis }>
 }
 
 export interface Unattributed { file: string; reason: string }
 
-/** A diagnosed sha matches a listed commit when it is that sha or a 7+ character prefix of it. */
-export function findCommit(commits: readonly BatchCommit[], sha: string): BatchCommit | undefined {
-  const s = sha.trim().toLowerCase()
-  if (s.length < 7) return undefined
-  return commits.find((c) => c.sha.toLowerCase().startsWith(s))
-}
-
-function unattributedReason(commits: readonly BatchCommit[], d: Diagnosis | null): string | null {
-  if (d === null) return 'diagnose agent returned nothing'
-  if (d.outcome === 'could-not-diagnose') return `could not diagnose: ${d.couldNotVerify}`
-  if (d.causeFile.trim() === '') return 'no cause file named'
-  if (findCommit(commits, d.originatingCommit) === undefined) {
-    return `originating commit "${d.originatingCommit}" is not one of the batch commits`
+function unattributedReason(commits: readonly BatchCommit[], d: Diagnosed): string | null {
+  const x = d.diagnosis
+  if (x === null) return 'diagnose agent returned nothing'
+  if (x.outcome === 'could-not-diagnose') return `could not diagnose: ${x.couldNotVerify}`
+  if (d.kind === 'different-failure' && x.newFailures.length === 0) return 'no failure absent on base: not this batch'
+  if (x.causeModule.trim() === '') return 'no cause module named'
+  if (findCommit(commits, x.originatingCommit) === undefined) {
+    return `originating commit "${x.originatingCommit}" is not one of the batch commits`
   }
   return null
 }
 
-/** Group diagnosed files by (originating commit, cause file) — plain code, no agent. */
+function addToCause(byKey: Map<string, Cause>, d: Diagnosed, diagnosis: Diagnosis, commit: BatchCommit, module: string): void {
+  const key = `${commit.branch}|${module}`
+  const cause = byKey.get(key) ?? { id: `cause-${byKey.size + 1}`, branch: commit.branch, causeModule: module, commits: [], files: [], diagnoses: [] }
+  if (!cause.commits.includes(commit.sha)) cause.commits.push(commit.sha)
+  cause.files.push(d.file)
+  cause.diagnoses.push({ file: d.file, kind: d.kind, diagnosis })
+  byKey.set(key, cause)
+}
+
+/** Group diagnosed files by (originating BRANCH, normalised cause module) — plain code, no agent. */
 export function groupCauses(
-  commits: readonly BatchCommit[],
-  diagnosed: ReadonlyArray<{ file: string; diagnosis: Diagnosis | null }>,
+  commits: readonly BatchCommit[], diagnosed: readonly Diagnosed[], refTree: string,
 ): { causes: Cause[]; unattributed: Unattributed[] } {
   const byKey = new Map<string, Cause>()
   const unattributed: Unattributed[] = []
-  for (const { file, diagnosis } of diagnosed) {
-    const reason = unattributedReason(commits, diagnosis)
-    const commit = diagnosis === null ? undefined : findCommit(commits, diagnosis.originatingCommit)
-    if (reason !== null || diagnosis === null || commit === undefined) {
-      unattributed.push({ file, reason: reason ?? 'unattributed' })
+  for (const d of diagnosed) {
+    const reason = unattributedReason(commits, d)
+    const commit = d.diagnosis === null ? undefined : findCommit(commits, d.diagnosis.originatingCommit)
+    if (reason !== null || d.diagnosis === null || commit === undefined) {
+      unattributed.push({ file: d.file, reason: reason ?? 'unattributed' })
       continue
     }
-    const key = `${commit.sha}|${diagnosis.causeFile.trim()}`
-    const cause = byKey.get(key) ?? { id: `cause-${byKey.size + 1}`, commit, causeFile: diagnosis.causeFile.trim(), files: [], diagnoses: [] }
-    cause.files.push(file)
-    cause.diagnoses.push({ file, diagnosis })
-    byKey.set(key, cause)
+    addToCause(byKey, d, d.diagnosis, commit, normalizeModule(d.diagnosis.causeModule, refTree))
   }
   return { causes: [...byKey.values()], unattributed }
 }
 
-/** Causes sharing a branch share a worktree, so they run in sequence; branches run in parallel. */
+/** Causes sharing a branch chain on one another, so they run in sequence; branches run in parallel. */
 export function causesByBranch(causes: readonly Cause[]): Cause[][] {
   const lanes = new Map<string, Cause[]>()
-  for (const c of causes) lanes.set(c.commit.branch, [...(lanes.get(c.commit.branch) ?? []), c])
+  for (const c of causes) lanes.set(c.branch, [...(lanes.get(c.branch) ?? []), c])
   return [...lanes.values()]
 }
 

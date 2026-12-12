@@ -1,216 +1,151 @@
 // gate-red-repair.workflow.ts — repair the reds a merge gate pinned on a batch.
 //
-// Shape (each agent pinned to a model, an effort and an agentType per role; every
+// Shape (each agent pinned to a model, an effort and an allow-listed agentType per role; every
 // result the orchestrator reads carries a schema with a `couldNotVerify` field):
 //
-//   Parse    — plain code over the gate's RED / BASE-COMPARE / VERDICT lines. Only
-//              `batch-broke` files go on; every other verdict is listed as "not this
-//              batch's" with no agent spent. Lines come inline (`gateLines`, zero
-//              agents) or from ONE read-only extractor agent when only the path is given
-//              (the sandbox has no filesystem).
-//   Diagnose — one READ-ONLY agent per selected red file: failing tests, cause file:line,
-//              originating commit chosen from the batch's commit list.
-//   Group    — plain code: (originating commit, cause file) → one cause.
-//   Fix      — per cause, the dev-implement check loop (loopUntilDone, maxIterations):
-//              a fixer (the only role that edits code) works on the ORIGINATING branch in
-//              its own worktree, red first, one test file at a time, signed commit; then an
-//              independent READ-ONLY checker re-reads the patch and the logs the commands
-//              wrote. Causes on one branch run in sequence (shared worktree), branches in
-//              parallel.
-//   Verify   — ONE runner: a fresh merge of the batch tip with the accepted fix commits,
-//              then ONE job over every selected red file.
-//   Report   — plain code.
+//   Parse    — ONE read-only load agent reads the ref tree's HEAD (asserted equal to the gate
+//              ref) and, when the lines are not inline, copies the gate's RED / BASE-COMPARE /
+//              VERDICT lines verbatim. Plain code then checks every line's shape and the RED count
+//              against the verdict. `batch-broke` files go on; `different-failure` files go on
+//              WITH their base log (only failures absent on base are this batch's); every other
+//              verdict is listed as "not this batch's" with no agent spent.
+//   Diagnose — one READ-ONLY agent per target: failing tests, new failures, faulty module:line,
+//              originating commit chosen from the batch's commit list (sha, branch, files).
+//   Group    — plain code: (originating branch, normalised faulty module) → one cause.
+//   Fix      — per cause, a bounded loop: a fixer (the only role that edits code) on a SCRATCH
+//              branch off the originating tip, in its own new worktree; red first on the unpatched
+//              tip, one test file at a time behind the admission check, signed commit; code refuses
+//              a claim without red proof, commit or clean quality; then an independent READ-ONLY
+//              checker (a could-not-verify gets one re-check in the same iteration). A rejected
+//              attempt is reset to the tip before the next one. Causes of one branch chain in
+//              sequence; branches run in parallel.
+//   Verify   — ONE mandatory runner: lands accepted commits on their card branches (fast-forward
+//              only), then a fresh merge at the gate ref and ONE job over every red file. Code
+//              reads its exit code against its per-file rows and merged commits and fails the run
+//              on any mismatch; an admission refusal is its own status, never a red.
 //
-// Sampling and batching: `maxFiles` + `fileOffset` window the batch-broke list,
-// `maxCauses` bounds the fix stage, `stopAfter` ends the run early (parse | diagnose |
-// fix | verify). The worst-case agent count is computed before the first diagnose agent
-// and the run refuses when it exceeds the 1000-agent lifetime cap.
+// Sampling and batching: `maxFiles` + `fileOffset` window the targets, `maxCauses` bounds the fix
+// stage, `stopAfter` ends early (parse | diagnose | fix | verify). The worst-case agent count is
+// computed before the first diagnose agent and the run refuses above the 1000-agent lifetime cap.
 
 import { defineWorkflow } from '@workflow-toolbox/build/define'
-import { loopUntilDone, warn } from '@workflow-toolbox/patterns'
+import { warn } from '@workflow-toolbox/patterns'
 import type { WorkflowRuntime } from '@workflow-toolbox/runtime'
+import { assertRefTree, assessRerun } from './gate-red-repair-assess.js'
+import type { RerunStatus } from './gate-red-repair-assess.js'
+import { fixAll } from './gate-red-repair-fix.js'
+import type { FixOutcome } from './gate-red-repair-fix.js'
 import { parseInput } from './gate-red-repair-input.js'
-import type { Cause, GateRedRepairInput, ParsedGate, Projection, Role, Selection, Unattributed } from './gate-red-repair-lib.js'
+import type { Cause, DiagnoseTarget, Diagnosed, GateRedRepairInput, ParsedGate, Projection, Selection, Unattributed } from './gate-red-repair-lib.js'
 import {
-  assertWithinCap, causesByBranch, fillFiles, groupCauses, parseGateLines, projectAgents, selectFiles, slug,
+  assertWithinCap, diagnoseTargets, fillFiles, gateProblems, groupCauses, parseGateLines, projectAgents, selectTargets,
 } from './gate-red-repair-lib.js'
-import { checkPrompt, diagnosePrompt, fixPrompt, loadPrompt, rerunPrompt } from './gate-red-repair-prompts.js'
-import type { CheckResult, DiagnoseResult, FixResult, LoadResult, RerunResult } from './gate-red-repair-schemas.js'
-import { CHECK_SCHEMA, DIAGNOSE_SCHEMA, FIX_SCHEMA, LOAD_SCHEMA, RERUN_SCHEMA } from './gate-red-repair-schemas.js'
-
-interface FixOutcome {
-  causeId: string
-  branch: string
-  originatingCommit: string
-  causeFile: string
-  files: string[]
-  status: 'accepted' | 'rejected' | 'blocked' | 'not-fixed' | 'agent-died'
-  iterations: number
-  fix: FixResult | null
-  check: CheckResult | null
-}
+import { diagnosePrompt, loadPrompt, rerunPrompt } from './gate-red-repair-prompts.js'
+import { roleOpts } from './gate-red-repair-routing.js'
+import type { DiagnoseResult, LoadResult, RerunResult } from './gate-red-repair-schemas.js'
+import { DIAGNOSE_SCHEMA, LOAD_SCHEMA, RERUN_SCHEMA } from './gate-red-repair-schemas.js'
 
 interface GateRedRepairOutput {
-  gate: { verdict: string; base: string; ref: string; redCount: number }
+  gate: { verdict: string; base: string; ref: string; redCount: number | null }
   batchBroke: string[]
+  differentFailure: string[]
+  needsBaseEvidence: string[]
   selection: Selection
   notThisBatch: ParsedGate['notThisBatch']
   unclassifiedRed: string[]
   projection: Projection
-  loadCouldNotVerify: string | null
-  diagnoses: Array<{ file: string; diagnosis: DiagnoseResult | null }>
+  loadCouldNotVerify: string
+  diagnoses: Diagnosed[]
   causes: Array<Omit<Cause, 'diagnoses'>>
   unattributed: Unattributed[]
   fixes: FixOutcome[]
   rerun: RerunResult | null
+  rerunStatus: RerunStatus | 'not-run'
   rerunCommand: string
   stoppedAfter: GateRedRepairInput['stopAfter']
   warnings: string[]
 }
 
-function opts(input: GateRedRepairInput, role: Role, label: string, phase: string) {
-  const r = input.routing[role]
-  return { label: `gate-red-repair:${role}:${label}`, phase, model: r.model, effort: r.effort, agentType: r.agentType }
-}
-
-async function loadLines(
-  rt: WorkflowRuntime, input: GateRedRepairInput, warnings: string[],
-): Promise<{ lines: string[]; couldNotVerify: string | null }> {
-  if (input.gateLines !== null) return { lines: input.gateLines, couldNotVerify: null }
-  const res = await rt.agent<LoadResult>(loadPrompt(input), { schema: LOAD_SCHEMA, ...opts(input, 'load', 'gate-log', 'Parse') })
-  if (res === null) throw new Error(`gate-red-repair: the gate-log extractor returned nothing for ${input.gateLogPath}`)
-  if (res.couldNotVerify.trim() !== '' && res.couldNotVerify.trim() !== 'none') {
-    warn(rt, warnings, `gate-red-repair: extractor could not verify: ${res.couldNotVerify}`)
-  }
-  return { lines: res.lines, couldNotVerify: res.couldNotVerify }
+async function loadGate(rt: WorkflowRuntime, input: GateRedRepairInput): Promise<{ gate: ParsedGate; couldNotVerify: string }> {
+  const res = await rt.agent<LoadResult>(loadPrompt(input), { schema: LOAD_SCHEMA, ...roleOpts(input, 'load', 'gate-log', 'Parse') })
+  if (res === null) throw new Error(`gate-red-repair: the load agent returned nothing (gate log ${input.gateLogPath})`)
+  const gate = parseGateLines(input.gateLines ?? res.lines)
+  const problems = gateProblems(gate)
+  if (problems.length > 0) throw new Error(`gate-red-repair: gate lines refused — ${problems.join('; ')}`)
+  assertRefTree(res.refTreeHead, gate.ref)
+  return { gate, couldNotVerify: res.couldNotVerify }
 }
 
 async function diagnoseAll(
-  rt: WorkflowRuntime, input: GateRedRepairInput, gate: ParsedGate, files: string[], warnings: string[],
-): Promise<Array<{ file: string; diagnosis: DiagnoseResult | null }>> {
-  const results = await rt.parallel(files.map((file) => () =>
-    rt.agent<DiagnoseResult>(diagnosePrompt(input, gate, file), {
-      schema: DIAGNOSE_SCHEMA, ...opts(input, 'diagnose', file, 'Diagnose'),
+  rt: WorkflowRuntime, input: GateRedRepairInput, gate: ParsedGate, targets: DiagnoseTarget[], warnings: string[],
+): Promise<Diagnosed[]> {
+  const results = await rt.parallel(targets.map((t) => () =>
+    rt.agent<DiagnoseResult>(diagnosePrompt(input, gate, t), {
+      schema: DIAGNOSE_SCHEMA, ...roleOpts(input, 'diagnose', t.file, 'Diagnose'),
     })))
   const lost = results.filter((r) => r === null).length
-  if (lost > 0) warn(rt, warnings, `gate-red-repair: ${lost} of ${files.length} diagnose agents returned nothing`)
-  return files.map((file, i) => ({ file, diagnosis: results[i] ?? null }))
+  if (lost > 0) warn(rt, warnings, `gate-red-repair: ${lost} of ${targets.length} diagnose agents returned nothing`)
+  return targets.map((t, i) => ({ file: t.file, kind: t.kind, diagnosis: results[i] ?? null }))
 }
 
-interface LoopState { fix: FixResult | null; check: CheckResult | null; lastFailure: string; stop: FixOutcome['status'] | null }
-
-function tickAfterFix(state: LoopState, fix: FixResult | null): LoopState | null {
-  if (fix === null) return { ...state, stop: 'agent-died' }
-  if (fix.status === 'blocked') return { ...state, fix, stop: 'blocked' }
-  if (fix.status === 'not-fixed') return { ...state, fix, lastFailure: `fixer reported not-fixed: ${fix.note}` }
-  return null
-}
-
-function tickAfterCheck(state: LoopState, fix: FixResult, check: CheckResult | null): LoopState {
-  if (check === null) return { ...state, fix, lastFailure: 'the checker returned nothing; re-verify your evidence files' }
-  if (check.verdict === 'accept') return { ...state, fix, check, stop: 'accepted' }
-  return { ...state, fix, check, lastFailure: check.failureSummary }
-}
-
-async function fixOneCause(
-  rt: WorkflowRuntime, input: GateRedRepairInput, gate: ParsedGate, cause: Cause,
-): Promise<FixOutcome> {
-  const worktree = `${input.worktreeRoot}/gate-red-repair-${slug(cause.commit.branch)}`
-  const loop = await loopUntilDone<LoopState>(rt, {
-    initial: { fix: null, check: null, lastFailure: '', stop: null },
-    maxIterations: input.maxIterations,
-    body: async (rtb, state, iteration) => {
-      const stem = `${cause.id}-iter${iteration}`
-      const fix = await rtb.agent<FixResult>(
-        fixPrompt({ input, gate, cause, worktree, stem, lastFailure: state.lastFailure, prior: state.fix }),
-        { schema: FIX_SCHEMA, ...opts(input, 'fix', stem, 'Fix') },
-      )
-      const early = tickAfterFix(state, fix)
-      if (early !== null || fix === null) return { state: early ?? state, done: early?.stop != null, progressed: fix !== null }
-      const check = await rtb.agent<CheckResult>(checkPrompt(input, cause, fix), {
-        schema: CHECK_SCHEMA, ...opts(input, 'check', stem, 'Fix'),
-      })
-      const next = tickAfterCheck(state, fix, check)
-      return { state: next, done: next.stop !== null, progressed: true }
-    },
-  })
-  const s = loop.value.state
-  return {
-    causeId: cause.id, branch: cause.commit.branch, originatingCommit: cause.commit.sha, causeFile: cause.causeFile,
-    files: cause.files, status: s.stop ?? (s.fix?.status === 'fixed' ? 'rejected' : 'not-fixed'),
-    iterations: loop.value.iterations, fix: s.fix, check: s.check,
-  }
-}
-
-async function fixAll(
-  rt: WorkflowRuntime, input: GateRedRepairInput, gate: ParsedGate, causes: Cause[],
-): Promise<FixOutcome[]> {
-  const lanes = await rt.parallel(causesByBranch(causes).map((lane) => async () => {
-    const done: FixOutcome[] = []
-    for (const cause of lane) done.push(await fixOneCause(rt, input, gate, cause))
-    return done
-  }))
-  return lanes.flatMap((l) => l ?? [])
-}
-
-/** The commit each branch contributes to the fresh merge: its LAST accepted fix (it contains the earlier
- *  ones). A branch where any cause ended NOT accepted yet left a commit is excluded: its tip would carry
- *  code the checker did not accept. */
-function mergeCommits(fixes: readonly FixOutcome[]): { commits: string[]; tainted: string[] } {
+/** Per branch, its LAST accepted commit (a later cause on the branch started from the earlier one). */
+function acceptedCommits(fixes: readonly FixOutcome[]): Array<{ branch: string; commit: string }> {
   const byBranch = new Map<string, string>()
-  const tainted = new Set<string>()
-  for (const f of fixes) {
-    if (f.status === 'accepted' && f.fix !== null) byBranch.set(f.branch, f.fix.commitSha)
-    else if (f.fix !== null && f.fix.commitSha !== '') tainted.add(f.branch)
-  }
-  for (const b of tainted) byBranch.delete(b)
-  return { commits: [...byBranch.values()], tainted: [...tainted] }
+  for (const f of fixes) if (f.status === 'accepted' && f.fix !== null) byBranch.set(f.branch, f.fix.commitSha)
+  return [...byBranch.entries()].map(([branch, commit]) => ({ branch, commit }))
 }
 
 async function rerunAll(
   rt: WorkflowRuntime, input: GateRedRepairInput, gate: ParsedGate, files: string[], fixes: FixOutcome[],
-  warnings: string[],
-): Promise<RerunResult | null> {
-  const { commits, tainted } = mergeCommits(fixes)
-  if (tainted.length > 0) {
-    warn(rt, warnings, `gate-red-repair: branches left out of the rerun merge (a commit the checker did not accept): ${tainted.join(', ')}`)
-  }
-  if (commits.length === 0) return null
-  const ref12 = gate.ref.slice(0, 12)
-  const worktree = `${input.worktreeRoot}/gate-red-repair-rerun-${ref12}`
-  const log = `${input.reportDir}/rerun-${ref12}.log`
-  return rt.agent<RerunResult>(rerunPrompt({ input, gate, commits, files, worktree, log }), {
-    schema: RERUN_SCHEMA, ...opts(input, 'rerun', ref12, 'Verify'),
+): Promise<{ rerun: RerunResult; status: RerunStatus }> {
+  const accepted = acceptedCommits(fixes)
+  const worktree = `${input.worktreeRoot}/gate-red-repair-${input.runTag}-rerun`
+  const log = `${input.reportDir}/rerun-${input.runTag}.log`
+  const rerun = await rt.agent<RerunResult>(rerunPrompt({ input, gate, accepted, files, worktree, log }), {
+    schema: RERUN_SCHEMA, ...roleOpts(input, 'rerun', input.runTag, 'Verify'),
   })
+  const { status, problems } = assessRerun(rerun, files, accepted.map((a) => a.commit))
+  if (rerun === null || problems.length > 0) {
+    throw new Error(`gate-red-repair: rerun report refused — ${problems.join('; ')}; accepted fixes: ${JSON.stringify(accepted)}`)
+  }
+  return { rerun, status }
 }
 
 function baseOutput(
-  input: GateRedRepairInput, gate: ParsedGate, selection: Selection, projection: Projection,
-  load: { couldNotVerify: string | null }, warnings: string[],
+  input: GateRedRepairInput, gate: ParsedGate, needsBaseEvidence: string[], selection: Selection, projection: Projection,
+  loadCouldNotVerify: string, warnings: string[],
 ): GateRedRepairOutput {
   return {
-    gate: { verdict: gate.verdict, base: gate.base, ref: gate.ref, redCount: gate.red.length },
-    batchBroke: gate.batchBroke, selection, notThisBatch: gate.notThisBatch, unclassifiedRed: gate.unclassifiedRed,
-    projection, loadCouldNotVerify: load.couldNotVerify, diagnoses: [], causes: [], unattributed: [], fixes: [],
-    rerun: null, rerunCommand: fillFiles(input.rerunCommand, selection.selected), stoppedAfter: input.stopAfter, warnings,
+    gate: { verdict: gate.verdict, base: gate.base, ref: gate.ref, redCount: gate.redCount },
+    batchBroke: gate.batchBroke, differentFailure: gate.differentFailure, needsBaseEvidence, selection,
+    notThisBatch: gate.notThisBatch, unclassifiedRed: gate.unclassifiedRed, projection, loadCouldNotVerify,
+    diagnoses: [], causes: [], unattributed: [], fixes: [], rerun: null, rerunStatus: 'not-run',
+    rerunCommand: fillFiles(input.rerunCommand, selection.selected.map((t) => t.file)), stoppedAfter: input.stopAfter, warnings,
   }
+}
+
+async function parsePhase(rt: WorkflowRuntime, input: GateRedRepairInput, warnings: string[]): Promise<{ gate: ParsedGate; out: GateRedRepairOutput }> {
+  rt.phase('Parse')
+  const { gate, couldNotVerify } = await loadGate(rt, input)
+  const { targets, needsBaseEvidence } = diagnoseTargets(gate, input.baseLogs)
+  if (needsBaseEvidence.length > 0) {
+    warn(rt, warnings, `gate-red-repair: different-failure file(s) without a base log, not diagnosed: ${needsBaseEvidence.join(', ')}`)
+  }
+  const selection = selectTargets(targets, input.fileOffset, input.maxFiles)
+  const projection = projectAgents(input, selection.selected.length)
+  assertWithinCap(projection)
+  return { gate, out: baseOutput(input, gate, needsBaseEvidence, selection, projection, couldNotVerify, warnings) }
 }
 
 async function run(rt: WorkflowRuntime, input: GateRedRepairInput): Promise<GateRedRepairOutput> {
   const warnings: string[] = []
-  rt.phase('Parse')
-  const load = await loadLines(rt, input, warnings)
-  const gate = parseGateLines(load.lines)
-  const selection = selectFiles(gate.batchBroke, input.fileOffset, input.maxFiles)
-  const projection = projectAgents(input, selection.selected.length)
-  assertWithinCap(projection)
-  const out = baseOutput(input, gate, selection, projection, load, warnings)
-  if (input.stopAfter === 'parse' || selection.selected.length === 0) return out
+  const { gate, out } = await parsePhase(rt, input, warnings)
+  if (input.stopAfter === 'parse' || out.selection.selected.length === 0) return out
   rt.phase('Diagnose')
-  out.diagnoses = await diagnoseAll(rt, input, gate, selection.selected, warnings)
+  out.diagnoses = await diagnoseAll(rt, input, gate, out.selection.selected, warnings)
   rt.phase('Group')
-  const grouped = groupCauses(input.commits, out.diagnoses)
-  out.causes = grouped.causes.map((c) => ({ id: c.id, commit: c.commit, causeFile: c.causeFile, files: c.files }))
+  const grouped = groupCauses(input.commits, out.diagnoses, input.refTree)
+  out.causes = grouped.causes.map((c) => ({ id: c.id, branch: c.branch, causeModule: c.causeModule, commits: c.commits, files: c.files }))
   out.unattributed = grouped.unattributed
   if (input.stopAfter === 'diagnose') return out
   rt.phase('Fix')
@@ -219,7 +154,9 @@ async function run(rt: WorkflowRuntime, input: GateRedRepairInput): Promise<Gate
   out.fixes = await fixAll(rt, input, gate, grouped.causes.slice(0, input.maxCauses))
   if (input.stopAfter === 'fix') return out
   rt.phase('Verify')
-  out.rerun = await rerunAll(rt, input, gate, selection.selected, out.fixes, warnings)
+  const verified = await rerunAll(rt, input, gate, out.selection.selected.map((t) => t.file), out.fixes)
+  out.rerun = verified.rerun
+  out.rerunStatus = verified.status
   rt.phase('Report')
   return out
 }
@@ -228,23 +165,24 @@ export default defineWorkflow({
   meta: {
     name: 'gate-red-repair',
     description:
-      'Repair the reds a merge gate pinned on a batch: parse the gate log in code (only batch-broke files go on), ' +
-      'diagnose each red file with a read-only agent, group by originating commit and cause in code, fix each cause ' +
-      'on its originating branch in its own worktree (red first, one test file at a time, signed commit) under an ' +
-      'independent read-only checker, then one host rerun of all red files on a fresh merge.',
+      'Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and ' +
+      'different-failure files with their base log), diagnose each with a read-only agent, group by originating ' +
+      'branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, ' +
+      'one test file at a time, signed commit) under an independent read-only checker, then one mandatory ' +
+      'rerun that lands accepted fixes and reruns every red file on a fresh merge.',
     whenToUse:
-      'After a merge gate returns batch-broke reds. Args: repo, refTree (checkout of the gate ref), gateLogPath, ' +
-      'optional gateLines (pre-filtered RED/BASE-COMPARE/VERDICT lines: no extractor agent), perFileLogs, commits ' +
-      '[{sha, subject, branch, files}], worktreeRoot, reportDir, testCommand ({file}), rerunCommand ({files}), ' +
+      'After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at ' +
+      'the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, ' +
+      'files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, ' +
       'qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter ' +
       '(parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, fix, check, rerun). ' +
       'Run a sample first: maxFiles 2 with stopAfter diagnose.',
     phases: [
-      { title: 'Parse', detail: 'Plain code over RED / BASE-COMPARE / VERDICT lines; one extractor agent only when lines are not inline' },
-      { title: 'Diagnose', detail: 'One read-only agent per batch-broke file' },
-      { title: 'Group', detail: 'Plain code: originating commit + cause file' },
-      { title: 'Fix', detail: 'Per cause: fixer on the originating branch, then a read-only checker (bounded loop)' },
-      { title: 'Verify', detail: 'One runner: fresh merge + one job over all red files' },
+      { title: 'Parse', detail: 'One load agent (ref-tree head, gate lines when not inline); shape and count checks in code' },
+      { title: 'Diagnose', detail: 'One read-only agent per batch-broke or different-failure file' },
+      { title: 'Group', detail: 'Plain code: originating branch + faulty module' },
+      { title: 'Fix', detail: 'Per cause: fixer on a scratch branch, code precheck, read-only checker (bounded loop)' },
+      { title: 'Verify', detail: 'One runner: land accepted fixes, fresh merge, one job over all red files' },
       { title: 'Report', detail: 'Plain code' },
     ],
   },

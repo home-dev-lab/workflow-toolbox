@@ -1,27 +1,27 @@
 export const meta = {
   "name": "gate-red-repair",
-  "description": "Repair the reds a merge gate pinned on a batch: parse the gate log in code (only batch-broke files go on), diagnose each red file with a read-only agent, group by originating commit and cause in code, fix each cause on its originating branch in its own worktree (red first, one test file at a time, signed commit) under an independent read-only checker, then one host rerun of all red files on a fresh merge.",
-  "whenToUse": "After a merge gate returns batch-broke reds. Args: repo, refTree (checkout of the gate ref), gateLogPath, optional gateLines (pre-filtered RED/BASE-COMPARE/VERDICT lines: no extractor agent), perFileLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, testCommand ({file}), rerunCommand ({files}), qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, fix, check, rerun). Run a sample first: maxFiles 2 with stopAfter diagnose.",
+  "description": "Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and different-failure files with their base log), diagnose each with a read-only agent, group by originating branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, one test file at a time, signed commit) under an independent read-only checker, then one mandatory rerun that lands accepted fixes and reruns every red file on a fresh merge.",
+  "whenToUse": "After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, fix, check, rerun). Run a sample first: maxFiles 2 with stopAfter diagnose.",
   "phases": [
     {
       "title": "Parse",
-      "detail": "Plain code over RED / BASE-COMPARE / VERDICT lines; one extractor agent only when lines are not inline"
+      "detail": "One load agent (ref-tree head, gate lines when not inline); shape and count checks in code"
     },
     {
       "title": "Diagnose",
-      "detail": "One read-only agent per batch-broke file"
+      "detail": "One read-only agent per batch-broke or different-failure file"
     },
     {
       "title": "Group",
-      "detail": "Plain code: originating commit + cause file"
+      "detail": "Plain code: originating branch + faulty module"
     },
     {
       "title": "Fix",
-      "detail": "Per cause: fixer on the originating branch, then a read-only checker (bounded loop)"
+      "detail": "Per cause: fixer on a scratch branch, code precheck, read-only checker (bounded loop)"
     },
     {
       "title": "Verify",
-      "detail": "One runner: fresh merge + one job over all red files"
+      "detail": "One runner: land accepted fixes, fresh merge, one job over all red files"
     },
     {
       "title": "Report",
@@ -90,8 +90,8 @@ var __wt = (() => {
   }
   function withPromptTags(rt, wrapperOpts) {
     let currentPhase;
-    const agent = (prompt, opts2) => {
-      const fields = { label: opts2?.label, phase: opts2?.phase ?? currentPhase };
+    const agent = (prompt, opts) => {
+      const fields = { label: opts?.label, phase: opts?.phase ?? currentPhase };
       const tag = buildPromptTag(fields);
       let tagged = tag !== null && !prompt.startsWith(tag) ? `${tag}
 
@@ -104,7 +104,7 @@ ${prompt}` : prompt;
 ${section}`;
         }
       }
-      return rt.agent(tagged, opts2);
+      return rt.agent(tagged, opts);
     };
     return {
       agent,
@@ -333,10 +333,10 @@ unreadable channel never fails your task.`;
   function envelopeFailure(where, warning, failure) {
     return { value: null, warnings: [`${where}: ${warning}`], spawns: 1, salvageAttempted: false, salvaged: false, envelopeAnswer: true, envelopeFailure: failure };
   }
-  async function runEnvelopeContract(rt, prompt, opts2) {
-    const schema = opts2.schema;
-    const where = opts2.label ?? "agent";
-    const envelopeOpts = { ...opts2 };
+  async function runEnvelopeContract(rt, prompt, opts) {
+    const schema = opts.schema;
+    const where = opts.label ?? "agent";
+    const envelopeOpts = { ...opts };
     delete envelopeOpts.schema;
     const raw = await unwrapEnvelopeContract(rt).agent(envelopePrompt(prompt, schema), envelopeOpts);
     if (typeof raw !== "string" || !/^MANIFEST:\s*.+$/m.test(raw)) {
@@ -380,9 +380,9 @@ unreadable channel never fails your task.`;
     const existing = wrappersByRuntime.get(rt);
     if (existing !== void 0) return existing;
     const wrapped = {
-      agent: async (prompt, opts2 = {}) => {
-        if (!isOpenCodeEnvelopeType(opts2.agentType)) return rt.agent(prompt, opts2);
-        return (await runEnvelopeContract(rt, prompt, opts2)).value;
+      agent: async (prompt, opts = {}) => {
+        if (!isOpenCodeEnvelopeType(opts.agentType)) return rt.agent(prompt, opts);
+        return (await runEnvelopeContract(rt, prompt, opts)).value;
       },
       parallel: (thunks) => rt.parallel(thunks),
       pipeline: (...args) => rt.pipeline(...args),
@@ -583,9 +583,6 @@ ${lines.join("\n")}${extras}`;
   // ../../packages/patterns/src/provenance-gate.ts
   var SCANNER_RECENCY_MS = 30 * 60 * 1e3;
 
-  // ../../packages/patterns/src/leaf-fence.ts
-  var LEAF_AGENT_TYPE = "workflow-toolbox:leaf";
-
   // ../../packages/patterns/src/readonly-routing.ts
   var READONLY_AGENT_TYPE = "workflow-toolbox:leaf-readonly";
 
@@ -622,10 +619,10 @@ ${lines.join("\n")}${extras}`;
     let agentsSpawned = 0;
     let currentIteration = 0;
     const countingRt = {
-      agent: (prompt, opts2) => {
+      agent: (prompt, opts) => {
         agentsSpawned++;
-        const label = opts2?.label != null ? `${opts2.label}${LOOP_ITER_MARKER}${currentIteration}` : `${STAGE}:iter:${currentIteration}`;
-        return rt.agent(prompt, { ...opts2, label });
+        const label = opts?.label != null ? `${opts.label}${LOOP_ITER_MARKER}${currentIteration}` : `${STAGE}:iter:${currentIteration}`;
+        return rt.agent(prompt, { ...opts, label });
       },
       parallel: (thunks) => rt.parallel(thunks),
       pipeline: (...args) => rt.pipeline(...args),
@@ -717,8 +714,8 @@ ${lines.join("\n")}${extras}`;
   var AGENT_CAP = 1e3;
   var ROLES = ["load", "diagnose", "fix", "check", "rerun"];
   var STOP_AFTER = ["parse", "diagnose", "fix", "verify"];
-  var RED_RE = /^RED (\S+)(?: \((.*)\))?\s*$/;
-  var COMPARE_RE = /^BASE-COMPARE (\S+) (\S+)(?: \((.*)\))?\s*$/;
+  var RED_RE = /^RED (\S+)(?: \((.*)\))?$/;
+  var COMPARE_RE = /^BASE-COMPARE (\S+) (\S+)(?: \((.*)\))?$/;
   var VERDICT_RE = /^VERDICT=(\S+)(.*)$/;
   function verdictField(rest, key) {
     const m = new RegExp(`(?:^|\\s)${key}=(\\S+)`).exec(rest);
@@ -735,41 +732,70 @@ ${lines.join("\n")}${extras}`;
       acc.compares.push({ verdict: cmp[1], file: cmp[2], reason: cmp[3] ?? "" });
       return;
     }
-    if (VERDICT_RE.test(line)) acc.verdictLine = line;
+    if (VERDICT_RE.test(line)) {
+      acc.verdictLine = line;
+      return;
+    }
+    if (line !== "") acc.malformed.push(line);
+  }
+  function filesWith(compares, verdict) {
+    return [...new Set(compares.filter((c) => c.verdict === verdict).map((c) => c.file))];
   }
   function parseGateLines(lines) {
-    const acc = { red: [], compares: [], verdictLine: "" };
+    const acc = { red: [], compares: [], verdictLine: "", malformed: [] };
     for (const raw of lines) absorbLine(raw.trim(), acc);
     const vm = VERDICT_RE.exec(acc.verdictLine);
-    if (vm === null) {
-      throw new Error('gate-red-repair: no "VERDICT=<v> base=<sha> ref=<sha>" line in the gate log lines');
-    }
+    if (vm === null) throw new Error('gate-red-repair: no "VERDICT=<v> base=<sha> ref=<sha>" line in the gate lines');
     const rest = vm[2] ?? "";
     const red = [...new Set(acc.red)];
     const compared = new Set(acc.compares.map((c) => c.file));
+    const redField = verdictField(rest, "red");
     return {
       verdict: vm[1] ?? "",
       base: verdictField(rest, "base"),
       ref: verdictField(rest, "ref"),
+      redCount: /^\d+$/.test(redField) ? Number(redField) : null,
       red,
-      batchBroke: [...new Set(acc.compares.filter((c) => c.verdict === "batch-broke").map((c) => c.file))],
-      notThisBatch: acc.compares.filter((c) => c.verdict !== "batch-broke"),
-      unclassifiedRed: red.filter((f) => !compared.has(f))
+      batchBroke: filesWith(acc.compares, "batch-broke"),
+      differentFailure: filesWith(acc.compares, "different-failure"),
+      notThisBatch: acc.compares.filter((c) => c.verdict !== "batch-broke" && c.verdict !== "different-failure"),
+      unclassifiedRed: red.filter((f) => !compared.has(f)),
+      malformed: acc.malformed
     };
   }
-  function selectFiles(batchBroke, fileOffset, maxFiles) {
-    const selected = batchBroke.slice(fileOffset, fileOffset + maxFiles);
-    const chosen = new Set(selected);
-    return { selected, skippedByLimit: batchBroke.filter((f) => !chosen.has(f)) };
+  function gateProblems(g) {
+    const problems = [];
+    if (g.malformed.length > 0) problems.push(`malformed gate line(s): ${g.malformed.join(" | ")}`);
+    if (g.redCount !== null && g.redCount !== g.red.length) {
+      problems.push(`the verdict says red=${g.redCount} but ${g.red.length} RED line(s) were read`);
+    }
+    if (!isSha(g.ref)) problems.push(`the verdict line carries no ref sha ("${g.ref}")`);
+    const red = new Set(g.red);
+    const orphans = [...g.batchBroke, ...g.differentFailure].filter((f) => !red.has(f));
+    if (orphans.length > 0) problems.push(`BASE-COMPARE file(s) with no RED line: ${orphans.join(", ")}`);
+    return problems;
+  }
+  function diagnoseTargets(g, baseLogs) {
+    const targets = g.batchBroke.map((file) => ({ file, kind: "batch-broke" }));
+    const needsBaseEvidence = [];
+    for (const file of g.differentFailure) {
+      if (baseLogs[file] === void 0) needsBaseEvidence.push(file);
+      else targets.push({ file, kind: "different-failure" });
+    }
+    return { targets, needsBaseEvidence };
+  }
+  function selectTargets(targets, fileOffset, maxFiles) {
+    const selected = targets.slice(fileOffset, fileOffset + maxFiles);
+    const chosen = new Set(selected.map((t) => t.file));
+    return { selected, skippedByLimit: targets.filter((t) => !chosen.has(t.file)).map((t) => t.file) };
   }
   function projectAgents(input, diagnoseCount) {
-    const load = input.gateLines === null ? 1 : 0;
     const diagnose = input.stopAfter === "parse" ? 0 : diagnoseCount;
     const fixing = input.stopAfter === "fix" || input.stopAfter === "verify";
     const causes = fixing ? Math.min(diagnoseCount, input.maxCauses) : 0;
-    const fixAndCheck = causes * input.maxIterations * 2;
-    const rerun = input.stopAfter === "verify" && causes > 0 ? 1 : 0;
-    return { load, diagnose, fixAndCheck, rerun, total: load + diagnose + fixAndCheck + rerun };
+    const fixAndCheck = causes * input.maxIterations * 3;
+    const rerun = input.stopAfter === "verify" && diagnoseCount > 0 ? 1 : 0;
+    return { load: 1, diagnose, fixAndCheck, rerun, total: 1 + diagnose + fixAndCheck + rerun };
   }
   function assertWithinCap(p) {
     if (p.total <= AGENT_CAP) return;
@@ -777,41 +803,61 @@ ${lines.join("\n")}${extras}`;
       `gate-red-repair: worst case is ${p.total} agents (diagnose ${p.diagnose}, fix+check ${p.fixAndCheck}), above the ${AGENT_CAP}-agent cap \u2014 lower maxFiles / maxCauses / maxIterations and run the rest as a further batch with fileOffset`
     );
   }
+  function isSha(value) {
+    return /^[0-9a-f]{7,64}$/i.test(value.trim());
+  }
+  function shaMatches(a, b) {
+    if (!isSha(a) || !isSha(b)) return false;
+    const x = a.trim().toLowerCase();
+    const y = b.trim().toLowerCase();
+    return x.startsWith(y) || y.startsWith(x);
+  }
   function findCommit(commits, sha) {
-    const s = sha.trim().toLowerCase();
-    if (s.length < 7) return void 0;
-    return commits.find((c) => c.sha.toLowerCase().startsWith(s));
+    return commits.find((c) => shaMatches(c.sha, sha));
+  }
+  function normalizeModule(path, refTree) {
+    let p = path.trim().replace(/\\/g, "/").replace(/:\d+(?::\d+)?$/, "").replace(/\/{2,}/g, "/");
+    const root = refTree.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (root !== "" && p.startsWith(`${root}/`)) p = p.slice(root.length + 1);
+    while (p.startsWith("./")) p = p.slice(2);
+    return p;
   }
   function unattributedReason(commits, d) {
-    if (d === null) return "diagnose agent returned nothing";
-    if (d.outcome === "could-not-diagnose") return `could not diagnose: ${d.couldNotVerify}`;
-    if (d.causeFile.trim() === "") return "no cause file named";
-    if (findCommit(commits, d.originatingCommit) === void 0) {
-      return `originating commit "${d.originatingCommit}" is not one of the batch commits`;
+    const x = d.diagnosis;
+    if (x === null) return "diagnose agent returned nothing";
+    if (x.outcome === "could-not-diagnose") return `could not diagnose: ${x.couldNotVerify}`;
+    if (d.kind === "different-failure" && x.newFailures.length === 0) return "no failure absent on base: not this batch";
+    if (x.causeModule.trim() === "") return "no cause module named";
+    if (findCommit(commits, x.originatingCommit) === void 0) {
+      return `originating commit "${x.originatingCommit}" is not one of the batch commits`;
     }
     return null;
   }
-  function groupCauses(commits, diagnosed) {
+  function addToCause(byKey, d, diagnosis, commit, module) {
+    const key = `${commit.branch}|${module}`;
+    const cause = byKey.get(key) ?? { id: `cause-${byKey.size + 1}`, branch: commit.branch, causeModule: module, commits: [], files: [], diagnoses: [] };
+    if (!cause.commits.includes(commit.sha)) cause.commits.push(commit.sha);
+    cause.files.push(d.file);
+    cause.diagnoses.push({ file: d.file, kind: d.kind, diagnosis });
+    byKey.set(key, cause);
+  }
+  function groupCauses(commits, diagnosed, refTree) {
     const byKey = /* @__PURE__ */ new Map();
     const unattributed = [];
-    for (const { file, diagnosis } of diagnosed) {
-      const reason = unattributedReason(commits, diagnosis);
-      const commit = diagnosis === null ? void 0 : findCommit(commits, diagnosis.originatingCommit);
-      if (reason !== null || diagnosis === null || commit === void 0) {
-        unattributed.push({ file, reason: reason ?? "unattributed" });
+    for (const d of diagnosed) {
+      const reason = unattributedReason(commits, d);
+      const commit = d.diagnosis === null ? void 0 : findCommit(commits, d.diagnosis.originatingCommit);
+      if (reason !== null || d.diagnosis === null || commit === void 0) {
+        unattributed.push({ file: d.file, reason: reason ?? "unattributed" });
         continue;
       }
-      const key = `${commit.sha}|${diagnosis.causeFile.trim()}`;
-      const cause = byKey.get(key) ?? { id: `cause-${byKey.size + 1}`, commit, causeFile: diagnosis.causeFile.trim(), files: [], diagnoses: [] };
-      cause.files.push(file);
-      cause.diagnoses.push({ file, diagnosis });
-      byKey.set(key, cause);
+      addToCause(byKey, d, d.diagnosis, commit, normalizeModule(d.diagnosis.causeModule, refTree));
     }
     return { causes: [...byKey.values()], unattributed };
   }
   function causesByBranch(causes) {
     const lanes = /* @__PURE__ */ new Map();
-    for (const c of causes) lanes.set(c.commit.branch, [...lanes.get(c.commit.branch) ?? [], c]);
+    for (const c of causes) lanes.set(c.branch, [...lanes.get(c.branch) ?? [], c]);
     return [...lanes.values()];
   }
   function shellQuote(value) {
@@ -823,8 +869,509 @@ ${lines.join("\n")}${extras}`;
   function fillFile(template, file) {
     return template.split("{file}").join(shellQuote(file));
   }
-  function slug(text) {
-    return text.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "x";
+
+  // gate-red-repair-assess.ts
+  function assertRefTree(head, ref) {
+    const value = head.trim();
+    if (shaMatches(value, ref) && value.length >= ref.trim().length) return;
+    throw new Error(
+      `gate-red-repair: refTree HEAD is "${value.slice(0, 80)}", not the gate ref ${ref} \u2014 pass a checkout detached at the gate ref (git worktree add --detach <path> <ref>)`
+    );
+  }
+  function precheckFix(fix, qualityRequired) {
+    if (fix.status !== "fixed") return null;
+    if (!fix.testFirst || fix.redLogFiles.length === 0) return "no red proof on the unpatched tip: run the red files (or a new focused test) before the fix";
+    if (fix.greenLogFiles.length === 0) return "no green log after the fix";
+    if (fix.commitSha.trim() === "") return "claimed fixed but no commit sha was reported";
+    if (qualityRequired && fix.qualityExit !== 0) return `the quality command exited ${fix.qualityExit}, not 0`;
+    return null;
+  }
+  function rejectionContext(check) {
+    const summary = check.failureSummary.trim();
+    const open = check.perFile.filter((r) => !r.addressed).map((r) => `${r.file}: ${r.evidence}`);
+    const parts = [
+      summary === "" ? "the checker rejected the fix without a summary" : summary,
+      ...open.map((line) => `not addressed \u2014 ${line}`)
+    ];
+    const cnv = check.couldNotVerify.trim();
+    if (cnv !== "" && cnv !== "none") parts.push(`checker could not verify: ${cnv}`);
+    return parts.join("\n");
+  }
+  function notRunProblems(r) {
+    return r.ran || r.exitCode !== -1 ? [`the rerun reports ran=${r.ran} exit ${r.exitCode} although it did not run`] : [];
+  }
+  function ranProblems(r, files, commits) {
+    const problems = [];
+    const rows = new Map(r.perFile.map((row) => [row.file, row.green]));
+    const missing = files.filter((f) => !rows.has(f));
+    if (missing.length > 0) problems.push(`no per-file result for: ${missing.join(", ")}`);
+    const extra = [...rows.keys()].filter((f) => !files.includes(f));
+    if (extra.length > 0) problems.push(`per-file results for files not rerun: ${extra.join(", ")}`);
+    const allGreen = missing.length === 0 && [...rows.values()].every((g) => g);
+    if (r.exitCode === 0 !== allGreen) problems.push(`exit ${r.exitCode} disagrees with the per-file rows (all green: ${allGreen})`);
+    const unmerged = commits.filter((c) => !r.merged.some((m) => shaMatches(m, c)));
+    if (unmerged.length > 0) problems.push(`fix commit(s) not merged before the run: ${unmerged.join(", ")}`);
+    return problems;
+  }
+  function assessRerun(r, files, commits) {
+    if (r === null) return { status: "inconsistent", problems: ["the rerun agent returned nothing"] };
+    if (!r.admitted) {
+      const problems2 = notRunProblems(r);
+      return { status: problems2.length === 0 ? "not-admitted" : "inconsistent", problems: problems2 };
+    }
+    if (!r.mergeOk) {
+      const problems2 = notRunProblems(r);
+      return { status: problems2.length === 0 ? "merge-failed" : "inconsistent", problems: problems2 };
+    }
+    if (!r.ran) return { status: "inconsistent", problems: ["admitted and merged, yet the rerun did not run"] };
+    const problems = ranProblems(r, files, commits);
+    if (problems.length > 0) return { status: "inconsistent", problems };
+    return { status: r.exitCode === 0 ? "green" : "red", problems: [] };
+  }
+
+  // gate-red-repair-prompts.ts
+  var OUT_RULE = '- State what you could NOT verify in `couldNotVerify` ("none" only when every claim was checked).';
+  function json(value) {
+    return "```json\n" + JSON.stringify(value, null, 2) + "\n```";
+  }
+  function detachedRunRule() {
+    return [
+      "## How to run a test or a gate",
+      "- Never in the foreground: one tool call is killed at 600 s.",
+      "- Write the command, exactly as given, into a script `<log>.sh` (first line `cd <dir>`), so its quotes survive.",
+      "- Launch: `setsid nohup bash -c 'bash <log>.sh > <log> 2>&1; echo EXIT=$? >> <log>' > /dev/null 2>&1 < /dev/null &`",
+      "- Poll in separate short calls (`sleep 60; tail -n 3 <log>`) until the LAST line starts with `EXIT=`.",
+      "- Read completion only with `tail`; the exit code is that line, never a summary line."
+    ].join("\n");
+  }
+  function admissionRule(input) {
+    if (input.admitCommand === null) return ["- No admission command was given: run without one."];
+    return [
+      `- Before EVERY test run, run \`${input.admitCommand}\` in the foreground and read its exit code.`,
+      "- Non-zero means the machine has no room: `sleep 60` and retry, at most 10 times. Still refused \u2192 stop",
+      "  the run, report the refusal (it is not a test result) and never run the test without admission."
+    ];
+  }
+  function loadPrompt(input) {
+    const wantLines = input.gateLines === null;
+    return [
+      "## Role",
+      "Verbatim extractor. You change nothing.",
+      "## Instructions",
+      `- Ref tree head: read \`${input.refTree}/.git\`. When it is a FILE reading \`gitdir: <dir>\`, read \`<dir>/HEAD\`;`,
+      `  when it is a directory, read \`${input.refTree}/.git/HEAD\`. Return that HEAD file's content verbatim in \`refTreeHead\`.`,
+      wantLines ? `- Read the gate log at \`${input.gateLogPath}\` and return, in file order and byte-for-byte, every line that starts with \`RED \`, \`BASE-COMPARE \` or \`VERDICT=\`. No other line; never rephrase or merge lines.` : "- Return `lines` as an empty array: the gate lines were supplied inline.",
+      "## Output",
+      OUT_RULE
+    ].join("\n");
+  }
+  function commitBlock(commits) {
+    return untrusted("batch commits (sha, card branch, files it changed)", json(commits));
+  }
+  function logLine(label, log) {
+    return log === void 0 ? `- No ${label} was supplied: name that gap in \`couldNotVerify\`.` : `- ${label}: \`${log}\`.`;
+  }
+  function baseRule(target, input) {
+    if (target.kind === "batch-broke") {
+      return ["- This file is GREEN on base: every failing test is new. Copy `failingTests` into `newFailures`."];
+    }
+    return [
+      "- This file was ALREADY red on base, with different failures. Only the failures ABSENT from the base log are",
+      "  this batch's: list exactly those in `newFailures` and diagnose only them. None absent \u2192 `newFailures: []`.",
+      logLine("Base run log for this file", input.baseLogs[target.file])
+    ];
+  }
+  function diagnosePrompt(input, gate, target) {
+    return [
+      "## Role",
+      "Read-only diagnostician for ONE test file that a merge gate found red on the batch tip.",
+      "## Context",
+      `- Red test file (repository-relative): \`${target.file}\`; gate classification: \`${target.kind}\`.`,
+      `- Checkout of the batch tip (ref \`${gate.ref}\`, base \`${gate.base}\`): \`${input.refTree}\`. Read files there.`,
+      logLine("Per-file test log of the failing run", input.perFileLogs[target.file]),
+      ...baseRule(target, input),
+      "- The commits this batch merged, each with its card branch and the files it changed:",
+      commitBlock(input.commits),
+      "## Instructions",
+      "- List the failing test names (`not ok` lines). None failed by name (load error, crash, timeout) \u2192",
+      "  `outcome: file-level-error`, quote the error, and use the file itself as the failing test.",
+      "- Follow the test file's imports to the FAULTY code. `causeModule` is the repository-relative path of the",
+      "  module whose code is wrong (not the test file, unless the test file itself is what the batch broke);",
+      "  `causeLine` its line (0 only when no line can be named).",
+      "- `originatingCommit`: the sha, copied from the list, of the commit whose changed files include the faulty",
+      "  code; `unknown` when no listed commit is supported. `attributionEvidence`: the file:line tying them.",
+      "- You can only read. A diagnosis that needs a run you cannot do \u2192 `could-not-diagnose`, saying why.",
+      "## Output",
+      OUT_RULE
+    ].join("\n");
+  }
+  function causeBlock(cause) {
+    return untrusted("diagnoses", json(cause.diagnoses.map((d) => ({ file: d.file, kind: d.kind, ...d.diagnosis }))));
+  }
+  function setupSteps(a) {
+    if (a.prior !== null) {
+      return [
+        `1. Work in your worktree \`${a.prior.worktree}\` (branch \`${a.scratchBranch}\`). RESET it to the unpatched tip:`,
+        `   \`git -C ${a.prior.worktree} reset --hard ${a.prior.tipSha}\` then \`git -C ${a.prior.worktree} clean -fd\`.`,
+        `   Report \`tipSha\` = \`${a.prior.tipSha}\`. The previous attempt is discarded; never touch the card branch.`
+      ];
+    }
+    return [
+      `1. \`${a.worktree}\` must NOT exist (\`test -e\`); when it does, stop with \`status: blocked\`. Never work in an`,
+      `   existing worktree. Check \`git -C ${a.input.repo} rev-parse --verify ${a.startPoint}\`; missing \u2192 \`blocked\`.`,
+      `   Then \`git -C ${a.input.repo} worktree add -b ${a.scratchBranch} ${a.worktree} ${a.startPoint}\` and work there.`,
+      "   Record `git rev-parse HEAD` as `tipSha`. Create the report directory if it is missing.",
+      "   The card branch is never checked out, reset, rebased or committed to by you; never `git stash`; never push."
+    ];
+  }
+  function redGreenSteps(a) {
+    const cmds = a.cause.files.map((f) => `   - \`${fillFile(a.input.testCommand, f)}\``);
+    return [
+      "2. RED FIRST, on the UNPATCHED tip: run each red file ALONE, one at a time (admission before each), logging to",
+      `   \`${a.input.reportDir}/${a.stem}-red-<n>.log\`:`,
+      ...cmds,
+      "   When every file is green on this branch alone, the failure needs the other batch commits: write ONE new",
+      "   focused test that fails for the diagnosed cause and log its red run the same way. None possible \u2192 `blocked`.",
+      "3. Fix the ROOT cause with the smallest change. Never weaken, skip or delete an assertion; never add",
+      "   `eslint-disable`, `@ts-expect-error` or an exception list.",
+      `4. GREEN: rerun the same commands one at a time (admission before each), logging to \`${a.input.reportDir}/${a.stem}-green-<n>.log\`;`,
+      "   every last line must read `EXIT=0`."
+    ];
+  }
+  function commitSteps(a) {
+    const quality = a.input.qualityCommand === null ? "5. No quality command was given: set `qualityExit` to -1." : `5. Run \`${a.input.qualityCommand}\` in the worktree by exit code; put it in \`qualityExit\`.`;
+    return [
+      quality,
+      `6. Write the message to \`${a.input.reportDir}/${a.stem}-msg.txt\` (subject: what was fixed; body: "merge gate red`,
+      `   on ${a.gate.ref}"${a.input.commitNote === "" ? "" : " and the commit note"}), \`git add\` the files you changed and`,
+      "   `git commit -S -F <that file>` on the scratch branch \u2014 signed, a new commit.",
+      `7. \`git diff <tipSha>..HEAD > ${a.input.reportDir}/${a.stem}.patch\` and`,
+      `   \`git log --show-signature -1 > ${a.input.reportDir}/${a.stem}-signature.txt\`; return both paths.`
+    ];
+  }
+  function previousFailure(lastFailure) {
+    if (lastFailure === "") return [];
+    return ["## The previous attempt was REJECTED", untrusted("why", lastFailure)];
+  }
+  function fixPrompt(a) {
+    return [
+      "## Role",
+      `Fixer for ONE cause of a merge-gate red. Branch of origin: \`${a.cause.branch}\`; you work on a scratch branch off it.`,
+      "## Context",
+      `- Repository: \`${a.input.repo}\`. Batch tip checkout (read-only for you): \`${a.input.refTree}\`.`,
+      `- Faulty module: \`${a.cause.causeModule}\`. Red files: ${a.cause.files.map((f) => `\`${f}\``).join(", ")}.`,
+      causeBlock(a.cause),
+      a.input.commitNote === "" ? "" : untrusted("commit note", a.input.commitNote),
+      ...previousFailure(a.lastFailure),
+      detachedRunRule(),
+      "## Admission",
+      ...admissionRule(a.input),
+      "## Steps",
+      ...setupSteps(a),
+      ...redGreenSteps(a),
+      ...commitSteps(a),
+      "## Output",
+      "- `status`: `fixed` only when step 4 is all `EXIT=0` and step 6 committed; `testFirst`: step 2 showed red on the tip.",
+      "- `admissionRefused`: true when admission refused 10 times (then `status: blocked`).",
+      OUT_RULE
+    ].join("\n");
+  }
+  function checkPrompt(input, cause, fix, recheck) {
+    return [
+      "## Role",
+      "Independent, refute-first checker of ONE fix. Assume it is wrong until the files prove otherwise. You only read.",
+      "## Context",
+      causeBlock(cause),
+      untrusted("fixer claims (NOT evidence)", json(fix)),
+      ...cause.files.map((f) => logLine(`Failing gate log for ${f}`, input.perFileLogs[f])),
+      recheck === "" ? "" : untrusted("your previous pass could not verify", recheck),
+      "## Instructions",
+      "- Read the patch file, the signature file and every red and green log; judge from those files, never the claims.",
+      `- Signature file: its \`commit\` line is \`${fix.commitSha}\` and it shows a GOOD signature; the patch is the diff`,
+      `  from \`${fix.tipSha}\` to that commit.`,
+      "- Red logs: last line `EXIT=` non-zero, failing for the diagnosed reason (or a new focused test for it).",
+      "- Green logs: last line `EXIT=0`, and the tests that failed before now pass by name.",
+      "- Patch: changes the diagnosed cause (or explains why elsewhere); weakens, skips or deletes no assertion;",
+      "  adds no `eslint-disable`, `@ts-expect-error` or exception list.",
+      "- `reject` with a precise `failureSummary` the fixer can act on; `could-not-verify` only when a file is missing.",
+      "## Output",
+      "- `perFile`: one row per red file, `addressed` true only with evidence you read.",
+      OUT_RULE
+    ].join("\n");
+  }
+  function landSteps(a) {
+    if (a.accepted.length === 0) return ["1. No accepted fix: land nothing (`landed: []`)."];
+    return [
+      "1. LAND each checker-accepted commit on its card branch, fast-forward only, never in someone's worktree:",
+      ...a.accepted.map((x) => `   - branch \`${x.branch}\` \u2192 \`${x.commit}\``),
+      `   For each: when \`git -C ${a.input.repo} worktree list --porcelain\` shows the branch checked out, do not land`,
+      `   (\`landed: false\`, say where). Else \`old=$(git -C ${a.input.repo} rev-parse refs/heads/<branch>)\`;`,
+      `   \`git -C ${a.input.repo} merge-base --is-ancestor $old <commit>\` must succeed (else \`landed: false\`), then`,
+      `   \`git -C ${a.input.repo} update-ref refs/heads/<branch> <commit> $old\`. Record each outcome.`
+    ];
+  }
+  function runSteps(a) {
+    return [
+      `3. \`${a.worktree}\` must NOT exist; then \`git -C ${a.input.repo} worktree add --detach ${a.worktree} ${a.gate.ref}\`.`,
+      "4. Merge each accepted commit, in order, ALONE, and read its output (record each in `merged`):",
+      ...a.accepted.map((x) => `   - \`git -C ${a.worktree} merge --no-ff --no-edit ${x.commit}\``),
+      "   Conflict \u2192 `git merge --abort`, `mergeOk: false`, quote it in `mergeOutput`, skip to step 7.",
+      `5. ONE detached job over every red file, logging to \`${a.log}\`:`,
+      `   \`${fillFiles(a.input.rerunCommand, a.files)}\``,
+      "6. Read per-file results from that log: one `perFile` row per red file, no other row.",
+      `7. \`git -C ${a.input.repo} worktree remove --force ${a.worktree}\`; set \`worktreeRemoved\`.`
+    ];
+  }
+  function rerunPrompt(a) {
+    const admit = a.input.admitCommand === null ? '2. No admission command: `admitted: true`, `admitOutput: "none"`.' : `2. Run \`${a.input.admitCommand}\` (retry after \`sleep 60\`, at most 10 times). Still refused \u2192 \`admitted: false\`, \`ran: false\`, \`exitCode: -1\`, skip to the output.`;
+    return [
+      "## Role",
+      "Runner of ONE host rerun: land accepted fixes, then a fresh merge at the gate ref and one job over all red files.",
+      detachedRunRule(),
+      "## Steps",
+      ...landSteps(a),
+      admit,
+      ...runSteps(a),
+      "## Output",
+      "- `exitCode`: the `EXIT=` value of step 5 (-1 when it did not run). `mergedHead`: HEAD after step 4.",
+      OUT_RULE
+    ].join("\n");
+  }
+
+  // gate-red-repair-routing.ts
+  function roleOpts(input, role, label, phase) {
+    const r = input.routing[role];
+    return { label: `gate-red-repair:${role}:${label}`, phase, model: r.model, effort: r.effort, agentType: r.agentType };
+  }
+
+  // gate-red-repair-schemas.ts
+  var COULD_NOT_VERIFY = { type: "string", maxLength: 1200 };
+  var LOAD_SCHEMA = {
+    type: "object",
+    properties: {
+      lines: { type: "array", maxItems: 5e3, items: { type: "string", maxLength: 2e3 } },
+      refTreeHead: { type: "string", maxLength: 300 },
+      couldNotVerify: COULD_NOT_VERIFY
+    },
+    required: ["lines", "refTreeHead", "couldNotVerify"],
+    additionalProperties: false
+  };
+  var DIAGNOSE_SCHEMA = {
+    type: "object",
+    properties: {
+      outcome: { type: "string", enum: ["diagnosed", "file-level-error", "could-not-diagnose"] },
+      failingTests: { type: "array", maxItems: 50, items: { type: "string", maxLength: 300 } },
+      newFailures: { type: "array", maxItems: 50, items: { type: "string", maxLength: 300 } },
+      causeModule: { type: "string", maxLength: 512 },
+      causeLine: { type: "integer", minimum: 0 },
+      causeSummary: { type: "string", maxLength: 800 },
+      originatingCommit: { type: "string", maxLength: 64 },
+      attributionEvidence: { type: "string", maxLength: 800 },
+      couldNotVerify: COULD_NOT_VERIFY
+    },
+    required: [
+      "outcome",
+      "failingTests",
+      "newFailures",
+      "causeModule",
+      "causeLine",
+      "causeSummary",
+      "originatingCommit",
+      "attributionEvidence",
+      "couldNotVerify"
+    ],
+    additionalProperties: false
+  };
+  var FIX_SCHEMA = {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["fixed", "not-fixed", "blocked"] },
+      worktree: { type: "string", maxLength: 512 },
+      scratchBranch: { type: "string", maxLength: 200 },
+      tipSha: { type: "string", maxLength: 64 },
+      commitSha: { type: "string", maxLength: 64 },
+      patchFile: { type: "string", maxLength: 512 },
+      signatureFile: { type: "string", maxLength: 512 },
+      admissionRefused: { type: "boolean" },
+      redLogFiles: { type: "array", maxItems: 40, items: { type: "string", maxLength: 512 } },
+      greenLogFiles: { type: "array", maxItems: 40, items: { type: "string", maxLength: 512 } },
+      qualityExit: { type: "integer" },
+      testFirst: { type: "boolean" },
+      note: { type: "string", maxLength: 1500 },
+      couldNotVerify: COULD_NOT_VERIFY
+    },
+    required: [
+      "status",
+      "worktree",
+      "scratchBranch",
+      "tipSha",
+      "commitSha",
+      "patchFile",
+      "signatureFile",
+      "admissionRefused",
+      "redLogFiles",
+      "greenLogFiles",
+      "qualityExit",
+      "testFirst",
+      "note",
+      "couldNotVerify"
+    ],
+    additionalProperties: false
+  };
+  var CHECK_SCHEMA = {
+    type: "object",
+    properties: {
+      verdict: { type: "string", enum: ["accept", "reject", "could-not-verify"] },
+      perFile: {
+        type: "array",
+        maxItems: 40,
+        items: {
+          type: "object",
+          properties: {
+            file: { type: "string", maxLength: 512 },
+            addressed: { type: "boolean" },
+            evidence: { type: "string", maxLength: 600 }
+          },
+          required: ["file", "addressed", "evidence"],
+          additionalProperties: false
+        }
+      },
+      failureSummary: { type: "string", maxLength: 1500 },
+      couldNotVerify: COULD_NOT_VERIFY
+    },
+    required: ["verdict", "perFile", "failureSummary", "couldNotVerify"],
+    additionalProperties: false
+  };
+  var LANDED_ROW = {
+    type: "object",
+    properties: {
+      branch: { type: "string", maxLength: 200 },
+      commit: { type: "string", maxLength: 64 },
+      landed: { type: "boolean" },
+      output: { type: "string", maxLength: 600 }
+    },
+    required: ["branch", "commit", "landed", "output"],
+    additionalProperties: false
+  };
+  var RERUN_SCHEMA = {
+    type: "object",
+    properties: {
+      landed: { type: "array", maxItems: 100, items: LANDED_ROW },
+      admitted: { type: "boolean" },
+      admitOutput: { type: "string", maxLength: 1e3 },
+      mergeWorktree: { type: "string", maxLength: 512 },
+      merged: { type: "array", maxItems: 100, items: { type: "string", maxLength: 64 } },
+      mergeOk: { type: "boolean" },
+      mergeOutput: { type: "string", maxLength: 2e3 },
+      mergedHead: { type: "string", maxLength: 64 },
+      ran: { type: "boolean" },
+      exitCode: { type: "integer" },
+      perFile: {
+        type: "array",
+        maxItems: 500,
+        items: {
+          type: "object",
+          properties: { file: { type: "string", maxLength: 512 }, green: { type: "boolean" } },
+          required: ["file", "green"],
+          additionalProperties: false
+        }
+      },
+      logFile: { type: "string", maxLength: 512 },
+      worktreeRemoved: { type: "boolean" },
+      couldNotVerify: COULD_NOT_VERIFY
+    },
+    required: [
+      "landed",
+      "admitted",
+      "admitOutput",
+      "mergeWorktree",
+      "merged",
+      "mergeOk",
+      "mergeOutput",
+      "mergedHead",
+      "ran",
+      "exitCode",
+      "perFile",
+      "logFile",
+      "worktreeRemoved",
+      "couldNotVerify"
+    ],
+    additionalProperties: false
+  };
+
+  // gate-red-repair-fix.ts
+  function afterFix(input, state, fix) {
+    if (fix === null) return { ...state, stop: "agent-died" };
+    if (fix.status === "blocked") return { ...state, fix, stop: fix.admissionRefused ? "not-admitted" : "blocked" };
+    if (fix.status === "not-fixed") return { ...state, fix, lastFailure: `the fixer reported not-fixed: ${fix.note}` };
+    const refused = precheckFix(fix, input.qualityCommand !== null);
+    return refused === null ? null : { ...state, fix, lastFailure: refused };
+  }
+  function afterCheck(state, fix, check) {
+    if (check === null) return { ...state, fix, lastFailure: "the checker returned nothing; keep every evidence file in place" };
+    if (check.verdict === "accept") return { ...state, fix, check, stop: "accepted" };
+    if (check.verdict === "could-not-verify") return { ...state, fix, check, stop: "could-not-verify" };
+    return { ...state, fix, check, lastFailure: rejectionContext(check) };
+  }
+  async function runCheck(rt, c, fix, stem) {
+    const opts = (n) => ({ schema: CHECK_SCHEMA, ...roleOpts(c.input, "check", `${stem}-${n}`, "Fix") });
+    const first = await rt.agent(checkPrompt(c.input, c.cause, fix, ""), opts(1));
+    if (first?.verdict !== "could-not-verify") return first;
+    const second = await rt.agent(checkPrompt(c.input, c.cause, fix, first.couldNotVerify), opts(2));
+    return second ?? first;
+  }
+  async function iterate(rt, c, state, iteration) {
+    const stem = `${c.input.runTag}-${c.cause.id}-iter${iteration}`;
+    const fix = await rt.agent(
+      fixPrompt({ ...c, stem, lastFailure: state.lastFailure, prior: state.fix }),
+      { schema: FIX_SCHEMA, ...roleOpts(c.input, "fix", stem, "Fix") }
+    );
+    const early = afterFix(c.input, state, fix);
+    if (early !== null || fix === null) return { state: early ?? state, done: early?.stop != null, progressed: fix !== null };
+    const next = afterCheck(state, fix, await runCheck(rt, c, fix, stem));
+    return { state: next, done: next.stop !== null, progressed: true };
+  }
+  async function fixOneCause(rt, c) {
+    const loop = await loopUntilDone(rt, {
+      initial: { fix: null, check: null, lastFailure: "", stop: null },
+      maxIterations: c.input.maxIterations,
+      body: (rtb, state, iteration) => iterate(rtb, c, state, iteration)
+    });
+    const s = loop.value.state;
+    return {
+      causeId: c.cause.id,
+      branch: c.cause.branch,
+      causeModule: c.cause.causeModule,
+      startPoint: c.startPoint,
+      files: c.cause.files,
+      status: s.stop ?? (s.check?.verdict === "reject" ? "rejected" : "not-fixed"),
+      iterations: loop.value.iterations,
+      fix: s.fix,
+      check: s.check
+    };
+  }
+  function ctxFor(input, gate, cause, startPoint) {
+    return {
+      input,
+      gate,
+      cause,
+      startPoint,
+      worktree: `${input.worktreeRoot}/gate-red-repair-${input.runTag}-${cause.id}`,
+      scratchBranch: `gate-red-repair/${input.runTag}/${cause.id}`
+    };
+  }
+  async function fixAll(rt, input, gate, causes) {
+    const lanes = await rt.parallel(causesByBranch(causes).map((lane) => async () => {
+      const done = [];
+      let startPoint = lane[0]?.branch ?? "";
+      for (const cause of lane) {
+        const outcome = await fixOneCause(rt, ctxFor(input, gate, cause, startPoint));
+        if (outcome.status === "accepted" && outcome.fix !== null) startPoint = outcome.fix.commitSha;
+        done.push(outcome);
+      }
+      return done;
+    }));
+    return lanes.flatMap((l) => l ?? []);
   }
 
   // gate-red-repair-input.ts
@@ -832,9 +1379,16 @@ ${lines.join("\n")}${extras}`;
   var ROLE_DEFAULTS = {
     load: { model: "haiku", effort: "low", agentType: READONLY_AGENT_TYPE },
     diagnose: { model: "sonnet", effort: "high", agentType: READONLY_AGENT_TYPE },
-    fix: { model: "opus", effort: "medium", agentType: LEAF_AGENT_TYPE },
+    fix: { model: "opus", effort: "medium", agentType: "o-implementer" },
     check: { model: "opus", effort: "high", agentType: READONLY_AGENT_TYPE },
-    rerun: { model: "haiku", effort: "low", agentType: LEAF_AGENT_TYPE }
+    rerun: { model: "haiku", effort: "low", agentType: "lean-helper" }
+  };
+  var ROLE_ALLOWED_TYPES = {
+    load: [READONLY_AGENT_TYPE],
+    diagnose: [READONLY_AGENT_TYPE, "o-lean-reader"],
+    fix: ["o-implementer", "s-implementer"],
+    check: [READONLY_AGENT_TYPE, "o-lean-reader"],
+    rerun: ["lean-helper"]
   };
   function fail(field, want) {
     throw new Error(`gate-red-repair: args.${field} \u2014 ${want}`);
@@ -872,23 +1426,20 @@ ${lines.join("\n")}${extras}`;
     const { sha, subject, branch, files } = raw;
     if (typeof sha !== "string" || !/^[0-9a-f]{7,64}$/i.test(sha)) fail(`commits[${i}].sha`, "a hex sha is required");
     if (typeof branch !== "string" || branch === "") fail(`commits[${i}].branch`, "the commit's card branch is required");
-    return {
-      sha,
-      subject: typeof subject === "string" ? subject : "",
-      branch,
-      files: stringArray(files ?? [], `commits[${i}].files`)
-    };
+    const changed = stringArray(files, `commits[${i}].files`);
+    if (changed.length === 0) fail(`commits[${i}].files`, "the commit's changed files are required (git show --name-only --format= <sha>)");
+    return { sha, subject: typeof subject === "string" ? subject : "", branch, files: changed };
   }
   function parseCommits(v) {
     if (!Array.isArray(v) || v.length === 0) fail("commits", "a non-empty array of the batch's merged commits is required");
     return v.map(parseCommit);
   }
-  function parsePerFileLogs(v) {
+  function parseLogMap(v, field) {
     if (v === void 0) return {};
-    if (!isObj(v)) fail("perFileLogs", 'an object { "<red file>": "<absolute log path>" } is required');
+    if (!isObj(v)) fail(field, 'an object { "<red file>": "<absolute log path>" } is required');
     const out = {};
     for (const [file, log] of Object.entries(v)) {
-      if (typeof log !== "string" || !isAbsolute(log)) fail(`perFileLogs["${file}"]`, "an absolute path is required");
+      if (typeof log !== "string" || !isAbsolute(log)) fail(`${field}["${file}"]`, "an absolute path is required");
       out[file] = log;
     }
     return out;
@@ -907,11 +1458,9 @@ ${lines.join("\n")}${extras}`;
       const d = ROLE_DEFAULTS[role];
       const effort = roleValue(o["effort"], role, "effort") ?? d.effort;
       if (!EFFORTS.includes(effort)) fail(`effort.${role}`, `one of ${EFFORTS.join(", ")}`);
-      out[role] = {
-        model: roleValue(o["models"], role, "models") ?? d.model,
-        effort,
-        agentType: roleValue(o["agentTypes"], role, "agentTypes") ?? d.agentType
-      };
+      const agentType = roleValue(o["agentTypes"], role, "agentTypes") ?? d.agentType;
+      if (!ROLE_ALLOWED_TYPES[role].includes(agentType)) fail(`agentTypes.${role}`, `one of ${ROLE_ALLOWED_TYPES[role].join(", ")}`);
+      out[role] = { model: roleValue(o["models"], role, "models") ?? d.model, effort, agentType };
     }
     return out;
   }
@@ -922,13 +1471,29 @@ ${lines.join("\n")}${extras}`;
     }
     return v;
   }
+  function optCommand(o, key) {
+    const v = optString(o, key, "");
+    return v === "" ? null : v;
+  }
   function parseTemplates(o) {
     const testCommand = optString(o, "testCommand", "node --test {file}");
     const rerunCommand = optString(o, "rerunCommand", "node --test {files}");
     if (!testCommand.includes("{file}")) fail("testCommand", "must contain the {file} placeholder");
     if (!rerunCommand.includes("{files}")) fail("rerunCommand", "must contain the {files} placeholder");
-    const quality = optString(o, "qualityCommand", "");
-    return { testCommand, rerunCommand, qualityCommand: quality === "" ? null : quality, commitNote: optString(o, "commitNote", "") };
+    return {
+      testCommand,
+      rerunCommand,
+      admitCommand: optCommand(o, "admitCommand"),
+      qualityCommand: optCommand(o, "qualityCommand"),
+      commitNote: optString(o, "commitNote", "")
+    };
+  }
+  function parseRunTag(o) {
+    const v = o["runTag"];
+    if (typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/.test(v)) {
+      fail("runTag", "a tag unique to this run, [A-Za-z0-9-], at most 40 characters (names its worktrees and scratch branches)");
+    }
+    return v;
   }
   function parseInput(raw) {
     if (!isObj(raw)) fail("(root)", "an args object is required");
@@ -937,10 +1502,12 @@ ${lines.join("\n")}${extras}`;
       refTree: absPath(raw, "refTree"),
       gateLogPath: absPath(raw, "gateLogPath"),
       gateLines: raw["gateLines"] === void 0 ? null : stringArray(raw["gateLines"], "gateLines"),
-      perFileLogs: parsePerFileLogs(raw["perFileLogs"]),
+      perFileLogs: parseLogMap(raw["perFileLogs"], "perFileLogs"),
+      baseLogs: parseLogMap(raw["baseLogs"], "baseLogs"),
       commits: parseCommits(raw["commits"]),
       worktreeRoot: absPath(raw, "worktreeRoot"),
       reportDir: absPath(raw, "reportDir"),
+      runTag: parseRunTag(raw),
       ...parseTemplates(raw),
       maxFiles: intIn(raw, "maxFiles", 50, 1, 400),
       fileOffset: intIn(raw, "fileOffset", 0, 0, 1e5),
@@ -951,419 +1518,87 @@ ${lines.join("\n")}${extras}`;
     };
   }
 
-  // gate-red-repair-prompts.ts
-  var OUT_RULE = '- State what you could NOT verify in `couldNotVerify` ("none" only when every claim was checked).';
-  function json(value) {
-    return "```json\n" + JSON.stringify(value, null, 2) + "\n```";
-  }
-  function detachedRunRule() {
-    return [
-      "## How to run a test or a gate",
-      "- Never in the foreground: one tool call is killed at 600 s.",
-      "- Write the command, exactly as given, into a script `<log>.sh` (first line `cd <dir>`), so its quotes survive.",
-      "- Launch: `setsid nohup bash -c 'bash <log>.sh > <log> 2>&1; echo EXIT=$? >> <log>' > /dev/null 2>&1 < /dev/null &`",
-      "- Poll in separate short calls (`sleep 60; tail -n 3 <log>`) until the LAST line starts with `EXIT=`.",
-      "- Read completion only with `tail`; the exit code is that line, never a summary line."
-    ].join("\n");
-  }
-  function loadPrompt(input) {
-    return [
-      "## Role",
-      "Verbatim line extractor. You change nothing.",
-      "## Instructions",
-      `- Read the gate log at \`${input.gateLogPath}\`.`,
-      "- Return, in file order and byte-for-byte, every line that starts with `RED `, `BASE-COMPARE ` or `VERDICT=`.",
-      "- Return no other line, and never rephrase or merge lines.",
-      "## Output",
-      "- `lines`: the matching lines.",
-      OUT_RULE
-    ].join("\n");
-  }
-  function commitBlock(commits) {
-    return untrusted("batch commits", json(commits.map((c) => ({ sha: c.sha, subject: c.subject, files: c.files }))));
-  }
-  function perFileLogLine(input, file) {
-    const log = input.perFileLogs[file];
-    return log === void 0 ? "- No per-file log was supplied for this file: use the gate log only, and name that gap in `couldNotVerify`." : `- Per-file test log (the failing run): \`${log}\`.`;
-  }
-  function diagnosePrompt(input, gate, file) {
-    return [
-      "## Role",
-      "Read-only diagnostician for ONE test file that a merge gate found red on the batch tip and green on its base.",
-      "## Context",
-      `- Red test file (repository-relative): \`${file}\`.`,
-      `- Checkout of the batch tip (ref \`${gate.ref}\`, base \`${gate.base}\`): \`${input.refTree}\`. Read files there.`,
-      perFileLogLine(input, file),
-      `- Gate log: \`${input.gateLogPath}\`.`,
-      "- The commits this batch merged, each with the files it touched:",
-      commitBlock(input.commits),
-      "## Instructions",
-      "- From the per-file log, list the failing test names (`not ok` lines). When none failed by name, the file",
-      "  failed as a whole (load error, crash, timeout): set `outcome` to `file-level-error` and quote the error.",
-      "- Open the test file in the checkout, follow its imports, and find the line that causes the failure.",
-      "- Give the cause as a repository-relative `causeFile` and a `causeLine` (0 only when no line can be named).",
-      "- `originatingCommit`: the full sha, copied from the list above, of the commit whose change to the imported",
-      "  modules introduced the cause; `unknown` when no listed commit is supported by the evidence.",
-      "- `attributionEvidence`: the file:line you read that ties the cause to that commit.",
-      "- You can only read. If the diagnosis needs a run you cannot do, use `could-not-diagnose` and say why.",
-      "## Output",
-      OUT_RULE
-    ].join("\n");
-  }
-  function causeBlock(cause) {
-    return untrusted("diagnoses", json(cause.diagnoses.map((d) => ({ file: d.file, ...d.diagnosis }))));
-  }
-  function fixSetupSteps(input, cause, worktree) {
-    return [
-      `1. Run \`git -C ${input.repo} worktree list --porcelain\`. When branch \`${cause.commit.branch}\` is already`,
-      "   checked out in a worktree, work there and report its path. Otherwise run",
-      `   \`git -C ${input.repo} worktree add ${worktree} ${cause.commit.branch}\` and work in \`${worktree}\`.`,
-      "   When the branch does not exist, stop with `status: blocked` and say so in `note`.",
-      `   Create \`${input.reportDir}\` if it is missing. Record \`git rev-parse HEAD\` BEFORE any edit as \`branchHead\`.`,
-      "   Never create, reset, rebase or merge a branch; never `git stash`; never push."
-    ];
-  }
-  function fixRedGreenSteps(input, cause, stem) {
-    const cmds = cause.files.map((f) => `   - \`${fillFile(input.testCommand, f)}\``);
-    return [
-      "2. RED FIRST \u2014 run each red file ALONE in the worktree, one at a time, logging to",
-      `   \`${input.reportDir}/${stem}-red-<n>.log\`:`,
-      ...cmds,
-      "   When every file is green on the branch alone, the failure needs the other batch commits: write ONE new",
-      "   focused test on this branch that fails for the diagnosed cause, and log its red run the same way. If no",
-      "   such test can be written, stop with `status: blocked` and say so in `note`.",
-      "3. Fix the ROOT cause with the smallest change. Never weaken, skip or delete an assertion; never add",
-      "   `eslint-disable`, `@ts-expect-error` or an exception list.",
-      `4. GREEN \u2014 rerun the same commands one at a time, logging to \`${input.reportDir}/${stem}-green-<n>.log\`;`,
-      "   every last line must read `EXIT=0`."
-    ];
-  }
-  function fixCommitSteps(input, gate, stem) {
-    const quality = input.qualityCommand === null ? "5. No quality command was given: set `qualityExit` to -1." : `5. Run \`${input.qualityCommand.split("{worktree}").join("<worktree>")}\` by exit code; put it in \`qualityExit\`.`;
-    return [
-      quality,
-      `6. Write the message to \`${input.reportDir}/${stem}-msg.txt\` (subject: what was fixed; body: "merge gate`,
-      `   red on ${gate.ref}"${input.commitNote === "" ? "" : " and the note below"}), then \`git -C <worktree> add\` the`,
-      "   files you changed and `git -C <worktree> commit -S -F <that file>` \u2014 signed, a NEW commit, never an amend.",
-      `7. \`git -C <worktree> diff <branchHead>..HEAD > ${input.reportDir}/${stem}.patch\` and return that path.`
-    ];
-  }
-  function previousFailure(lastFailure, prior) {
-    if (lastFailure === "") return [];
-    return [
-      "## The independent checker REJECTED the previous attempt",
-      untrusted("checker failure summary", lastFailure),
-      prior === null ? "" : `- Keep working in \`${prior.worktree}\`; keep \`branchHead\` = \`${prior.branchHead}\`.`
-    ];
-  }
-  function fixPrompt(a) {
-    return [
-      "## Role",
-      `Fixer for ONE cause of a merge-gate red, on the branch of the commit that introduced it (\`${a.cause.commit.sha}\`).`,
-      "## Context",
-      `- Repository: \`${a.input.repo}\`. Batch tip checkout (read-only for you): \`${a.input.refTree}\`.`,
-      `- Cause: \`${a.cause.causeFile}\`. Red files: ${a.cause.files.map((f) => `\`${f}\``).join(", ")}.`,
-      causeBlock(a.cause),
-      a.input.commitNote === "" ? "" : untrusted("commit note", a.input.commitNote),
-      ...previousFailure(a.lastFailure, a.prior),
-      detachedRunRule(),
-      "## Steps",
-      ...fixSetupSteps(a.input, a.cause, a.worktree),
-      ...fixRedGreenSteps(a.input, a.cause, a.stem),
-      ...fixCommitSteps(a.input, a.gate, a.stem),
-      "## Output",
-      "- `status`: `fixed` only when step 4 is all `EXIT=0` and step 6 committed; `testFirst`: step 2 showed red.",
-      '- `redLogFiles` / `greenLogFiles`: the log paths you wrote. `commitSha`: the new HEAD, or "".',
-      OUT_RULE
-    ].join("\n");
-  }
-  function checkPrompt(input, cause, fix) {
-    return [
-      "## Role",
-      "Independent, refute-first checker of ONE fix. Assume it is wrong until the files prove otherwise.",
-      "## Context",
-      causeBlock(cause),
-      untrusted("fixer claims (NOT evidence)", json(fix)),
-      ...cause.files.map((f) => perFileLogLine(input, f)),
-      "## Instructions",
-      "- Read the patch file and every red and green log it names; judge from those files, never from the claims.",
-      "- Red logs: last line `EXIT=` non-zero, failing for the diagnosed reason (or a new focused test for it).",
-      "- Green logs: last line `EXIT=0`, and the tests that failed before now pass by name.",
-      "- Patch: changes the diagnosed cause (or explains why elsewhere); weakens, skips or deletes no assertion;",
-      "  adds no `eslint-disable`, `@ts-expect-error` or exception list.",
-      "- `reject` with a precise `failureSummary` the fixer can act on; `could-not-verify` when a file is missing.",
-      "## Output",
-      "- `perFile`: one row per red file, `addressed` true only with evidence you read.",
-      OUT_RULE
-    ].join("\n");
-  }
-  function rerunPrompt(a) {
-    return [
-      "## Role",
-      "Runner of ONE host rerun: a fresh merge of the batch tip with the fix commits, then one job over all red files.",
-      detachedRunRule(),
-      "## Steps",
-      `1. \`git -C ${a.input.repo} worktree add --detach ${a.worktree} ${a.gate.ref}\`.`,
-      "2. For each fix commit, in order, run the merge ALONE and read its output:",
-      ...a.commits.map((c) => `   - \`git -C ${a.worktree} merge --no-ff --no-edit ${c}\``),
-      "   On a conflict: `git merge --abort`, set `ran` false, quote the output in `mergeOutput`, and stop.",
-      `3. ONE detached job, logging to \`${a.log}\`:`,
-      `   \`${fillFiles(a.input.rerunCommand, a.files)}\``,
-      "4. Read per-file results from that log; leave the worktree in place (its owner removes it).",
-      "## Output",
-      "- `exitCode`: the `EXIT=` value of step 3 (-1 when it did not run). `mergedHead`: HEAD after step 2.",
-      OUT_RULE
-    ].join("\n");
-  }
-
-  // gate-red-repair-schemas.ts
-  var COULD_NOT_VERIFY = { type: "string", maxLength: 1200 };
-  var LOAD_SCHEMA = {
-    type: "object",
-    properties: {
-      lines: { type: "array", maxItems: 5e3, items: { type: "string", maxLength: 2e3 } },
-      couldNotVerify: COULD_NOT_VERIFY
-    },
-    required: ["lines", "couldNotVerify"],
-    additionalProperties: false
-  };
-  var DIAGNOSE_SCHEMA = {
-    type: "object",
-    properties: {
-      outcome: { type: "string", enum: ["diagnosed", "file-level-error", "could-not-diagnose"] },
-      failingTests: { type: "array", maxItems: 50, items: { type: "string", maxLength: 300 } },
-      causeFile: { type: "string", maxLength: 512 },
-      causeLine: { type: "integer", minimum: 0 },
-      causeSummary: { type: "string", maxLength: 800 },
-      originatingCommit: { type: "string", maxLength: 64 },
-      attributionEvidence: { type: "string", maxLength: 800 },
-      couldNotVerify: COULD_NOT_VERIFY
-    },
-    required: [
-      "outcome",
-      "failingTests",
-      "causeFile",
-      "causeLine",
-      "causeSummary",
-      "originatingCommit",
-      "attributionEvidence",
-      "couldNotVerify"
-    ],
-    additionalProperties: false
-  };
-  var FIX_SCHEMA = {
-    type: "object",
-    properties: {
-      status: { type: "string", enum: ["fixed", "not-fixed", "blocked"] },
-      worktree: { type: "string", maxLength: 512 },
-      branchHead: { type: "string", maxLength: 64 },
-      commitSha: { type: "string", maxLength: 64 },
-      patchFile: { type: "string", maxLength: 512 },
-      redLogFiles: { type: "array", maxItems: 40, items: { type: "string", maxLength: 512 } },
-      greenLogFiles: { type: "array", maxItems: 40, items: { type: "string", maxLength: 512 } },
-      qualityExit: { type: "integer" },
-      testFirst: { type: "boolean" },
-      note: { type: "string", maxLength: 1500 },
-      couldNotVerify: COULD_NOT_VERIFY
-    },
-    required: [
-      "status",
-      "worktree",
-      "branchHead",
-      "commitSha",
-      "patchFile",
-      "redLogFiles",
-      "greenLogFiles",
-      "qualityExit",
-      "testFirst",
-      "note",
-      "couldNotVerify"
-    ],
-    additionalProperties: false
-  };
-  var CHECK_SCHEMA = {
-    type: "object",
-    properties: {
-      verdict: { type: "string", enum: ["accept", "reject", "could-not-verify"] },
-      perFile: {
-        type: "array",
-        maxItems: 40,
-        items: {
-          type: "object",
-          properties: {
-            file: { type: "string", maxLength: 512 },
-            addressed: { type: "boolean" },
-            evidence: { type: "string", maxLength: 600 }
-          },
-          required: ["file", "addressed", "evidence"],
-          additionalProperties: false
-        }
-      },
-      failureSummary: { type: "string", maxLength: 1500 },
-      couldNotVerify: COULD_NOT_VERIFY
-    },
-    required: ["verdict", "perFile", "failureSummary", "couldNotVerify"],
-    additionalProperties: false
-  };
-  var RERUN_SCHEMA = {
-    type: "object",
-    properties: {
-      ran: { type: "boolean" },
-      mergeWorktree: { type: "string", maxLength: 512 },
-      mergedHead: { type: "string", maxLength: 64 },
-      mergeOutput: { type: "string", maxLength: 2e3 },
-      exitCode: { type: "integer" },
-      perFile: {
-        type: "array",
-        maxItems: 500,
-        items: {
-          type: "object",
-          properties: { file: { type: "string", maxLength: 512 }, green: { type: "boolean" } },
-          required: ["file", "green"],
-          additionalProperties: false
-        }
-      },
-      logFile: { type: "string", maxLength: 512 },
-      couldNotVerify: COULD_NOT_VERIFY
-    },
-    required: ["ran", "mergeWorktree", "mergedHead", "mergeOutput", "exitCode", "perFile", "logFile", "couldNotVerify"],
-    additionalProperties: false
-  };
-
   // gate-red-repair.workflow.ts
-  function opts(input, role, label, phase) {
-    const r = input.routing[role];
-    return { label: `gate-red-repair:${role}:${label}`, phase, model: r.model, effort: r.effort, agentType: r.agentType };
+  async function loadGate(rt, input) {
+    const res = await rt.agent(loadPrompt(input), { schema: LOAD_SCHEMA, ...roleOpts(input, "load", "gate-log", "Parse") });
+    if (res === null) throw new Error(`gate-red-repair: the load agent returned nothing (gate log ${input.gateLogPath})`);
+    const gate = parseGateLines(input.gateLines ?? res.lines);
+    const problems = gateProblems(gate);
+    if (problems.length > 0) throw new Error(`gate-red-repair: gate lines refused \u2014 ${problems.join("; ")}`);
+    assertRefTree(res.refTreeHead, gate.ref);
+    return { gate, couldNotVerify: res.couldNotVerify };
   }
-  async function loadLines(rt, input, warnings) {
-    if (input.gateLines !== null) return { lines: input.gateLines, couldNotVerify: null };
-    const res = await rt.agent(loadPrompt(input), { schema: LOAD_SCHEMA, ...opts(input, "load", "gate-log", "Parse") });
-    if (res === null) throw new Error(`gate-red-repair: the gate-log extractor returned nothing for ${input.gateLogPath}`);
-    if (res.couldNotVerify.trim() !== "" && res.couldNotVerify.trim() !== "none") {
-      warn(rt, warnings, `gate-red-repair: extractor could not verify: ${res.couldNotVerify}`);
-    }
-    return { lines: res.lines, couldNotVerify: res.couldNotVerify };
-  }
-  async function diagnoseAll(rt, input, gate, files, warnings) {
-    const results = await rt.parallel(files.map((file) => () => rt.agent(diagnosePrompt(input, gate, file), {
+  async function diagnoseAll(rt, input, gate, targets, warnings) {
+    const results = await rt.parallel(targets.map((t) => () => rt.agent(diagnosePrompt(input, gate, t), {
       schema: DIAGNOSE_SCHEMA,
-      ...opts(input, "diagnose", file, "Diagnose")
+      ...roleOpts(input, "diagnose", t.file, "Diagnose")
     })));
     const lost = results.filter((r) => r === null).length;
-    if (lost > 0) warn(rt, warnings, `gate-red-repair: ${lost} of ${files.length} diagnose agents returned nothing`);
-    return files.map((file, i) => ({ file, diagnosis: results[i] ?? null }));
+    if (lost > 0) warn(rt, warnings, `gate-red-repair: ${lost} of ${targets.length} diagnose agents returned nothing`);
+    return targets.map((t, i) => ({ file: t.file, kind: t.kind, diagnosis: results[i] ?? null }));
   }
-  function tickAfterFix(state, fix) {
-    if (fix === null) return { ...state, stop: "agent-died" };
-    if (fix.status === "blocked") return { ...state, fix, stop: "blocked" };
-    if (fix.status === "not-fixed") return { ...state, fix, lastFailure: `fixer reported not-fixed: ${fix.note}` };
-    return null;
-  }
-  function tickAfterCheck(state, fix, check) {
-    if (check === null) return { ...state, fix, lastFailure: "the checker returned nothing; re-verify your evidence files" };
-    if (check.verdict === "accept") return { ...state, fix, check, stop: "accepted" };
-    return { ...state, fix, check, lastFailure: check.failureSummary };
-  }
-  async function fixOneCause(rt, input, gate, cause) {
-    const worktree = `${input.worktreeRoot}/gate-red-repair-${slug(cause.commit.branch)}`;
-    const loop = await loopUntilDone(rt, {
-      initial: { fix: null, check: null, lastFailure: "", stop: null },
-      maxIterations: input.maxIterations,
-      body: async (rtb, state, iteration) => {
-        const stem = `${cause.id}-iter${iteration}`;
-        const fix = await rtb.agent(
-          fixPrompt({ input, gate, cause, worktree, stem, lastFailure: state.lastFailure, prior: state.fix }),
-          { schema: FIX_SCHEMA, ...opts(input, "fix", stem, "Fix") }
-        );
-        const early = tickAfterFix(state, fix);
-        if (early !== null || fix === null) return { state: early ?? state, done: early?.stop != null, progressed: fix !== null };
-        const check = await rtb.agent(checkPrompt(input, cause, fix), {
-          schema: CHECK_SCHEMA,
-          ...opts(input, "check", stem, "Fix")
-        });
-        const next = tickAfterCheck(state, fix, check);
-        return { state: next, done: next.stop !== null, progressed: true };
-      }
-    });
-    const s = loop.value.state;
-    return {
-      causeId: cause.id,
-      branch: cause.commit.branch,
-      originatingCommit: cause.commit.sha,
-      causeFile: cause.causeFile,
-      files: cause.files,
-      status: s.stop ?? (s.fix?.status === "fixed" ? "rejected" : "not-fixed"),
-      iterations: loop.value.iterations,
-      fix: s.fix,
-      check: s.check
-    };
-  }
-  async function fixAll(rt, input, gate, causes) {
-    const lanes = await rt.parallel(causesByBranch(causes).map((lane) => async () => {
-      const done = [];
-      for (const cause of lane) done.push(await fixOneCause(rt, input, gate, cause));
-      return done;
-    }));
-    return lanes.flatMap((l) => l ?? []);
-  }
-  function mergeCommits(fixes) {
+  function acceptedCommits(fixes) {
     const byBranch = /* @__PURE__ */ new Map();
-    const tainted = /* @__PURE__ */ new Set();
-    for (const f of fixes) {
-      if (f.status === "accepted" && f.fix !== null) byBranch.set(f.branch, f.fix.commitSha);
-      else if (f.fix !== null && f.fix.commitSha !== "") tainted.add(f.branch);
-    }
-    for (const b of tainted) byBranch.delete(b);
-    return { commits: [...byBranch.values()], tainted: [...tainted] };
+    for (const f of fixes) if (f.status === "accepted" && f.fix !== null) byBranch.set(f.branch, f.fix.commitSha);
+    return [...byBranch.entries()].map(([branch, commit]) => ({ branch, commit }));
   }
-  async function rerunAll(rt, input, gate, files, fixes, warnings) {
-    const { commits, tainted } = mergeCommits(fixes);
-    if (tainted.length > 0) {
-      warn(rt, warnings, `gate-red-repair: branches left out of the rerun merge (a commit the checker did not accept): ${tainted.join(", ")}`);
-    }
-    if (commits.length === 0) return null;
-    const ref12 = gate.ref.slice(0, 12);
-    const worktree = `${input.worktreeRoot}/gate-red-repair-rerun-${ref12}`;
-    const log = `${input.reportDir}/rerun-${ref12}.log`;
-    return rt.agent(rerunPrompt({ input, gate, commits, files, worktree, log }), {
+  async function rerunAll(rt, input, gate, files, fixes) {
+    const accepted = acceptedCommits(fixes);
+    const worktree = `${input.worktreeRoot}/gate-red-repair-${input.runTag}-rerun`;
+    const log = `${input.reportDir}/rerun-${input.runTag}.log`;
+    const rerun = await rt.agent(rerunPrompt({ input, gate, accepted, files, worktree, log }), {
       schema: RERUN_SCHEMA,
-      ...opts(input, "rerun", ref12, "Verify")
+      ...roleOpts(input, "rerun", input.runTag, "Verify")
     });
+    const { status, problems } = assessRerun(rerun, files, accepted.map((a) => a.commit));
+    if (rerun === null || problems.length > 0) {
+      throw new Error(`gate-red-repair: rerun report refused \u2014 ${problems.join("; ")}; accepted fixes: ${JSON.stringify(accepted)}`);
+    }
+    return { rerun, status };
   }
-  function baseOutput(input, gate, selection, projection, load, warnings) {
+  function baseOutput(input, gate, needsBaseEvidence, selection, projection, loadCouldNotVerify, warnings) {
     return {
-      gate: { verdict: gate.verdict, base: gate.base, ref: gate.ref, redCount: gate.red.length },
+      gate: { verdict: gate.verdict, base: gate.base, ref: gate.ref, redCount: gate.redCount },
       batchBroke: gate.batchBroke,
+      differentFailure: gate.differentFailure,
+      needsBaseEvidence,
       selection,
       notThisBatch: gate.notThisBatch,
       unclassifiedRed: gate.unclassifiedRed,
       projection,
-      loadCouldNotVerify: load.couldNotVerify,
+      loadCouldNotVerify,
       diagnoses: [],
       causes: [],
       unattributed: [],
       fixes: [],
       rerun: null,
-      rerunCommand: fillFiles(input.rerunCommand, selection.selected),
+      rerunStatus: "not-run",
+      rerunCommand: fillFiles(input.rerunCommand, selection.selected.map((t) => t.file)),
       stoppedAfter: input.stopAfter,
       warnings
     };
   }
-  async function run(rt, input) {
-    const warnings = [];
+  async function parsePhase(rt, input, warnings) {
     rt.phase("Parse");
-    const load = await loadLines(rt, input, warnings);
-    const gate = parseGateLines(load.lines);
-    const selection = selectFiles(gate.batchBroke, input.fileOffset, input.maxFiles);
+    const { gate, couldNotVerify } = await loadGate(rt, input);
+    const { targets, needsBaseEvidence } = diagnoseTargets(gate, input.baseLogs);
+    if (needsBaseEvidence.length > 0) {
+      warn(rt, warnings, `gate-red-repair: different-failure file(s) without a base log, not diagnosed: ${needsBaseEvidence.join(", ")}`);
+    }
+    const selection = selectTargets(targets, input.fileOffset, input.maxFiles);
     const projection = projectAgents(input, selection.selected.length);
     assertWithinCap(projection);
-    const out = baseOutput(input, gate, selection, projection, load, warnings);
-    if (input.stopAfter === "parse" || selection.selected.length === 0) return out;
+    return { gate, out: baseOutput(input, gate, needsBaseEvidence, selection, projection, couldNotVerify, warnings) };
+  }
+  async function run(rt, input) {
+    const warnings = [];
+    const { gate, out } = await parsePhase(rt, input, warnings);
+    if (input.stopAfter === "parse" || out.selection.selected.length === 0) return out;
     rt.phase("Diagnose");
-    out.diagnoses = await diagnoseAll(rt, input, gate, selection.selected, warnings);
+    out.diagnoses = await diagnoseAll(rt, input, gate, out.selection.selected, warnings);
     rt.phase("Group");
-    const grouped = groupCauses(input.commits, out.diagnoses);
-    out.causes = grouped.causes.map((c) => ({ id: c.id, commit: c.commit, causeFile: c.causeFile, files: c.files }));
+    const grouped = groupCauses(input.commits, out.diagnoses, input.refTree);
+    out.causes = grouped.causes.map((c) => ({ id: c.id, branch: c.branch, causeModule: c.causeModule, commits: c.commits, files: c.files }));
     out.unattributed = grouped.unattributed;
     if (input.stopAfter === "diagnose") return out;
     rt.phase("Fix");
@@ -1372,21 +1607,23 @@ ${lines.join("\n")}${extras}`;
     out.fixes = await fixAll(rt, input, gate, grouped.causes.slice(0, input.maxCauses));
     if (input.stopAfter === "fix") return out;
     rt.phase("Verify");
-    out.rerun = await rerunAll(rt, input, gate, selection.selected, out.fixes, warnings);
+    const verified = await rerunAll(rt, input, gate, out.selection.selected.map((t) => t.file), out.fixes);
+    out.rerun = verified.rerun;
+    out.rerunStatus = verified.status;
     rt.phase("Report");
     return out;
   }
   var gate_red_repair_workflow_default = defineWorkflow({
     meta: {
       name: "gate-red-repair",
-      description: "Repair the reds a merge gate pinned on a batch: parse the gate log in code (only batch-broke files go on), diagnose each red file with a read-only agent, group by originating commit and cause in code, fix each cause on its originating branch in its own worktree (red first, one test file at a time, signed commit) under an independent read-only checker, then one host rerun of all red files on a fresh merge.",
-      whenToUse: "After a merge gate returns batch-broke reds. Args: repo, refTree (checkout of the gate ref), gateLogPath, optional gateLines (pre-filtered RED/BASE-COMPARE/VERDICT lines: no extractor agent), perFileLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, testCommand ({file}), rerunCommand ({files}), qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, fix, check, rerun). Run a sample first: maxFiles 2 with stopAfter diagnose.",
+      description: "Repair the reds a merge gate pinned on a batch: parse the gate lines in code (batch-broke files, and different-failure files with their base log), diagnose each with a read-only agent, group by originating branch and faulty module in code, fix each cause on a scratch branch off its originating tip (red first, one test file at a time, signed commit) under an independent read-only checker, then one mandatory rerun that lands accepted fixes and reruns every red file on a fresh merge.",
+      whenToUse: "After a merge gate returns batch-broke or different-failure reds. Args: repo, refTree (checkout detached at the gate ref), gateLogPath, optional gateLines, perFileLogs, baseLogs, commits [{sha, subject, branch, files}], worktreeRoot, reportDir, runTag, testCommand ({file}), rerunCommand ({files}), admitCommand, qualityCommand, commitNote, maxFiles, fileOffset, maxCauses, maxIterations (1-3), stopAfter (parse|diagnose|fix|verify), models/effort/agentTypes keyed by role (load, diagnose, fix, check, rerun). Run a sample first: maxFiles 2 with stopAfter diagnose.",
       phases: [
-        { title: "Parse", detail: "Plain code over RED / BASE-COMPARE / VERDICT lines; one extractor agent only when lines are not inline" },
-        { title: "Diagnose", detail: "One read-only agent per batch-broke file" },
-        { title: "Group", detail: "Plain code: originating commit + cause file" },
-        { title: "Fix", detail: "Per cause: fixer on the originating branch, then a read-only checker (bounded loop)" },
-        { title: "Verify", detail: "One runner: fresh merge + one job over all red files" },
+        { title: "Parse", detail: "One load agent (ref-tree head, gate lines when not inline); shape and count checks in code" },
+        { title: "Diagnose", detail: "One read-only agent per batch-broke or different-failure file" },
+        { title: "Group", detail: "Plain code: originating branch + faulty module" },
+        { title: "Fix", detail: "Per cause: fixer on a scratch branch, code precheck, read-only checker (bounded loop)" },
+        { title: "Verify", detail: "One runner: land accepted fixes, fresh merge, one job over all red files" },
         { title: "Report", detail: "Plain code" }
       ]
     },

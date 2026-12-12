@@ -11,9 +11,10 @@ export const LOAD_SCHEMA = {
   type: 'object',
   properties: {
     lines: { type: 'array', maxItems: 5000, items: { type: 'string', maxLength: 2000 } },
+    refTreeHead: { type: 'string', maxLength: 300 },
     couldNotVerify: COULD_NOT_VERIFY,
   },
-  required: ['lines', 'couldNotVerify'],
+  required: ['lines', 'refTreeHead', 'couldNotVerify'],
   additionalProperties: false,
 } as const satisfies JsonSchema
 export type LoadResult = FromSchema<typeof LOAD_SCHEMA>
@@ -23,7 +24,8 @@ export const DIAGNOSE_SCHEMA = {
   properties: {
     outcome: { type: 'string', enum: ['diagnosed', 'file-level-error', 'could-not-diagnose'] },
     failingTests: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 300 } },
-    causeFile: { type: 'string', maxLength: 512 },
+    newFailures: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 300 } },
+    causeModule: { type: 'string', maxLength: 512 },
     causeLine: { type: 'integer', minimum: 0 },
     causeSummary: { type: 'string', maxLength: 800 },
     originatingCommit: { type: 'string', maxLength: 64 },
@@ -31,7 +33,7 @@ export const DIAGNOSE_SCHEMA = {
     couldNotVerify: COULD_NOT_VERIFY,
   },
   required: [
-    'outcome', 'failingTests', 'causeFile', 'causeLine', 'causeSummary',
+    'outcome', 'failingTests', 'newFailures', 'causeModule', 'causeLine', 'causeSummary',
     'originatingCommit', 'attributionEvidence', 'couldNotVerify',
   ],
   additionalProperties: false,
@@ -43,9 +45,12 @@ export const FIX_SCHEMA = {
   properties: {
     status: { type: 'string', enum: ['fixed', 'not-fixed', 'blocked'] },
     worktree: { type: 'string', maxLength: 512 },
-    branchHead: { type: 'string', maxLength: 64 },
+    scratchBranch: { type: 'string', maxLength: 200 },
+    tipSha: { type: 'string', maxLength: 64 },
     commitSha: { type: 'string', maxLength: 64 },
     patchFile: { type: 'string', maxLength: 512 },
+    signatureFile: { type: 'string', maxLength: 512 },
+    admissionRefused: { type: 'boolean' },
     redLogFiles: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 512 } },
     greenLogFiles: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 512 } },
     qualityExit: { type: 'integer' },
@@ -54,8 +59,8 @@ export const FIX_SCHEMA = {
     couldNotVerify: COULD_NOT_VERIFY,
   },
   required: [
-    'status', 'worktree', 'branchHead', 'commitSha', 'patchFile', 'redLogFiles',
-    'greenLogFiles', 'qualityExit', 'testFirst', 'note', 'couldNotVerify',
+    'status', 'worktree', 'scratchBranch', 'tipSha', 'commitSha', 'patchFile', 'signatureFile',
+    'admissionRefused', 'redLogFiles', 'greenLogFiles', 'qualityExit', 'testFirst', 'note', 'couldNotVerify',
   ],
   additionalProperties: false,
 } as const satisfies JsonSchema
@@ -87,13 +92,30 @@ export const CHECK_SCHEMA = {
 } as const satisfies JsonSchema
 export type CheckResult = FromSchema<typeof CHECK_SCHEMA>
 
+const LANDED_ROW = {
+  type: 'object',
+  properties: {
+    branch: { type: 'string', maxLength: 200 },
+    commit: { type: 'string', maxLength: 64 },
+    landed: { type: 'boolean' },
+    output: { type: 'string', maxLength: 600 },
+  },
+  required: ['branch', 'commit', 'landed', 'output'],
+  additionalProperties: false,
+} as const
+
 export const RERUN_SCHEMA = {
   type: 'object',
   properties: {
-    ran: { type: 'boolean' },
+    landed: { type: 'array', maxItems: 100, items: LANDED_ROW },
+    admitted: { type: 'boolean' },
+    admitOutput: { type: 'string', maxLength: 1000 },
     mergeWorktree: { type: 'string', maxLength: 512 },
-    mergedHead: { type: 'string', maxLength: 64 },
+    merged: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 64 } },
+    mergeOk: { type: 'boolean' },
     mergeOutput: { type: 'string', maxLength: 2000 },
+    mergedHead: { type: 'string', maxLength: 64 },
+    ran: { type: 'boolean' },
     exitCode: { type: 'integer' },
     perFile: {
       type: 'array',
@@ -106,9 +128,13 @@ export const RERUN_SCHEMA = {
       },
     },
     logFile: { type: 'string', maxLength: 512 },
+    worktreeRemoved: { type: 'boolean' },
     couldNotVerify: COULD_NOT_VERIFY,
   },
-  required: ['ran', 'mergeWorktree', 'mergedHead', 'mergeOutput', 'exitCode', 'perFile', 'logFile', 'couldNotVerify'],
+  required: [
+    'landed', 'admitted', 'admitOutput', 'mergeWorktree', 'merged', 'mergeOk', 'mergeOutput', 'mergedHead',
+    'ran', 'exitCode', 'perFile', 'logFile', 'worktreeRemoved', 'couldNotVerify',
+  ],
   additionalProperties: false,
 } as const satisfies JsonSchema
 export type RerunResult = FromSchema<typeof RERUN_SCHEMA>

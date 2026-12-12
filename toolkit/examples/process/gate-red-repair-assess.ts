@@ -1,0 +1,104 @@
+// gate-red-repair-assess.ts — the PURE checks the orchestrator applies to agent results
+// before trusting them: the ref-tree head, a fixer's claimed fix, a checker's rejection,
+// and the rerun's exit code against its per-file rows and merged commits.
+
+import { shaMatches } from './gate-red-repair-lib.js'
+
+/** The load agent reads the ref tree's HEAD file verbatim; it must name the gate's ref (detached). */
+export function assertRefTree(head: string, ref: string): void {
+  const value = head.trim()
+  if (shaMatches(value, ref) && value.length >= ref.trim().length) return
+  throw new Error(
+    `gate-red-repair: refTree HEAD is "${value.slice(0, 80)}", not the gate ref ${ref} — ` +
+    'pass a checkout detached at the gate ref (git worktree add --detach <path> <ref>)',
+  )
+}
+
+export interface FixFacts {
+  status: string
+  commitSha: string
+  testFirst: boolean
+  qualityExit: number
+  redLogFiles: string[]
+  greenLogFiles: string[]
+}
+
+/** Why a claimed fix is refused before any checker is spent on it, or null when it may be checked. */
+export function precheckFix(fix: FixFacts, qualityRequired: boolean): string | null {
+  if (fix.status !== 'fixed') return null
+  if (!fix.testFirst || fix.redLogFiles.length === 0) return 'no red proof on the unpatched tip: run the red files (or a new focused test) before the fix'
+  if (fix.greenLogFiles.length === 0) return 'no green log after the fix'
+  if (fix.commitSha.trim() === '') return 'claimed fixed but no commit sha was reported'
+  if (qualityRequired && fix.qualityExit !== 0) return `the quality command exited ${fix.qualityExit}, not 0`
+  return null
+}
+
+export interface CheckFacts {
+  verdict: string
+  perFile: Array<{ file: string; addressed: boolean; evidence: string }>
+  failureSummary: string
+  couldNotVerify: string
+}
+
+/** What the next fixer is told about a rejection — never empty, even when the checker gave no summary. */
+export function rejectionContext(check: CheckFacts): string {
+  const summary = check.failureSummary.trim()
+  const open = check.perFile.filter((r) => !r.addressed).map((r) => `${r.file}: ${r.evidence}`)
+  const parts = [
+    summary === '' ? 'the checker rejected the fix without a summary' : summary,
+    ...open.map((line) => `not addressed — ${line}`),
+  ]
+  const cnv = check.couldNotVerify.trim()
+  if (cnv !== '' && cnv !== 'none') parts.push(`checker could not verify: ${cnv}`)
+  return parts.join('\n')
+}
+
+export interface RerunFacts {
+  admitted: boolean
+  mergeOk: boolean
+  merged: string[]
+  ran: boolean
+  exitCode: number
+  perFile: Array<{ file: string; green: boolean }>
+  worktreeRemoved: boolean
+}
+
+export type RerunStatus = 'green' | 'red' | 'not-admitted' | 'merge-failed' | 'inconsistent'
+
+function notRunProblems(r: RerunFacts): string[] {
+  return r.ran || r.exitCode !== -1 ? [`the rerun reports ran=${r.ran} exit ${r.exitCode} although it did not run`] : []
+}
+
+function ranProblems(r: RerunFacts, files: readonly string[], commits: readonly string[]): string[] {
+  const problems: string[] = []
+  const rows = new Map(r.perFile.map((row) => [row.file, row.green]))
+  const missing = files.filter((f) => !rows.has(f))
+  if (missing.length > 0) problems.push(`no per-file result for: ${missing.join(', ')}`)
+  const extra = [...rows.keys()].filter((f) => !files.includes(f))
+  if (extra.length > 0) problems.push(`per-file results for files not rerun: ${extra.join(', ')}`)
+  const allGreen = missing.length === 0 && [...rows.values()].every((g) => g)
+  if ((r.exitCode === 0) !== allGreen) problems.push(`exit ${r.exitCode} disagrees with the per-file rows (all green: ${allGreen})`)
+  const unmerged = commits.filter((c) => !r.merged.some((m) => shaMatches(m, c)))
+  if (unmerged.length > 0) problems.push(`fix commit(s) not merged before the run: ${unmerged.join(', ')}`)
+  return problems
+}
+
+/** Read the rerun's report against itself: a refusal by the admission check is its own status, never a
+ *  test red; every disagreement between exit code, per-file rows and merged commits is a problem. */
+export function assessRerun(
+  r: RerunFacts | null, files: readonly string[], commits: readonly string[],
+): { status: RerunStatus; problems: string[] } {
+  if (r === null) return { status: 'inconsistent', problems: ['the rerun agent returned nothing'] }
+  if (!r.admitted) {
+    const problems = notRunProblems(r)
+    return { status: problems.length === 0 ? 'not-admitted' : 'inconsistent', problems }
+  }
+  if (!r.mergeOk) {
+    const problems = notRunProblems(r)
+    return { status: problems.length === 0 ? 'merge-failed' : 'inconsistent', problems }
+  }
+  if (!r.ran) return { status: 'inconsistent', problems: ['admitted and merged, yet the rerun did not run'] }
+  const problems = ranProblems(r, files, commits)
+  if (problems.length > 0) return { status: 'inconsistent', problems }
+  return { status: r.exitCode === 0 ? 'green' : 'red', problems: [] }
+}
