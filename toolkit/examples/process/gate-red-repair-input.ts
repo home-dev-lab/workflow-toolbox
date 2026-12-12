@@ -1,7 +1,7 @@
 // gate-red-repair-input.ts — fail-fast validation of the workflow args, before any
 // agent is spawned. Every refusal names the field and what would satisfy it.
 
-import { READONLY_AGENT_TYPE } from '@workflow-toolbox/patterns'
+import { LEAF_AGENT_TYPE, READONLY_AGENT_TYPE } from '@workflow-toolbox/patterns'
 import type { EffortAlias, ModelAlias } from '@workflow-toolbox/runtime'
 import type { BatchCommit, GateRedRepairInput, Role, RoleRouting, StopAfter } from './gate-red-repair-lib.js'
 import { ROLES, STOP_AFTER } from './gate-red-repair-lib.js'
@@ -10,26 +10,32 @@ type Obj = Record<string, unknown>
 
 const EFFORTS: readonly EffortAlias[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
-/** Per-role defaults. Read-only roles run on the shipped Read/Grep/Glob type. The two roles that need a
- *  shell run on registered types whose allow-list is exactly what they use: the fixer edits code and
- *  runs tests, the rerun lands, merges and runs. These two are this machine's agent types, so the
- *  workflow refuses to start where they are not registered (the runtime throws on an unknown type). */
+const IMPLEMENTER_OPUS = 'workflow-toolbox:wt-implementer-opus'
+const IMPLEMENTER_SONNET = 'workflow-toolbox:wt-implementer-sonnet'
+
+/** Per-role defaults, every one a type the workflow-toolbox plugin ships (a public workflow never defaults
+ *  to a private type). Read-only roles run on the Read/Grep/Glob type. The fixer runs on the shipped
+ *  implementer. The attribution and rerun roles need a shell, and no shipped type offers a shell without
+ *  write access, so they run on the shipped leaf type, briefed to run only the commands they are given.
+ *  A consumer's own types stay reachable through args.agentTypes, within ROLE_ALLOWED_TYPES. */
 export const ROLE_DEFAULTS: Record<Role, RoleRouting> = {
   load: { model: 'haiku', effort: 'low', agentType: READONLY_AGENT_TYPE },
   diagnose: { model: 'sonnet', effort: 'high', agentType: READONLY_AGENT_TYPE },
-  fix: { model: 'opus', effort: 'medium', agentType: 'o-implementer' },
+  attribute: { model: 'haiku', effort: 'low', agentType: LEAF_AGENT_TYPE },
+  fix: { model: 'opus', effort: 'medium', agentType: IMPLEMENTER_OPUS },
   check: { model: 'opus', effort: 'high', agentType: READONLY_AGENT_TYPE },
-  rerun: { model: 'haiku', effort: 'low', agentType: 'lean-helper' },
+  rerun: { model: 'haiku', effort: 'low', agentType: LEAF_AGENT_TYPE },
 }
 
-/** The only agent types a launch may route each role to: every one carries a tool allow-list that
- *  fits the role (read-only roles get no shell and no write). */
+/** The only agent types a launch may route each role to: read-only roles get no shell and no write. The
+ *  non-prefixed names are private types of the machine this workflow was built on, kept as opt-ins. */
 export const ROLE_ALLOWED_TYPES: Record<Role, readonly string[]> = {
   load: [READONLY_AGENT_TYPE],
   diagnose: [READONLY_AGENT_TYPE, 'o-lean-reader'],
-  fix: ['o-implementer', 's-implementer'],
+  attribute: [LEAF_AGENT_TYPE, 'lean-helper'],
+  fix: [IMPLEMENTER_OPUS, IMPLEMENTER_SONNET, 'o-implementer', 's-implementer'],
   check: [READONLY_AGENT_TYPE, 'o-lean-reader'],
-  rerun: ['lean-helper'],
+  rerun: [LEAF_AGENT_TYPE, 'lean-helper'],
 }
 
 function fail(field: string, want: string): never {

@@ -21,7 +21,8 @@ export interface FixFacts {
   worktree: string
   scratchBranch: string
   testFirst: boolean
-  qualityExit: number
+  /** null when no quality command ran. */
+  qualityExit: number | null
   redLogFiles: string[]
   greenLogFiles: string[]
 }
@@ -44,8 +45,20 @@ export function precheckFix(fix: FixFacts, want: FixExpectation): string | null 
   if (!fix.testFirst || fix.redLogFiles.length === 0) return 'no red proof on the unpatched tip: run the red files (or a new focused test) before the fix'
   if (fix.greenLogFiles.length === 0) return 'no green log after the fix'
   if (fix.commitSha.trim() === '') return 'claimed fixed but no commit sha was reported'
-  if (want.qualityRequired && fix.qualityExit !== 0) return `the quality command exited ${fix.qualityExit}, not 0`
+  if (want.qualityRequired && fix.qualityExit !== 0) {
+    return fix.qualityExit === null ? 'the quality command was not run: run it and report its exit code' : `the quality command exited ${fix.qualityExit}, not 0`
+  }
   return placeProblem(fix, want)
+}
+
+/** What a fix outcome says about its quality gate. `not-run`: the run had no quality command, so nothing
+ *  checked it (never a silent -1). `not-reached`: no fixed claim to judge. */
+export type QualityMark = 'passed' | 'failed' | 'not-run' | 'not-reached'
+
+export function qualityMark(qualityCommand: string | null, fix: Pick<FixFacts, 'status' | 'qualityExit'> | null): QualityMark {
+  if (qualityCommand === null) return 'not-run'
+  if (fix?.status !== 'fixed') return 'not-reached'
+  return fix.qualityExit === 0 ? 'passed' : 'failed'
 }
 
 export interface CheckFacts {

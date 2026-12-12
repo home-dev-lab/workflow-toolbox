@@ -19,6 +19,17 @@ export const LOAD_SCHEMA = {
 } as const satisfies JsonSchema
 export type LoadResult = FromSchema<typeof LOAD_SCHEMA>
 
+const IMPORT_EDGE = {
+  type: 'object',
+  properties: {
+    importer: { type: 'string', maxLength: 512 },
+    line: { type: 'integer', minimum: 0 },
+    specifier: { type: 'string', maxLength: 512 },
+  },
+  required: ['importer', 'line', 'specifier'],
+  additionalProperties: false,
+} as const
+
 const CAUSE_PART = {
   type: 'object',
   properties: {
@@ -26,10 +37,10 @@ const CAUSE_PART = {
     causeModule: { type: 'string', maxLength: 512 },
     causeLine: { type: 'integer', minimum: 0 },
     summary: { type: 'string', maxLength: 800 },
-    originatingCommit: { type: 'string', maxLength: 64 },
+    importChain: { type: 'array', maxItems: 12, items: IMPORT_EDGE },
     attributionEvidence: { type: 'string', maxLength: 800 },
   },
-  required: ['failures', 'causeModule', 'causeLine', 'summary', 'originatingCommit', 'attributionEvidence'],
+  required: ['failures', 'causeModule', 'causeLine', 'summary', 'importChain', 'attributionEvidence'],
   additionalProperties: false,
 } as const
 
@@ -47,6 +58,18 @@ export const DIAGNOSE_SCHEMA = {
 } as const satisfies JsonSchema
 export type DiagnoseResult = FromSchema<typeof DIAGNOSE_SCHEMA>
 
+/** The attribution agent relays what the git script printed, verbatim; code reads only its marker lines. */
+export const ATTRIBUTE_SCHEMA = {
+  type: 'object',
+  properties: {
+    output: { type: 'string', maxLength: 200000 },
+    couldNotVerify: COULD_NOT_VERIFY,
+  },
+  required: ['output', 'couldNotVerify'],
+  additionalProperties: false,
+} as const satisfies JsonSchema
+export type AttributeResult = FromSchema<typeof ATTRIBUTE_SCHEMA>
+
 export const FIX_SCHEMA = {
   type: 'object',
   properties: {
@@ -60,7 +83,7 @@ export const FIX_SCHEMA = {
     admissionRefused: { type: 'boolean' },
     redLogFiles: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 512 } },
     greenLogFiles: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 512 } },
-    qualityExit: { type: 'integer' },
+    qualityExit: { type: ['integer', 'null'] },
     testFirst: { type: 'boolean' },
     note: { type: 'string', maxLength: 1500 },
     couldNotVerify: COULD_NOT_VERIFY,

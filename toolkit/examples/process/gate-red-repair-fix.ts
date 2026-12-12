@@ -4,7 +4,8 @@
 
 import { loopUntilDone } from '@workflow-toolbox/patterns'
 import type { WorkflowRuntime } from '@workflow-toolbox/runtime'
-import { precheckFix, rejectionContext } from './gate-red-repair-assess.js'
+import { precheckFix, qualityMark, rejectionContext } from './gate-red-repair-assess.js'
+import type { QualityMark } from './gate-red-repair-assess.js'
 import type { Cause, GateRedRepairInput, ParsedGate } from './gate-red-repair-lib.js'
 import { causesByBranch } from './gate-red-repair-lib.js'
 import { checkPrompt, fixPrompt } from './gate-red-repair-prompts.js'
@@ -22,6 +23,8 @@ export interface FixOutcome {
   files: string[]
   status: FixStatus
   iterations: number
+  /** The quality gate of the reported fix; `not-run` when the run had no qualityCommand. */
+  quality: QualityMark
   fix: FixResult | null
   check: CheckResult | null
 }
@@ -86,7 +89,7 @@ async function fixOneCause(rt: WorkflowRuntime, c: CauseCtx): Promise<FixOutcome
   return {
     causeId: c.cause.id, branch: c.cause.branch, causeModule: c.cause.causeModule, startPoint: c.startPoint,
     files: c.cause.files, status: s.stop ?? (s.check?.verdict === 'reject' ? 'rejected' : 'not-fixed'),
-    iterations: loop.value.iterations, fix: s.fix, check: s.check,
+    iterations: loop.value.iterations, quality: qualityMark(c.input.qualityCommand, s.fix), fix: s.fix, check: s.check,
   }
 }
 

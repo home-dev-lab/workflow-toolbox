@@ -7,8 +7,14 @@ import {
   assertWithinCap, diagnoseTargets, findCommit, gateProblems, groupCauses, normalizeModule,
   parseGateLines, projectAgents, selectTargets, shaMatches,
 } from '../process/gate-red-repair-lib.js'
-import type { BatchCommit, CausePart, Diagnosis } from '../process/gate-red-repair-lib.js'
+import type { AttributionMap, BatchCommit, CausePart, Diagnosis } from '../process/gate-red-repair-lib.js'
 import { assertRefTree, assessRerun, precheckFix, rejectionContext, rerunWarnings } from '../process/gate-red-repair-assess.js'
+import { existsSync } from 'node:fs'
+import { FakeRuntime } from '@workflow-toolbox/runtime'
+import wf from '../process/gate-red-repair.workflow.js'
+import { parseInput } from '../process/gate-red-repair-input.js'
+import { ROLES } from '../process/gate-red-repair-lib.js'
+import { attributeParts, pickCommit, planAttribution } from '../process/gate-red-repair-attribution.js'
 
 const BASE = '591c078608f660fd925b1ac27b3555d1fefc94b8'
 const REF = '84a8f7d84323cba4de0e59d39e56aedb5bc12385'
@@ -84,7 +90,15 @@ describe('sha matching', () => {
 })
 
 function part(over: Partial<CausePart>): CausePart {
-  return { failures: ['t1'], causeModule: 'scripts/x.mjs', causeLine: 10, summary: 's', originatingCommit: 'aaa9fc5f2', attributionEvidence: 'e', ...over }
+  return { failures: ['t1'], causeModule: 'scripts/x.mjs', causeLine: 10, summary: 's', importChain: [], attributionEvidence: 'e', ...over }
+}
+
+/** What git attributed each part to (`<file>#<index>` → sha); a sha outside COMMITS stands for "git found none". */
+function gitSays(entries: Record<string, string>): AttributionMap {
+  return new Map(Object.entries(entries).map(([key, sha]) => {
+    const commit = findCommit(COMMITS, sha) ?? null
+    return [key, { commit, reason: commit === null ? 'git found no batch commit' : '' }]
+  }))
 }
 
 function diag(over: Partial<CausePart>, top: Partial<Diagnosis> = {}): Diagnosis {
@@ -93,11 +107,11 @@ function diag(over: Partial<CausePart>, top: Partial<Diagnosis> = {}): Diagnosis
 
 describe('groupCauses', () => {
   it('joins two commits of one branch touching one module into ONE cause', () => {
-    const { causes, unattributed } = groupCauses(COMMITS, [
+    const { causes, unattributed } = groupCauses([
       { file: 'scripts/a.test.mjs', kind: 'batch-broke', diagnosis: diag({}) },
-      { file: 'scripts/b.test.mjs', kind: 'batch-broke', diagnosis: diag({ originatingCommit: 'ffa2d6f8d', causeModule: './scripts/x.mjs:42' }) },
-      { file: 'scripts/e.test.mjs', kind: 'batch-broke', diagnosis: diag({ originatingCommit: 'edbe06bfd', causeModule: '/r/tree/scripts/lib/y.mjs' }) },
-    ], '/r/tree')
+      { file: 'scripts/b.test.mjs', kind: 'batch-broke', diagnosis: diag({ causeModule: './scripts/x.mjs:42' }) },
+      { file: 'scripts/e.test.mjs', kind: 'batch-broke', diagnosis: diag({ causeModule: '/r/tree/scripts/lib/y.mjs' }) },
+    ], '/r/tree', gitSays({ 'scripts/a.test.mjs#0': 'aaa9fc5f2', 'scripts/b.test.mjs#0': 'ffa2d6f8d', 'scripts/e.test.mjs#0': 'edbe06bfd' }))
     expect(unattributed).toEqual([])
     expect(causes.map((c) => `${c.branch}|${c.causeModule}|${c.files.length}`)).toEqual([
       'card/1-gate|scripts/x.mjs|2', 'card/2-bound|scripts/lib/y.mjs|1',
@@ -106,11 +120,11 @@ describe('groupCauses', () => {
   })
 
   it('leaves a different-failure file with no failure absent on base unattributed', () => {
-    const { causes, unattributed } = groupCauses(COMMITS, [
+    const { causes, unattributed } = groupCauses([
       { file: 'scripts/c.test.mjs', kind: 'different-failure', diagnosis: diag({}, { newFailures: [] }) },
-      { file: 'scripts/f.test.mjs', kind: 'batch-broke', diagnosis: diag({ originatingCommit: 'unknown' }) },
+      { file: 'scripts/f.test.mjs', kind: 'batch-broke', diagnosis: diag({}) },
       { file: 'scripts/g.test.mjs', kind: 'batch-broke', diagnosis: null },
-    ], '/r/tree')
+    ], '/r/tree', gitSays({ 'scripts/c.test.mjs#0': 'aaa9fc5f2', 'scripts/f.test.mjs#0': '0000000' }))
     expect(causes).toEqual([])
     expect(unattributed.map((u) => u.file)).toEqual(['scripts/c.test.mjs', 'scripts/f.test.mjs', 'scripts/g.test.mjs'])
   })
@@ -120,19 +134,19 @@ describe('groupCauses', () => {
 describe('groupCauses with several causes in one file', () => {
   it('splits one different-failure file whose new failures come from two branches into two causes', () => {
     const twoBranches = diag({}, { causes: [
-      part({ failures: ['n1'], causeModule: 'scripts/launcher-notify.mjs', originatingCommit: 'aaa9fc5f2' }),
-      part({ failures: ['n2'], causeModule: 'scripts/lib/flock.mjs', originatingCommit: 'edbe06bfd' }),
-      part({ failures: ['n3'], causeModule: 'scripts/z.mjs', originatingCommit: 'unknown' }),
+      part({ failures: ['n1'], causeModule: 'scripts/launcher-notify.mjs' }),
+      part({ failures: ['n2'], causeModule: 'scripts/lib/flock.mjs' }),
+      part({ failures: ['n3'], causeModule: 'scripts/z.mjs' }),
     ] })
-    const { causes, unattributed } = groupCauses(COMMITS, [
+    const { causes, unattributed } = groupCauses([
       { file: 'scripts/c.test.mjs', kind: 'different-failure', diagnosis: twoBranches },
-    ], '/r/tree')
+    ], '/r/tree', gitSays({ 'scripts/c.test.mjs#0': 'aaa9fc5f2', 'scripts/c.test.mjs#1': 'edbe06bfd', 'scripts/c.test.mjs#2': '0000000' }))
     expect(causes.map((c) => `${c.branch}|${c.causeModule}|${c.files.join(',')}`)).toEqual([
       'card/1-gate|scripts/launcher-notify.mjs|scripts/c.test.mjs', 'card/2-bound|scripts/lib/flock.mjs|scripts/c.test.mjs',
     ])
     expect(causes[1]?.diagnoses[0]?.part.failures).toEqual(['n2'])
     expect(unattributed.map((u) => u.file)).toEqual(['scripts/c.test.mjs'])
-    expect(groupCauses(COMMITS, [{ file: 'scripts/d.test.mjs', kind: 'batch-broke', diagnosis: diag({}, { causes: [] }) }], '/r').unattributed.length).toBe(1)
+    expect(groupCauses([{ file: 'scripts/d.test.mjs', kind: 'batch-broke', diagnosis: diag({}, { causes: [] }) }], '/r', new Map()).unattributed.length).toBe(1)
   })
 
 })
@@ -147,13 +161,14 @@ describe('normalizeModule', () => {
 describe('agent cap', () => {
   it('counts the mandatory load and rerun agents and three per fix iteration', () => {
     expect(projectAgents({ stopAfter: 'verify', maxCauses: 4, maxIterations: 2 }, 7)).toEqual({
-      load: 1, diagnose: 7, fixAndCheck: 24, rerun: 1, total: 33,
+      load: 1, diagnose: 7, attribute: 1, fixAndCheck: 24, rerun: 1, total: 34,
     })
-    expect(projectAgents({ stopAfter: 'diagnose', maxCauses: 4, maxIterations: 2 }, 2).total).toBe(3)
+    expect(projectAgents({ stopAfter: 'diagnose', maxCauses: 4, maxIterations: 2 }, 2).total).toBe(4)
+    expect(projectAgents({ stopAfter: 'parse', maxCauses: 4, maxIterations: 2 }, 2).attribute).toBe(0)
   })
 
   it('bounds causes by three per diagnosed file, not one', () => {
-    expect(projectAgents({ stopAfter: 'verify', maxCauses: 50, maxIterations: 2 }, 7).total).toBe(1 + 7 + 21 * 6 + 1)
+    expect(projectAgents({ stopAfter: 'verify', maxCauses: 50, maxIterations: 2 }, 7).total).toBe(1 + 7 + 1 + 21 * 6 + 1)
     expect(projectAgents({ stopAfter: 'fix', maxCauses: 50, maxIterations: 1 }, 1).fixAndCheck).toBe(9)
   })
 
@@ -240,5 +255,173 @@ describe('assertRefTree', () => {
     expect(() => assertRefTree(`${REF}\n`, REF)).not.toThrow()
     expect(() => assertRefTree('ref: refs/heads/develop', REF)).toThrow(/refTree/)
     expect(() => assertRefTree(BASE, REF)).toThrow(/refTree/)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Whole-run locks (FakeRuntime): attribution decided by git output, quality
+// marked when it did not run, shipped default agent types.
+// ---------------------------------------------------------------------------
+
+const ROUTE_SHA = 'aaa9fc5f2' + '1'.repeat(31)
+const REVIEW_SHA = 'ffa2d6f8d' + '2'.repeat(31)
+/** As in sample 1: the review commit touched the faulty module (the file-list guess), the route commit added
+ *  the imports that expose it (the git answer). They sit on different branches so a wrong pick is visible. */
+const RUN_COMMITS = [
+  { sha: ROUTE_SHA, subject: 'route', branch: 'card/A-route', files: ['scripts/fast-premerge-gate.mjs', 'scripts/launcher-notify.mjs'] },
+  { sha: REVIEW_SHA, subject: 'review', branch: 'card/B-review', files: ['scripts/launcher-notify.mjs', 'scripts/suite-client-resolve.mjs'] },
+]
+const CHAIN = [
+  { importer: 'scripts/merge-train.mjs', line: 30, specifier: './fast-premerge-gate.mjs' },
+  { importer: 'scripts/fast-premerge-gate.mjs', line: 21, specifier: './launcher-notify.mjs' },
+  { importer: 'scripts/launcher-notify.mjs', line: 7, specifier: './suite-client-resolve.mjs' },
+]
+const RUN_DIAGNOSIS = {
+  outcome: 'diagnosed', failingTests: ['t1'], newFailures: ['t1'], couldNotVerify: 'none',
+  causes: [{
+    failures: ['t1'], causeModule: 'scripts/suite-client-resolve.mjs', causeLine: 167,
+    summary: 'unguarded realpathSync(process.argv[1]) at module evaluation', importChain: CHAIN, attributionEvidence: 'chain',
+  }],
+}
+
+type GitAnswer = (command: string) => string[]
+
+/** A fake shell for the attribution agent: answers each marked command of the script in its prompt. */
+function fakeGit(prompt: string, answer: GitAnswer): string {
+  const lines = prompt.split('\n').map((l) => l.trim())
+  const out: string[] = []
+  lines.forEach((line, i) => {
+    const m = /^echo '@@Q (\S+) BEGIN'$/.exec(line)
+    if (m?.[1] !== undefined) out.push(`@@Q ${m[1]} BEGIN`, ...answer(lines[i + 1] ?? ''), `@@Q ${m[1]} EXIT=0`)
+  })
+  return out.join('\n')
+}
+
+/** The real repository's answers for sample 1: both new edges came with the route commit, the cause line predates the batch. */
+const SAMPLE1_GIT: GitAnswer = (cmd) => {
+  if (cmd.includes(' show -s ')) return [`${ROUTE_SHA} 1797028694`, `${REVIEW_SHA} 1797028696`]
+  if (cmd.includes('-S./launcher-notify.mjs') || cmd.includes('-S./suite-client-resolve.mjs')) return [ROUTE_SHA]
+  return []
+}
+
+const FIX_CLAIM = {
+  status: 'fixed', worktree: '/r/wt/gate-red-repair-t1-cause-1', scratchBranch: 'gate-red-repair/t1/cause-1',
+  tipSha: 'def5678def5678', commitSha: 'abc1234abc1234', patchFile: '/r/rep/p', signatureFile: '/r/rep/s',
+  admissionRefused: false, redLogFiles: ['/r/rep/red'], greenLogFiles: ['/r/rep/green'], qualityExit: null,
+  testFirst: true, note: '', couldNotVerify: 'none',
+}
+
+function runArgs(over: Record<string, unknown>): string {
+  return JSON.stringify({
+    repo: '/r/repo', refTree: '/r/tree', gateLogPath: '/r/gate.log', worktreeRoot: '/r/wt', reportDir: '/r/rep', runTag: 't1',
+    gateLines: ['RED scripts/merge-train.test.mjs', 'BASE-COMPARE batch-broke scripts/merge-train.test.mjs (green on base)', `VERDICT=red base=${BASE} ref=${REF} red=1`],
+    commits: RUN_COMMITS, stopAfter: 'diagnose', ...over,
+  })
+}
+
+function fakeRun(git: GitAnswer, fix: Record<string, unknown> = FIX_CLAIM): FakeRuntime {
+  return new FakeRuntime({
+    onAgent: ({ prompt, opts }) => {
+      const role = (opts?.label ?? '').split(':')[1]
+      if (role === 'load') return { lines: [], refTreeHead: REF, couldNotVerify: 'none' }
+      if (role === 'diagnose') return RUN_DIAGNOSIS
+      if (role === 'attribute') return { output: fakeGit(prompt, git), couldNotVerify: 'none' }
+      if (role === 'fix') return fix
+      if (role === 'check') return { verdict: 'accept', perFile: [], failureSummary: '', couldNotVerify: 'none' }
+      return null
+    },
+  })
+}
+
+interface RunView {
+  causes: Array<{ branch: string; commits: string[] }>
+  unattributed: Array<{ file: string; reason: string }>
+  fixes: Array<{ status: string; quality?: string }>
+  qualityNotRun?: boolean
+  qualityNotRunReason?: string
+}
+
+async function runView(rt: FakeRuntime, args: string): Promise<RunView> {
+  return (await wf.run(rt, args)) as unknown as RunView
+}
+
+describe('attribution comes from git, not from the changed-file lists', () => {
+  it('attributes the sample-1 red to the commit that added the imports, not the one that touched the faulty module', async () => {
+    const out = await runView(fakeRun(SAMPLE1_GIT), runArgs({}))
+    expect(out.unattributed).toEqual([])
+    expect(out.causes.map((c) => `${c.branch}|${c.commits.join(',')}`)).toEqual([`card/A-route|${ROUTE_SHA}`])
+  })
+
+  it('leaves the cause unattributed, with the reason, when git finds no batch commit for any edge', async () => {
+    const out = await runView(fakeRun((cmd) => (cmd.includes(' show -s ') ? [`${ROUTE_SHA} 1`, `${REVIEW_SHA} 2`] : [])), runArgs({}))
+    expect(out.causes).toEqual([])
+    expect(out.unattributed.map((u) => u.file)).toEqual(['scripts/merge-train.test.mjs'])
+    expect(out.unattributed[0]?.reason).toMatch(/git found no batch commit/)
+  })
+})
+
+describe('a quality command that did not run is said, never a silent -1', () => {
+  it('marks the run and every fix when no qualityCommand was given', async () => {
+    const out = await runView(fakeRun(SAMPLE1_GIT), runArgs({ stopAfter: 'fix' }))
+    expect(out.fixes.map((f) => `${f.status}|${f.quality}`)).toEqual(['accepted|not-run'])
+    expect(out.qualityNotRun).toBe(true)
+    expect(out.qualityNotRunReason).toMatch(/qualityCommand/)
+  })
+
+  it('marks a fix whose quality command exited 0 as passed, and the run as quality-run', async () => {
+    const out = await runView(fakeRun(SAMPLE1_GIT, { ...FIX_CLAIM, qualityExit: 0 }), runArgs({ stopAfter: 'fix', qualityCommand: 'pnpm quality' }))
+    expect(out.fixes.map((f) => `${f.status}|${f.quality}`)).toEqual(['accepted|passed'])
+    expect(out.qualityNotRun).toBe(false)
+  })
+})
+
+const SHIPPED_AGENTS = new URL('../../../plugin/agents/', import.meta.url)
+
+describe('default agent types are shipped ones', () => {
+  it('routes every role, by default, to an agent type the public plugin ships', () => {
+    const routing = parseInput(JSON.parse(runArgs({})) as unknown).routing
+    for (const role of ROLES) {
+      const type = routing[role].agentType
+      const name = /^workflow-toolbox:(.+)$/.exec(type)?.[1] ?? ''
+      expect(name !== '' && existsSync(new URL(`${name}.md`, SHIPPED_AGENTS)), `${role} defaults to ${type}`).toBe(true)
+    }
+  })
+
+  it('still accepts this machine\'s private types through args.agentTypes', () => {
+    const routing = parseInput({ ...(JSON.parse(runArgs({})) as object), agentTypes: { fix: 'o-implementer', rerun: 'lean-helper' } }).routing
+    expect([routing.fix.agentType, routing.rerun.agentType]).toEqual(['o-implementer', 'lean-helper'])
+  })
+})
+
+describe('the attribution picker reads git output, never the agent', () => {
+  const A = { sha: 'a'.repeat(40), branch: 'card/a', subject: 'a', files: [] }
+  const B = { sha: 'b'.repeat(40), branch: 'card/b', subject: 'b', files: [] }
+  const OUT_OF_BATCH = 'c'.repeat(40)
+  const ok = (...lines: string[]) => ({ exit: 0, lines })
+  const TIMES = ok(`${A.sha} 100`, `${B.sha} 200`)
+
+  it('takes the oldest commit per edge, then the newest introducer across edges', () => {
+    // q1: B changed the edge later, A introduced it (git prints newest first); q2: B introduced the other edge.
+    const results = new Map([['q1', ok(B.sha, A.sha)], ['q2', ok(B.sha)], ['times', TIMES]])
+    expect(pickCommit(['q1', 'q2'], results, [A, B]).commit?.sha).toBe(B.sha)
+    expect(pickCommit(['q1'], results, [A, B]).commit?.sha).toBe(A.sha)
+  })
+
+  it('refuses a sha outside the batch, a failed query and an empty part, each with its reason', () => {
+    expect(pickCommit(['q1'], new Map([['q1', ok(OUT_OF_BATCH)]]), [A, B]).reason).toMatch(/not in args.commits/)
+    expect(pickCommit(['q1'], new Map([['q1', { exit: 128, lines: [] }]]), [A, B]).reason).toMatch(/git query failed/)
+    expect(pickCommit(['q1'], new Map(), [A, B]).reason).toMatch(/git query failed/)
+    expect(pickCommit([], new Map(), [A, B]).reason).toMatch(/no import edge/)
+  })
+
+  it('composes quoted read-only commands over base..ref and refuses a base that is not a sha', () => {
+    const diagnosed = [{ file: 't.test.mjs', kind: 'batch-broke' as const, diagnosis: diag({ causeModule: '/r/tree/x.mjs', causeLine: 4, importChain: [{ importer: 'y.mjs', line: 2, specifier: "./x'.mjs" }] }) }]
+    const plan = planAttribution({ repo: '/r', base: 'a'.repeat(40), ref: 'b'.repeat(40), refTree: '/r/tree' }, diagnosed, [A, B])
+    expect(plan.queries.map((q) => q.command)).toEqual([
+      `git -C '/r' log --format=%H '-S./x'\\''.mjs' ${'a'.repeat(40)}..${'b'.repeat(40)} -- 'y.mjs'`,
+      `git -C '/r' log --format=%H --no-patch '-L4,4:x.mjs' ${'a'.repeat(40)}..${'b'.repeat(40)}`,
+    ])
+    const refused = planAttribution({ repo: '/r', base: 'HEAD; rm -rf /', ref: 'b'.repeat(40), refTree: '/r/tree' }, diagnosed, [A, B])
+    expect(attributeParts(refused, '', [A, B]).get('t.test.mjs#0')?.reason).toMatch(/not a sha/)
   })
 })

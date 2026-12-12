@@ -71,6 +71,24 @@ function baseRule(target: DiagnoseTarget, input: GateRedRepairInput): string[] {
   ]
 }
 
+/** The attribution agent runs ONE script composed in code (read-only git queries) and relays its output. */
+export function attributePrompt(input: GateRedRepairInput, script: string): string {
+  return [
+    '## Role',
+    'Command runner. You run one script exactly as given and relay its output. You decide nothing and change nothing.',
+    '## Instructions',
+    `- The script only reads git history of \`${input.repo}\`. Run it as ONE Bash tool call, its text exactly as`,
+    '  below: do not edit, split, reorder or add to it, and run no other command. It takes seconds.',
+    '- Write no file, create no branch, run no command that changes anything.',
+    '- Return its COMPLETE standard output in `output`, byte-for-byte, every `@@Q` marker line included.',
+    '```bash',
+    script,
+    '```',
+    '## Output',
+    OUT_RULE,
+  ].join('\n')
+}
+
 export function diagnosePrompt(input: GateRedRepairInput, gate: ParsedGate, target: DiagnoseTarget): string {
   return [
     '## Role',
@@ -85,12 +103,15 @@ export function diagnosePrompt(input: GateRedRepairInput, gate: ParsedGate, targ
     '## Instructions',
     '- List the failing test names (`not ok` lines). None failed by name (load error, crash, timeout) →',
     '  `outcome: file-level-error`, quote the error, and use the file itself as the failing test.',
-    '- `causes`: one entry per DISTINCT faulty code (at most 3). Failures from two different commits or modules',
-    '  are two entries. Each entry: `failures` it explains; `causeModule`, the repository-relative path of the',
-    '  module whose code is wrong (not the test file, unless the test file itself is what the batch broke);',
-    '  `causeLine` (0 only when no line can be named); `summary`; `originatingCommit`, the sha copied from the',
-    '  list of the commit whose changed files include that code (`unknown` when none is supported);',
-    '  `attributionEvidence`, the file:line tying them.',
+    '- `causes`: one entry per DISTINCT faulty code (at most 3). Failures from two different modules are two',
+    '  entries. Each entry: `failures` it explains; `causeModule`, the repository-relative path of the module whose',
+    '  code is wrong (not the test file, unless the test file itself is what the batch broke); `causeLine` (0 only',
+    '  when no line can be named); `summary`; `attributionEvidence`, the file:line facts tying them.',
+    '- `importChain`: every import edge from the red test file down to `causeModule`, in order. One edge per',
+    '  import: `importer` (repository-relative file holding the import), `line` (its line number there) and',
+    '  `specifier`, copied byte-for-byte from that import statement (e.g. `./launcher-notify.mjs`). Empty when the',
+    '  faulty code is in the test file itself.',
+    '- Do NOT name an originating commit: you have no git. A later step decides it from git history, edge by edge.',
     '- You can only read. A diagnosis that needs a run you cannot do → `could-not-diagnose`, saying why.',
     '## Output',
     OUT_RULE,
@@ -160,7 +181,7 @@ function redGreenSteps(a: FixPromptArgs): string[] {
 
 function commitSteps(a: FixPromptArgs): string[] {
   const quality = a.input.qualityCommand === null
-    ? '5. No quality command was given: set `qualityExit` to -1.'
+    ? '5. No quality command was given: run none and set `qualityExit` to null (the run reports quality as not run).'
     : `5. Run \`${a.input.qualityCommand}\` in the worktree by exit code; put it in \`qualityExit\`.`
   return [
     quality,
