@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 
-const WAITER = process.env.WT_LANE_WAITER_TEST_SOURCE ?? fileURLToPath(new URL('../../../../../plugin/bin/wt-lane-wait.mjs', import.meta.url))
+const WAITER = fileURLToPath(new URL('../../../../../plugin/bin/wt-lane-wait.mjs', import.meta.url))
 const running = { runId: '1-1', state: 'running', workerPid: 42, childPid: 43 }
 const alive = { status: 'running', worker: 'running', child: 'running' }
 
@@ -55,7 +55,7 @@ export const deadlineCases = FLAVOURS.flatMap((flavour) => baseCases.map((scenar
   output: scenario.output.replaceAll('/host/run.log', flavour.log),
 })))
 
-export function runDeadlineCase(scenario) {
+export function runDeadlineCase(scenario, source = readFileSync(WAITER, 'utf8')) {
   const flavour = scenario.flavour ?? FLAVOURS[0]
   let now = 0
   let stdout = ''
@@ -70,6 +70,6 @@ export function runDeadlineCase(scenario) {
     readProcessLiveness: () => ({ status: 'alive' }),
     readCurrentSupervisions: () => scenario.record ? [{ record: scenario.record }] : [], classifyLane: () => scenario.verdict ?? alive,
   }
-  runInNewContext(readFileSync(WAITER, 'utf8').replace(/^import .*\n/gm, ''), context)
+  runInNewContext(source.replace(/^import .*\n/gm, ''), context)
   return { status: process.exitCode, stdout }
 }
