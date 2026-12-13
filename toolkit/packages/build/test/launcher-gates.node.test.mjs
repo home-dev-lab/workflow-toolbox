@@ -9,17 +9,18 @@ import { eventPaths } from '../../../../plugin/bin/lib/host/launcher-maildir.mjs
 import { acquireJournalWriter, releaseJournalWriter } from '../../../../plugin/bin/lib/host/launcher-reader.mjs'
 import { createLaneExitNotices } from '../../../../plugin/bin/lib/lane-exit-notices.mjs'
 import { currentPidNamespace, processStartTime } from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
+import { launcherGateUnit } from './helpers/launcher-gate-unit.mjs'
 
-test('run-gate publishes the final mismatch exit after writing both exit artifacts', (t) => {
-  const f = gateFixture(t), result = runCli(f, 'wt-run-gate.mjs', gateArgs(f, ['--fail-pattern', 'CHILD_ID']))
-  assertState(f, result)
+test('run-gate publishes the final mismatch exit after writing both exit artifacts', () => {
+  const result = launcherGateUnit(['--name', 'probe', '--out-dir', '/fixture/out', '--fail-pattern', 'CHILD_ID', '--', 'fixture-command', 'argument'])
   assert.equal(result.status, 1)
-  assert.equal(events(f).length, 1, 'run-gate must publish exactly one completion')
-  assert.match(events(f)[0].line, /emitter=wt-run-gate exit=1/)
-  assert.match(events(f)[0].line, /result=.*probe\.final-exit/)
-  assert.equal(artifact(f, 'exit'), '0\n')
-  assert.equal(artifact(f, 'final-exit'), '1\n')
-  assert.match(artifact(f, 'log'), /CHILD_ID=none/)
+  assert.equal(result.completed.length, 1, 'run-gate must publish exactly one completion')
+  assert.equal(result.completed[0].completion.emitter, 'wt-run-gate')
+  assert.equal(result.completed[0].completion.exit, 1)
+  assert.equal(result.completed[0].completion.result, '/fixture/out/probe.final-exit')
+  assert.equal(result.files.readFileSync('/fixture/out/probe.exit', 'utf8'), '0\n')
+  assert.equal(result.files.readFileSync('/fixture/out/probe.final-exit', 'utf8'), '1\n')
+  assert.match(result.files.readFileSync('/fixture/out/probe.log', 'utf8'), /CHILD_ID=none/)
 })
 
 test('run-gate without identity keeps its output and exit and creates no completion', (t) => {
@@ -32,21 +33,18 @@ test('run-gate without identity keeps its output and exit and creates no complet
   assert.deepEqual(events(f), [])
 })
 
-test('run-gate bad usage publishes exit 2 with no stale result', (t) => {
-  const f = gateFixture(t)
-  assertState(f, runCli(f, 'wt-suite-lock.mjs', ['run', '--', ...command()], { WT_LAUNCHER_AGENT: undefined }))
-  const result = runCli(f, 'wt-run-gate.mjs', ['--bad'])
+test('run-gate bad usage publishes exit 2 with no stale result', () => {
+  const result = launcherGateUnit(['--bad'])
   assert.equal(result.status, 2)
-  assert.equal(events(f).length, 1, 'usage failure must publish')
-  assert.match(events(f)[0].line, /exit=2 .*result=none/)
+  assert.equal(result.completed.length, 1, 'usage failure must publish')
+  assert.equal(result.completed[0].completion.exit, 2)
+  assert.equal(result.completed[0].completion.result, undefined)
 })
 
-test('run-gate check mode does not publish even on invalid check usage', (t) => {
-  const f = gateFixture(t)
-  assertState(f, runCli(f, 'wt-suite-lock.mjs', ['run', '--', ...command()], { WT_LAUNCHER_AGENT: undefined }))
-  const result = runCli(f, 'wt-run-gate.mjs', ['--check', f.root, '--name', 'probe'])
+test('run-gate check mode does not publish even on invalid check usage', () => {
+  const result = launcherGateUnit(['--check', '/fixture', '--name', 'probe'])
   assert.equal(result.status, 2)
-  assert.deepEqual(events(f), [])
+  assert.deepEqual(result.completed, [])
 })
 
 test('run-gate post-child write failures publish final failure without claiming stale results', (t) => {
@@ -180,33 +178,23 @@ test('run-gate routing artifact failure preserves exit 7 and both command artifa
   assert.match(events(f)[0].line, /exit=7 .*result=none/)
 })
 
-test('run-gate fail-pattern value --check still publishes one completion', (t) => {
-  const f = gateFixture(t)
-  const result = runCli(f, 'wt-run-gate.mjs', gateArgs(f, ['--fail-pattern', '--check']))
+test('run-gate fail-pattern value --check still publishes one completion', () => {
+  const result = launcherGateUnit(['--name', 'probe', '--out-dir', '/fixture/out', '--fail-pattern', '--check', '--', 'fixture-command', 'argument'])
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(events(f).length, 1, 'a --check option value must not suppress completion')
-  assert.match(events(f)[0].line, /emitter=wt-run-gate exit=0/)
+  assert.equal(result.completed.length, 1, 'a --check option value must not suppress completion')
+  assert.equal(result.completed[0].completion.emitter, 'wt-run-gate')
+  assert.equal(result.completed[0].completion.exit, 0)
 })
 
-test('run-gate metadata git children never inherit the launcher identity', (t) => {
-  const f = gateFixture(t), bin = path.join(f.root, 'bin'), seen = path.join(f.root, 'git-env')
-  const lookup = spawnSync('which', ['git'], { env: { PATH: process.env.PATH }, encoding: 'utf8' })
-  assert.equal(lookup.status, 0, lookup.stderr)
-  const git = lookup.stdout.trim()
-  assert.ok(path.isAbsolute(git), 'real git must resolve to an absolute path')
-  const initialized = spawnSync(git, ['init', '--quiet', f.root], { env: { ...f.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(f.root, 'no-config') }, encoding: 'utf8' })
-  assert.equal(initialized.status, 0, initialized.stderr)
-  mkdirSync(bin)
-  writeFileSync(path.join(bin, 'git'), `#!${process.execPath}\nimport('node:fs').then(fs=>{
-    fs.appendFileSync(${JSON.stringify(seen)},(process.env.WT_LAUNCHER_AGENT??'unset')+'\\n');
-    const cp=require('node:child_process');const r=cp.spawnSync(${JSON.stringify(git)},process.argv.slice(2),{stdio:'inherit'});process.exit(r.status??1);
-  });\n`, { mode: 0o700 })
-  const result = runCli(f, 'wt-run-gate.mjs', gateArgs(f), { PATH: `${bin}${path.delimiter}${f.env.PATH}` })
+test('run-gate metadata git children never inherit the launcher identity', () => {
+  const result = launcherGateUnit(['--name', 'probe', '--out-dir', '/fixture/out', '--', 'fixture-command', 'argument'], { repository: true })
   assert.equal(result.status, 0, result.stderr)
-  const values = readFileSync(seen, 'utf8').trim().split('\n')
-  assert.ok(values.length >= 2, 'metadata must invoke git for the repository probe and HEAD')
-  assert.ok(values.every((value) => value === 'unset'), 'metadata git children must see an unset launcher identity')
-  assert.equal(events(f).length, 1, 'captured identity must still route completion')
+  const calls = result.calls.filter(call => call.command === 'git')
+  assert.ok(calls.length >= 2, 'metadata must invoke git for the repository probe and HEAD')
+  assert.ok(calls.every(call => !Object.hasOwn(call.env, 'WT_LAUNCHER_AGENT')), 'metadata git children must see an unset launcher identity')
+  assert.equal(result.completed.length, 1, 'captured identity must still route completion')
+  assert.equal(result.completed[0].env.WT_LAUNCHER_AGENT, 'fixture')
+  assert.match(result.stdout, /tree=fixture-branch@abc1234/)
 })
 
 function runSuiteEntrypoint(f, body, before = '') {
@@ -322,11 +310,10 @@ test('reservation watchdog spawn explicitly strips identity without mutating its
   assert.equal(parent, f.id, 'watchdog spawn must preserve its parent identity')
 })
 
-test('run-gate check without a value exits 2 without publishing', (t) => {
-  const f = gateFixture(t)
-  const result = runCli(f, 'wt-run-gate.mjs', ['--check'])
+test('run-gate check without a value exits 2 without publishing', () => {
+  const result = launcherGateUnit(['--check'])
   assert.equal(result.status, 2, result.stderr)
-  assert.deepEqual(events(f), [], 'missing check value must not publish a completion')
+  assert.deepEqual(result.completed, [], 'missing check value must not publish a completion')
 })
 
 function overlappingEntrypointBody(identity, order) {
