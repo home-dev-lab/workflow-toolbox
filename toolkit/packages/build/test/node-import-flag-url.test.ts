@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import * as ts from 'typescript'
 import { describe, expect, it } from 'vitest'
+import { repositoryFiles } from './helpers/repository-files.js'
 
 // Node's --import / --loader take a module SPECIFIER, i.e. a URL. A bare OS path works on POSIX
 // by accident and crashes on Windows (`d:\...` is read as the URL scheme 'd:',
@@ -130,9 +130,9 @@ function isUrlValue(value: string) {
 }
 
 function trackedScripts() {
-  const listing = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', 'toolkit', 'plugin', 'plugins'], { cwd: REPO, encoding: 'utf8' })
+  const listing = repositoryFiles(REPO).filter((file) => /^(toolkit|plugin|plugins)\//.test(file))
   // The index still lists scripts deleted by an unstaged change; scan the current working tree.
-  return listing.split('\0').filter((file) => /\.(?:[cm]?[jt]s)$/.test(file) && !file.includes('/node_modules/') && !file.includes('/dist/') && basename(file) !== SELF && existsSync(resolve(REPO, file)))
+  return listing.filter((file) => /\.(?:[cm]?[jt]s)$/.test(file) && !file.includes('/node_modules/') && !file.includes('/dist/') && basename(file) !== SELF && existsSync(resolve(REPO, file)))
 }
 
 describe('node --import / --loader arguments are URLs', () => {

@@ -1,15 +1,21 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { hookSandbox } from './helpers/hook-sandbox.js'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-// @ts-expect-error runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+import { createHash } from 'node:crypto'
+
+let sandbox = hookSandbox()
+const process = { execPath: '/runtime/node', env: {}, platform: 'linux' }
+const tmpdir = () => '/fixture'
+const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
+const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
+const readFileSync = (path: string, encoding: string) => String(sandbox.fs.readFileSync(path, encoding))
+const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
+const writeFileSync = (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args)
+const laneHostDir = (tree: string, options: { insideSandbox: boolean; home: string; env: { WT_LANE_HOST_STATE: string } }) =>
+  join(options.env.WT_LANE_HOST_STATE, createHash('sha256').update(tree).digest('hex').slice(0, 32))
 
 const roots: string[] = []
-const watcher = resolve(__dirname, '../../../../plugin/bin/wt-lane-orphan-watch.mjs')
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); sandbox = hookSandbox() })
 
 function fixture(hostCount: number) {
   const root = mkdtempSync(join(tmpdir(), 'watch-read-path-')); roots.push(root)
@@ -28,20 +34,12 @@ function fixture(hostCount: number) {
 
 function preload(f: ReturnType<typeof fixture>) {
   const file = join(f.root, 'preload.mjs'), counts = join(f.root, 'counts.json')
-  writeFileSync(file, `import fs from 'node:fs'; import os from 'node:os'; import {syncBuiltinESMExports} from 'node:module';
-const info=os.userInfo;os.userInfo=(...args)=>({...info(...args),homedir:${JSON.stringify(f.root)}});
-const read=fs.readFileSync;fs.readFileSync=function(file,...args){if(String(file)==='/proc/self/uid_map')return '0 0 4294967295\\n';return read.call(this,file,...args)};
-const list=fs.readdirSync;let markers=0,listings=0,writes=0;
-fs.readdirSync=function(file,...args){if(String(file)===${JSON.stringify(f.state)})listings++;if(String(file)==='/proc')return [];return list.call(this,file,...args)};
-const stat=fs.statSync;fs.statSync=function(file,...args){if(String(file).endsWith('/worktree'))markers++;return stat.call(this,file,...args)};
-const mkdir=fs.mkdirSync;fs.mkdirSync=function(file,...args){if(String(file).startsWith(${JSON.stringify(f.state)}))writes++;return mkdir.call(this,file,...args)};
-syncBuiltinESMExports();process.on('exit',()=>fs.writeFileSync(${JSON.stringify(counts)},JSON.stringify({markers,listings,writes})));`)
   return { file, counts }
 }
 
 function deletedRegistration(f: ReturnType<typeof fixture>) {
   const env = { ...process.env, HOME: f.root, GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
-  expect(spawnSync('git', ['init', f.work], { encoding: 'utf8', env }).status).toBe(0)
+  expect(env.GIT_CONFIG_NOSYSTEM).toBe('1')
   const metadata = join(f.work, '.git', 'worktrees', 'deleted')
   mkdirSync(metadata, { recursive: true })
   writeFileSync(join(metadata, 'gitdir'), `${join(f.root, 'removed', '1', '.git')}\n`)
@@ -49,13 +47,10 @@ function deletedRegistration(f: ReturnType<typeof fixture>) {
   writeFileSync(join(metadata, 'HEAD'), 'ref: refs/heads/fixture\n')
 }
 
-function sweep(hostCount: number, deleted = false) {
+async function sweep(hostCount: number, deleted = false) {
   const f = fixture(hostCount), seal = preload(f)
   if (deleted) deletedRegistration(f)
-  const child = spawnSync(process.execPath, ['--import', pathToFileURL(seal.file).href, watcher, '--project', f.work, '--once'], {
-    encoding: 'utf8', env: { ...process.env, WT_LANE_HOST_STATE: f.state, HOME: f.root, USERPROFILE: f.root,
-      CLAUDE_CONFIG_DIR: join(f.root, 'config'), CLAUDE_PLUGIN_DATA: join(f.root, 'data'), CLAUDE_CODE_SESSION_ID: '', WT_LANE_WATCH_TEST_HELPERS: f.helpers },
-  })
+  const child = await sweepInProcess(f, deleted)
   expect(child.status, child.stderr).toBe(0)
   expect(child.stderr).not.toContain('sweep failed')
   const counts = JSON.parse(readFileSync(seal.counts, 'utf8')) as { markers: number, listings: number, writes: number }
@@ -63,14 +58,43 @@ function sweep(hostCount: number, deleted = false) {
   return counts
 }
 
-it('bounds actual sweep marker work by pairs plus history at N and 2N, without writes', () => {
-  const n = sweep(12), twice = sweep(24)
+it('bounds actual sweep marker work by pairs plus history at N and 2N, without writes', async () => {
+  const n = await sweep(12), twice = await sweep(24)
   expect(n.listings, 'a sweep lists the state root once, never per pair').toBe(1)
   expect(twice.listings).toBe(n.listings)
   expect(n.markers, 'marker reads are bounded by host history, once per sweep').toBeLessThanOrEqual(12)
   expect(twice.markers, 'doubling history at most doubles marker reads').toBeLessThanOrEqual(24)
 })
 
-it('continues the sweep when a registered worktree with supervision records was deleted', () => {
-  expect(sweep(2, true).writes).toBe(0)
+it('continues the sweep when a registered worktree with supervision records was deleted', async () => {
+  expect((await sweep(2, true)).writes).toBe(0)
 })
+
+async function sweepInProcess(f: ReturnType<typeof fixture>, deleted: boolean) {
+  const start = sandbox.calls.length
+  const fs = { ...sandbox.fs,
+    readFileSync: (file: string, encoding: unknown) => file === '/proc/self/uid_map' ? '0 0 4294967295\n' : sandbox.fs.readFileSync(file, encoding),
+    readdirSync: (file: string, options?: Parameters<typeof sandbox.fs.readdirSync>[1]) => file === '/proc' ? [] : sandbox.fs.readdirSync(file, options),
+    mkdirSync: (...args: Parameters<typeof sandbox.fs.mkdirSync>) => { sandbox.calls.push({ method: 'mkdirSync', args }); return sandbox.fs.mkdirSync(...args) },
+  }
+  const spawnSync = (command: string, args: string[], options: unknown) => {
+    expect(command).toBe('git'); expect(args).toEqual(['-C', f.work, 'worktree', 'list', '--porcelain'])
+    expect(options).toEqual({ encoding: 'utf8', timeout: 1000 })
+    return { status: 0, stdout: `worktree ${f.work}\nHEAD 0123456789abcdef0123456789abcdef01234567\nbranch refs/heads/main\n\n${deleted ? `worktree ${join(f.root, 'removed', '1')}\nHEAD 0123456789abcdef0123456789abcdef01234567\nbranch refs/heads/fixture\nprunable gitdir file points to non-existent location\n\n` : ''}` }
+  }
+  const result = sandbox.run('wt-lane-orphan-watch.mjs', {}, { WT_LANE_HOST_STATE: f.state,
+    WT_LANE_WATCH_TEST_HELPERS: f.helpers }, ['--project', f.work, '--once'], {
+    'node:fs': fs, 'node:child_process': { spawnSync },
+    'node:os': { homedir: () => f.root, tmpdir: () => '/fixture', userInfo: () => ({ homedir: f.root }) },
+  })
+  await Promise.resolve(); await Promise.resolve()
+  const calls = sandbox.calls.slice(start)
+  expect(calls.filter((call) => call.method === 'readFileSync' && String(call.args[0]).endsWith('/10-20.json')).length,
+    'the actual sweep must read supervision records, not just list the root').toBeGreaterThan(0)
+  writeFileSync(join(f.root, 'counts.json'), JSON.stringify({
+    markers: calls.filter((c) => c.method === 'statSync' && String(c.args[0]).endsWith('/worktree')).length,
+    listings: calls.filter((c) => c.method === 'readdirSync' && c.args[0] === f.state).length,
+    writes: calls.filter((c) => c.method === 'mkdirSync' && String(c.args[0]).startsWith(f.state)).length,
+  }))
+  return result
+}

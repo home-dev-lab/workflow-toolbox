@@ -1,0 +1,20 @@
+import { expect, it } from 'vitest'
+import { moduleSandbox } from './module-sandbox.js'
+
+it('executes the real entry, keeps import metadata and caches one module instance', () => {
+  const calls: string[] = []
+  const sandbox = moduleSandbox({ 'node:fs': { writeFileSync: (file: string, text: string) => calls.push(`${file}:${text}`) } }, {},
+    () => "import {writeFileSync} from 'node:fs'; export const url=import.meta.url; writeFileSync('out','entry')")
+  const first = sandbox.load('/fixture/entry.mjs')
+  expect(first.url).toBe('file:///fixture/entry.mjs')
+  expect(sandbox.load('/fixture/entry.mjs')).toBe(first)
+  expect(calls).toEqual(['out:entry'])
+})
+
+it('propagates entry errors and does not share mutable state across sandboxes', () => {
+  const source = () => "export const state=[]; state.push('entry')"
+  const first = moduleSandbox({}, {}, source).load('/fixture/entry.mjs')
+  const second = moduleSandbox({}, {}, source).load('/fixture/entry.mjs')
+  expect(first.state).toEqual(['entry']); expect(second.state).not.toBe(first.state)
+  expect(() => moduleSandbox({}, {}, () => "throw new Error('entry failed')").load('/fixture/error.mjs')).toThrow('entry failed')
+})
