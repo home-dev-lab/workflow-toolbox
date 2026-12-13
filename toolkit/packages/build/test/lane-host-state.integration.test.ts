@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { fileURLToPath } from 'node:url'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 // @ts-expect-error ESM runtime module
 import { readLifecycleRegular, readWorktreeRegular } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
@@ -60,7 +61,7 @@ it.skipIf(process.platform !== 'linux')('does not block on a FIFO in a lane work
   const start = Date.now()
   expect(readWorktreeRegular(fifo)).toBeNull()
   expect(Date.now() - start).toBeLessThan(2000)
-  const launcher = new URL('./fixtures/launcher-counter/wt-lane.mjs', import.meta.url).pathname
+  const launcher = fileURLToPath(new URL('./fixtures/launcher-counter/wt-lane.mjs', import.meta.url))
   const result = spawnSync(process.execPath, [launcher, '--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', fifo, '--allow-no-git'], {
     encoding: 'utf8', timeout: 2000, env: sealedPluginCliEnv(dir, { WT_LANE_FIXTURE_HOME: join(dir, 'home'), WT_LANE_MIN_AVAILABLE_MIB: '0' }),
   })

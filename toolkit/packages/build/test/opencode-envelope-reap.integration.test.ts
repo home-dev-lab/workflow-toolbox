@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { fileURLToPath } from 'node:url'
 // @ts-expect-error ESM runtime module
 import { inspectProcess, sameIdentity } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 const roots: string[] = []
@@ -48,7 +49,7 @@ function fixture() {
 }
 it.skip('completes its timeout even when a descendant holds the child stdout pipe [host probe excluded from default suite: requires real POSIX process-group scheduling]', () => {
   const root = fixture(), started = Date.now()
-  const result = spawnSync(process.execPath, [new URL('../../../../plugin/bin/wt-opencode-envelope.mjs', import.meta.url).pathname, join(root, 'tasks.json'), '--dir', root, '--timeout-sec', '3'], {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../../../plugin/bin/wt-opencode-envelope.mjs', import.meta.url)), join(root, 'tasks.json'), '--dir', root, '--timeout-sec', '3'], {
     encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_CONFIG_DIR: join(root, 'config'), WT_OPENCODE_ENVELOPE_ADMISSION: undefined, PATH: `${join(root, 'bin')}:${process.env.PATH ?? ''}` },
   })
   expect(result.status).toBe(0)
