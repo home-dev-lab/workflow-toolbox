@@ -82,6 +82,8 @@ export const spawningTestFiles = [
   'packages/build/test/deep-grounding.test.ts',
   'packages/build/test/delegate-wake.test.ts',
   'packages/build/test/duplicate-pilot-guard.test.ts',
+  'packages/build/test/endpoint-relay-parity.test.ts',
+  'packages/build/test/endpoint-relay.integration.test.ts',
   'packages/build/test/env-prerequisite-drift-hook.test.ts',
   'packages/build/test/find-newermt-format-guard-hook.test.ts',
   'packages/build/test/frontmatter-consumers-round3.test.ts',
@@ -233,7 +235,6 @@ export const spawningTestFiles = [
   'packages/build/test/standing-authorizations.test.ts',
   'packages/build/test/stray-tool-markup-guard-hook.integration.test.ts',
   'packages/build/test/suite-lease-bypass.test.ts',
-  // Also registers the standalone admission-recovery selftests through this wrapper.
   'packages/build/test/suite-lock-admission.test.ts',
   'packages/build/test/suite-lock-broker.test.ts',
   'packages/build/test/suite-lock-bypass-guard-hook.test.ts',

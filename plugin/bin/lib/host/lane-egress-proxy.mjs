@@ -306,9 +306,9 @@ export function egressLogWriter(file, { limit = EGRESS_LOG_LIMIT_BYTES, now = ()
  * watchdog can destroy them all before exiting: nothing relayed outlives the lane's launcher, unlike
  * a host `socat ... fork`, whose forked children survived it.
  */
-export function createEndpointRelay({ host, port, connect = net.connect, connections = new Set(), observe, basePath = '/v1', minimum } = {}) {
+export function createEndpointRelay({ host, port, connect = net.connect, connections = new Set(), observe, basePath = '/v1', minimum } = {}, createServer = (...args) => net.createServer(...args)) {
   const verdict = observe ? createRelayVerdict(observe, minimum) : null
-  return net.createServer({ allowHalfOpen: true }, (client) => {
+  return createServer({ allowHalfOpen: true }, (client) => {
     const upstream = connect({ host, port, allowHalfOpen: true })
     const observer = observe ? relayObserver(client, verdict.observe, basePath) : null
     upstream.on('data', (bytes) => observer?.data(bytes))
