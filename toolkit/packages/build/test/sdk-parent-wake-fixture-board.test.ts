@@ -1,21 +1,24 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-// @ts-expect-error runtime ESM fixture helper
-import { createFixtureBoard, fixtureBoardContract } from '../../../scripts/lib/sdk-parent-wake-fixture-board.mjs'
-// @ts-expect-error runtime ESM runner
-import { loadBoardContract } from '../../../../plugin/bin/lib/pilot-runner-core.mjs'
-// @ts-expect-error runtime ESM lifecycle server
-import { createLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
+import { lifecycleSandbox } from './helpers/lifecycle-sandbox.js'
+import { lifecycleSdkFixture } from './helpers/lifecycle-sdk-fixture.js'
+
+const sandbox = lifecycleSandbox()
+type Card = { id: string; title: string; dependencyVerified: boolean }
+type Board = { createRoutedCard: (finding: Record<string, unknown>) => Promise<Card>; resolveRoutedCard: (card: Card) => Promise<void> }
+const fixtureModule = () => sandbox.load(resolve(import.meta.dirname, '../../../scripts/lib/sdk-parent-wake-fixture-board.mjs'))
+const fixtureBoardContract = fixtureModule().fixtureBoardContract
+const createFixtureBoard = (root: string) => (fixtureModule().createFixtureBoard as (root: string) => Board)(root)
+const loadBoardContract = (value: unknown) => (sandbox.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/pilot-runner-core.mjs')).loadBoardContract as (value: unknown) => unknown)(value)
+const { fs } = sandbox
+const readFileSync = (file: string, encoding: string) => String(fs.readFileSync(file, encoding))
 
 const roots: string[] = []
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 const finding = { title: 'Fixture follow-up', l4Reason: 'different subsystem: fixture reporting', risk: 'P1', effort: 'S' }
 
 function fixtureRoot() {
-  const root = mkdtempSync(join(tmpdir(), 'sdk-parent-wake-board-'))
+  const root = fs.mkdtempSync('/fixture/sdk-parent-wake-board-')
   roots.push(root)
   return root
 }
@@ -31,15 +34,14 @@ it('supplies a complete local board contract accepted by the runner', () => {
 it('accepts route_finding with the fixture board instead of ending partial without a board contract', async () => {
   const root = fixtureRoot()
   const worktree = join(root, 'worktree')
-  mkdirSync(join(worktree, '.lane'), { recursive: true })
-  execFileSync('git', ['init', '-q'], { cwd: root })
-  writeFileSync(join(root, '.gitignore'), '.claude/reports/\n')
+  fs.mkdirSync(join(worktree, '.lane'), { recursive: true })
+  fs.writeFileSync(join(root, '.gitignore'), '.claude/reports/\n')
   const board = createFixtureBoard(root)
-  const server = createLifecycleServer({ worktree, archiveRoot: root, route: 'FULL', models: {}, cardId: 'wake-fixture', sessionTag: 'fixture', rules: [],
+  const server = sandbox.createLifecycleServer({ sdk: lifecycleSdkFixture, worktree, archiveRoot: root, route: 'FULL', models: {}, cardId: 'wake-fixture', sessionTag: 'fixture', rules: [],
     boardContract: loadBoardContract(fixtureBoardContract), routeFinding: (args: Record<string, unknown>) => board.createRoutedCard(args),
-    resolveRoutedFinding: (card: Record<string, unknown>) => board.resolveRoutedCard(card) })
+    resolveRoutedFinding: (card: Card) => board.resolveRoutedCard(card) }) as { instance: { _registeredTools: { route_finding: { handler: (args: unknown) => Promise<{ content: { text: string }[] }> } } }; state: () => { partial: unknown; phase: string } }
   const result = await server.instance._registeredTools.route_finding.handler(finding)
-  expect(result.content[0].text).toBe('routed card fixture-routed-1 — Fixture follow-up')
+  expect(result.content[0]!.text).toBe('routed card fixture-routed-1 — Fixture follow-up')
   expect(server.state().partial).toBeNull()
   expect(server.state().phase).toBe('discovery')
   expect(JSON.parse(readFileSync(join(worktree, '.lane', 'lifecycle.json'), 'utf8')).routed_cards).toEqual([

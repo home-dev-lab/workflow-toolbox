@@ -1,13 +1,53 @@
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { constants } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/
-import { briefEvidenceLines, checkGitWorktree, fallbackLauncherIdentity, windowsImage, writeLaneStage } from '../../../../plugin/bin/wt-lane.mjs'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { memoryFiles } from './helpers/memory-files.js'
+import { fakeGit } from './helpers/fake-git.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
+const memory = memoryFiles(), files = memory.fs
+files.mkdirSync('/fixture')
 const roots: string[] = []
+const repos = new Set<string>()
+const process = { argv: ['node', '/fixture/caller.mjs'], env: { PATH: '/fixture/bin' }, platform: 'linux',
+  pid: 42, execPath: '/runtime/node', uptime: () => 0, cwd: () => '/fixture', stderr: { on: () => {}, write: (...chunks: [string | Uint8Array]) => chunks.length > 0 } }
+const tmpdir = () => '/fixture'
+const mkdtempSync = files.mkdtempSync
+const rmSync = (path: string, options: Parameters<typeof files.rmSync>[1] & { maxRetries?: number; retryDelay?: number }) => files.rmSync(path, options)
+const readFileSync = files.readFileSync
+const writeFileSync = files.writeFileSync
+class Clock extends globalThis.Date {
+  constructor(value: string | number = '2026-06-02T12:00:00.000Z') { super(value) }
+  static now() { return 1780401600000 }
+}
+function run(command: string, args: string[], options: Record<string, unknown>) {
+  const root = args[5]!
+  const git = fakeGit({ [JSON.stringify(['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', root, 'rev-parse', '--is-inside-work-tree'])]: {
+    status: repos.has(root) ? 0 : 128, stdout: repos.has(root) ? 'true\n' : '',
+  } })
+  const result = git.run(command, args, options)
+  expect(options).toEqual({ encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } })
+  return process.env.PATH === '' ? { ...result, error: { code: 'ENOENT' } } : result
+}
+function helpers() {
+  const manifest = resolve(import.meta.dirname, '../../../../plugin/.claude-plugin/plugin.json')
+  files.mkdirSync(resolve(manifest, '..'), { recursive: true })
+  files.writeFileSync(manifest, '{"name":"workflow-toolbox","version":"0.1.0"}')
+  return moduleSandbox({ 'node:fs': files, 'node:child_process': { spawnSync: run },
+    'node:os': { constants, homedir: () => '/fixture/home', tmpdir, userInfo: () => ({ homedir: '/fixture/home' }) } },
+  { process, Date: Clock, performance: { now: () => 0 }, console }).load(resolve(import.meta.dirname, '../../../../plugin/bin/wt-lane.mjs'))
+}
+const windowsImage = (text: string) => (helpers().windowsImage as (text: string) => unknown)(text)
+const briefEvidenceLines = (receipt: unknown, upper?: boolean) => (helpers().briefEvidenceLines as (receipt: unknown, upper?: boolean) => unknown)(receipt, upper)
+const checkGitWorktree = (root: string) => (helpers().checkGitWorktree as (root: string) => boolean)(root)
+const writeLaneStage = (file: string, stage: string, options = {}) => (helpers().writeLaneStage as (file: string, stage: string, options: unknown) => void)(file, stage, options)
+const fallbackLauncherIdentity = () => (helpers().fallbackLauncherIdentity as () => unknown)()
+const sealedPluginCliEnv = (_root: string, env: Record<string, string>) => env
+function spawnSync(command: string, args: string[], options: Record<string, unknown>) {
+  expect(command).toBe('git'); expect(args).toEqual(['init', '-q'])
+  repos.add(String(options.cwd))
+  return { status: 0, stderr: '', stdout: '' }
+}
 
 afterEach(() => {
   vi.restoreAllMocks()

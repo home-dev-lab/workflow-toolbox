@@ -1,42 +1,57 @@
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { join, resolve } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { lifecycleSandbox } from './helpers/lifecycle-sandbox.js'
 
-// The override permits a red proof against a disposable copy of the production modules.
-const modules = process.env.WT_DIRTY_START_MODULE_ROOT
-  ? pathToFileURL(`${process.env.WT_DIRTY_START_MODULE_ROOT}/`).href
-  : new URL('../../../../plugin/bin/lib/', import.meta.url).href
-const { runPilot } = await import(`${modules}pilot-runner-core.mjs`)
-const { assertCleanPilotStart, selectDeliveryPaths, stageDeliverySelection } = await import(`${modules}lifecycle-selection.mjs`)
-const { artefactIdentitiesAtStart } = await import(`${modules}lifecycle-report-edge.mjs`)
+const sandbox = lifecycleSandbox()
+const modules = resolve(import.meta.dirname, '../../../../plugin/bin/lib')
+const { fs } = sandbox
+const mkdtempSync = (prefix: string) => fs.mkdtempSync(prefix)
+const tmpdir = () => '/fixture'
+const mkdirSync = (...args: Parameters<typeof fs.mkdirSync>) => fs.mkdirSync(...args)
+const readFileSync = fs.readFileSync
+const rmSync = fs.rmSync
+const writeFileSync = fs.writeFileSync
+const runPilot = (...args: unknown[]) => (sandbox.load(join(modules, 'pilot-runner-core.mjs')).runPilot as (...args: unknown[]) => Promise<unknown>)(...args)
+const selectionModule = () => sandbox.load(join(modules, 'lifecycle-selection.mjs'))
+const assertCleanPilotStart = (dir: string) => (selectionModule().assertCleanPilotStart as (dir: string) => void)(dir)
+const selectDeliveryPaths = (dir: string, baseline: unknown) => (selectionModule().selectDeliveryPaths as (dir: string, baseline: unknown) => unknown)(dir, baseline)
+const stageDeliverySelection = (dir: string, selection: unknown) => (selectionModule().stageDeliverySelection as (dir: string, selection: unknown) => void)(dir, selection)
+const artefactIdentitiesAtStart = (dir: string) => (sandbox.load(join(modules, 'lifecycle-report-edge.mjs')).artefactIdentitiesAtStart as (dir: string) => { untracked: unknown })(dir)
+type Repository = { dirty: boolean; delivered: boolean; staged: string }
+const repositories = new Map<string, Repository>()
 const roots: string[] = []
 
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function git(root: string, ...args: string[]) {
-  return execFileSync('git', args, {
-    // HOME is the fixture's temporary parent, so no global git config (signing, hooks) reaches the fixture.
-    cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: dirname(root), GIT_OPTIONAL_LOCKS: '0' },
-  })
+  const repo = repositories.get(root)!
+  const responses: Record<string, string> = {
+    '["diff","--cached","--binary"]': repo.dirty ? 'staged release patch\n' : '',
+    '["diff","--cached","--name-only","-z"]': repo.staged,
+    '["diff","--cached","--name-only"]': repo.staged.replaceAll('\0', '\n'),
+    '["rev-parse","HEAD"]': '0123456789abcdef0123456789abcdef01234567\n',
+    '["status","--porcelain=v1","-z"]': repo.delivered ? '?? owner notes.txt\0' : `${repo.dirty ? 'M  release config.json\0 M source.txt\0' : ''}?? owner notes.txt\0`,
+    '["ls-files","--others","--exclude-standard"]': 'owner notes.txt\n',
+    '["ls-tree","-r","--name-only","-z","HEAD"]': 'new delivery.txt\0release config.json\0source.txt\0',
+    '["show","HEAD:source.txt"]': 'run change\n', '["show","HEAD:new delivery.txt"]': 'new run file\n',
+  }
+  if (JSON.stringify(args) === '["commit","-qm","delivery"]') { repo.delivered = true; repo.staged = ''; return '' }
+  if (args[0] === 'config' && args[1] === 'core.hooksPath') return ''
+  const output = responses[JSON.stringify(args)]
+  if (output === undefined) throw new Error(`unscripted git ${JSON.stringify(args)}`)
+  return output
 }
 
 function fixture(dirty = true) {
   const root = mkdtempSync(join(tmpdir(), 'wt-dirty-start-')); roots.push(root)
   const dir = join(root, 'repo'); mkdirSync(dir)
-  git(dir, 'init', '-q')
-  git(dir, 'config', 'user.name', 'Fixture')
-  git(dir, 'config', 'user.email', 'fixture@example.invalid')
-  git(dir, 'config', 'commit.gpgsign', 'false')
+  repositories.set(dir, { dirty, delivered: false, staged: dirty ? 'release config.json\0' : '' })
+  mkdirSync(join(dir, '.git')); writeFileSync(join(dir, '.git', 'index'), 'original index bytes')
   writeFileSync(join(dir, '.gitignore'), '.lane/\n')
   writeFileSync(join(dir, 'release config.json'), 'base release\n')
   writeFileSync(join(dir, 'source.txt'), 'base source\n')
-  git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'base')
   if (dirty) {
     writeFileSync(join(dir, 'release config.json'), 'staged release\n')
-    git(dir, 'add', '--', 'release config.json')
     writeFileSync(join(dir, 'source.txt'), 'unstaged owner edit\n')
   }
   writeFileSync(join(dir, 'owner notes.txt'), 'owner scratch\n')
@@ -45,6 +60,29 @@ function fixture(dirty = true) {
   writeFileSync(contract, '# Contract\n')
   return { root, dir, cardFile, contract }
 }
+
+sandbox.childProcess.execFileSync = (command: string, args: string[], options: Record<string, unknown>) => {
+  expect(command).toBe('git')
+  const dir = String(options.cwd), repo = repositories.get(dir)!
+  expect(repo).toBeDefined()
+  const outputs: Record<string, string> = {
+    '["diff","--cached","--name-only","-z","HEAD","--"]': repo.dirty ? 'release config.json\0' : '',
+    '["diff","--name-only","-z","--"]': repo.dirty ? 'source.txt\0' : '',
+    '["ls-files","--cached","--others","-z"]': 'release config.json\0source.txt\0owner notes.txt\0',
+    '["ls-files","--cached","-z"]': 'release config.json\0source.txt\0',
+    '["ls-files","--others","--exclude-standard","-z"]': fs.existsSync(join(dir, 'new delivery.txt')) ? 'owner notes.txt\0new delivery.txt\0' : 'owner notes.txt\0',
+    '["diff","--no-renames","--name-only","-z","HEAD","--"]': 'source.txt\0',
+  }
+  if (args[0] === 'add') {
+    expect(args).toEqual(['add', '-A', '--force', '--pathspec-from-file=-', '--pathspec-file-nul'])
+    expect(options.input).toBe('new delivery.txt\0release config.json\0source.txt\0')
+    repo.staged = 'new delivery.txt\0source.txt\0'; return ''
+  }
+  const output = outputs[JSON.stringify(args)]
+  if (output === undefined) throw new Error(`unscripted production git ${JSON.stringify(args)}`)
+  return output
+}
+;(sandbox.load(join(modules, 'host/lifecycle-delivery.mjs')).lifecycleDeliveryHost as { git: typeof sandbox.childProcess.execFileSync }).git = sandbox.childProcess.execFileSync
 
 function ownerState(dir: string) {
   return {
