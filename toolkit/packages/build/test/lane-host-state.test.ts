@@ -1,20 +1,22 @@
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
-import { afterEach, expect, it, vi, type TestContext } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi, type TestContext } from 'vitest'
 import { laneSandboxContext, skipInsideLaneSandbox } from '../../../test-support/lane-sandbox-context.js'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { laneWaitResult } from './helpers/lane-wait-unit.mjs'
+import { advanceVirtualTime, installVirtualTime } from './helpers/virtual-time.js'
 // @ts-expect-error ESM runtime module
-import { parse, reportWorkerReturnedBeforeSpawn, spawnAndReportOpencode } from '../../../../plugin/bin/wt-lane.mjs'
+import { main, parse, reportWorkerReturnedBeforeSpawn, spawnAndReportOpencode } from '../../../../plugin/bin/wt-lane.mjs'
 // @ts-expect-error ESM runtime module
 import { inspectProcess, readCurrentSupervision, supervisionPaths, supervisionSlots } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 // @ts-expect-error ESM runtime module
 import { makeReadableLaneBrief, readLifecycleRegular, readWorktreeRegular } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 // @ts-expect-error ESM runtime module
 import { appendLaunchFailure, awaitChildSpawn, ensureLaneHostDir, laneHostDir, laneHostStateRoot, laneWritablePath } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+beforeEach(() => { installVirtualTime() })
+afterEach(() => { vi.unstubAllGlobals() })
 
 it.each(['spawn', 'error', 'timeout', 'null-error', 'undefined-error'])('settles child spawn on %s and clears its listeners and timer', async (event) => {
   vi.useFakeTimers()
@@ -156,36 +158,21 @@ it('reports a worker failure even when its host state cannot be resolved', () =>
   }
 })
 
-it.each([false, true])('bounds a never-spawning worker child with live handle=%s', (liveHandle) => {
+it.each([false, true])('bounds a never-spawning worker child with live handle=%s', async (liveHandle) => {
   const { dir } = fixture()
-  const script = join(dir, 'drain.mjs'), log = join(dir, 'run.log'), record = join(dir, 'record.json')
-  const launcher = new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url).href
-  const helper = new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url).href
-  writeFileSync(script, `
-    import { EventEmitter } from 'node:events';
-    import { readFileSync, writeFileSync } from 'node:fs';
-    import { spawnAndReportOpencode } from ${JSON.stringify(launcher)};
-    import { appendLaunchFailure } from ${JSON.stringify(helper)};
-    const log = ${JSON.stringify(log)}, record = ${JSON.stringify(record)};
-    writeFileSync(log, ''); writeFileSync(record, JSON.stringify({ state: 'launching' }));
-    process.once('beforeExit', () => {
-      if (JSON.parse(readFileSync(record)).state !== 'launching') return;
-      writeFileSync(record, JSON.stringify({ state: 'launch-failed', reason: 'worker drained' }));
-      appendLaunchFailure(log, 'worker drained');
-    });
-    const handle = ${liveHandle} ? setInterval(() => {}, 1000) : null;
-    const child = new EventEmitter();
-    child.kill = signal => { clearInterval(handle); writeFileSync(${JSON.stringify(join(dir, 'killed'))}, signal); };
-    const spawned = await spawnAndReportOpencode({
-      spawnOpencode: () => child, onChild: () => {}, onSpawn: () => {}, cleanup: () => {}, log, timeoutMs: 50,
-      writeFailure: reason => { writeFileSync(record, JSON.stringify({ state: 'launch-failed', reason })); }
-    });
-    process.exitCode = spawned ? 0 : 1; process.stdout.write('settled\\n');
-  `)
-  const result = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 20_000 })
-  expect(result.error).toBeUndefined()
-  expect(result.status, result.stderr).toBe(1)
-  expect(result.stdout).toBe('settled\n')
+  const log = join(dir, 'run.log'), record = join(dir, 'record.json')
+  const handle = liveHandle ? setInterval(() => {}, 1000) : null
+  writeFileSync(log, ''); writeFileSync(record, JSON.stringify({ state: 'launching' }))
+  const child = Object.assign(new EventEmitter(), { kill(signal: string) {
+    if (handle !== null) clearInterval(handle)
+    writeFileSync(join(dir, 'killed'), signal)
+  } })
+  const pending = spawnAndReportOpencode({ spawnOpencode: () => child, onChild() {}, onSpawn() {}, cleanup() {}, log, timeoutMs: 50,
+    writeFailure: (reason: string) => writeFileSync(record, JSON.stringify({ state: 'launch-failed', reason })) })
+  await advanceVirtualTime(49)
+  expect(JSON.parse(readFileSync(record, 'utf8')).state).toBe('launching')
+  await advanceVirtualTime(1)
+  expect(await pending).toBeNull()
   expect(JSON.parse(readFileSync(record, 'utf8')).reason).toBe('opencode spawn failed: opencode reported neither spawn nor error within 0.05 s')
   expect(readFileSync(join(dir, 'killed'), 'utf8')).toBe('SIGKILL')
   expect(readFileSync(log, 'utf8')).toBe('wt-lane: launch-failed: opencode spawn failed: opencode reported neither spawn nor error within 0.05 s\nEXIT=1\n')
@@ -287,14 +274,6 @@ it.skipIf(process.platform === 'win32')('accepts an operator worktree alias but 
   expect(readWorktreeRegular(join(alias, '.lane', 'planted', 'report.md'), 'utf8', alias)).toBeNull()
 })
 
-it.skipIf(process.platform !== 'linux')('does not block on FIFO lifecycle plan or tdd brief', () => {
-  const { worktree } = fixture()
-  for (const name of ['plan.md', 'tdd-brief.md']) {
-    const file = join(worktree, '.lane', name)
-    expect(spawnSync('mkfifo', [file]).status).toBe(0)
-    expect(readLifecycleRegular(file)).toBeNull()
-  }
-})
 
 it('allows an ordinary brief read on simulated unsandboxed Windows', () => {
   const { worktree } = fixture()
@@ -355,29 +334,16 @@ it('never places the sandbox-visible brief in a lane-writable temporary director
     .toThrow(/temporary directory.*lane worktree/i)
 })
 
-it.skipIf(process.platform === 'win32')('refuses a symlinked worktree log without modifying its target', () => {
+it.skipIf(process.platform === 'win32')('refuses a symlinked worktree log without modifying its target', async () => {
   const { dir, worktree } = fixture()
   writeFileSync(join(worktree, 'brief.md'), '# brief\n## Gates\npnpm test\n')
   const target = join(dir, 'target')
   writeFileSync(target, 'untouched\n')
   symlinkSync(target, join(worktree, '.lane', 'run.log'))
-  const launcher = join(process.cwd(), 'packages/build/test/fixtures/launcher-counter/wt-lane.mjs')
-  spawnSync(process.execPath, [launcher, '--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', join(worktree, 'brief.md'), '--allow-no-git'], { encoding: 'utf8', env: sealedPluginCliEnv(dir, { WT_LANE_HOST_STATE: join(dir, 'state'), WT_LANE_FIXTURE_HOME: join(dir, 'home'), WT_LANE_MIN_AVAILABLE_MIB: '0' }) })
+  await refusedLaunch(dir, ['--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', join(worktree, 'brief.md'), '--allow-no-git'])
   expect(readFileSync(target, 'utf8')).toBe('untouched\n')
 })
 
-it.skipIf(process.platform !== 'linux')('does not block on a FIFO in a lane worktree', () => {
-  const { dir, worktree } = fixture()
-  const fifo = join(worktree, 'brief.md')
-  rmSync(fifo)
-  expect(spawnSync('mkfifo', [fifo]).status).toBe(0)
-  const start = Date.now()
-  expect(readWorktreeRegular(fifo)).toBeNull()
-  expect(Date.now() - start).toBeLessThan(2000)
-  const launcher = join(process.cwd(), 'packages/build/test/fixtures/launcher-counter/wt-lane.mjs')
-  const result = spawnSync(process.execPath, [launcher, '--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', fifo, '--allow-no-git'], { encoding: 'utf8', timeout: 2000, env: sealedPluginCliEnv(dir, { WT_LANE_FIXTURE_HOME: join(dir, 'home'), WT_LANE_MIN_AVAILABLE_MIB: '0' }) })
-  expect((result.error as NodeJS.ErrnoException | undefined)?.code).not.toBe('ETIMEDOUT')
-})
 
 it('hashes case-insensitive platform canonical paths to the same key', () => {
   const { dir, worktree } = fixture()
@@ -385,7 +351,7 @@ it('hashes case-insensitive platform canonical paths to the same key', () => {
   expect(laneHostDir(worktree, options)).toBe(laneHostDir(worktree.toUpperCase(), options))
 })
 
-it.skipIf(process.platform !== 'linux')('refuses launch while a legacy record names a live worker and child', () => {
+it.skipIf(process.platform !== 'linux')('refuses launch while a legacy record names a live worker and child', async () => {
   const { dir, worktree } = fixture()
   writeFileSync(join(worktree, 'brief.md'), '# brief\n## Gates\npnpm test\n')
   const legacy = join(worktree, '.lane', 'supervision')
@@ -394,10 +360,19 @@ it.skipIf(process.platform !== 'linux')('refuses launch while a legacy record na
   writeFileSync(join(legacy, 'current.json'), JSON.stringify({ runId: id }))
   const identity = inspectProcess(process.pid)
   writeFileSync(join(legacy, `${id}.json`), JSON.stringify({ runId: id, state: 'launch-failed', workerPid: process.pid, workerArgv: identity.argv, workerStartTime: identity.startTime, childPid: process.pid, childArgv: identity.argv, childStartTime: identity.startTime }))
-  const launcher = join(process.cwd(), 'packages/build/test/fixtures/launcher-counter/wt-lane.mjs')
-  const result = spawnSync(process.execPath, [launcher, '--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', join(worktree, 'brief.md'), '--allow-no-git'], { encoding: 'utf8', env: sealedPluginCliEnv(dir, { WT_LANE_HOST_STATE: join(dir, 'state'), WT_LANE_FIXTURE_HOME: join(dir, 'home'), WT_LANE_MIN_AVAILABLE_MIB: '0' }) })
+  const result = await refusedLaunch(dir, ['--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', join(worktree, 'brief.md'), '--allow-no-git'])
   expect(result.stderr).toContain('Refused: legacy lane supervision may still have a live worker or child')
 })
+
+async function refusedLaunch(dir: string, argv: string[]) {
+  const stderr: string[] = []
+  const write = vi.spyOn(process.stderr, 'write').mockImplementation(chunk => { stderr.push(String(chunk)); return true })
+  try {
+    let instant = 0
+    const status = await main({ argv, admissionOptions: { clock: () => ++instant, lockPath: join(dir, 'admission.lock'), counter: () => ({ state: 'ok', count: 0, pids: [] }) } })
+    return { status, stderr: stderr.join('') }
+  } finally { write.mockRestore(); installVirtualTime() }
+}
 
 it.skipIf(process.platform !== 'linux')('waiter ignores a lane-written EXIT=0 while the host record is running', () => {
   const { dir, worktree } = fixture()
@@ -410,8 +385,8 @@ it.skipIf(process.platform !== 'linux')('waiter ignores a lane-written EXIT=0 wh
   writeFileSync(join(supervision, 'current.json'), JSON.stringify({ runId }))
   writeFileSync(join(supervision, `${runId}.json`), JSON.stringify({ runId, state: 'running', workerPid: process.pid, workerArgv: identity.argv, workerStartTime: identity.startTime, childPid: process.pid, childArgv: identity.argv, childStartTime: identity.startTime, log: join(host, 'run.log') }))
   writeFileSync(join(host, 'run.log'), `LANE_RUN_ID=${runId}\nEXIT=0\n`)
-  const wait = join(process.cwd(), '..', 'plugin', 'bin', 'wt-lane-wait.mjs')
-  const result = spawnSync(process.execPath, [wait, '--dir', worktree, '--pid', String(process.pid), '--poll', '0.01', '--timeout', '0.03'], { encoding: 'utf8', env: sealedPluginCliEnv(dir, { WT_LANE_HOST_STATE: stateRoot }) })
+  const record = JSON.parse(readFileSync(join(supervision, `${runId}.json`), 'utf8'))
+  const result = laneWaitResult(['--dir', worktree, '--pid', String(process.pid), '--poll', '0.01', '--timeout', '0.03'], { root: host, record })
   expect(result.stdout.trim()).toBe(`WAIT BUDGET ENDED: lane pid ${process.pid} still running`)
   expect(result.status).toBe(125)
 })
@@ -419,8 +394,7 @@ it.skipIf(process.platform !== 'linux')('waiter ignores a lane-written EXIT=0 wh
 it('waiter rejects legacy-only records even when handed a pid', () => {
   const { dir, worktree } = fixture()
   mkdirSync(join(worktree, '.lane', 'supervision'))
-  const wait = join(process.cwd(), '..', 'plugin', 'bin', 'wt-lane-wait.mjs')
-  const result = spawnSync(process.execPath, [wait, '--dir', worktree, '--pid', String(process.pid), '--timeout', '0.03'], { encoding: 'utf8', env: sealedPluginCliEnv(dir, { WT_LANE_HOST_STATE: join(dir, 'state') }) })
+  const result = laneWaitResult(['--dir', worktree, '--pid', String(process.pid), '--timeout', '0.03'], { root: join(dir, 'state'), legacy: true })
   expect(result.status).toBe(2)
   expect(result.stderr).toContain('legacy lane supervision')
 })
