@@ -4,10 +4,11 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, rea
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { sealedSecondOpinionSdk } from './helpers/sealed-second-opinion-provider.js'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { admittingImportPolicy, admissionTestPlatform, containmentLoader, platformRefusal, policyCause, refusingImportPolicy } from './helpers/admission-platform.js'
+import { fileEvent } from './helpers/file-event.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const CLI = process.env.WT_SECOND_OPINION_TEST_CLI ?? join(ROOT, 'plugin/bin/wt-second-opinion.mjs')
@@ -141,8 +142,10 @@ async function interruptAfterPolicyEntry(f: ReturnType<typeof fixture>) {
   const closed = once(child, 'close')
   try {
     // Interrupt only after the policy actually observes publication, not after a
-    // startup-speed sample. The deadline only detects a missing policy entry.
-    await vi.waitUntil(() => existsSync(join(f.root, 'pending-seen')), { timeout: 10_000 })
+    // startup-speed sample. The child's close event detects a missing policy entry.
+    const entered = fileEvent(f.root, () => existsSync(join(f.root, 'pending-seen')))
+    try { await Promise.race([entered.promise, closed.then(() => { throw new Error('policy exited before entry') })]) }
+    finally { entered.close() }
     expect(readFileSync(join(f.root, 'pending-seen'), 'utf8')).toContain('PENDING: WT_SECOND_OPINION_ADMISSION')
   } finally {
     child.kill('SIGKILL')

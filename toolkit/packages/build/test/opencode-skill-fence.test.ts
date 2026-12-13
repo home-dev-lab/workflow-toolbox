@@ -6,6 +6,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
+import { fileEvent } from './helpers/file-event.js'
+import { FENCE_WORKER_RELEASE } from './helpers/fence-worker-release.js'
 // @ts-expect-error Standalone plugin helper has no declaration surface.
 import { externalModelEnv, providerCredentialNames } from '../../../../plugin/bin/lib/external-model-env.mjs'
 // @ts-expect-error Standalone plugin helper has no declaration surface.
@@ -56,14 +58,19 @@ function pruneWorker(stateDir: string, events: string) {
     import fs from 'node:fs'
     import path from 'node:path'
     import { syncBuiltinESMExports } from 'node:module'
+    import { Worker } from 'node:worker_threads'
+    import { once } from 'node:events'
     const [stateDir, events] = process.argv.slice(1)
+    const shared = new SharedArrayBuffer(4)
+    const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(${JSON.stringify(FENCE_WORKER_RELEASE)})), { workerData: [events + '.release', shared] })
+    await once(worker, 'message')
     const remove = fs.rmSync
     let delayed = false
     fs.rmSync = (file, options) => {
       if (!delayed && /^[a-f0-9]{64}\\.json$/.test(path.basename(String(file)))) {
         delayed = true
         fs.appendFileSync(events, 'prune-start\\n')
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
+        Atomics.wait(new Int32Array(shared), 0, 0)
         const result = remove(file, options)
         fs.appendFileSync(events, 'prune-end\\n')
         return result
@@ -73,8 +80,9 @@ function pruneWorker(stateDir: string, events: string) {
     syncBuiltinESMExports()
     const { pruneOpencodeSkillFenceCache } = await import(${JSON.stringify(FENCE_MODULE)})
     pruneOpencodeSkillFenceCache({ stateDir, maxEntries: 64 })
+    await worker.terminate()
   `
-  return spawn(process.execPath, ['--input-type=module', '-e', source, stateDir, events], { stdio: 'inherit' })
+  return spawn(process.execPath, ['--input-type=module', '-e', source, stateDir, events], { stdio: ['pipe', 'inherit', 'inherit', 'ipc'] })
 }
 
 function publishWorker(bin: string, stateDir: string, events: string) {
@@ -84,6 +92,11 @@ function publishWorker(bin: string, stateDir: string, events: string) {
     import { syncBuiltinESMExports } from 'node:module'
     const [bin, stateDir, events] = process.argv.slice(1)
     const rename = fs.renameSync
+    const mkdir = fs.mkdirSync
+    fs.mkdirSync = (file, options) => {
+      if (path.basename(String(file)) === '.retention.lock') process.send('lock-attempt')
+      return mkdir(file, options)
+    }
     fs.renameSync = (from, to) => {
       const result = rename(from, to)
       if (/^[a-f0-9]{64}\\.json$/.test(path.basename(String(to)))) fs.appendFileSync(events, 'publish\\n')
@@ -93,7 +106,7 @@ function publishWorker(bin: string, stateDir: string, events: string) {
     const { verifyOpencodeSkillFence } = await import(${JSON.stringify(FENCE_MODULE)})
     if (!verifyOpencodeSkillFence(bin, { stateDir }).ok) process.exitCode = 1
   `
-  return spawn(process.execPath, ['--input-type=module', '-e', source, bin, stateDir, events], { stdio: 'inherit' })
+  return spawn(process.execPath, ['--input-type=module', '-e', source, bin, stateDir, events], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
 }
 
 function exited(child: ReturnType<typeof spawn>) {
@@ -103,13 +116,19 @@ function exited(child: ReturnType<typeof spawn>) {
   })
 }
 
+function lockAttempt(child: ReturnType<typeof spawn>) {
+  return new Promise<void>((resolve, reject) => {
+    child.once('message', (message) => {
+      try { expect(message).toBe('lock-attempt'); resolve() } catch (error) { reject(error) }
+    })
+    child.once('error', reject)
+    child.once('exit', () => reject(new Error('publisher exited without attempting the retention lock')))
+  })
+}
+
 async function waitForFile(file: string) {
-  const deadline = Date.now() + 5_000
-  while (Date.now() < deadline) {
-    if (readFileSync(file, { encoding: 'utf8', flag: 'a+' }).includes('prune-start')) return
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  }
-  throw new Error(`timed out waiting for ${file}`)
+  const observed = fileEvent(path.dirname(file), () => existsSync(file) && readFileSync(file, 'utf8').includes('prune-start'))
+  try { await observed.promise } finally { observed.close() }
 }
 
 function registerInstructionFenceCases() {
@@ -721,8 +740,10 @@ function registerCacheSerializationCases() {
     const pruner = pruneWorker(f.stateDir, events)
     await waitForFile(events)
     const publisher = publishWorker(f.bin, f.stateDir, events)
+    const completed = Promise.all([exited(pruner), exited(publisher)])
+    try { await lockAttempt(publisher) } finally { writeFileSync(events + '.release', 'release') }
 
-    expect(await Promise.all([exited(pruner), exited(publisher)])).toEqual([0, 0])
+    expect(await completed).toEqual([0, 0])
     expect(readFileSync(events, 'utf8').trim().split('\n')).toEqual(['prune-start', 'prune-end', 'publish'])
   })
 

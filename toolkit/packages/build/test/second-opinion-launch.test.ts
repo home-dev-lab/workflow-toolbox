@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
+import { fileEvent } from './helpers/file-event.js'
 import { afterEach, expect, it, vi } from 'vitest'
 // @ts-expect-error executable .mjs test companion
 import { cleanupLaunch, documentedLaunch, launchFixture, outEvidence, pluginRoot, skillPath, windowsShortPath } from '../../../scripts/second-opinion-launch-e2e.mjs'
@@ -402,8 +402,8 @@ writeFileSync(${JSON.stringify(f.out)}, 'done\\nEXIT=0\\n')`)
     env: f.env, shellTimeoutMs: process.platform === 'win32' ? 60_000 : 10_000,
   })
   expect(result.status, launchDiagnostics(f)).toBe(0)
-  const deadline = performance.now() + (process.platform === 'win32' ? 120_000 : 15_000)
-  while (!existsSync(`${f.out}.ready`) && performance.now() < deadline) await delay(20)
+  const ready = fileEvent(f.root, () => existsSync(`${f.out}.ready`))
+  try { await ready.promise } finally { ready.close() }
   expect(existsSync(`${f.out}.ready`), launchDiagnostics(f)).toBe(true)
   expect(completed(f.out), launchDiagnostics(f)).toBeNull()
   writeFileSync(`${f.out}.release`, 'release')
@@ -459,8 +459,8 @@ while (!existsSync(${JSON.stringify(`${f.out}.release`)})) await setTimeout(10)`
     expect(result.error, launchDiagnostics(f)).toBeNull()
     expect(result.status, launchDiagnostics(f)).toBe(1)
     expect(elapsedMs, launchDiagnostics(f)).toBeLessThan(shellTimeoutMs)
-    const deadline = performance.now() + (process.platform === 'win32' ? 120_000 : 15_000)
-    while (!existsSync(`${f.out}.ready`) && performance.now() < deadline) await delay(20)
+    const ready = fileEvent(f.root, () => existsSync(`${f.out}.ready`))
+    try { await ready.promise } finally { ready.close() }
     expect(existsSync(`${f.out}.ready`), launchDiagnostics(f)).toBe(true)
     const pid = Number(readFileSync(`${f.out}.child.pid`, 'utf8'))
     expect(() => process.kill(pid, 0)).not.toThrow()
