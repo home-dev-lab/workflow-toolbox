@@ -1,17 +1,30 @@
-import childProcess, { execFileSync } from 'node:child_process'
-import fs from 'node:fs'
-import { syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
+import { lifecycleSandbox } from './helpers/lifecycle-sandbox.js'
 import path from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
-// @ts-expect-error ESM runtime module
-import { createLifecycleLaunch } from '../../../../plugin/bin/lib/lifecycle-launch.mjs'
-// @ts-expect-error runtime module
-import { supervisionPaths } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
-// @ts-expect-error runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
-// @ts-expect-error runtime module
-import { createLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
+import { afterEach, expect, it, vi as vitestVi } from 'vitest'
+let harness = lifecycleSandbox()
+let fs = harness.fs
+let childProcess = harness.childProcess
+let Date = harness.Clock
+const process = { env: {}, platform: 'linux' }
+const vi = { ...vitestVi,
+  stubEnv: (name: string, value: string) => { harness.process.env[name as keyof typeof harness.process.env] = value },
+  unstubAllEnvs: () => { delete (harness.process.env as Record<string, string | undefined>).WT_LANE_SUPERVISION_SLOT },
+}
+const tmpdir = () => '/fixture'
+const syncBuiltinESMExports = () => {}
+const execFileSync = () => ''
+const runtime = (name: string) => harness.load(path.resolve(import.meta.dirname, '../../../../plugin/bin/lib', name))
+type Launch = { run: (args: Record<string, unknown>) => Promise<string>; laneEvidence: (phase: string) => string | null }
+const createLifecycleLaunch = (options: Record<string, unknown>) =>
+  (runtime('lifecycle-launch.mjs').createLifecycleLaunch as (options: Record<string, unknown>) => Launch)(options)
+const supervisionPaths = (root: string, run: string, slot?: string | null): { record: string; pointer: string } =>
+  (runtime('lane-supervisor-core.mjs').supervisionPaths as (root: string, run: string, slot?: string | null) => { record: string; pointer: string })(root, run, slot)
+const laneHostDir = (root: string): string =>
+  (runtime('host/lane-host-dir.mjs').laneHostDir as (root: string) => string)(root)
+const createLifecycleServer = (options: Record<string, unknown>) => harness.createLifecycleServer(options) as {
+  instance: { _registeredTools: unknown }; requestStop: (reason: string) => boolean;
+  timeline: () => { lanes: [{ ended_at: number | null; exit_code: string }] }
+}
 
 const roots: string[] = []
 const snapshots: string[] = []
@@ -22,6 +35,7 @@ afterEach(() => {
     fs.rmSync(laneHostDir(root), { recursive: true, force: true })
     fs.rmSync(root, { recursive: true, force: true })
   }
+  harness = lifecycleSandbox(); fs = harness.fs; childProcess = harness.childProcess; Date = harness.Clock
 })
 
 function launcherSource(root: string, phase: string, immediate: boolean | 'A') {
@@ -41,7 +55,7 @@ process.stdout.write('pid=42001\\nrun=123-1\\n');`
 
 function fixture(phase = 'tdd', immediate: boolean | 'A' = false, inheritedSlot?: string) {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'owned-lane-')); roots.push(root)
-  execFileSync('git', ['init', '-q'], { cwd: root })
+  execFileSync()
   const laneDir = path.join(root, '.lane'); fs.mkdirSync(laneDir)
   const launcher = path.join(root, 'launcher.mjs'); fs.writeFileSync(launcher, launcherSource(root, phase, immediate))
   const state = { phase, ownedLanes: new Map(), pendingControl: null, laneReceiptSeq: 0, priorCriticRounds: [], verifySnapshot: null }
@@ -80,7 +94,7 @@ function fixture(phase = 'tdd', immediate: boolean | 'A' = false, inheritedSlot?
 
 function machineFixture(f: ReturnType<typeof fixture>) {
   const archiveRoot = fs.mkdtempSync(path.join(tmpdir(), 'owned-lane-archive-')); roots.push(archiveRoot)
-  execFileSync('git', ['init', '-q'], { cwd: archiveRoot })
+  execFileSync()
   fs.writeFileSync(path.join(archiveRoot, '.gitignore'), '.claude/reports/\n')
   fs.writeFileSync(path.join(f.root, '.gitignore'), '.lane/\n.claude/reports/\n')
   const server = createLifecycleServer({ worktree: f.root, archiveRoot, route: 'LITE', models: { lane: 'test', review: 'test' }, cardId: 'fixture', sessionTag: 'fixture',

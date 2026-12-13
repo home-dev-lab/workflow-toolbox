@@ -1,6 +1,5 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hookSandbox } from './helpers/hook-sandbox.js'
+import { fakeGit } from './helpers/fake-git.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,11 +7,53 @@ import { afterEach, describe, expect, it } from 'vitest'
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BIN_DIR = join(REPO_ROOT, 'plugin/bin')
 const HERMETIC = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+let sandbox = hookSandbox()
+const process = { execPath: 'node', env: {} }
+const tmpdir = () => '/fixture'
+const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
+const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
+const readdirSync = (path: string) => sandbox.fs.readdirSync(path) as string[]
+const readFileSync = (path: string, encoding: string) => String(sandbox.fs.readFileSync(path, encoding))
+const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
+const writeFileSync = (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args)
+
+function spawnSync(binary: string, args: string[], options: { input?: string; encoding: string; env: NodeJS.ProcessEnv }) {
+  expect(binary).toBe('node')
+  const [file, ...argv] = args
+  expect(file?.startsWith(BIN_DIR)).toBe(true)
+  const git = fakeGit({
+    '["rev-parse","--show-toplevel"]': { status: 0, stdout: releaseRoot },
+    '["diff","--cached","--name-only"]': { status: 0, stdout: 'plugin/bin/thing.mjs\n' },
+    '["rev-parse","--abbrev-ref","HEAD"]': { status: 0, stdout: 'feature\n' },
+  })
+  const execFileSync = (command: string, argv: string[], opts: Record<string, unknown>) => git.run(command, argv, opts).stdout
+  let nestedFailure: unknown = null
+  const spawnSync = (command: string, childArgs: string[], opts: Record<string, unknown>) => {
+    expect(command).toBe('/runtime/node')
+    expect(opts).toEqual({ encoding: 'utf8', timeout: 5000 })
+    const [entry, ...rest] = childArgs
+    try {
+      const result = sandbox.run(entry!.slice(BIN_DIR.length + 1), {}, options.env, rest)
+      if (entry!.endsWith('wt-stale-date-guard.mjs')) expect(result.stderr).toBe('')
+      return result
+    } catch (error) { nestedFailure = error; throw error }
+  }
+  sandbox.fs.mkdirSync(BIN_DIR, { recursive: true })
+  for (const sibling of ['wt-stale-date-guard.mjs', 'wt-check-observer-pairing.mjs']) sandbox.fs.writeFileSync(join(BIN_DIR, sibling), '')
+  sandbox.fs.mkdirSync(REPO_ROOT, { recursive: true })
+  sandbox.fs.writeFileSync(join(REPO_ROOT, 'package.json'), '{"scripts":{}}')
+  const result = sandbox.run(file!.slice(BIN_DIR.length + 1), JSON.parse(options.input ?? '{}'), options.env, argv,
+    { 'node:child_process': { execFileSync, spawnSync } })
+  if (nestedFailure) throw nestedFailure
+  return result
+}
+let releaseRoot = ''
 
 const roots: string[] = []
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  sandbox = hookSandbox()
 })
 
 function mkRoot(tag: string): string {
@@ -65,16 +106,6 @@ function runWarnAndObserve(hookFile: string, payload: Record<string, unknown>, e
   return { observe, enforce }
 }
 
-function git(cwd: string, ...args: string[]) {
-  const res = spawnSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, ...HERMETIC },
-  })
-  if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`)
-  return res.stdout
-}
-
 function write(root: string, rel: string, body: string) {
   const abs = join(root, rel)
   mkdirSync(join(abs, '..'), { recursive: true })
@@ -83,14 +114,11 @@ function write(root: string, rel: string, body: string) {
 
 function pluginReleaseRecordFixture() {
   const root = mkRoot('plugin-release-record')
-  git(root, 'init', '-q')
+  releaseRoot = root
   write(root, 'plugin/.claude-plugin/plugin.json', JSON.stringify({ version: '0.1.0' }))
   write(root, 'plugin/CHANGELOG.md', '# Changelog\n')
   write(root, 'plugin/bin/thing.mjs', '// v1\n')
-  git(root, 'add', '.')
-  git(root, '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'base')
   write(root, 'plugin/bin/thing.mjs', '// v2\n')
-  git(root, 'add', 'plugin/bin/thing.mjs')
   return {
     payload: {
       hook_event_name: 'PreToolUse',

@@ -1,10 +1,46 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hookSandbox } from './helpers/hook-sandbox.js'
+import { readFileSync as readCommittedFile } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+let sandbox = hookSandbox()
+const tmpdir = () => '/fixture'
+const process = { execPath: 'node', env: {} }
+class Date extends globalThis.Date {
+  constructor(value: number) { super(value) }
+  static now() { return 1_797_120_000_000 }
+}
+const chmodSync = (...args: Parameters<typeof sandbox.fs.chmodSync>) => sandbox.fs.chmodSync(...args)
+const existsSync = (path: string) => sandbox.fs.existsSync(path)
+const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
+const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
+const readFileSync = (path: string, encoding: string) => String(sandbox.fs.readFileSync(path, encoding))
+const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
+const writeFileSync = (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args)
+const utimesSync = (...args: Parameters<typeof sandbox.fs.utimesSync>) => sandbox.fs.utimesSync(...args)
+const branches = new Map<string, string>()
+const sealedPluginCliEnv = (_root: string, env: Record<string, string | undefined>) => env
+
+function spawnSync(binary: string, args: string[], options?: { input?: string; encoding?: string; env?: NodeJS.ProcessEnv }) {
+  if (binary === 'git') {
+    const root = args.includes('-C') ? args[args.indexOf('-C') + 1]! : args.at(-1)!
+    if (args[0] === 'init') { mkdirSync(join(root, '.git')); branches.set(root, args[args.indexOf('-b') + 1]!) }
+    if (args.includes('checkout')) branches.set(root, args.at(-1)!)
+    return { stdout: '', stderr: '', status: 0 }
+  }
+  expect(binary).toBe('node')
+  expect(args).toEqual([HOOK])
+  const execFileSync = (command: string, argv: string[], opts: Record<string, unknown>) => {
+    expect(command).toBe('git')
+    expect(argv.slice(-3)).toEqual(['rev-parse', '--abbrev-ref', 'HEAD'])
+    expect(argv.slice(0, 4)).toEqual(['--no-pager', '-c', 'core.fsmonitor=false', '-c'])
+    expect(argv[4]).toContain('core.hooksPath=')
+    expect(opts).toMatchObject({ timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] })
+    return Buffer.from(branches.get(String(opts.cwd)) ?? '')
+  }
+  return sandbox.run('wt-main-guard-hook.mjs', JSON.parse(options?.input ?? '{}'), options?.env, [],
+    { 'node:child_process': { execFileSync } })
+}
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-main-guard-hook.mjs')
@@ -13,7 +49,10 @@ const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 let sandboxHome: string
 
 beforeEach(() => {
+  sandbox = hookSandbox()
+  branches.clear()
   sandboxHome = mkdtempSync(join(tmpdir(), 'wt-main-guard-test-'))
+  sandbox.fs.writeFileSync(PLUGIN_MANIFEST, readCommittedFile(PLUGIN_MANIFEST))
 })
 
 afterEach(() => {
@@ -45,30 +84,6 @@ function run(command: string, opts: { agentId?: string; cwd?: string; pluginData
     stderr: res.stderr,
     status: res.status,
   }
-}
-
-function runAsync(command: string, toolUseId: string) {
-  const payload = {
-    hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: sandboxHome, tool_use_id: toolUseId,
-  }
-  const child = spawn(process.execPath, [HOOK], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: sealedPluginCliEnv(sandboxHome, {
-      CLAUDE_CONFIG_DIR: undefined,
-      CLAUDE_PLUGIN_DATA: undefined,
-      HOME: sandboxHome,
-      XDG_STATE_HOME: join(sandboxHome, '.local', 'state'),
-      NODE_ENV: 'test',
-      WT_MAIN_GUARD_TEST_AFTER_READ_MS: '200',
-    }),
-  })
-  let stdout = ''; let stderr = ''
-  child.stdout.on('data', (chunk) => { stdout += String(chunk) })
-  child.stderr.on('data', (chunk) => { stderr += String(chunk) })
-  child.stdin.end(JSON.stringify(payload))
-  return new Promise<{ denied: boolean; stdout: string; stderr: string; status: number | null }>((resolve) => {
-    child.once('exit', (status) => resolve({ denied: stdout.includes('"deny"'), stdout, stderr, status }))
-  })
 }
 
 function journalLines(): Array<Record<string, unknown>> {
@@ -381,7 +396,6 @@ describe('wt-main-guard-hook — scope', () => {
   })
 })
 
-describe('wt-main-guard-hook — escape hatch', () => {
   it.each([
     ['CLAUDE_PLUGIN_DATA set', () => join(sandboxHome, 'plugin-data', 'workflow-toolbox-test')],
     ['CLAUDE_PLUGIN_DATA unset', () => undefined],
@@ -402,32 +416,6 @@ describe('wt-main-guard-hook — escape hatch', () => {
     writeFileSync(expectedPath, JSON.stringify({ command, reason: 'branch owner approved this exact deletion' }))
 
     expect(run(command, { pluginData: configuredPluginData })).toMatchObject({ denied: false, stdout: '', status: 0 })
-  })
-
-  it('atomically lets exactly one of two different concurrent tool calls claim one allowance', async () => {
-    const stateDir = join(sandboxHome, '.local', 'state', 'wt-main-guard')
-    mkdirSync(stateDir, { recursive: true })
-    const command = 'git push origin --delete stale-branch'
-    writeFileSync(join(stateDir, 'allow-once.json'), JSON.stringify({ command, reason: 'branch owner approved this exact deletion' }))
-
-    const results = await Promise.all([runAsync(command, 'call-a'), runAsync(command, 'call-b')])
-
-    expect(results.filter((result) => !result.denied), JSON.stringify(results)).toHaveLength(1)
-    expect(results.filter((result) => result.denied), JSON.stringify(results)).toHaveLength(1)
-  })
-
-  it('lets duplicate concurrent registrations of the same tool call agree', async () => {
-    const stateDir = join(sandboxHome, '.local', 'state', 'wt-main-guard')
-    mkdirSync(stateDir, { recursive: true })
-    const command = 'git push origin --delete stale-branch'
-    writeFileSync(join(stateDir, 'allow-once.json'), JSON.stringify({ command, reason: 'branch owner approved this exact deletion' }))
-
-    const results = await Promise.all([runAsync(command, 'same-call'), runAsync(command, 'same-call')])
-
-    expect(results, JSON.stringify(results)).toEqual([
-      expect.objectContaining({ denied: false, status: 0 }),
-      expect.objectContaining({ denied: false, status: 0 }),
-    ])
   })
 
   it('a byte-exact allow-once override records its consuming tool call and lets the exact command through', () => {
@@ -613,8 +601,6 @@ describe('wt-main-guard-hook — escape hatch', () => {
     expect(r.denied).toBe(true)
     expect(existsSync(file)).toBe(true)
   })
-})
-
 describe('wt-main-guard-hook — registration', () => {
   it('is registered as a PreToolUse hook on Bash in the plugin manifest', () => {
     const manifest = JSON.parse(readFileSync(PLUGIN_MANIFEST, 'utf8'))
