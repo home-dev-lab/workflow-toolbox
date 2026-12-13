@@ -223,14 +223,22 @@ function collect(p: Project, source: string) {
 
   it('bounded actionability producer: kills a parser ignoring SIGTERM within the remaining deadline and never publishes', () => {
     const p = project()
-    const at = snapshot(p)
+    const at = snapshot(p, 99000)
     const dir = join(p.cwd, '.claude/scripts/lib')
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'depends-on-parser.mjs'), `process.on('SIGTERM', () => {}); setTimeout(() => {
-      process.stdout.write('{"ids":[],"unparseable":[]}') }, 800)`)
-    const started = Date.now()
-    expect(produce(p, { deadlineAt: started + 200 }).status).toBe(0)
-    expect(Date.now() - started).toBeLessThan(700)
+    const parser = join(dir, 'depends-on-parser.mjs')
+    writeFileSync(parser, 'process.on("SIGTERM", () => {})')
+    const before = `import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module';
+      Date.now = () => 100000; const calls = [];
+      cp.execFileSync = (command, args, options) => {
+        calls.push({ command, args, timeout: options.timeout, killSignal: options.killSignal, input: options.input });
+        if (options.killSignal === 'SIGKILL') throw Object.assign(new Error('parser killed'), { code: 'ETIMEDOUT', signal: 'SIGKILL' });
+        return '{"ids":[],"unparseable":[]}' };
+      syncBuiltinESMExports(); process.on('exit', () => process.stdout.write(JSON.stringify(calls)))`
+    const result = produce(p, { acquisitionStartedAt: 100000, deadlineAt: 100200 }, before)
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual([{ command: process.execPath, args: [parser],
+      timeout: 200, killSignal: 'SIGKILL', input: 'Depends-on: none' }])
     expect(json(`${p.prefix}.json`).at).toBe(at)
     expect(json(`${p.prefix}.project-state.json`).lastReason).toBe('refresh-timeout')
   })
