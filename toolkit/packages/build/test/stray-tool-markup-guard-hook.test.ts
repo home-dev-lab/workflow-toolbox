@@ -1,9 +1,42 @@
-import { HOOK_SPAWN_TIMEOUT_MS, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync as readCommittedFile } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { hookSandbox } from './helpers/hook-sandbox.js'
+
+const HOOK_SPAWN_TIMEOUT_MS = 30_000
+let sandbox = hookSandbox()
+const process: { execPath: string; env: Record<string, string | undefined> } = { execPath: 'node', env: {} }
+const tmpdir = () => '/fixture'
+const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
+const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
+const readdirSync = (path: string) => sandbox.fs.readdirSync(path) as string[]
+const readFileSync = (path: string, encoding: string): string => path.startsWith('/fixture')
+  ? String(sandbox.fs.readFileSync(path, encoding)) : readCommittedFile(path, 'utf8')
+const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
+const symlinkSync = (...args: Parameters<typeof sandbox.fs.symlinkSync>) => sandbox.fs.symlinkSync(...args)
+const messages = new Map<string, string | null>()
+beforeEach(() => { sandbox = hookSandbox(); messages.clear() })
+
+function spawnSync(binary: string, argv: string[], options: { input?: string; env?: Record<string, string | undefined>; encoding?: string; maxBuffer?: number }) {
+  expect(binary).toBe('node')
+  expect(argv).toEqual([HOOK])
+  let input
+  try { input = JSON.parse(options.input ?? '') } catch { input = null }
+  const run = (command: string, args: string[], opts: Record<string, unknown>) => {
+    expect(command).toBe('git')
+    const dir = args[1]!
+    expect(args).toEqual(['-C', dir, 'log', '-1', '--format=%ct%x00%B'])
+    expect(opts).toEqual({ encoding: 'utf8', timeout: 3000 })
+    const message = messages.get(sandbox.fs.realpathSync(dir))
+    return { status: message === undefined ? 128 : 0, stdout: `${message === null ? 978307200 : 1797120000}\0${message ?? ''}` }
+  }
+  const result = sandbox.run('wt-stray-tool-markup-guard-hook.mjs', input, options.env, [], {
+    'node:child_process': { spawnSync: run },
+    'node:os': { homedir: () => options.env?.HOME ?? '/fixture/home', tmpdir: () => '/fixture' },
+  })
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr }
+}
 
 // The multi-repository fixture runs twenty setup commands and three hook commands.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 23 + 5000
@@ -154,21 +187,10 @@ it.each(detectionCases)('pure detector: %j', async (text, expected) => {
   expect(findStrayToolMarkup(text)).toEqual(expected)
 })
 
-function git(dir: string, args: string[], extra = {}) {
-  const r = spawnSync('git', ['-C', dir, '-c', 'commit.gpgsign=false', ...args], {
-    encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...extra },
-  })
-  expect(r.status, r.stderr).toBe(0)
-}
 function repo(message: string, old = false, sub = '') {
   let dir = scratch()
   if (sub) { dir = join(dir, sub); mkdirSync(dir) }
-  git(dir, ['init'])
-  git(dir, ['config', 'user.name', 'Test'])
-  git(dir, ['config', 'user.email', 'test@example.invalid'])
-  const file = join(dir, 'message')
-  writeFileSync(file, message)
-  git(dir, ['commit', '--allow-empty', '-F', file], old ? { GIT_COMMITTER_DATE: '2001-01-01T00:00:00Z', GIT_AUTHOR_DATE: '2001-01-01T00:00:00Z' } : {})
+  messages.set(dir, old ? null : message)
   return dir
 }
 function bash(cwd: string, command: string) {
