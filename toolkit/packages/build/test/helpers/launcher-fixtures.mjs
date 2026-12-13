@@ -17,7 +17,7 @@ export function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const stateRoot = path.join(root, 'host'), livenessDir = path.join(root, 'live')
   mkdirSync(stateRoot); mkdirSync(livenessDir)
-  const options = { stateRoot, livenessDir, now: Date.now() }
+  const options = { stateRoot, livenessDir, now: Date.UTC(2026, 0, 15, 12) }
   options.monotonicClock = () => options.now
   const record = { owner: 'session', ownerSessionId: 'session', launcherAgentId: 'delegate',
     runId: '10-20', worktree: root, state: 'exited', exitedAt: new Date(options.now).toISOString(), exit: 0 }

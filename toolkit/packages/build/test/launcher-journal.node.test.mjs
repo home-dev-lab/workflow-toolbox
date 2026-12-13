@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, linkSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { test } from 'node:test'
-import { events, fixture, fresh, held, moduleUrl, repo } from './helpers/launcher-fixtures.mjs'
+import { test, fs, events, fixture, fresh, held, moduleUrl, repo } from './helpers/launcher-cases.mjs'
+const appendFileSync = (...args) => fs.appendFileSync(...args)
+const existsSync = (...args) => fs.existsSync(...args)
+const linkSync = (...args) => fs.linkSync(...args)
+const readFileSync = (...args) => fs.readFileSync(...args)
+const readdirSync = (...args) => fs.readdirSync(...args)
+const renameSync = (...args) => fs.renameSync(...args)
+const statSync = (...args) => fs.statSync(...args)
+const writeFileSync = (...args) => fs.writeFileSync(...args)
 
 function journalFile(f) {
   const file = path.join(f.box, 'delivery.journal')

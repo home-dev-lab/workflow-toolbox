@@ -9,14 +9,12 @@
 // stdin payload / fixture file and asserts stdout, stderr, and exit code — the "closest to real"
 // option, where a wiring regression (a hook that silently stops firing after a move) hides.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync, mkdirSync, utimesSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { spawnSync, files, process, Date, setNow, finalTextIsDeliveredByHarness, workflowRunDirForTranscript } from './helpers/hook-unit-host.mjs'
+const { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync, mkdirSync, utimesSync } = files
+const tmpdir = () => '/tmp'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
-// @ts-expect-error runtime JS module
-import { finalTextIsDeliveredByHarness, workflowRunDirForTranscript } from '../../../../plugin/bin/lib/subagent-delivery-shape.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const GUARD_HOOK = join(REPO_ROOT, 'plugin/bin/wt-outbound-guard-hook.mjs')
@@ -1663,4 +1661,18 @@ describe('single-run Workflow membership', () => {
     expect(r.code).toBe(2)
     expect(r.stderr).toContain('OUTBOUND CHECK')
   })
+})
+
+it.each([1768478400000, 1800014400000])('heartbeat retains the 24h equality and one millisecond either side at %s', (now) => {
+  setNow(now)
+  try {
+    const { env, dir } = guardEnv('wait-boundary')
+    writeFileSync(join(dir, 'sess.jsonl'), [-1, 0, 1].map((offset) => JSON.stringify({
+      t: 'waiting', agentId: `agent-${offset}`, name: `worker-${offset}`, artifact: `boundary-${offset}`,
+      path: '/synthetic/result', at: new Date(now - 86400000 + offset).toISOString(),
+    })).join('\n') + '\n')
+    const result = run(HEARTBEAT_HOOK, { hook_event_name: 'Stop', session_id: 'sess' }, env)
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({ systemMessage: 'Declared waits, unresolved:\n  - agent-0 — waiting for: boundary-0 @ /synthetic/result\n  - agent-1 — waiting for: boundary-1 @ /synthetic/result' })
+  } finally { setNow(1768478400000) }
 })

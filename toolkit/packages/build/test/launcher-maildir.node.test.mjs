@@ -1,10 +1,13 @@
-import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, writeSync } from 'node:fs'
+import { assert } from './helpers/unit-host.mjs'
 import path from 'node:path'
-import { test } from 'node:test'
-import { events, fixture, fresh, held, live, moduleUrl, scanner } from './helpers/launcher-fixtures.mjs'
+import { test, fs, process, events, fixture, fresh, held, live, moduleUrl, scanner, journalModule } from './helpers/launcher-cases.mjs'
+const mkdirSync = (...args) => fs.mkdirSync(...args)
+const readFileSync = (...args) => fs.readFileSync(...args)
+const readdirSync = (...args) => fs.readdirSync(...args)
+const renameSync = (...args) => fs.renameSync(...args)
+const writeFileSync = (...args) => fs.writeFileSync(...args)
+const writeSync = (...args) => fs.writeSync(...args)
 
-const journalModule = await import(moduleUrl('lib/host/launcher-journal.mjs'))
 const journalWrite = (...args) => writeSync(...args)
 
 test('Windows append after compaction retains completed frames through the write callback', (t) => {
