@@ -6,6 +6,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { competitorArgs, POSIX_STALENESS } from './helpers/suite-lock-platform.js'
 import { hermeticPath } from './helpers/hermetic-path.js'
+// @ts-expect-error ESM test module linker
+import { sourceFunctions } from '../../../test-support/source-functions.mjs'
+import path from 'node:path'
 import { acquireTestSuiteLock as acquireSuiteLock, suiteLockEnv } from './helpers/suite-lock-env.js'
 import { probePty, PTY_HELPER_SCRIPT, ptyUnavailableReason, spawnDiagnostics } from './helpers/environment-guards.js'
 // @ts-expect-error Plain ESM test-support script has no TypeScript declarations.
@@ -1166,10 +1169,10 @@ function registerSpawnShell2() {
 function registerSpawnShell3() {
   it('resolves a bare Windows name through PATHEXT and shells only when it lands on a shim', () => {
     const platform = 'win32' as const
-    expect(spawnNeedsShell('opencode', { platform, resolve: () => 'C:\\npm\\opencode.cmd' })).toBe(true)
-    expect(spawnNeedsShell('node', { platform, resolve: () => 'C:\\nodejs\\node.exe' })).toBe(false)
+    expect(virtualShellDecision().spawnNeedsShell('opencode', { platform, resolve: () => 'C:\\npm\\opencode.cmd' })).toBe(true)
+    expect(virtualShellDecision().spawnNeedsShell('node', { platform, resolve: () => 'C:\\nodejs\\node.exe' })).toBe(false)
     // Unresolvable: no shell, so spawn reports its own ENOENT instead of cmd.exe swallowing it.
-    expect(spawnNeedsShell('nowhere', { platform, resolve: () => null })).toBe(false)
+    expect(virtualShellDecision().spawnNeedsShell('nowhere', { platform, resolve: () => null })).toBe(false)
   })
 
 }
@@ -1177,7 +1180,7 @@ function registerSpawnShell3() {
 function registerSpawnShell4() {
   it('reads PATH and PATHEXT in order when resolving a bare name', () => {
     const seen: string[] = []
-    const needsShell = spawnNeedsShell('tool', {
+    const needsShell = virtualShellDecision().spawnNeedsShell('tool', {
       platform: 'win32',
       env: { PATH: ['/a', '/b'].join(delimiter), PATHEXT: '.EXE;.CMD' },
       exists: (candidate: string) => {
@@ -1195,7 +1198,7 @@ function registerSpawnShell4() {
 function registerSpawnShell5() {
   it('resolves an extensionless Windows path against PATHEXT', () => {
     const seen: string[] = []
-    const needsShell = spawnNeedsShell('C:\\tools\\opencode', {
+    const needsShell = virtualShellDecision().spawnNeedsShell('C:\\tools\\opencode', {
       platform: 'win32',
       env: { PATHEXT: '.EXE;.CMD' },
       exists: (candidate: string) => { seen.push(candidate); return candidate.endsWith('.CMD') },
@@ -1204,6 +1207,16 @@ function registerSpawnShell5() {
     expect(seen).toEqual(['C:\\tools\\opencode.EXE', 'C:\\tools\\opencode.CMD'])
   })
 
+}
+
+function virtualShellDecision() {
+  return sourceFunctions(join(ROOT, 'plugin/bin/lib/suite-lock.mjs'), [
+    'spawnNeedsShell', 'resolveWindowsExecutable', 'windowsExecutableInDirectories',
+  ], {
+    path, process: { platform: 'linux', env: {} }, WINDOWS_SHELL_EXTENSIONS: new Set(['.cmd', '.bat']),
+    hasWindowsPath: (name: string) => name.includes('/') || name.includes('\\'),
+    statSync: () => { throw new Error('filesystem access forbidden') },
+  })
 }
 
 function registerSpawnShell6() {
