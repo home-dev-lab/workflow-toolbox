@@ -1,0 +1,16 @@
+// Integration: real file leases, journal persistence, process liveness and Linux procfs peaks require the host.
+import { spawnSync } from 'node:child_process'
+import { it } from 'vitest'
+
+const { resourceCases } = await import(new URL('../../../test-support/suite-lock-resources.selftest.mjs', import.meta.url).href)
+const integrationCases = /journal|old rows|admission|event loop|status|lease|acquisition|first census|release|telemetry serialization/
+for (const [name, test] of resourceCases) if (integrationCases.test(name)) it(name, test)
+
+const { resourceChurnCases } = await import(new URL('../../../test-support/suite-lock-resources-churn.selftest.mjs', import.meta.url).href)
+for (const [name, test] of resourceChurnCases) it(name, async (context) => {
+  for (const command of ['bash', 'setpriv', 'getconf']) {
+    const probe = spawnSync(command, ['--version'], { encoding: 'utf8' })
+    if ((probe.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') context.skip(`${command} is not installed; real process-tree evidence is unavailable`)
+  }
+  await test()
+}, 30000)

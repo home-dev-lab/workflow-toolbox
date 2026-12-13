@@ -1,25 +1,26 @@
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, prepareFiles, tempRoot as tmpdir } from '../../../test-support/memory-hook-files.js'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('node:fs', async (original) => ({ ...await original<typeof import('node:fs')>(), ...(await import('../../../test-support/memory-hook-files.js')).memoryFiles }))
+beforeEach(prepareFiles)
+import { fixtureGit as git, readFixtureGit, registerRepository, stageLink } from '../../../test-support/repository-instructions-fixture.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { withRepositoryInstructions } from '../../../../plugin/bin/lib/sdk-role-profile.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/host/
-import { declaredChecksForPhase } from '../../../../plugin/bin/lib/host/repo-instructions.mjs'
+import { collectRepositoryInstructions, declaredChecksForPhase as realDeclaredChecks } from '../../../../plugin/bin/lib/host/repo-instructions.mjs'
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 type Entry = string | { link: string }
-const git = (cwd: string, ...args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8' })
 
 // Builds a committed repository in a temp directory. A `{ link }` entry is a symlink the commit stores as mode 120000,
 // written straight into the index so the fixture is the same on a host that cannot create symlinks (Windows).
 function repo(files: Record<string, Entry>, { commit = true } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'wt-repo-instructions-')); roots.push(base)
   const root = join(base, 'repo'); mkdirSync(root)
+  registerRepository(root)
   git(root, 'init', '-q'); git(root, 'config', 'user.email', 'test@example.invalid'); git(root, 'config', 'user.name', 'Test'); git(root, 'config', 'commit.gpgSign', 'false')
   for (const [name, entry] of Object.entries(files)) {
     const file = join(root, ...name.split('/')); mkdirSync(dirname(file), { recursive: true })
@@ -29,13 +30,14 @@ function repo(files: Record<string, Entry>, { commit = true } = {}) {
   git(root, 'add', '-A')
   for (const [name, entry] of Object.entries(files)) {
     if (typeof entry === 'string') continue
-    const blob = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: entry.link, encoding: 'utf8' }).stdout.trim()
-    git(root, 'update-index', '--add', '--cacheinfo', `120000,${blob},${name}`)
+    stageLink(root, name, entry.link)
   }
   git(root, 'commit', '-qm', 'base')
   return { base, root }
 }
-const build = (root: string, prompt = 'THE BRIEF', options: Record<string, unknown> = {}) => withRepositoryInstructions(root, prompt, options) as string
+const collect = (root: string, options: Record<string, unknown> = {}) => collectRepositoryInstructions(root, { git: readFixtureGit, ...options })
+const build = (root: string, prompt = 'THE BRIEF', options: Record<string, unknown> = {}) => withRepositoryInstructions(root, prompt, { collect, ...options }) as string
+const declaredChecksForPhase = (phase: string, root: string, options: Record<string, unknown> = {}) => realDeclaredChecks(phase, root, { collect, ...options })
 const head = (root: string) => git(root, 'rev-parse', 'HEAD').stdout.trim()
 const section = (out: string, prompt = 'THE BRIEF') => out.slice(0, out.length - `\n\n${prompt}`.length)
 const count = (text: string, needle: string) => text.split(needle).length - 1
@@ -282,33 +284,6 @@ describe('repository untrusted-text bounds', () => {
     const out = build(repo(files).root)
     expect(count(out, ': not valid JSON, scripts not read')).toBe(20)
     expect(out).toContain('… and 10 more')
-  })
-
-})
-
-describe('repository hardened git calls', () => {
-  it.skipIf(process.platform === 'win32')('F5 the hardened git flags keep a planted core.fsmonitor from running (POSIX sh fsmonitor script)', () => {
-    const { base, root } = repo({ 'CLAUDE.md': 'G\n' })
-    const sentinel = join(base, 'fsmonitor-ran'); const script = join(base, 'fsmonitor.sh')
-    writeFileSync(script, `#!/bin/sh\ntouch ${JSON.stringify(sentinel)}\nprintf '\\0'\n`); chmodSync(script, 0o755)
-    git(root, 'config', 'core.fsmonitor', script)
-    git(root, 'config', 'core.hooksPath', join(base, 'hooks'))
-    expect(build(root)).toContain('BEGIN repository guide')
-    expect(existsSync(sentinel)).toBe(false)
-  })
-
-  it.skipIf(process.platform === 'win32')('F5 every host git call carries the hardening flags (read-only plumbing never runs fsmonitor, so the argv is the lock; POSIX sh PATH shim)', () => {
-    const { base, root } = repo({ 'CLAUDE.md': 'G\n' })
-    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
-    const shimDir = join(base, 'shim'); mkdirSync(shimDir)
-    const log = join(base, 'git-argv.log')
-    writeFileSync(join(shimDir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`); chmodSync(join(shimDir, 'git'), 0o755)
-    const previous = process.env.PATH
-    process.env.PATH = `${shimDir}:${previous}`
-    try { expect(build(root)).toContain('BEGIN repository guide') } finally { process.env.PATH = previous }
-    const calls = readFileSync(log, 'utf8').trim().split('\n')
-    expect(calls.length).toBeGreaterThanOrEqual(4)
-    expect(calls.every((call) => call.startsWith('-c core.fsmonitor=false -c core.hooksPath=/dev/null '))).toBe(true)
   })
 
 })

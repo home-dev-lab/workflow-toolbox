@@ -1,3 +1,4 @@
+// Integration: only the installed Claude host can certify plugin schemas and accepted userConfig types.
 import { afterAll, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'

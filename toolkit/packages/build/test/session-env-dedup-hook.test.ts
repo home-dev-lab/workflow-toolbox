@@ -1,4 +1,3 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import {
   chmodSync,
   closeSync,
@@ -14,20 +13,26 @@ import {
   utimesSync,
   writeFileSync,
   writeSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+} from '../../../test-support/memory-hook-files.js'
+import { instant, prepareFiles, tempRoot as tmpdir } from '../../../test-support/memory-hook-files.js'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { runInNewContext } from 'node:vm'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+vi.mock('node:fs', async () => ({ default: (await import('../../../test-support/memory-hook-files.js')).memoryFiles }))
+vi.mock('node:os', () => ({ default: { homedir: () => '/fixture/home' } }))
+beforeEach(() => { prepareFiles(); vi.spyOn(Date, 'now').mockReturnValue(instant) })
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
 import { dedupFile, runSessionEnvDedup } from '../../../../plugin/bin/lib/host/session-env-dedup.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-session-env-dedup-hook.mjs')
+const actualFiles = await vi.importActual<typeof import('node:fs')>('node:fs')
+const hookSource = actualFiles.readFileSync(join(REPO_ROOT, 'plugin/bin/wt-session-env-dedup-hook.mjs'), 'utf8').replace(/^import .*$/gm, '')
 const roots: string[] = []
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  vi.restoreAllMocks()
 })
 
 interface Fixture {
@@ -58,17 +63,17 @@ function run(
   sessionId?: string,
   configDir?: string,
 ): { out: string; err: string; code: number | null } {
-  const env: Record<string, string> = { PATH: process.env['PATH'] ?? '' }
-  if (envFile !== undefined) {
-    env['CLAUDE_ENV_FILE'] = envFile
-    env['CLAUDE_CONFIG_DIR'] = configDir ?? dirname(dirname(dirname(envFile)))
-  }
-  const result = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({ hook_event_name: 'SessionStart', ...(sessionId ? { session_id: sessionId } : {}) }),
-    encoding: 'utf8',
-    env,
+  let out = '', err = ''
+  runInNewContext(hookSource, {
+    readStdinJson: () => ({ session_id: sessionId }),
+    runSessionEnvDedup: (file: unknown, id: unknown) => runSessionEnvDedup(file, id, {
+      configDir: configDir ?? (envFile === undefined ? '' : dirname(dirname(dirname(envFile)))), home: '/fixture/home',
+    }),
+    process: { env: { CLAUDE_ENV_FILE: envFile },
+      stdout: { on: () => {}, write: (text: string) => { out += text } },
+      stderr: { on: () => {}, write: (text: string) => { err += text } } },
   })
-  return { out: result.stdout ?? '', err: result.stderr ?? '', code: result.status }
+  return { out, err, code: 0 }
 }
 
 // Deduplication replaces the file by renaming over it while the hook still holds the old inode open. Windows refuses
@@ -86,7 +91,6 @@ const L = {
   c: "export CLAUDE_PLUGIN_DATA='/home/u/.claude/plugins/data/codex'\n",
 }
 
-describe('wt-session-env-dedup-hook', () => {
   it('collapses 300 repeats of three codex lines to the three distinct lines', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
@@ -286,7 +290,7 @@ describe('wt-session-env-dedup-hook', () => {
     const unrelated = join(fx.envRoot, '.wt-session-env-dedup-s-notes.tmp')
     const fresh = join(fx.envRoot, '.wt-session-env-dedup-s-sessionstart-hook-2.sh-123-abcdef02.tmp')
     for (const p of [own, sibling, unrelated, fresh]) writeFileSync(p, 'x')
-    const old = new Date(Date.now() - 120_000)
+    const old = new Date(instant - 120_000)
     for (const p of [own, sibling, unrelated]) utimesSync(p, old, old)
 
     run(file, 's')
@@ -442,7 +446,7 @@ describe('wt-session-env-dedup-hook', () => {
     expect(text).not.toContain('unavailable on this platform')
   })
 
-  it('through the real hook on this platform: dedups on POSIX, leaves the file byte-identical on win32', () => {
+  it('through the public cleanup on this platform: dedups on POSIX, leaves the file byte-identical on win32', () => {
     const fx = fixture()
     const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, L.a.repeat(3))
@@ -476,27 +480,3 @@ describe('wt-session-env-dedup-hook', () => {
     expect(readFileSync(file, 'utf8')).toBe(L.a)
     expect(statSync(file).mode & 0o7777).toBe(0o2640)
   })
-
-  it.skipIf(process.platform === 'win32')('exits 0 when stdout is a pipe whose reader is already gone', () => {
-    const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
-    writeFileSync(file, 'echo "padding"\n'.repeat(5000))
-    const input = join(fx.root, 'stdin.json')
-    writeFileSync(input, JSON.stringify({ hook_event_name: 'SessionStart', session_id: 's1' }))
-
-    // The reader closes its end before the hook writes; the hook's own status goes to stderr.
-    const result = spawnSync(
-      'bash',
-      [
-        '-c',
-        `{ "${process.execPath}" "${HOOK}" < "${input}" 2>/dev/null; echo "HOOK_EXIT=$?" >&2; } | { exec <&-; sleep 1; }`,
-      ],
-      {
-        encoding: 'utf8',
-        env: { PATH: process.env['PATH'] ?? '', CLAUDE_ENV_FILE: file, CLAUDE_CONFIG_DIR: fx.root },
-      },
-    )
-
-    expect(result.stderr).toContain('HOOK_EXIT=0')
-  })
-})

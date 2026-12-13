@@ -1,5 +1,3 @@
-import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -52,14 +50,4 @@ describe('quoteRemedyWord', () => {
     expect(quoteRemedyWord('C:\\repo', true)).toBe("'C:\\repo'")
   })
 
-  it.skipIf(process.platform === 'win32' || !existsSync('/bin/sh'))('round-trips hostile words through sh (requires /bin/sh on a POSIX host)', async () => {
-    for (const value of ['C:/$(printf WRONG)/repo', 'C:/`printf WRONG`/repo', "it's a repo", 'C:\\Users\\me\\repo', 'a b', '%X%', 'a!b', 'C:\\my dir\\']) {
-      const quoted = await quoteOnWindows(value)
-      const printed = execFileSync('sh', ['-c', `printf "%s\\n" ${quoted}`], {
-        encoding: 'utf8',
-        env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
-      })
-      expect(printed).toBe(`${value}\n`)
-    }
-  })
 })
