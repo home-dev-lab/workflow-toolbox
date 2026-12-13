@@ -1,3 +1,4 @@
+// Integration: real Git SSH signatures and GitHub's bash -e execution are the behavior under test.
 // signatures-workflow-step.test.ts — behaviour lock for the shell script embedded in
 // .github/workflows/signatures.yml's "Verify every commit in the range is signed" step.
 //
@@ -189,7 +190,6 @@ describe('signatures.yml verification step — trusted checker', () => {
   })
 })
 
-describe('signatures.yml verification step — new-branch merge-base fallback', () => {
   it('catches an unsigned ancestor under a signed tip on a brand-new branch (the bypass a review found)', () => {
     const root = initSignableRepo('newbranch-catch')
     commit(root, 'f.txt', 'a', 'main c1 signed', true)
@@ -271,8 +271,6 @@ describe('signatures.yml verification step — new-branch merge-base fallback', 
     expect(code).toBe(0)
     expect(out).toContain('checking the tip commit only')
   })
-})
-
 describe('signatures.yml verification step — the reverted -e defect stays fixed', () => {
   it('reports an ordinary unsigned-tip finding under `bash -e`, never a silently swallowed exit', () => {
     const root = initSignableRepo('e-flag-lock')

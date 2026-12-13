@@ -16,15 +16,13 @@
 // nothing for a following command to chain onto; the test proves that by trying to smuggle
 // one in and showing it has no effect on the captured .exit file.)
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { spawnSync, treeSignature, Date } from './helpers/gate-runner-fixture.js'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, realpathSync, writeFileSync, chmodSync, symlinkSync, unlinkSync, openSync, closeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { treeSignature } from '../../../../plugin/bin/lib/gate-evidence.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/bin/wt-run-gate.mjs')
@@ -50,7 +48,7 @@ function gateRepo() {
   const root = mkDir()
   const state = mkDir()
   const git = (...args: string[]) => {
-    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } })
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', env: { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } })
     if (result.status !== 0) throw new Error(result.stderr)
   }
   mkdirSync(join(root, 'plugin'), { recursive: true })
@@ -60,7 +58,7 @@ function gateRepo() {
   git('config', 'commit.gpgsign', 'false')
   git('add', '.')
   git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'base')
-  return { root, env: { ...process.env, WT_GUARD_JOURNAL_DIR: state } }
+  return { root, env: { WT_GUARD_JOURNAL_DIR: state } }
 }
 
 function recordGate(root: string, env: NodeJS.ProcessEnv, name: string, exit = 0) {

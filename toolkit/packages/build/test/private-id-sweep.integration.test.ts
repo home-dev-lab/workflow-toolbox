@@ -1,3 +1,4 @@
+// integration: audits Git's actual shipped population against the running account's home; synthetic inputs cannot prove this repository is clean.
 // private-id-sweep.test.ts — no private tracker identifier and no machine home path on a shipped surface.
 //
 // This repo's task tracker (a self-hosted Planka board) assigns 19-digit numeric

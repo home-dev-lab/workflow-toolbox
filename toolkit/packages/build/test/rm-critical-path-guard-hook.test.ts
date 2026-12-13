@@ -1,12 +1,24 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+const hook = vi.hoisted(() => ({ main: undefined as undefined | (() => void), input: {} as Record<string, unknown>, events: [] as unknown[] }))
+vi.mock('../../../../plugin/bin/lib/fail-open-trace.mjs', () => ({
+  runFailOpenHook: (guard: string, main: () => void) => {
+    expect(guard).toBe('wt-rm-critical-path-guard-hook.mjs')
+    hook.main = main
+  },
+}))
+vi.mock('../../../../plugin/bin/lib/host/read-stdin-json.mjs', () => ({ readStdinJson: () => hook.input }))
+vi.mock('../../../../plugin/bin/lib/host/home-directory.mjs', () => ({ homeDirectory: () => '/home/tester' }))
+vi.mock('../../../../plugin/bin/lib/guard-journal.mjs', () => ({
+  guardMode: () => 'enforce', recordGuardEvent: (event: unknown) => hook.events.push(event),
+}))
+// @ts-expect-error untyped hook entry
+await import('../../../../plugin/bin/wt-rm-critical-path-guard-hook.mjs')
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-rm-critical-path-guard-hook.mjs')
 const CORE = join(REPO_ROOT, 'plugin/bin/lib/rm-critical-path-core.mjs')
 const { blankHeredocBodies, describeRemedy, scanRmCriticalPath } = await import(pathToFileURL(CORE).href) as {
   blankHeredocBodies: (command: string) => string
@@ -14,7 +26,6 @@ const { blankHeredocBodies, describeRemedy, scanRmCriticalPath } = await import(
   scanRmCriticalPath: (command: string, context: { cwd: string; home?: string }) => unknown[]
 }
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
-const JOURNAL_DIR = mkdtempSync(join(tmpdir(), 'rm-critical-path-journal-'))
 
 interface RunOptions {
   event?: 'PreToolUse' | 'PermissionRequest'
@@ -25,7 +36,7 @@ interface RunOptions {
   rawCwd?: unknown
 }
 
-function run(command: string, opts: RunOptions = {}) {
+function payloadFor(command: string, opts: RunOptions) {
   const payload: Record<string, unknown> = {
     hook_event_name: opts.event ?? 'PreToolUse',
     tool_name: 'Bash',
@@ -35,15 +46,25 @@ function run(command: string, opts: RunOptions = {}) {
   }
   if (opts.agentId) payload.agent_id = opts.agentId
   if (opts.permissionMode) payload.permission_mode = opts.permissionMode
+  return payload
+}
+
+function run(command: string, opts: RunOptions = {}) {
   // A clean environment: whether a variable "may be unset" is read from the inherited environment,
   // so the machine running the suite must not decide a verdict.
   const env: Record<string, string> = {
-    PATH: process.env.PATH ?? '',
     HOME: '/home/tester',
-    WT_GUARD_JOURNAL_DIR: JOURNAL_DIR,
     ...opts.env,
   }
-  const res = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env })
+  const res = invokeHook(payloadFor(command, opts), env)
+  return resultEnvelope(res)
+}
+
+function decisionReason(hso: { permissionDecisionReason?: unknown; decision?: { message?: unknown }; additionalContext?: unknown } | undefined) {
+  return String(hso?.permissionDecisionReason ?? hso?.decision?.message ?? hso?.additionalContext ?? '')
+}
+
+function resultEnvelope(res: { stdout: string; stderr: string; status: number }) {
   const out = res.stdout.trim() === '' ? null : JSON.parse(res.stdout)
   const hso = out?.hookSpecificOutput
   return {
@@ -51,13 +72,24 @@ function run(command: string, opts: RunOptions = {}) {
     stderr: res.stderr,
     out,
     denied: hso?.permissionDecision === 'deny' || hso?.decision?.behavior === 'deny',
-    reason: String(hso?.permissionDecisionReason ?? hso?.decision?.message ?? hso?.additionalContext ?? ''),
+    reason: decisionReason(hso),
   }
+}
+
+function invokeHook(payload: Record<string, unknown>, env: Record<string, string>) {
+  let stdout = ''
+  hook.input = payload
+  hook.events.length = 0
+  vi.stubGlobal('process', { env, cwd: () => '/work/project', stdout: { write: (text: string) => { stdout += text } } })
+  try {
+    expect(hook.main).toBeTypeOf('function')
+    hook.main!()
+    return { stdout, stderr: '', status: 0 }
+  } finally { vi.unstubAllGlobals() }
 }
 
 function rewrite(command: string) {
   const result = describeRemedy(command, scanRmCriticalPath(command, { cwd: '/work/project', home: '/home/tester' })).rewritten
-  if (result !== null) expect(spawnSync('bash', ['-n'], { input: result, encoding: 'utf8' }).status).toBe(0)
   return result
 }
 

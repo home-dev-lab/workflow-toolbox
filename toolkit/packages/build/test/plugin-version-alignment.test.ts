@@ -1,21 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
+import { git, mkdirSync, mkdtempSync, resetVersionFixture, rmSync, runVersionHook, tmpdir, writeFileSync } from './helpers/version-guard-fixture.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CHECKER = join(REPO_ROOT, 'plugin/bin/lib/plugin-version-alignment.mjs')
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-version-guard-hook.mjs')
-const HERMETIC = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
 const made: string[] = []
-
-function git(cwd: string, ...args: string[]) {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...HERMETIC } })
-  if (result.status !== 0) throw new Error(result.stderr)
-  return result.stdout
-}
+beforeEach(resetVersionFixture)
 
 function write(root: string, file: string, body: string) {
   const target = join(root, file)
@@ -50,12 +42,8 @@ function singleCarrierRepo() {
 }
 
 function runHook(cwd: string, command = 'git commit -m x', mode?: string, payload: Record<string, unknown> | string = {}, extraEnv: NodeJS.ProcessEnv = {}) {
-  const result = spawnSync(process.execPath, [HOOK], {
-    cwd,
-    encoding: 'utf8',
-    input: typeof payload === 'string' ? payload : JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd, tool_input: { command }, ...payload }),
-    env: { ...process.env, ...HERMETIC, CLAUDE_CONFIG_DIR: join(cwd, '.claude'), CLAUDE_PLUGIN_DATA: join(cwd, '.plugin-data'), WT_VERSION_GUARD_MODE: mode, ...extraEnv },
-  })
+  const input = typeof payload === 'string' ? payload : JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd, tool_input: { command }, ...payload })
+  const result = runVersionHook(cwd, input, { WT_VERSION_GUARD_MODE: mode, ...extraEnv })
   if (result.stdout) expect(JSON.parse(result.stdout).hookSpecificOutput.hookEventName).toBe('PreToolUse')
   return result
 }
