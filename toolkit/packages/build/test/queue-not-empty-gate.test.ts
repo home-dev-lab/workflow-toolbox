@@ -1,19 +1,12 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { spawnSync as unboundedGitSpawn } from 'node:child_process'
-import { appendFileSync, mkdtempSync, mkdirSync, existsSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs'
+import { spawnSync, Date, vi, registeredWorktrees, scanLiveLaneProcesses, laneHostDir, inspectProcess, fixtureProcess as process, appendFileSync, mkdirSync, writeFileSync, utimesSync } from './helpers/queue-gate-fixture.js'
+import { mkdtempSync, existsSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
-// @ts-expect-error TS7016 -- lane-live-scan.mjs is a shipped plain-JS plugin script.
-import { registeredWorktrees, scanLiveLaneProcesses } from '../../../../plugin/bin/lib/lane-live-scan.mjs'
-// @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
-// @ts-expect-error ESM runtime module
-import { inspectProcess } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = process.env.WT_QUEUE_GATE_HOOK || join(REPO_ROOT, 'plugin/bin/wt-queue-not-empty-gate-hook.mjs')
@@ -132,33 +125,8 @@ function blockText(r: { stdout: string }): string {
   }
 }
 
-function registerRealWorktreeCase() {
-  it('enumerates a real repository and its linked worktree through git, without a wall-clock bound', () => {
-    const root = mkRoot('real-git-worktrees')
-    const repo = join(root, 'repo')
-    const lane = join(root, 'lane')
-    mkdirSync(repo)
-    const git = (args: string[]) => expect(spawnSync('git', ['-c', 'commit.gpgSign=false', ...args], { cwd: repo }).status).toBe(0)
-    git(['init', '--quiet'])
-    writeFileSync(join(repo, 'seed.txt'), 'seed', 'utf8')
-    git(['add', 'seed.txt'])
-    git(['-c', 'user.email=queue-gate@example.test', '-c', 'user.name=Queue Gate', 'commit', '--quiet', '-m', 'seed'])
-    git(['worktree', 'add', '--quiet', '-b', 'lane-branch', lane])
-    // The real spawn, with only the 1 s production timeout removed: this lock proves parsing of
-    // real git output, and a slow host must not decide it.
-    const untimedSpawn = (command: string, args: string[], options: Record<string, unknown>) => {
-      const untimed = { ...options }
-      delete untimed.timeout
-      return unboundedGitSpawn(command, args, untimed)
-    }
-    const scan = registeredWorktrees(repo, { spawnSyncImpl: untimedSpawn })
-    expect(scan.status).toBe('known')
-    // realpathSync.native, not realpathSync: on Windows the temp directory can be an 8.3 short
-    // name (C:\Users\RUNNER~1\…) that only the native call expands, while git reports the long one.
-    const canonical = (path: string) => realpathSync.native(path)
-    expect(scan.worktrees.map(canonical)).toEqual([canonical(repo), canonical(lane)])
-  })
-}
+// The real-Git output contract lives in queue-not-empty-gate.integration.test.ts.
+function registerRealWorktreeCase() {}
 
 function registerUnavailableWorktreeCases() {
   it('returns unknown when git is unavailable', () => {

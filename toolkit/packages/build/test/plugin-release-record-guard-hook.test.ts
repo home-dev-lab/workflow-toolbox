@@ -13,32 +13,29 @@
 // that becomes unreachable turns this suite red for a reason that has nothing to do with the code
 // (measured on this machine, and it cost an evening).
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, tmpdir, git, resetVersionFixture, runVersionHook } from './helpers/version-guard-fixture.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { deepStrictEqual } from 'node:assert'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-plugin-release-record-guard-hook.mjs')
 
-const HERMETIC = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+beforeEach(resetVersionFixture)
+
+// The old call sites retain the whole entry contract, but no child is started.
+function spawnSync(program: string, args: string[], options: { cwd: string; input: string; encoding: string }) {
+  deepStrictEqual(program, process.execPath)
+  deepStrictEqual(args, [HOOK])
+  deepStrictEqual(options.encoding, 'utf8')
+  return runVersionHook(options.cwd, options.input, {}, 'wt-plugin-release-record-guard-hook.mjs')
+}
 
 const made: string[] = []
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true })
 })
-
-function git(cwd: string, ...args: string[]) {
-  const res = spawnSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, ...HERMETIC },
-  })
-  if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`)
-  return res.stdout
-}
 
 function write(root: string, rel: string, body: string) {
   const abs = join(root, rel)
@@ -62,17 +59,9 @@ function pluginRepo(): string {
 }
 
 function run(cwd: string, command = 'git commit -m x') {
-  const res = spawnSync(process.execPath, [HOOK], {
-    cwd,
-    input: JSON.stringify({
-      hook_event_name: 'PreToolUse',
-      tool_name: 'Bash',
-      cwd,
-      tool_input: { command },
-    }),
-    encoding: 'utf8',
-    env: { ...process.env, ...HERMETIC },
-  })
+  const res = runVersionHook(cwd, JSON.stringify({
+    hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd, tool_input: { command },
+  }), {}, 'wt-plugin-release-record-guard-hook.mjs')
   return {
     // WARN-ONLY by design: this guard must never emit a deny decision.
     warned: res.stdout.includes('hookSpecificOutput'),
