@@ -200,6 +200,9 @@ function credentialProgram() {
   return credentialProbe.replace("from process.env.PROXY_MODULE", `from ${JSON.stringify(process.env.WT_TEST_PROXY_MODULE ?? new URL('lane-egress-proxy.mjs', host).href)}`) + `
 import net from 'node:net';
 const sockets = new Set(); const messages = [];
+const terminalPhase = process.env.MALFORMED === '1' ? 'unavailable' : 'stop';
+let terminalObserved;
+const terminalEvent = new Promise(resolve=>{terminalObserved=resolve});
 const observationModule = new URL('lane-all-429.mjs', ${JSON.stringify(new URL('lane-egress-proxy.mjs', host).href)});
 const { createModelObservation } = await import(observationModule);
 const parent = createModelObservation({appendLine:line=>messages.push(line),onStop:(code,line)=>messages.push(line+'\\nEXIT='+code)});
@@ -214,14 +217,21 @@ const upstream = net.createServer(socket => {
 });
 upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
 const bridge = createEndpointRelay({host:'127.0.0.1',port:upstream.address().port,connections:sockets,minimum:1,
- observe:event=>{messages.push(event);parent.observe(event)}});
+ observe:event=>{messages.push(event);parent.observe(event);if(event.phase===terminalPhase)terminalObserved()}});
 bridge.listen(0,'127.0.0.1'); await once(bridge,'listening');
 const client = net.connect(bridge.address().port,'127.0.0.1'); sockets.add(client);
 client.on('data',()=>{}); client.on('error',()=>{}); await once(client,'connect');
 client.write('POST /v1/messages HTTP/1.1\\r\\nHost: localhost\\r\\nAuthorization: Bearer AUTH-SEED-TEST\\r\\nContent-Length: 14\\r\\n\\r\\nBODY-SEED-TEST');
-await new Promise(resolve=>setTimeout(resolve,40));
-console.log(JSON.stringify(messages));
-for(const socket of sockets) socket.destroy(); bridge.close(); upstream.close();
+let timer;
+try {
+  await Promise.race([terminalEvent, new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(new Error('Timed out waiting for relay '+terminalPhase+' event')),10000);
+  })]);
+  console.log(JSON.stringify(messages));
+} finally {
+  clearTimeout(timer);
+  for(const socket of sockets) socket.destroy(); bridge.close(); upstream.close();
+}
 `
 }
 
@@ -233,7 +243,7 @@ async function capturedProbe(malformed, env = process.env) {
   child.stdout.on('data', (bytes) => { output += bytes })
   child.stderr.on('data', (bytes) => { output += bytes })
   const [code] = await once(child, 'close')
-  assert.equal(code, 0)
+  assert.equal(code, 0, output)
   return output
 }
 
