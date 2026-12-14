@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { artifactContextFixture } from './helpers/artifact-context-fixture.js'
 
@@ -39,7 +40,7 @@ describe('artifact server SessionStart context', () => {
 
 function announcedArgs(command: string, report: string) {
   const match = /^node "([^"]+)" url "<absolute-file-path>" --remote$/.exec(command)
-  expect(match?.[1]).toBe(new URL('../../../../plugin/bin/wt-artifact-server.mjs', import.meta.url).pathname)
+  expect(match?.[1]).toBe(fileURLToPath(new URL('../../../../plugin/bin/wt-artifact-server.mjs', import.meta.url)))
   return ['url', report, '--remote']
 }
 
