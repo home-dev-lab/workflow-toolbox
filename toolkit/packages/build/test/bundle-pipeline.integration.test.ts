@@ -1,3 +1,4 @@
+// integration: proves real esbuild compilation, module evaluation, and pipeline-spec round trips.
 // bundle-pipeline.test.ts — integration tests for bundlePipeline (real esbuild), modeled on
 // bundle.test.ts's structure.
 //
