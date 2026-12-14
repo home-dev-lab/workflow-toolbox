@@ -11,7 +11,8 @@ import * as lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 // @ts-expect-error runtime JavaScript under plugin/
 import { createSuiteLockBroker } from '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs'
 // @ts-expect-error runtime JavaScript under plugin/
-import { ensureLightCounter, ensureP0Counter, readAdmissionCounter, readLightCounter, readP0Counter, recordAdmissionGrant, recordP0Grant, removeTicket, takeTicket } from '../../../../plugin/bin/lib/host/suite-lock-queue.mjs'
+import { ensureLightCounter, ensureP0Counter, readAdmissionCounter, readLightCounter, readP0Counter, recordAdmissionGrant, recordP0Grant, removeTicket } from '../../../../plugin/bin/lib/host/suite-lock-queue.mjs'
+import { takeTicket } from './helpers/deep-status-ticket.js'
 // @ts-expect-error runtime JavaScript under plugin/
 import { orderSuiteLockTickets, P0_BYPASS_MAX_GRANTS } from '../../../../plugin/bin/lib/suite-lock-order.mjs'
 // @ts-expect-error runtime JavaScript under plugin/

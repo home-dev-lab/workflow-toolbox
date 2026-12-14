@@ -7,7 +7,10 @@ const tmpdir = () => '/virtual/tmp'
 const Date = fixedDate()
 const process = { env: sandboxEnv, execPath: '/virtual/node', platform: 'linux' }
 import { readFileSync as readRepositoryFile } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+import { join as nativeJoin } from 'node:path'
+const { dirname } = virtualPath()
+const join = (...parts: string[]) => parts[0] === REPO_ROOT ? nativeJoin(...parts) : virtualPath().join(...parts)
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'

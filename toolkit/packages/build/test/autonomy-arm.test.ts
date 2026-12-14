@@ -7,12 +7,14 @@ const Date = fixedDate()
 const process: { env: NodeJS.ProcessEnv; execPath: string } = { env: sandboxEnv, execPath: '/virtual/node' }
 import { createHash } from 'node:crypto'
 const tmpdir = () => '/virtual/tmp'
-import { join, resolve } from 'node:path'
+import { resolve as nativeResolve } from 'node:path'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+const { join, resolve } = virtualPath()
 import { fileURLToPath } from 'node:url'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
-const ARM = resolve(HERE, '../../../../plugin/bin/wt-autonomy-arm.mjs')
-const WATCH = resolve(HERE, '../../../../plugin/bin/wt-autonomy-watch.mjs')
+const ARM = nativeResolve(HERE, '../../../../plugin/bin/wt-autonomy-arm.mjs')
+const WATCH = nativeResolve(HERE, '../../../../plugin/bin/wt-autonomy-watch.mjs')
 
 const roots: string[] = []
 afterEach(() => {

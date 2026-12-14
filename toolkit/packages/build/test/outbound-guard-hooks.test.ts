@@ -12,16 +12,18 @@
 import { spawnSync, files, process, Date, setNow, finalTextIsDeliveredByHarness, workflowRunDirForTranscript } from './helpers/hook-unit-host.mjs'
 const { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync, mkdirSync, utimesSync } = files
 const tmpdir = () => '/tmp'
-import { join } from 'node:path'
+import { join as nativeJoin } from 'node:path'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+const { join } = virtualPath()
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const GUARD_HOOK = join(REPO_ROOT, 'plugin/bin/wt-outbound-guard-hook.mjs')
-const SCAN = join(REPO_ROOT, 'plugin/bin/wt-spawn-registry-scan.mjs')
-const SESSION_START_HOOK = join(REPO_ROOT, 'plugin/bin/wt-session-start-registry-hook.mjs')
-const HEARTBEAT_HOOK = join(REPO_ROOT, 'plugin/bin/wt-registry-heartbeat-hook.mjs')
-const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const GUARD_HOOK = nativeJoin(REPO_ROOT, 'plugin/bin/wt-outbound-guard-hook.mjs')
+const SCAN = nativeJoin(REPO_ROOT, 'plugin/bin/wt-spawn-registry-scan.mjs')
+const SESSION_START_HOOK = nativeJoin(REPO_ROOT, 'plugin/bin/wt-session-start-registry-hook.mjs')
+const HEARTBEAT_HOOK = nativeJoin(REPO_ROOT, 'plugin/bin/wt-registry-heartbeat-hook.mjs')
+const PLUGIN_MANIFEST = nativeJoin(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
 const roots: string[] = []
 afterEach(() => {

@@ -14,11 +14,13 @@ import {
   writeFileSync,
   tmpdir,
 } from '../../../test-support/memory-files.js'
-import { join } from 'node:path'
+import { join as nativeJoin } from 'node:path'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+const { join } = virtualPath()
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const SCRIPT = join(REPO_ROOT, 'plugin/bin/wt-check-observer-pairing.mjs')
+const SCRIPT = nativeJoin(REPO_ROOT, 'plugin/bin/wt-check-observer-pairing.mjs')
 
 type Verdict = {
   exitCode: number

@@ -19,7 +19,7 @@ function digest(root: string, file: string) {
   return `${stat.mode & 0o7777}:${stat.isSymbolicLink() ? fs.readlinkSync(target) : fs.readFileSync(target).toString('hex')}`
 }
 function repoAt(cwd: string) {
-  for (let current = fixtureKey(cwd);; current = posix.dirname(current)) {
+  for (let current = repositoryKey(cwd);; current = posix.dirname(current)) {
     const repo = repositories.get(current)
     if (repo) return repo
     if (posix.dirname(current) === current) throw new Error('not a git repository')
@@ -28,7 +28,7 @@ function repoAt(cwd: string) {
 export function fixtureGit(cwd: string, args: string[]): string {
   if (args[0] === '-C') return fixtureGit(args[1]!, args.slice(2))
   if (args[0] === 'init') {
-    repositories.set(fixtureKey(cwd), { root: cwd, branch: 'main', head: '', tracked: new Set(), committed: new Map(), staged: new Set() })
+    repositories.set(repositoryKey(cwd), { root: cwd, branch: 'main', head: '', tracked: new Set(), committed: new Map(), staged: new Set() })
     return ''
   }
   const repo = repoAt(cwd)
@@ -41,6 +41,10 @@ export function fixtureGit(cwd: string, args: string[]): string {
   }
   if (args[0] === 'commit') return commit(repo)
   return moveOrQuery(repo, cwd, args)
+}
+function repositoryKey(directory: string) {
+  try { return fixtureKey((fs.realpathSync.native ?? fs.realpathSync)(directory)) }
+  catch { return fixtureKey(directory) }
 }
 function moveOrQuery(repo: Repository, cwd: string, args: string[]) {
   if (args[0] === 'checkout') { repo.branch = args.at(-1)!; return '' }

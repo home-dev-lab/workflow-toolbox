@@ -10,7 +10,8 @@ const process = { env: sandboxEnv, execPath: '/virtual/node', platform: 'linux',
 const spawnSync: (command: string, args: string[] | Record<string, unknown>, options?: Record<string, unknown>) => {
   stdout: string; stderr: string; status: number; error?: Error
 } = runVirtualCommand
-import { join, resolve } from 'node:path'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+const { join, resolve } = virtualPath()
 import { fileURLToPath } from 'node:url'
 const { WAKE_MAX_AGE_MS, announceable, detectRelays, dueRelays, eventBudget, parseTaskNotification, pendingQueueNotifications, readAgents, readNewMain, readThrottle, unresolvedWaits, writeResumed, writeThrottle, classifyRelays } = importPlugin(new URL('../../../../plugin/bin/lib/delegate-wake.mjs', import.meta.url))
 const { bootTime, sessionProcessStart } = importPlugin(new URL('../../../../plugin/bin/lib/host/delegate-wake-restart.mjs', import.meta.url))
