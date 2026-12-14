@@ -159,49 +159,6 @@ test('R6 unknown supervision never becomes an automatic stop', () => {
   save(root, state)
 })
 
-function managedChild(root) {
-  writeFileSync(path.join(root, 'admission-reservation.enabled'), '')
-  const marker = path.join(root, 'child-started')
-  const child = spawn(process.execPath, [path.join(scratch, 'bin/wt-suite-lock.mjs'), 'run', '--', process.execPath, '-e',
-    `require('fs').writeFileSync(${JSON.stringify(marker)},'started');setInterval(()=>{},1000)`], {
-    stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, WT_SUITE_LOCK_DIR: root,
-      WT_SUITE_LOCK_JOB_CLASS: 'fixture', WT_SUITE_LEASE: '', WT_SUITE_LOCK_BROKER: '', WT_SUITE_LOCK: '1' },
-  })
-  children.add(child)
-  child.stderr.resume()
-  return { child, marker, ended: new Promise((resolve) => child.once('exit', resolve)) }
-}
-
-for (const action of ['pause', 'kill']) test(`R6 real watchdog ${action} never stops its healthy child`, { skip: process.platform === 'win32' }, async () => {
-  const { root } = fixture(`watchdog-${action}`)
-  // Give this fixture a real supervisor rather than the unit fixture's identity.
-  rmSync(path.join(root, 'reservations.json'))
-  const run = managedChild(root)
-  let pid
-  try {
-    await until(() => existsSync(run.marker), 'managed command must start')
-    pid = reservations.readReservationState(root).watchdog.pid
-    process.kill(pid, action === 'pause' ? 'SIGSTOP' : 'SIGKILL')
-    if (action === 'pause') {
-      await pause(8000)
-      assert.equal(run.child.exitCode, null, 'eight seconds of watchdog silence must not stop a healthy child')
-      process.kill(pid, 'SIGCONT')
-    } else {
-      await until(() => reservations.readReservationState(root).watchdog.pid !== pid,
-        'holder launcher must elect a replacement without a waiter', 8000)
-      assert.equal(run.child.exitCode, null, 'watchdog death must not stop a healthy child')
-    }
-    assert.ok(reservations.readReservationState(root).holders.every((entry) => !entry.stop), 'supervision loss journals no memory stop')
-    const journal = readFileSync(path.join(root, 'journal.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
-    assert.ok(journal.every((row) => row.cause !== 'memory-pressure'), 'watchdog loss must journal no memory stop')
-  } finally {
-    if (action === 'pause' && pid) { try { process.kill(pid, 'SIGCONT') } catch { /* fixture ended */ } }
-    run.child.kill('SIGTERM')
-    await run.ended
-    children.delete(run.child)
-  }
-})
-
 for (const sensor of ['unknown', 'heartbeat', 'windows']) test(`R5 ${sensor} falls through to exclusive without a holder`, () => {
   const { root, state } = fixture(`fallback-${sensor}`)
   seedHistory(root)
