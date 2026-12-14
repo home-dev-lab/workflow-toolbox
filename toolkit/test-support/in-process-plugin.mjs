@@ -56,7 +56,7 @@ function builtin(name, context) {
     const bytes = Buffer.alloc(size); bytes.writeUInt32BE(++context.unique, Math.max(0, size - 4)); return bytes
   } }
   if (name === 'process') return context.process
-  if (name === 'path') return { ...path, resolve: (...parts) => path.resolve(context.process.cwd(), ...parts) }
+  if (name === 'path') return { ...path.posix, resolve: (...parts) => path.posix.resolve(context.process.cwd(), ...parts) }
   if (name === 'child_process') return { spawnSync: context.spawn, execFileSync: context.exec,
     spawn: () => { throw new Error('unexpected asynchronous child') }, execSync: context.exec }
   if (name === 'module') return { createRequire: () => context.load, syncBuiltinESMExports: () => {} }
