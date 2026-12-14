@@ -50,6 +50,9 @@ function fixture(producerType: 'string' | 'number'): {
 }
 
 function run(consumerRoot: string, producerToolkitRoot: string): { code: number; lines: string[] } {
+  writeFileSync(join(consumerRoot, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
+    strict: true, module: 'esnext', moduleResolution: 'bundler', noEmit: true, types: [], lib: ['es2022'],
+  }, include: ['src/**/*.ts'] }))
   const lines: string[] = []
   const code = runCrossRepoTypecheck({
     cwd: consumerRoot,
@@ -95,5 +98,5 @@ describe('cross-repo typecheck gate', () => {
       'cross-repo gate: TYPE ERROR: package @workflow-toolbox/example; consumer src/consumer.ts',
     )
     expect(result.lines.join('\n')).toMatch(/src\/consumer\.ts:\d+:\d+: Type 'string' is not assignable to type 'number'/)
-  })
+  }, LONG_RUNNING_TEST_TIMEOUT_MS)
 })
