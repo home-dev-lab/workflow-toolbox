@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import path from 'node:path'
+import { paths as path } from './helpers/launcher-cases.mjs'
 import { test, fs, events, fixture, fresh, held, moduleUrl, repo } from './helpers/launcher-cases.mjs'
 const appendFileSync = (...args) => fs.appendFileSync(...args)
 const existsSync = (...args) => fs.existsSync(...args)

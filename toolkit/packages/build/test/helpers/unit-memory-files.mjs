@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
-import path from 'node:path'
+import { posix as path } from 'node:path'
+import { fixtureKey } from './fixture-path.mjs'
 import { descriptorOperations, directoryOperations } from './memory-files-ops.mjs'
 
 export const fileError = (code) => Object.assign(new Error(code), { code })
@@ -7,7 +8,7 @@ export const fileError = (code) => Object.assign(new Error(code), { code })
 export function memoryFiles(now) {
   const nodes = new Map(), descriptors = new Map()
   let serial = 10
-  const key = (file) => path.resolve(String(file))
+  const key = (file) => fixtureKey(String(file))
   const node = (file) => {
     const found = nodes.get(key(file))
     if (!found) throw fileError('ENOENT')

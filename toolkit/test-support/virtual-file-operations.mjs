@@ -1,4 +1,4 @@
-import path from 'node:path'
+import { posix as path } from 'node:path'
 import { nodes, failure, filePath, nodeAt, parentOf, statSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from './virtual-files.mjs'
 
 let nextFd = 100, unique = 0

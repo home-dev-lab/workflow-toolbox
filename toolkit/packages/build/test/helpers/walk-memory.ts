@@ -1,4 +1,5 @@
-import path from 'node:path'
+import { posix as path, resolve as hostResolve } from 'node:path'
+import { fixtureKey } from './fixture-path.js'
 
 type Entry = { kind: 'directory' | 'file' | 'link' | 'fifo'; value: string }
 type Lookup = (file: string) => Entry
@@ -17,7 +18,7 @@ function linkResolver(entries: Map<string, Entry>, lookup: Lookup) {
     for (let i = 1; i <= parts.length; i++) {
       const prefix = parts.slice(0, i).join(path.sep)
       const entry = entries.get(prefix)
-      if (entry?.kind === 'link') return resolve(path.resolve(path.dirname(prefix), entry.value, ...parts.slice(i)))
+      if (entry?.kind === 'link') return resolve(path.resolve(path.dirname(prefix), /^[\\/]|^[A-Za-z]:/.test(entry.value) ? fixtureKey(entry.value) : entry.value, ...parts.slice(i)))
     }
     lookup(file)
     return file
@@ -46,6 +47,7 @@ function directoryReader(entries: Map<string, Entry>, lookup: Lookup, resolve: (
 function fixtureWriters(entries: Map<string, Entry>, lookup: Lookup) {
   let sequence = 0
   const put = (file: string, entry: Entry) => {
+    file = fixtureKey(file)
     if (lookup(path.dirname(file)).kind !== 'directory') throw new Error('parent is not a directory')
     entries.set(file, entry)
   }
@@ -54,7 +56,7 @@ function fixtureWriters(entries: Map<string, Entry>, lookup: Lookup) {
     mkdirSync,
     mkdtempSync: (prefix: string) => {
       const root = `${prefix}${++sequence}`
-      entries.set(path.dirname(root), { kind: 'directory', value: '' })
+      entries.set(path.dirname(fixtureKey(root)), { kind: 'directory', value: '' })
       mkdirSync(root)
       return root
     },
@@ -65,6 +67,7 @@ function fixtureWriters(entries: Map<string, Entry>, lookup: Lookup) {
       put(args[0]!, { kind: 'fifo', value: '' })
     },
     rmSync: (file: string, options: { recursive: boolean; force: boolean }) => {
+      file = fixtureKey(file)
       if (!options.recursive || !options.force) throw new Error('fixture cleanup must be recursive and forced')
       for (const name of entries.keys()) if (name === file || name.startsWith(`${file}${path.sep}`)) entries.delete(name)
     },
@@ -75,19 +78,20 @@ function fixtureWriters(entries: Map<string, Entry>, lookup: Lookup) {
 export function createWalkMemory() {
   const entries = new Map<string, Entry>()
   const lookup = (file: string) => {
-    const entry = entries.get(file)
-    if (!entry) throw Object.assign(new Error(`missing: ${file}`), { code: 'ENOENT' })
+    const entry = entries.get(fixtureKey(file))
+    if (!entry) throw Object.assign(new Error(`missing: ${hostResolve(file)}`), { code: 'ENOENT' })
     return entry
   }
-  const resolve = linkResolver(entries, lookup)
+  const resolveLink = linkResolver(entries, lookup)
+  const resolve = (file: string) => resolveLink(fixtureKey(file))
   const { createSpecialFile, ...writers } = fixtureWriters(entries, lookup)
   return {
     fs: {
       ...writers,
       opendirSync: directoryReader(entries, lookup, resolve),
-      lstatSync: (file: string) => metadata(lookup(path.join(resolve(path.dirname(file)), path.basename(file)))),
+      lstatSync: (file: string) => metadata(lookup(path.join(resolve(path.dirname(fixtureKey(file))), path.basename(fixtureKey(file))))),
       statSync: (file: string) => metadata(lookup(resolve(file))),
-      realpathSync: resolve,
+      realpathSync: (file: string) => hostResolve(resolve(file)),
     },
     createSpecialFile,
   }

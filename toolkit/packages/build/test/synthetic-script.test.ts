@@ -2,7 +2,8 @@ import { expect, it } from 'vitest'
 import * as files from '../../../test-support/memory-files.js'
 import { execFileSync, scheduleScriptEvent } from '../../../test-support/synchronous-script.js'
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
+import { posix as path } from 'node:path'
+const { join } = path
 
 it('rejects publication into an absent parent rather than inventing directories', () => {
   expect(() => files.writeFileSync('/absent-parent/file', 'data')).toThrow('ENOENT')
