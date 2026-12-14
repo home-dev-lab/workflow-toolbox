@@ -1,6 +1,6 @@
 // Shared by model routing, effort resolution, and the options display.
 export const COMPONENT_MODEL_DEFAULTS = Object.freeze({
-  second_opinion_model: 'gpt-6-astra',
+  second_opinion_model: 'gpt-6.3-astra',
   second_opinion_claude_model: 'opus',
   opencode_verify_model: 'openai/gpt-6.1-sol',
   opencode_verify_fallback_model: 'openai/gpt-6.1-sol',
@@ -32,19 +32,16 @@ export function executorFamilyForModel(model) {
 // lane_models option default from it and lane-model-allowlist.mjs re-exports it; the manifest
 // (plugin.json, which cannot import) is held equal by the plugin-options resolver-default lock.
 export const DEFAULT_LANE_MODELS = Object.freeze([
-  'openai/gpt-5.6-luna',
-  'openai/gpt-5.6-terra',
-  'openai/gpt-5.6-sol',
   'openai/gpt-6-luna',
   'openai/gpt-6-sol',
-  'openai/gpt-6-astra',
+  'openai/gpt-6.3-astra',
   'openai/gpt-6.1-sol',
 ])
 
 export const EXECUTOR_DEFAULTS = Object.freeze({
   'gpt-lane': {
-    standard: { critic: 'openai/gpt-6-sol', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' },
-    hard: { critic: 'openai/gpt-6-astra', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' },
+    standard: { critic: 'openai/gpt-6-sol', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6.3-astra', refutation: 'openai/gpt-6.3-astra' },
+    hard: { critic: 'openai/gpt-6.3-astra', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6.3-astra', refutation: 'openai/gpt-6.3-astra' },
   },
   'claude-sdk': {
     standard: { critic: 'opus', code: 'sonnet', review: 'opus', refutation: 'opus' },

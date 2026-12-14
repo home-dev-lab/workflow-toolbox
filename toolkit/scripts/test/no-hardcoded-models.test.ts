@@ -36,3 +36,17 @@ it('exempts exactly the canonical defaults module', () => {
 it('permits measurement comments, harness aliases and dynamic user choices', () => {
   expect(lint("// measured gpt-5.4\nconst model = resolveOption('observer_model'); const alias = 'opus'")).toEqual([])
 })
+
+it.each([
+  "const model = 'openai/gpt-' + '6-luna'",
+  'const model = `openai/gpt-${6}-luna`',
+  '/gpt-5\\.6-sol/i',
+])('rejects statically assembled identifiers and model patterns: %s', source => {
+  expect(lint(source).some(message => message.ruleId === 'models/configured')).toBe(true)
+})
+
+it.each(['docs/gpt-6-migration.md', 'gpt-6-migration.md', 'fixtures/gpt-5.4.json'])(
+  'permits a non-model documentation or fixture path: %s', path => {
+    expect(lint(`const path = ${JSON.stringify(path)}`)).toEqual([])
+  },
+)

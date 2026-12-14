@@ -791,7 +791,7 @@ async function main() {
     return 0
   }
   const opts = parseArgs(argv)
-  if (!argv.includes('--fallback-model')) opts.fallbackModel = resolveWorkflowToolboxOption('opencode_envelope_fallback_model').value
+  if (!argv.includes('--fallback-model') || argv.at(-1) === '--fallback-model') opts.fallbackModel = resolveWorkflowToolboxOption('opencode_envelope_fallback_model').value
   opts.admission = resolveOpencodeAdmission('WT_OPENCODE_ENVELOPE_ADMISSION', process.env)
   try { return await executeEnvelope(opts) } finally { opts.snapshot?.dispose() }
 }

@@ -1,7 +1,18 @@
-// Executable pre-extraction functions: model-option behavior predates the quality-only split.
-import { readWorkflowToolboxPluginOption, resolveWorkflowToolboxOption } from '../../../../../plugin/bin/lib/plugin-options.mjs'
-import { EXECUTOR_VARIANT_BASES, MODEL_VARIANT_CEILINGS } from '../../../../../plugin/bin/lib/executor-defaults.mjs'
-import { variantRefusal } from '../../../../../plugin/bin/lib/lane-model-allowlist.mjs'
+// Independent historical contract reconstructed from the supplied review, NOT a git-authenticated
+// source capture: this export has no parent objects. Replace from the merge base at integration.
+// Never import current production constants or resolvers into this historical contract.
+const DEFAULT_MODEL = 'openai/gpt-6-sol'
+const EXECUTOR_VARIANT_BASES = {
+  openai: { critic: 'max', code: 'high', review: 'medium', refutation: 'medium' },
+  claude: { critic: 'xhigh', code: 'medium', review: 'xhigh', refutation: 'xhigh' },
+}
+const MODEL_VARIANT_CEILINGS = { 'openai/gpt-5.6-luna': 'xhigh' }
+function readWorkflowToolboxPluginOption() { return { present: false } }
+function variantRefusal(variant, model) {
+  if (variant === 'max' && /^(?:opus|sonnet|haiku|fable|claude-)/i.test(model)) return `wt-lane: Refused: model ${model}: max is never used on Claude; use xhigh.`
+  if (KNOWN_VARIANTS.includes(variant)) return ceilingRefusal(variant, model)
+  return `wt-lane: Refused: variant ${variant} is unknown for model ${model}; known variants: ${KNOWN_VARIANTS.join(', ')}. Choose a known variant, or pass --allow-unknown-variant to force it and leave an audit trace.`
+}
 
 const KNOWN_VARIANTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
 const VARIANT_ROLES = {
@@ -47,7 +58,7 @@ export function resolveRoleVariant(role, model, { env = process.env, settingsEnv
 }
 
 export function parseArgs(argv, env = process.env) {
-  const options = { dir: null, taskFile: null, stdin: false, id: null, model: env.OPENCODE_MODEL || resolveWorkflowToolboxOption('opencode_verify_model', { env }).value, fallbackModel: null, variant: null }
+  const options = { dir: null, taskFile: null, stdin: false, id: null, model: env.OPENCODE_MODEL || DEFAULT_MODEL, fallbackModel: null, variant: null }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--dir') options.dir = argv[++i] ?? null

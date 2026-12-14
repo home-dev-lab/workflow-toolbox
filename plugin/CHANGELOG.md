@@ -5,6 +5,17 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Changed
+
+- Declare the configurable-model default migrations: verifier first attempt and retry move
+  from `openai/gpt-6-sol` to `openai/gpt-6.1-sol`; observer and envelope interception move
+  from retired `openai/gpt-5.4` to `openai/gpt-6-luna`; the directory-spelling probe moves
+  from retired `openai/gpt-5` to the envelope default, `openai/gpt-6-luna`.
+- Astra defaults move from `gpt-6-astra` to `gpt-6.3-astra` for second opinions, and from
+  `openai/gpt-6-astra` to `openai/gpt-6.3-astra` for executor review, refutation, and hard
+  critic roles. The default lane allow-list drops retired GPT-5.6 tiers and replaces its
+  Astra entry with `openai/gpt-6.3-astra`. Implementation remains on `openai/gpt-6.1-sol`.
+
 ### Added
 
 - Gate and suite-lock wrappers route completion to `WT_LAUNCHER_AGENT` through the durable
