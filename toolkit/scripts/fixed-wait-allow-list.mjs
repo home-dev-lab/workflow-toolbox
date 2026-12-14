@@ -1,4 +1,5 @@
 // Named exemptions for scripts/fixed-wait-census.mjs, keyed by file, signal, resolved number and enclosing statement.
+import { FIXED_WAIT_MODEL_FINGERPRINT } from '../../plugin/bin/lib/executor-defaults.mjs'
 export const fixedWaitAllowList = new Map([
   ["packages/build/test/live-config-tree-guard-hook.integration.test.ts:short-deadline:spawnSync timeout: 5000 ms:const result = spawnSync(process.execPath, [hook], { cwd, env, encoding: 'utf8', timeout: 5_000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_nam", { class: 'duration-bound', reason: 'Native parser performance is the integration subject; this unchanged five-second watchdog terminates a parser regression, while the original one-second assertion remains strict.' }],
   // packages/build/test/suite-lock-terminal.test.ts
@@ -35,7 +36,7 @@ export const fixedWaitAllowList = new Map([
   // packages/build/test/lane-activity-cli.test.ts
   // packages/build/test/lane-egress-proxy.test.ts
   // packages/build/test/lane-host-state.test.ts
-  ["packages/build/test/lane-host-state.integration.test.ts:short-deadline:spawnSync timeout: 2000 ms:const result = spawnSync(process.execPath, [launcher, '--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', fifo, '--allow-no-git'], { encoding: 'utf8", { class: 'duration-bound', reason: 'Real FIFO negative hang proof: the launcher must return without blocking on the planted FIFO.' }],
+  [FIXED_WAIT_MODEL_FINGERPRINT, { class: 'duration-bound', reason: 'Real FIFO negative hang proof: the launcher must return without blocking on the planted FIFO.' }],
   // packages/build/test/lane-sandbox.test.ts
   ["packages/build/test/lane-sandbox.test.ts:short-deadline:spawnSync timeout: 10000 ms:expect(spawnSync('/usr/bin/bwrap', args, { timeout: 10_000 }).status).toBe(0)", {"class":"duration-bound","reason":"The sandboxed child attempts two forbidden socket connections and must exit rather than hanging when neither can connect; the cap detects a missing exit."}],
   // packages/build/test/lane-launch-admission.test.ts

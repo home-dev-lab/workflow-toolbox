@@ -2,12 +2,15 @@ import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { resolveConsent } from './lane-consent-check-core.mjs'
-import { DEFAULT_LANE_MODELS, EXECUTOR_DEFAULTS, EXECUTOR_VARIANT_BASES } from './executor-defaults.mjs'
+import { COMPONENT_MODEL_DEFAULTS, DEFAULT_LANE_MODELS, EXECUTOR_DEFAULTS, EXECUTOR_VARIANT_BASES, PILOT_MODEL_DEFAULTS } from './executor-defaults.mjs'
 import { ADMISSION_OPTIONS, resolveAdmissionModule } from './host/admission-options.mjs'
 
 const PLUGIN_CONFIG_PREFIX = 'workflow-toolbox@'
 
 const DEFINITIONS = Object.freeze({
+  ...Object.fromEntries(Object.entries(COMPONENT_MODEL_DEFAULTS).map(([key, defaultValue]) => [key, {
+    envKey: `WT_${key.toUpperCase()}`, type: 'string', defaultValue,
+  }])),
   executor_lane_consent: { envKey: 'WT_EXECUTOR_LANE_CONSENT', type: 'boolean', defaultValue: false },
   adopt_refresh: { envKey: 'WT_ADOPT_REFRESH', type: 'string', defaultValue: 'session' },
   lane_skills: { envKey: 'WT_LANE_SKILLS', type: 'string', defaultValue: '' },
@@ -30,12 +33,12 @@ const DEFINITIONS = Object.freeze({
   grounding_prompt_cooldown: { envKey: null, type: 'number', defaultValue: 5 },
   grounding_pre_send: { envKey: null, type: 'string', defaultValue: 'observe' },
   grounding_outbound_tools: { envKey: null, type: 'string', defaultValue: '' },
-  pilot_model: { envKey: 'WT_PILOT_MODEL', type: 'string', defaultValue: 'opus' },
-  pilot_hard_model: { envKey: 'WT_PILOT_HARD_MODEL', type: 'string', defaultValue: 'opus' },
-  orchestrator_model: { envKey: 'WT_ORCHESTRATOR_MODEL', type: 'string', defaultValue: 'opus' },
-  sdk_pilot_model: { envKey: 'WT_SDK_PILOT_MODEL', type: 'string', defaultValue: 'opus' },
-  sdk_pilot_hard_model: { envKey: 'WT_SDK_PILOT_HARD_MODEL', type: 'string', defaultValue: 'opus' },
-  sdk_orchestrator_model: { envKey: 'WT_SDK_ORCHESTRATOR_MODEL', type: 'string', defaultValue: 'opus' },
+  pilot_model: { envKey: 'WT_PILOT_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.pilot },
+  pilot_hard_model: { envKey: 'WT_PILOT_HARD_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.pilotHard },
+  orchestrator_model: { envKey: 'WT_ORCHESTRATOR_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.orchestrator },
+  sdk_pilot_model: { envKey: 'WT_SDK_PILOT_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.sdkPilot },
+  sdk_pilot_hard_model: { envKey: 'WT_SDK_PILOT_HARD_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.sdkPilotHard },
+  sdk_orchestrator_model: { envKey: 'WT_SDK_ORCHESTRATOR_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.sdkOrchestrator },
   pilot_variant: { envKey: 'WT_PILOT_VARIANT', type: 'string', defaultValue: 'medium' },
   pilot_hard_variant: { envKey: 'WT_PILOT_HARD_VARIANT', type: 'string', defaultValue: 'high' },
   orchestrator_variant: { envKey: 'WT_ORCHESTRATOR_VARIANT', type: 'string', defaultValue: 'high' },

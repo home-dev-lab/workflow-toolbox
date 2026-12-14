@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process'
 import { runFailOpenHookAsync } from './lib/fail-open-trace.mjs'
 import { effectiveSkillDiscoveryRefusal, opencodeChildEnv, opencodeSkillFenceRefusal, spawnOpencode, verifyEffectiveOpencodeSkillDiscovery, verifyOpencodeSkillFence } from './lib/opencode-skill-fence.mjs'
 import { providerCredentialNames } from './lib/external-model-env.mjs'
+import { resolveWorkflowToolboxOption } from './lib/plugin-options.mjs'
 import {
   laneTextFromOutput,
   laneUsageFromOutput,
@@ -24,7 +25,6 @@ import {
 const HOOK = 'wt-envelope-intercept-hook.mjs'
 const OPENCODE_TYPE = 'workflow-toolbox:opencode-verifier'
 const RELAY_TYPE = 'workflow-toolbox:leaf'
-const DEFAULT_MODEL = 'openai/gpt-5.4'
 const RUN_TIMEOUT_MS = 600_000
 
 function readInput() {
@@ -50,7 +50,7 @@ function safeWorkdir(input, prompt) {
 
 function chosenModel(prompt) {
   const fromPrompt = directive(prompt, 'OPENCODE_MODEL')
-  return typeof fromPrompt === 'string' && fromPrompt.length > 0 ? fromPrompt : DEFAULT_MODEL
+  return typeof fromPrompt === 'string' && fromPrompt.length > 0 ? fromPrompt : resolveWorkflowToolboxOption('envelope_intercept_model').value
 }
 
 function chosenVariant(prompt) {

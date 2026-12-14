@@ -1,18 +1,11 @@
 import { resolveConsent } from './lane-consent-check-core.mjs'
 import { resolveRoleVariant } from './lane-model-allowlist.mjs'
 import { hasModelPluginValue, readWorkflowToolboxPluginOption } from './plugin-options.mjs'
-import { EXECUTOR_DEFAULTS, executorFamilyForModel } from './executor-defaults.mjs'
+import { EXECUTOR_DEFAULTS, executorFamilyForModel, PILOT_MODEL_DEFAULTS } from './executor-defaults.mjs'
 
 // Owner decision 2026-09-22: every harness and SDK pilot/orchestrator cell runs on Opus. The 0.3.280
 // SDK floor makes the alias resolve to Opus 5.5, so hard cards no longer need a separate Fable route.
-const DEFAULT_MODELS = {
-  pilot: 'opus',
-  pilotHard: 'opus',
-  orchestrator: 'opus',
-  sdkPilot: 'opus',
-  sdkPilotHard: 'opus',
-  sdkOrchestrator: 'opus',
-}
+const DEFAULT_MODELS = PILOT_MODEL_DEFAULTS
 const MODEL_KEYS = {
   pilot: ['pilot_model', 'WT_PILOT_MODEL'],
   pilotHard: ['pilot_hard_model', 'WT_PILOT_HARD_MODEL'],

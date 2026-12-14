@@ -144,6 +144,7 @@ export const spawningTestFiles = [
   'packages/build/test/missing-package-script-guard-hook.test.ts',
   'packages/build/test/model-fallback-cache.test.ts',
   'packages/build/test/model-fallback.test.ts',
+  'packages/build/test/model-settings.test.ts',
   'packages/build/test/no-real-deps.test.ts',
   'packages/build/test/observer-pairing-cli.integration.test.ts',
   'packages/build/test/observer-pairing-guard-hook.test.ts',

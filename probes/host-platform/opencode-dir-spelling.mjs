@@ -3,6 +3,7 @@ import { platform, tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { outputPath, provenance, runToFile, writeEvidence } from './probe-lib.mjs'
+import { resolveWorkflowToolboxOption } from '../../plugin/bin/lib/plugin-options.mjs'
 
 const destination = outputPath('opencode-dir-spelling')
 const root = mkdtempSync(join(tmpdir(), 'wt-opencode-dir-probe-'))
@@ -39,7 +40,7 @@ function directoryLogs(env, raw) {
 
 function measure(given, index) {
   const env = isolatedEnv(index)
-  const result = runToFile(command, [...prefix, 'run', '--auto', '--dir', given, '--model', 'openai/gpt-5', 'Reply with OK.'], join(root, `run-${index}.log`), { cwd: root, env, timeout: 60_000, killSignal: 'SIGKILL' })
+  const result = runToFile(command, [...prefix, 'run', '--auto', '--dir', given, '--model', resolveWorkflowToolboxOption('opencode_envelope_model').value, 'Reply with OK.'], join(root, `run-${index}.log`), { cwd: root, env, timeout: 60_000, killSignal: 'SIGKILL' })
   let store
   try { store = storeRows(env) } catch (error) { store = { rows: [], reason: String(error.message) } }
   return { given, jsRealpath: pathReading(given, realpathSync), nativeRealpath: pathReading(given, realpathSync.native), exitCode: result.exitCode, signal: result.signal, error: result.error, store, directoryLines: directoryLogs(env, result.raw), output: result.raw }

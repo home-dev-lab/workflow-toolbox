@@ -6,9 +6,9 @@ const repo = (path: string) => readFileSync(fileURLToPath(new URL(`../../../../$
 
 it('keeps the volume envelope on Luna and the verifier on Sol, including both agent copies', () => {
   const bridge = repo('plugin/bin/wt-opencode-envelope.mjs')
-  expect(bridge).toContain("const DEFAULT_MODEL = 'openai/gpt-6-luna'")
+  expect(bridge).toContain("const DEFAULT_MODEL = resolveWorkflowToolboxOption('opencode_envelope_model').value")
   expect(bridge).toContain('fallbackModel: DEFAULT_MODEL')
-  expect(repo('plugin/bin/wt-opencode-verify.mjs')).toContain("export const DEFAULT_MODEL = 'openai/gpt-6-sol'")
+  expect(repo('plugin/bin/wt-opencode-verify.mjs')).toContain("resolveWorkflowToolboxOption('opencode_verify_model', { env }).value")
   const canonical = repo('plugin/agents/opencode-envelope.md')
   expect(repo('plugin/launch-agents/agents/opencode-envelope.md')).toBe(canonical)
   expect(canonical).toContain('default model `openai/gpt-6-luna`')

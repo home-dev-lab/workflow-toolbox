@@ -8,6 +8,7 @@ import { runPilot } from '../../plugin/bin/lib/pilot-runner-core.mjs'
 import { resolveAgentSdk, resolvedAgentSdkCodePaths } from '../../plugin/bin/lib/sdk-resolution.mjs'
 import { validateParentWakeOptions, assertParentWakeProof } from '../../plugin/bin/lib/pilot-parent-wake.mjs'
 import { createFixtureBoard, fixtureBoardContract } from './lib/sdk-parent-wake-fixture-board.mjs'
+import { resolveExecutorProfile } from '../../plugin/bin/lib/pilot-model-config.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const USAGE = 'Usage: node toolkit/scripts/sdk-parent-wake-e2e.mjs --parent-session "name [ref]" --parent-mode bypass|prompting [--wait-ms 240000] [--pilot-model sonnet] [--keep-fixture]'
@@ -100,7 +101,7 @@ function dependencies(f, flags, sdk, resolution) {
   return {
     query: sdk.query, loadedCodePaths: resolvedAgentSdkCodePaths(resolution), rules: [],
     resolvePilotModels: () => ({ sdkPilot: { value: flags.pilotModel, effective: flags.pilotModel } }),
-    resolveExecutorProfile: () => ({ executor: 'gpt-lane', models: { critic: 'openai/gpt-6-sol', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' } }),
+    resolveExecutorProfile: () => resolveExecutorProfile({ worktree: f.dir, route: 'FULL', env: process.env, resolveConsentImpl: () => ({ outcome: 'true' }) }),
     decisionStateRoot: join(f.root, 'decision-state'),
     board: createFixtureBoard(f.root),
     lifecycleOptions: { sdk, sdkRequire: resolution.require, laneLauncher: f.launcher, laneWaitMs: 30_000, dodDecisions: { waitMs: flags.waitMs, pollMs: 250 } },

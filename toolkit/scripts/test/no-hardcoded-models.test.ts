@@ -1,0 +1,38 @@
+import { Linter } from 'eslint'
+import { resolve } from 'node:path'
+import { expect, it } from 'vitest'
+import { noHardcodedModels } from '../../eslint-rules/no-hardcoded-models.mjs'
+
+function lint(source: string, filename = 'plugin/bin/choice.mjs') {
+  return new Linter({ cwd: resolve(import.meta.dirname, '../../..') }).verify(source, [{
+    files: ['**/*.mjs'],
+    plugins: { models: { rules: { configured: noHardcodedModels } } },
+    rules: { 'models/configured': 'error' },
+  }], { filename })
+}
+
+it.each([
+  "const model = 'gpt-6-astra'",
+  "const model = 'openai/gpt-6-luna'",
+  "const model = 'relay/gpt-6.3-astra'",
+  "const model = 'anthropic/claude-opus-5'",
+  "const model = `claude-sonnet-5`",
+  "const help = `model: openai/gpt-6.1-sol ${name}`",
+  "const model = 'openai/gpt-5.4'",
+])('rejects a hard-coded identifier: %s', source => {
+  expect(lint(source)).toEqual([expect.objectContaining({ ruleId: 'models/configured', severity: 2 })])
+})
+
+it.each(['choice.test.mjs', 'test-support/choice.mjs', 'fixtures/choice.mjs'])('permits model data in %s', file => {
+  expect(lint("const model = 'gpt-6-astra'", file)).toEqual([])
+})
+
+it('exempts exactly the canonical defaults module', () => {
+  const filename = resolve(import.meta.dirname, '../../../plugin/bin/lib/executor-defaults.mjs')
+  expect(lint("const model = 'gpt-6-astra'", filename)).toEqual([])
+  expect(lint("const model = 'gpt-6-astra'", 'elsewhere/executor-defaults.mjs')).toHaveLength(1)
+})
+
+it('permits measurement comments, harness aliases and dynamic user choices', () => {
+  expect(lint("// measured gpt-5.4\nconst model = resolveOption('observer_model'); const alias = 'opus'")).toEqual([])
+})

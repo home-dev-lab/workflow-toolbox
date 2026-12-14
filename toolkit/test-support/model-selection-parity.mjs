@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const fixture = new URL('../packages/build/test/fixtures/model-selection-before.mjs.txt', import.meta.url)
+const source = readFileSync(fixture, 'utf8').replace(/from '([^']+)'/g, (_, specifier) => `from '${new URL(specifier, fixture).href}'`)
+const before = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+const variants = await import('../../plugin/bin/lib/lane-model-allowlist.mjs')
+const verifier = await import('../../plugin/bin/wt-opencode-verify.mjs')
+
+function recorded(run) {
+  const trace = []
+  const watch = (value, label) => new Proxy(value, {
+    get(target, key, receiver) { trace.push(`${label}:get:${String(key)}`); return Reflect.get(target, key, receiver) },
+    getOwnPropertyDescriptor(target, key) { trace.push(`${label}:own:${String(key)}`); return Reflect.getOwnPropertyDescriptor(target, key) },
+  })
+  try { return { value: run(trace, watch), trace } }
+  catch (error) { return { error: { name: error.name, message: error.message }, trace } }
+}
+
+function variantCase(run, role, model, plugin, envValue, settingsValue) {
+  return recorded((trace, watch) => {
+    const key = `WT_${role === 'code' || role === 'critic' || role === 'review' || role === 'refutation' ? `EXECUTOR_${role.toUpperCase()}` : 'PILOT'}_VARIANT`
+    const bag = value => value === undefined ? {} : { [key]: value }
+    return run(role, model, { env: watch(bag(envValue), 'env'), settingsEnv: watch(bag(settingsValue), 'settings'),
+      readPluginOption(option) { trace.push(`plugin:${option}`); return watch(plugin, 'plugin') } })
+  })
+}
+
+function compareVariants(current) {
+  let count = 0
+  for (const role of ['code', 'critic', 'review', 'refutation', 'pilot', 'unknown']) {
+    for (const model of ['openai/gpt-5.6-sol', 'openai/gpt-5.6-luna', 'openai/custom', 'opus', '', null]) {
+      for (const plugin of [{ present: false }, { present: true, value: 'medium' }, { present: true, value: '' }]) {
+        for (const env of [undefined, '', 'high', 'max', 'invalid', 1]) {
+          for (const settings of [undefined, 'low']) {
+            assert.deepEqual(variantCase(current, role, model, plugin, env, settings), variantCase(before.resolveRoleVariant, role, model, plugin, env, settings), 'variant extraction must preserve outputs, errors and property-read order')
+            count++
+          }
+        }
+      }
+    }
+  }
+  return count
+}
+
+function compareArgs(current, configDir) {
+  const prefix = ['--dir', '/synthetic', '--id', 'one', '--stdin']
+  const cases = [[], prefix, ['--dir'], ['--unknown'], [...prefix, '--task-file', 'task'], [...prefix, '--model'],
+    ...['--dir', '--task-file', '--id', '-m', '--model', '--fallback-model', '--variant'].flatMap(flag => [
+      [...prefix, flag, 'custom'], [...prefix, flag], [...prefix, flag, '', flag, 'second'],
+    ])]
+  let count = 0
+  for (const argv of cases) {
+    for (const model of [undefined, '', 'legacy']) {
+      const run = fn => recorded((_trace, watch) => fn(watch(argv, 'argv'), watch({ CLAUDE_CONFIG_DIR: configDir, OPENCODE_MODEL: model }, 'env')))
+      assert.deepEqual(run(current), run(before.parseArgs), 'argument extraction must preserve outputs, errors and property-read order')
+      count++
+    }
+  }
+  return count
+}
+
+export function compareModelSelection(configDir, current = {}) {
+  return { variants: compareVariants(current.resolveRoleVariant ?? variants.resolveRoleVariant),
+    arguments: compareArgs(current.parseArgs ?? verifier.parseArgs, configDir) }
+}

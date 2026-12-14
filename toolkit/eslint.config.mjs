@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { eslintGitIgnores } from './scripts/git-ignored-inputs.mjs'
 import { noDynamicReplace } from './eslint-rules/no-dynamic-replace.mjs'
+import { noHardcodedModels } from './eslint-rules/no-hardcoded-models.mjs'
 
 const toolkitRoot = import.meta.dirname
 const repoRoot = resolve(toolkitRoot, '..')
@@ -136,6 +137,11 @@ export default tseslint.config(
       'plugin/.claude-plugin/types/**',
       '../plugin/.claude-plugin/types/**',
     ],
+  },
+  {
+    files: ['**/*.{js,mjs,cjs,ts,tsx,mts,cts}'],
+    plugins: { 'model-settings': { rules: { 'no-hardcoded-models': noHardcodedModels } } },
+    rules: { 'model-settings/no-hardcoded-models': 'error' },
   },
   {
     files: commonJsFiles,

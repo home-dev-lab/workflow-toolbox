@@ -13,8 +13,10 @@ import { resolvedBinary } from './lib/resolved-binary.mjs'
 import { freezeOpencodeSnapshot, opencodeAdmission, OpencodeAdmissionRefusal, opencodeSnapshot, requireUnchangedRequest, resolveOpencodeAdmission } from './lib/opencode-admission.mjs'
 import { canonicalOpencodeDirectory, requestDigest } from './lib/host/opencode-request-files.mjs'
 import { absoluteSnapshotSpelling, snapshotEnvironment, watchSnapshotProcess } from './lib/host/admission-snapshot.mjs'
+import { resolveWorkflowToolboxOption } from './lib/plugin-options.mjs'
+import { COMPONENT_MODEL_DEFAULTS } from './lib/executor-defaults.mjs'
 
-export const DEFAULT_MODEL = 'openai/gpt-6-sol'
+export const DEFAULT_MODEL = COMPONENT_MODEL_DEFAULTS.opencode_verify_model
 export const DEFAULT_TIMEOUT_SEC = 570
 const MESSAGE = 'Follow the instructions in the attached file and output ONLY what it asks for (e.g. the verdict JSON). Do not add commentary.'
 
@@ -47,22 +49,28 @@ function usage() {
 }
 
 export function parseArgs(argv, env = process.env) {
-  const options = { dir: null, taskFile: null, stdin: false, id: null, model: env.OPENCODE_MODEL || DEFAULT_MODEL, fallbackModel: null, variant: null }
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]
-    if (arg === '--dir') options.dir = argv[++i] ?? null
-    else if (arg === '--task-file') options.taskFile = argv[++i] ?? null
-    else if (arg === '--stdin') options.stdin = true
-    else if (arg === '--id') options.id = argv[++i] ?? null
-    else if (arg === '-m' || arg === '--model') options.model = argv[++i] ?? options.model
-    else if (arg === '--fallback-model') options.fallbackModel = argv[++i] ?? null
-    else if (arg === '--variant') options.variant = argv[++i] ?? null
-    else throw new Error(`unknown argument: ${arg}`)
-  }
+  const options = { dir: null, taskFile: null, stdin: false, id: null, model: env.OPENCODE_MODEL || resolveWorkflowToolboxOption('opencode_verify_model', { env }).value, fallbackModel: null, variant: null }
+  readVerifierArgs(argv, options)
   if (!options.dir || !options.id || (options.stdin === (options.taskFile !== null))) {
     throw new Error('usage: wt-opencode-verify.mjs --dir <workdir> --id <unique-id> [-m <model>] [--fallback-model <model>] [--variant <name>] (--task-file <path> | --stdin)')
   }
   return options
+}
+
+function readVerifierArgs(argv, options) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--stdin') options.stdin = true
+    else if (['--dir', '--task-file', '--id', '-m', '--model', '--fallback-model', '--variant'].includes(arg)) {
+      setVerifierArgument(options, arg, argv[++i])
+    }
+    else throw new Error(`unknown argument: ${arg}`)
+  }
+}
+
+function setVerifierArgument(options, arg, value) {
+  const key = { '--dir': 'dir', '--task-file': 'taskFile', '--id': 'id', '-m': 'model', '--model': 'model', '--fallback-model': 'fallbackModel', '--variant': 'variant' }[arg]
+  options[key] = value ?? (key === 'model' ? options.model : null)
 }
 
 export function buildRunArgs({ model, dir, taskFile, variant }) {
@@ -165,7 +173,7 @@ async function runVerifierTask(options, resolved, preflight, task) {
     requireUnchangedRequest(taskFile, sha256, 'WT_OPENCODE_VERIFY_ADMISSION', options.admission, options.signal)
     let result = await runOnce(spawnFn, binary, buildRunArgs({ ...options, taskFile }), timeoutSec, childEnv, options.dir, { extraNames: credentialNames, signal: options.signal })
     if (result.code !== 0 && rateLimited(result)) {
-      const model = options.fallbackModel || DEFAULT_MODEL
+      const model = options.fallbackModel || resolveWorkflowToolboxOption('opencode_verify_fallback_model', { env }).value
       const fallbackCredentialNames = providerCredentialNames(model)
       const fallbackEnv = opencodeChildEnv(snapshotEnvironment(options.snapshot, env), fallbackCredentialNames)
       requireUnchangedRequest(taskFile, sha256, 'WT_OPENCODE_VERIFY_ADMISSION', options.admission, options.signal)

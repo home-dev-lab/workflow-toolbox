@@ -1,0 +1,66 @@
+// Executable pre-extraction functions: model-option behavior predates the quality-only split.
+import { readWorkflowToolboxPluginOption, resolveWorkflowToolboxOption } from '../../../../../plugin/bin/lib/plugin-options.mjs'
+import { EXECUTOR_VARIANT_BASES, MODEL_VARIANT_CEILINGS } from '../../../../../plugin/bin/lib/executor-defaults.mjs'
+import { variantRefusal } from '../../../../../plugin/bin/lib/lane-model-allowlist.mjs'
+
+const KNOWN_VARIANTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+const VARIANT_ROLES = {
+  pilot: ['pilot_variant', 'WT_PILOT_VARIANT', 'medium'],
+  pilotHard: ['pilot_hard_variant', 'WT_PILOT_HARD_VARIANT', 'high'],
+  orchestrator: ['orchestrator_variant', 'WT_ORCHESTRATOR_VARIANT', 'high'],
+  sdkPilot: ['sdk_pilot_variant', 'WT_SDK_PILOT_VARIANT', 'medium'],
+  sdkPilotHard: ['sdk_pilot_hard_variant', 'WT_SDK_PILOT_HARD_VARIANT', 'high'],
+  sdkOrchestrator: ['sdk_orchestrator_variant', 'WT_SDK_ORCHESTRATOR_VARIANT', 'high'],
+  critic: ['executor_critic_variant', 'WT_EXECUTOR_CRITIC_VARIANT'],
+  code: ['executor_code_variant', 'WT_EXECUTOR_CODE_VARIANT'],
+  review: ['executor_review_variant', 'WT_EXECUTOR_REVIEW_VARIANT'],
+  refutation: ['executor_refutation_variant', 'WT_EXECUTOR_REFUTATION_VARIANT'],
+}
+function ceilingRefusal(variant, model) {
+  const ceiling = MODEL_VARIANT_CEILINGS[model.toLowerCase()]
+  if (!ceiling || KNOWN_VARIANTS.indexOf(variant) <= KNOWN_VARIANTS.indexOf(ceiling)) return null
+  return `wt-lane: Refused: variant ${variant} is above the ${ceiling} ceiling for model ${model}; choose a supported variant.`
+}
+
+export function resolveRoleVariant(role, model, { env = process.env, settingsEnv = {}, readPluginOption = readWorkflowToolboxPluginOption } = {}) {
+  const definition = VARIANT_ROLES[role]
+  if (!definition) throw new Error(`unknown variant role: ${String(role)}`)
+  if (typeof model !== 'string' || !model.trim()) throw new Error(`executor role ${role}: model is required`)
+  const [option, envKey, pilotBase] = definition
+  const base = pilotBase ?? EXECUTOR_VARIANT_BASES[/^openai\//i.test(model) ? 'openai' : 'claude'][role]
+  const plugin = readPluginOption(option, { env })
+  for (const [bag, source] of [[plugin.present && plugin.value ? { [envKey]: plugin.value } : {}, 'plugin option'], [env, 'env'], [settingsEnv, 'settings']]) {
+    if (!Object.prototype.hasOwnProperty.call(bag, envKey)) continue
+    const value = bag[envKey]
+    if (typeof value !== 'string' || !value.trim()) throw new Error(`${envKey} must be a non-empty variant name`)
+    const variant = value.trim()
+    const refusal = variantRefusal(variant, model) ?? ceilingRefusal(variant, model)
+    if (refusal) throw new Error(refusal)
+    return { value: variant, origin: 'override', source, forced: false }
+  }
+  if (role === 'code' && /gpt-5\.6-sol/i.test(model)) return { value: 'xhigh', origin: 'model profile', source: 'profile', forced: false }
+  const ceiling = MODEL_VARIANT_CEILINGS[model.toLowerCase()]
+  if (ceiling && KNOWN_VARIANTS.indexOf(base) > KNOWN_VARIANTS.indexOf(ceiling)) {
+    return { value: ceiling, origin: `role base (clamped from ${base})`, source: 'profile', forced: false }
+  }
+  return { value: base, origin: 'role base', source: 'profile', forced: false }
+}
+
+export function parseArgs(argv, env = process.env) {
+  const options = { dir: null, taskFile: null, stdin: false, id: null, model: env.OPENCODE_MODEL || resolveWorkflowToolboxOption('opencode_verify_model', { env }).value, fallbackModel: null, variant: null }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--dir') options.dir = argv[++i] ?? null
+    else if (arg === '--task-file') options.taskFile = argv[++i] ?? null
+    else if (arg === '--stdin') options.stdin = true
+    else if (arg === '--id') options.id = argv[++i] ?? null
+    else if (arg === '-m' || arg === '--model') options.model = argv[++i] ?? options.model
+    else if (arg === '--fallback-model') options.fallbackModel = argv[++i] ?? null
+    else if (arg === '--variant') options.variant = argv[++i] ?? null
+    else throw new Error(`unknown argument: ${arg}`)
+  }
+  if (!options.dir || !options.id || (options.stdin === (options.taskFile !== null))) {
+    throw new Error('usage: wt-opencode-verify.mjs --dir <workdir> --id <unique-id> [-m <model>] [--fallback-model <model>] [--variant <name>] (--task-file <path> | --stdin)')
+  }
+  return options
+}

@@ -29,8 +29,9 @@ import { reapProcessFamily } from './lib/host/process-signal-boundary.mjs'
 import { canonicalOpencodeDirectory, cleanupEnvelopeRequests, renderEnvelopeRequests, requireWritableEnvelopeOutput } from './lib/host/opencode-request-files.mjs'
 import { freezeOpencodeSnapshot, OpencodeAdmissionRefusal, opencodeSnapshot, requireOpencodeAdmission, requireUnchangedRequest, resolveOpencodeAdmission } from './lib/opencode-admission.mjs'
 import { absoluteSnapshotSpelling, snapshotEnvironment, watchSnapshotProcess } from './lib/host/admission-snapshot.mjs'
+import { resolveWorkflowToolboxOption } from './lib/plugin-options.mjs'
 
-const DEFAULT_MODEL = 'openai/gpt-6-luna'
+const DEFAULT_MODEL = resolveWorkflowToolboxOption('opencode_envelope_model').value
 const DEFAULT_AGENT = 'plan'
 const DEFAULT_TIMEOUT_SEC = 570
 // How many CLI calls run AT ONCE. It bounds the BATCH, never the total: a source of 10 000 items
@@ -110,8 +111,8 @@ const USAGE = [
     '                                     reduces sharing --dir cannot overwrite one another.',
     '',
     'Options:',
-    '  --model <provider/model>           Default model. Default: openai/gpt-6-luna',
-    '  --fallback-model <provider/model>  Default fallback for the ONE 429 retry. Default: openai/gpt-6-luna',
+    '  --model <provider/model>           Default: opencode_envelope_model (WT_OPENCODE_ENVELOPE_MODEL).',
+    '  --fallback-model <provider/model>  ONE 429 retry: opencode_envelope_fallback_model (WT_OPENCODE_ENVELOPE_FALLBACK_MODEL).',
     '  --variant <name>                   Default --variant (unvalidated) for tasks without one',
     '  --agent <name>                     Default opencode agent mode. Default: plan',
     '  --timeout-sec <n>                  Per-task CLI timeout. Default: 570',
@@ -790,6 +791,7 @@ async function main() {
     return 0
   }
   const opts = parseArgs(argv)
+  if (!argv.includes('--fallback-model')) opts.fallbackModel = resolveWorkflowToolboxOption('opencode_envelope_fallback_model').value
   opts.admission = resolveOpencodeAdmission('WT_OPENCODE_ENVELOPE_ADMISSION', process.env)
   try { return await executeEnvelope(opts) } finally { opts.snapshot?.dispose() }
 }

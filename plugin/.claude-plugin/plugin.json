@@ -16,6 +16,62 @@
     "subagents"
   ],
   "userConfig": {
+    "second_opinion_model": {
+      "type": "string",
+      "title": "Second-opinion companion model",
+      "default": "gpt-6-astra",
+      "required": false,
+      "description": "Bare model name passed to the Codex second-opinion companion. Default: gpt-6-astra. Environment fallback: WT_SECOND_OPINION_MODEL."
+    },
+    "second_opinion_claude_model": {
+      "type": "string",
+      "title": "Second-opinion Claude model",
+      "default": "opus",
+      "required": false,
+      "description": "Harness model for the explicitly selected Claude second-opinion route. Default: opus. Environment fallback: WT_SECOND_OPINION_CLAUDE_MODEL."
+    },
+    "opencode_verify_model": {
+      "type": "string",
+      "title": "OpenCode verifier model",
+      "default": "openai/gpt-6.1-sol",
+      "required": false,
+      "description": "Model for verifier calls without --model or legacy OPENCODE_MODEL. Default: openai/gpt-6.1-sol. Environment fallback: WT_OPENCODE_VERIFY_MODEL."
+    },
+    "opencode_verify_fallback_model": {
+      "type": "string",
+      "title": "OpenCode verifier retry model",
+      "default": "openai/gpt-6.1-sol",
+      "required": false,
+      "description": "Model for the verifier's one rate-limit retry without --fallback-model. Default: openai/gpt-6.1-sol. Environment fallback: WT_OPENCODE_VERIFY_FALLBACK_MODEL."
+    },
+    "opencode_envelope_model": {
+      "type": "string",
+      "title": "OpenCode envelope model",
+      "default": "openai/gpt-6-luna",
+      "required": false,
+      "description": "Model for batch, reduce and directory-probe calls without an explicit model. Default: openai/gpt-6-luna. Environment fallback: WT_OPENCODE_ENVELOPE_MODEL."
+    },
+    "opencode_envelope_fallback_model": {
+      "type": "string",
+      "title": "OpenCode envelope retry model",
+      "default": "openai/gpt-6-luna",
+      "required": false,
+      "description": "Model for the envelope's one rate-limit retry without a task or CLI fallback. Default: openai/gpt-6-luna. Environment fallback: WT_OPENCODE_ENVELOPE_FALLBACK_MODEL."
+    },
+    "observer_model": {
+      "type": "string",
+      "title": "Observer model",
+      "default": "openai/gpt-6-luna",
+      "required": false,
+      "description": "External model used for observer lesson checks. Default: openai/gpt-6-luna. Environment fallback: WT_OBSERVER_MODEL."
+    },
+    "envelope_intercept_model": {
+      "type": "string",
+      "title": "Envelope interception model",
+      "default": "openai/gpt-6-luna",
+      "required": false,
+      "description": "Model for intercepted verifier agents without OPENCODE_MODEL in their prompt. Default: openai/gpt-6-luna. Environment fallback: WT_ENVELOPE_INTERCEPT_MODEL."
+    },
     "grounding_sources": {
       "type": "file",
       "title": "Deep-grounding user source registry",
