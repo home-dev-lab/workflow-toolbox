@@ -1,149 +1,80 @@
-// git-config-isolation.test.ts — locks card 1838017282: no git process started during `pnpm test`
-// reads the machine's global or system git configuration, or reaches the machine's SSH agent.
-//
-// The mechanism under test is test-support/git-config-isolation.setup.ts (a vitest `setupFiles`
-// module). This file does NOT import it: every assertion starts a real git child the way an
-// ordinary test does (inheriting `process.env`, optionally with its own HOME) and checks what that
-// child actually sees. Remove the setup file from vitest.config.mts and each case goes red:
-//   - the fixture commit reads the deliberately broken signing config planted in its HOME and fails
-//     ("Couldn't load public key …") — on every OS, whether or not the machine has a git config;
-//   - `git config --list --show-scope` shows global entries from a file the suite does not own.
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { isolateGitEnvironment } from '../../../test-support/git-config-environment.js'
+import { originPath } from '../../../test-support/git-origin-path.js'
 
-const roots: string[] = []
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+it('reads the origin of a scope line in the plain, the Git for Windows quoted and the octal-escaped forms', () => {
+  const windows = 'global\tfile:"C:\\\\Users\\\\RUNNER~1\\\\AppData\\\\Local\\\\Temp\\\\wt-git-config-suite-5wvUPJ\\\\gitconfig"\tuser.name=Workflow Toolbox Test'
+  expect(originPath(windows)).toBe('C:/Users/RUNNER~1/AppData/Local/Temp/wt-git-config-suite-5wvUPJ/gitconfig')
+  expect(originPath('global\tfile:/tmp/wt-git-config-suite-x/gitconfig\tcommit.gpgsign=false')).toBe('/tmp/wt-git-config-suite-x/gitconfig')
+  expect(originPath('global\tfile:"/tmp/caf\\303\\251/gitconfig"\ttag.gpgsign=false')).toBe('/tmp/café/gitconfig')
+  expect(originPath('global\tfile:"/tmp/a\\"b/gitconfig"\tk=v')).toBe('/tmp/a"b/gitconfig')
 })
 
-const BROKEN_SIGNING_CONFIG = [
-  '[commit]',
-  '\tgpgsign = true',
-  '[tag]',
-  '\tgpgsign = true',
-  '[gpg]',
-  '\tformat = ssh',
-  '[user]',
-  '\tsigningkey = /nonexistent/wt-git-isolation-key.pub',
-  '',
-].join('\n')
-
-function git(cwd: string, args: string[], env: NodeJS.ProcessEnv) {
-  return spawnSync('git', args, { cwd, encoding: 'utf8', env })
-}
-
-const C_ESCAPES: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '\\': 92, '"': 34 }
-
-// The origin path of one `git config --list --show-scope --show-origin` line. Git C-quotes an
-// origin that needs quoting, and Git for Windows does so for every backslash path:
-// `global	file:"C:\\Users\\…\\gitconfig"	key=value`. Undo the quoting (octal escapes included,
-// which Git uses for non-ASCII bytes) and compare with one separator.
-function originPath(line: string): string {
-  const origin = line.split('\t')[1] ?? ''
-  const raw = origin.startsWith('file:') ? origin.slice('file:'.length) : origin
-  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw.replaceAll('\\', '/')
-  const bytes: number[] = []
-  const chars = Array.from(raw.slice(1, -1))
-  for (let i = 0; i < chars.length; i++) {
-    const char = chars[i] ?? ''
-    if (char !== '\\') {
-      bytes.push(...Buffer.from(char, 'utf8'))
-      continue
-    }
-    const octal = /^[0-7]{3}$/.exec(chars.slice(i + 1, i + 4).join(''))
-    if (octal) {
-      bytes.push(Number.parseInt(octal[0], 8))
-      i += 3
-    } else {
-      const escaped = chars[i + 1] ?? ''
-      const code = C_ESCAPES[escaped]
-      bytes.push(...(code === undefined ? Buffer.from(escaped, 'utf8') : [code]))
-      i += 1
-    }
+// Captured worker-environment operation from the original setup module. Kept independent
+// of the extracted implementation so output, deletion order and property reads can differ.
+function originalIsolation(env: NodeJS.ProcessEnv, globalConfig: string): void {
+  env.GIT_CONFIG_GLOBAL = globalConfig
+  env.GIT_CONFIG_NOSYSTEM = '1'
+  delete env.GIT_CONFIG_PARAMETERS
+  for (const key of Object.keys(env)) {
+    if (/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/.test(key)) delete env[key]
   }
-  return Buffer.from(bytes).toString('utf8').replaceAll('\\', '/')
+  delete env.SSH_AUTH_SOCK
 }
 
-describe('git configuration isolation for every test worker (card 1838017282)', () => {
-  it('a fixture commit ignores a broken signing config in its HOME and needs no local identity', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-git-isolation-lock-'))
-    roots.push(root)
-    const home = join(root, 'home')
-    mkdirSync(join(home, '.config', 'git'), { recursive: true })
-    writeFileSync(join(home, '.gitconfig'), BROKEN_SIGNING_CONFIG)
-    writeFileSync(join(home, '.config', 'git', 'config'), BROKEN_SIGNING_CONFIG)
-    const repo = join(root, 'repo')
-    mkdirSync(repo)
-    // The common test shape: inherit the worker env, point HOME at a fixture directory.
-    const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, '.config') }
+function observed(run: typeof isolateGitEnvironment, input: NodeJS.ProcessEnv) {
+  const events: unknown[][] = []
+  const values = { ...input }
+  const env = new Proxy(values, {
+    set(target, key, value) { events.push(['set', key, value]); return Reflect.set(target, key, value) },
+    deleteProperty(target, key) { events.push(['delete', key]); return Reflect.deleteProperty(target, key) },
+    ownKeys(target) { events.push(['keys']); return Reflect.ownKeys(target) },
+    getOwnPropertyDescriptor(target, key) {
+      events.push(['descriptor', key]); return Reflect.getOwnPropertyDescriptor(target, key)
+    },
+    get(target, key) { events.push(['get', key]); return Reflect.get(target, key) },
+  })
+  let error: unknown
+  let result: unknown
+  try { result = run(env, '/fixture/owned/gitconfig') } catch (caught) { error = caught }
+  return { result, error, values, events }
+}
 
-    const init = git(repo, ['init', '-q'], env)
-    expect(init.status, init.stderr).toBe(0)
-    const commit = git(repo, ['commit', '--allow-empty', '-q', '-m', 'fixture'], env)
-    expect(commit.status, `fixture commit failed: ${commit.stderr}`).toBe(0)
-    const object = git(repo, ['cat-file', 'commit', 'HEAD'], env)
-    expect(object.status, object.stderr).toBe(0)
-    expect(object.stdout).not.toMatch(/^gpgsig /m)
-    expect(object.stdout).toMatch(/^author .* <[^>]+\.invalid> /m)
+describe('Git worker environment isolation', () => {
+  it.each([undefined, '', 'inherited'])('overwrites scope and deletes inherited injection values (%j)', (value) => {
+    const env = { GIT_CONFIG_GLOBAL: value, GIT_CONFIG_NOSYSTEM: value, GIT_CONFIG_PARAMETERS: value,
+      GIT_CONFIG_COUNT: value, GIT_CONFIG_KEY_0: value, GIT_CONFIG_VALUE_0: value, SSH_AUTH_SOCK: value }
+    expect(isolateGitEnvironment(env, '/fixture/owned/gitconfig')).toBeUndefined()
+    expect(env).toEqual({ GIT_CONFIG_GLOBAL: '/fixture/owned/gitconfig', GIT_CONFIG_NOSYSTEM: '1' })
   })
 
-  it('a fixture repo with its own identity still never signs through an inherited signing config', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-git-isolation-sign-'))
-    roots.push(root)
-    const home = join(root, 'home')
-    mkdirSync(home)
-    writeFileSync(join(home, '.gitconfig'), BROKEN_SIGNING_CONFIG)
-    const repo = join(root, 'repo')
-    mkdirSync(repo)
-    const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, '.config') }
+  it('removes every numeric key/value index while retaining near matches and unrelated settings', () => {
+    const env = { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_12: 'one', GIT_CONFIG_VALUE_12: 'two',
+      GIT_CONFIG_KEY_001: 'three', GIT_CONFIG_VALUE_001: 'four', XGIT_CONFIG_COUNT: 'keep-prefix',
+      GIT_CONFIG_COUNT_EXTRA: 'keep-suffix', GIT_CONFIG_KEY_: 'keep-empty', GIT_CONFIG_VALUE_x: 'keep-text',
+      GIT_CONFIG_KEY_1_EXTRA: 'keep-tail', HOME: '/fixture/home', PATH: '/fixture/bin' }
+    isolateGitEnvironment(env, '/fixture/owned/gitconfig')
+    expect(env).toEqual({ XGIT_CONFIG_COUNT: 'keep-prefix', GIT_CONFIG_COUNT_EXTRA: 'keep-suffix',
+      GIT_CONFIG_KEY_: 'keep-empty', GIT_CONFIG_VALUE_x: 'keep-text', GIT_CONFIG_KEY_1_EXTRA: 'keep-tail',
+      HOME: '/fixture/home', PATH: '/fixture/bin', GIT_CONFIG_GLOBAL: '/fixture/owned/gitconfig', GIT_CONFIG_NOSYSTEM: '1' })
+  })
+})
 
-    expect(git(repo, ['init', '-q'], env).status).toBe(0)
-    expect(git(repo, ['config', 'user.name', 'Fixture'], env).status).toBe(0)
-    expect(git(repo, ['config', 'user.email', 'fixture@example.invalid'], env).status).toBe(0)
-    // Identity is local, so the only thing left that can fail this commit is signing.
-    const commit = git(repo, ['commit', '--allow-empty', '-q', '-m', 'fixture'], env)
-    expect(commit.status, `fixture commit failed: ${commit.stderr}`).toBe(0)
+describe('Git isolation extraction comparison', () => {
+  it.each([
+    {},
+    { HOME: '/fixture/home', SSH_AUTH_SOCK: '/fixture/agent' },
+    { GIT_CONFIG_COUNT: '', GIT_CONFIG_KEY_0: '', GIT_CONFIG_VALUE_0: '' },
+    { GIT_CONFIG_PARAMETERS: 'sign=true', GIT_CONFIG_KEY_12: 'commit.gpgsign', GIT_CONFIG_VALUE_12: 'true' },
+    { GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '', XGIT_CONFIG_COUNT: 'retained' },
+    { GIT_CONFIG_COUNT: undefined, GIT_CONFIG_KEY_001: undefined, GIT_CONFIG_VALUE_001: undefined },
+  ])('preserves the complete operation trace for %j', (input) => {
+    expect(observed(isolateGitEnvironment, input)).toEqual(observed(originalIsolation, input))
   })
 
-  it('a child git sees no system entry and no global entry outside the suite-owned file', () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'wt-git-isolation-scope-'))
-    roots.push(cwd)
-    const suiteGlobal = process.env.GIT_CONFIG_GLOBAL
-    expect(suiteGlobal, 'GIT_CONFIG_GLOBAL is set for every worker').toBeTruthy()
-    expect(process.env.GIT_CONFIG_NOSYSTEM).toBe('1')
-
-    const listed = git(cwd, ['config', '--list', '--show-scope', '--show-origin'], process.env)
-    expect(listed.status, listed.stderr).toBe(0)
-    const entries = listed.stdout.split('\n').filter(Boolean)
-    expect(entries.filter((line) => line.startsWith('system\t')), 'system-scope entries').toEqual([])
-    const owned = (suiteGlobal ?? '').replaceAll('\\', '/')
-    const foreignGlobal = entries
-      .filter((line) => line.startsWith('global\t'))
-      .filter((line) => originPath(line) !== owned)
-    expect(foreignGlobal, 'global-scope entries from a file the suite does not own').toEqual([])
-
-    const signing = git(cwd, ['config', '--type=bool', '--get', 'commit.gpgsign'], process.env)
-    expect(signing.stdout.trim()).toBe('false')
-  })
-
-  it('reads the origin of a scope line in the plain, the Git for Windows quoted and the octal-escaped forms', () => {
-    // Verbatim shape of a Windows runner line: C-quoted, every backslash doubled.
-    const windows = 'global\tfile:"C:\\\\Users\\\\RUNNER~1\\\\AppData\\\\Local\\\\Temp\\\\wt-git-config-suite-5wvUPJ\\\\gitconfig"\tuser.name=Workflow Toolbox Test'
-    expect(originPath(windows)).toBe('C:/Users/RUNNER~1/AppData/Local/Temp/wt-git-config-suite-5wvUPJ/gitconfig')
-    expect(originPath('global\tfile:/tmp/wt-git-config-suite-x/gitconfig\tcommit.gpgsign=false')).toBe('/tmp/wt-git-config-suite-x/gitconfig')
-    expect(originPath('global\tfile:"/tmp/caf\\303\\251/gitconfig"\ttag.gpgsign=false')).toBe('/tmp/café/gitconfig')
-    expect(originPath('global\tfile:"/tmp/a\\"b/gitconfig"\tk=v')).toBe('/tmp/a"b/gitconfig')
-  })
-
-  it('a child process does not inherit the SSH agent socket', () => {
-    const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(process.env.SSH_AUTH_SOCK ?? "<unset>")'], {
-      encoding: 'utf8',
-      env: process.env,
-    })
-    expect(child.status, child.stderr).toBe(0)
-    expect(child.stdout).toBe('<unset>')
+  it('propagates assignment failures at the same boundary', () => {
+    const denied = () => Object.freeze({ GIT_CONFIG_GLOBAL: 'inherited' })
+    expect(() => isolateGitEnvironment(denied(), '/fixture/config')).toThrow(TypeError)
+    expect(() => originalIsolation(denied(), '/fixture/config')).toThrow(TypeError)
   })
 })

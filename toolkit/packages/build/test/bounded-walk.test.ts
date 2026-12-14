@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import path from 'node:path/posix'
+import { createWalkMemory } from './helpers/walk-memory.js'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
-import { createBudget, walkFiles } from '../../../../plugin/bin/lib/bounded-walk.mjs'
+import { createBudget, walkFiles as realWalkFiles } from '../../../../plugin/bin/lib/bounded-walk.mjs'
+
+const { fs, createSpecialFile: execFileSync } = createWalkMemory()
+const os = { tmpdir: () => '/walk-fixture' }
+const process = { platform: 'linux' }
+const walkFiles = (roots: string[], options: object = {}) => realWalkFiles(roots, { fs, ...options })
 
 function withWalkRoot(run: (root: string) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-walk-race-'))

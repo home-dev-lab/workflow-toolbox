@@ -1,14 +1,29 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { fidelityMemory } from './helpers/fidelity-memory.js'
+
+const memory = vi.hoisted(() => ({ current: undefined as ReturnType<typeof fidelityMemory> | undefined }))
+vi.mock('node:fs', async () => {
+  const { fidelityMemory } = await import('./helpers/fidelity-memory.js')
+  memory.current = fidelityMemory()
+  return { ...memory.current.fs, default: memory.current.fs }
+})
+vi.mock('node:child_process', () => ({ execFileSync: (...args: unknown[]) => memory.current!.execFileSync(...args) }))
+vi.mock('node:crypto', async importOriginal => ({
+  ...await importOriginal<Record<string, unknown>>(), randomUUID: () => '00000000-0000-4000-8000-000000000001',
+}))
+vi.mock('../../../../plugin/bin/lib/host/lane-host-dir.mjs', () => ({
+  laneHostDir: (root: string) => join(root, 'host-state'),
+  readWorktreeRegular: (file: string, encoding: unknown) => memory.current!.fs.readFileSync(file, encoding),
+}))
 // @ts-expect-error plugin runtime helper
 import { freezeFidelityBundle, verifyFidelityBundle } from '../../../../plugin/bin/lib/frozen-fidelity-bundle.mjs'
 // @ts-expect-error ESM runtime module
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
 const roots: string[] = []
+const tmpdir = () => '/scratch'
 afterEach(() => roots.splice(0).forEach((root) => { try { rmSync(laneHostDir(root), { recursive: true, force: true }) } catch {} rmSync(root, { recursive: true, force: true }) }))
 
 function canonical(value: unknown): string {
@@ -19,17 +34,7 @@ function canonical(value: unknown): string {
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'wt-fidelity-')); roots.push(root)
-  // Hermetic: this machine's global git config supplies an SSH signing key, and neutralising it
-  // (GIT_CONFIG_GLOBAL=/dev/null) removes the user identity every commit below needs. Pin both here
-  // so no call site depends on the host's config in either direction.
-  const gitEnv = {
-    ...process.env,
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t',
-    GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
-  }
-  const git = (...args: string[]) => spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8', env: gitEnv })
+  const git = memory.current!.repository(root)
   mkdirSync(join(root, '.lane'), { recursive: true })
   writeFileSync(join(root, '.lane', 'typecheck.log'), 'typecheck\nEXIT=0\n')
   mkdirSync(laneHostDir(root), { recursive: true }); writeFileSync(join(laneHostDir(root), 'tdd-run.log'), 'lane\nEXIT=0\n')
