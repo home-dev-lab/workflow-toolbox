@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { memoryFiles } from './memory-files.mjs'
+import { memoryFiles } from './unit-memory-files.mjs'
 import { fixedDate, NOW } from './unit-host-clock.mjs'
 import { fixture, events, fresh } from './launcher-unit-fixtures.mjs'
 
