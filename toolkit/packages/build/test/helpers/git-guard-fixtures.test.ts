@@ -1,6 +1,28 @@
 import { describe, expect, it } from 'vitest'
 import { memoryFiles, memoryIndex } from './memory-index.js'
 import { git, mkdirSync, mkdtempSync, resetVersionFixture, runVersionHook, writeFileSync } from './version-guard-fixture.js'
+import { posix, win32, join, resolve } from 'node:path'
+
+it('finds guard filesystem entries across POSIX, rooted Windows and drive paths', () => {
+  const { fs } = memoryFiles()
+  fs.mkdirSync(posix.join('/', 'fixture'))
+  const spellings = [posix.join('/', 'fixture', 'x'), win32.join('D:\\', 'fixture', 'x'), win32.join('\\', 'fixture', 'x')]
+  for (const file of spellings) {
+    fs.writeFileSync(file, file)
+    for (const lookup of spellings) expect(fs.readFileSync(lookup, 'utf8')).toBe(file)
+  }
+})
+
+it('finds staged guard bytes across host cwd spellings', () => {
+  const memory = memoryFiles(), root = posix.join('/', 'fixture')
+  memory.fs.mkdirSync(root)
+  memory.fs.writeFileSync(win32.join('D:\\', 'fixture', 'x'), 'staged bytes')
+  const index = memoryIndex(root, memory)
+  index.git('add', '.')
+  for (const cwd of [win32.join('D:\\', 'fixture'), win32.join('\\', 'fixture')]) {
+    expect(index.run('git', ['show', ':x'], { cwd, encoding: 'utf8' })).toBe('staged bytes')
+  }
+})
 
 it('the in-memory filesystem refuses missing parents and keeps exact written bytes', () => {
   const memory = memoryFiles()
@@ -26,18 +48,18 @@ it('the index checks exact argv, cwd and encoding and distinguishes staged from 
 })
 
 function eligibleInput(overrides: Record<string, unknown> = {}) {
-  return JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: '/fixtures/repo', tool_input: { command: 'git commit -m fixture' }, ...overrides })
+  return JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: resolve('/fixtures/repo'), tool_input: { command: 'git commit -m fixture' }, ...overrides })
 }
 function divergentFixture() {
   resetVersionFixture()
-  const root = '/fixtures/repo'
+  const root = resolve('/fixtures/repo')
   mkdirSync(joinPath(root, '.claude-plugin'), { recursive: true })
   writeFileSync(joinPath(root, '.claude-plugin/plugin.json'), '{"version":"2.0.0"}')
   writeFileSync(joinPath(root, 'package.json'), '{"version":"1.0.0"}')
   git(root, 'add', '.')
   return root
 }
-const joinPath = (root: string, file: string) => `${root}/${file}`
+const joinPath = join
 
 describe('complete entry execution with explicit synthetic host capabilities', () => {
   it.each([undefined, '', 'enforce'])('unset, empty and enforce mode retain the exact deny envelope (%s)', (mode) => {

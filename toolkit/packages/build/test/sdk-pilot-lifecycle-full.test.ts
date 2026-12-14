@@ -2,13 +2,14 @@ import { readFileSync as readCommittedFile } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fullLifecycleFixture } from './helpers/full-lifecycle-fixture.js'
+import { fixtureRoot } from './helpers/fixture-path.js'
 const fixture = fullLifecycleFixture(), { fs, process, Date, createLifecycleServer } = fixture
 const execFileSync = fixture.execFileSync, spawnSync = fixture.spawnSync
 const appendFileSync = fs.appendFileSync, existsSync = fs.existsSync, mkdtempSync = fs.mkdtempSync, mkdirSync = fs.mkdirSync
 const readFileSync = (file: string | URL, encoding: string): string => file instanceof URL ? readCommittedFile(file, 'utf8') : String(fs.readFileSync(file, encoding))
 const rmSync = (file: string, options: Parameters<typeof fs.rmSync>[1] & { maxRetries?: number; retryDelay?: number }) => fs.rmSync(file, options)
 const statSync = fs.statSync, writeFileSync = fs.writeFileSync
-const tmpdir = () => '/fixture'
+const tmpdir = () => fixtureRoot
 // @ts-expect-error runtime ESM constants are immutable policy values, not host operations
 import { MAX_CRITIC_ROUNDS, MAX_REVIEW_ROUNDS } from '../../../../plugin/bin/lib/lifecycle-state-machine.mjs'
 const phaseLaunchPlan = fixture.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-launch.mjs')).phaseLaunchPlan as (...args: unknown[]) => { executor: string }

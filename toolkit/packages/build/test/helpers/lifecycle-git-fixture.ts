@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { memoryFiles } from './memory-files.js'
 import { expect } from 'vitest'
+import { fixtureKey } from './fixture-path.js'
 
 type Tree = Map<string, { text: string; mode: number }>
 type Repository = { head: string; count: number; tree: Tree; index: Tree }
@@ -9,13 +10,14 @@ export class LifecycleGit {
   trees = new Map<string, Tree>()
   constructor(private memory: ReturnType<typeof memoryFiles>, private env: Record<string, string>) {}
   tree(root: string, names?: string[]) {
+    root = fixtureKey(root)
     return new Map([...this.memory.entries].filter(([file, entry]) => file.startsWith(`${root}/`) && !entry.directory)
       .map(([file, entry]) => [file.slice(root.length + 1), { text: entry.content.toString(), mode: entry.mode }] as const)
       .filter(([name]) => names ? names.includes(name) : !name.startsWith('.lane/') && !name.startsWith('.claude/') && !name.startsWith('.git/')))
   }
   run = (program: string, argv: string[], options: { cwd?: string; env?: Record<string, string>; input?: string; maxBuffer?: number } = {}): string => {
     expect(program).toBe('git')
-    const root = options.cwd!
+    const root = fixtureKey(options.cwd!)
     let args = argv
     while (args[0] === '-c') args = args.slice(2)
     if (args[0] === 'init') { this.repositories.set(root, { head: '1'.repeat(40), count: 0, tree: new Map(), index: new Map() }); return '' }

@@ -3,12 +3,13 @@ import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
 import { snapshotBoundsFixture } from './helpers/snapshot-bounds-fixture.js'
+import { fixtureRoot } from './helpers/fixture-path.js'
 
 const sandbox = snapshotBoundsFixture(), { fs } = sandbox
 const existsSync = fs.existsSync, lstatSync = fs.lstatSync, mkdirSync = fs.mkdirSync, mkdtempSync = fs.mkdtempSync
 const readFileSync = (file: string, encoding: string) => String(fs.readFileSync(file, encoding))
 const realpathSync = fs.realpathSync, rmSync = fs.rmSync, symlinkSync = fs.symlinkSync, writeFileSync = fs.writeFileSync
-const tmpdir = () => '/fixture'
+const tmpdir = () => fixtureRoot
 const process = { platform: 'linux' }
 
 const withSecondOpinionSnapshot = (options: unknown, run: unknown) => (sandbox.snapshot.withSecondOpinionSnapshot as (options: unknown, run: unknown) => Promise<unknown>)(options, run)

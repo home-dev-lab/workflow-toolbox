@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
-import { resolve, dirname } from 'node:path'
+import { resolve, dirname, join } from 'node:path'
+import { fixtureKey, fixtureRoot } from './fixture-path.js'
 import { EventEmitter } from 'node:events'
 import { moduleSandbox } from './module-sandbox.js'
 import { memoryFiles } from './memory-files.js'
@@ -12,9 +13,9 @@ type Server = { instance: { _registeredTools: Record<string, { handler: (args: R
 
 export function fullLifecycleFixture() {
   const memory = memoryFiles(), { fs } = memory
-  fs.mkdirSync('/fixture'); fs.mkdirSync('/fixture/home')
+  fs.mkdirSync(fixtureRoot); fs.mkdirSync(join(fixtureRoot, 'home'))
   const process = { env: {} as Record<string, string>, pid: 42, platform: 'linux', execPath: '/runtime/node',
-    cwd: () => '/fixture', getuid: () => 1000, stdout: { write: () => {} }, stderr: { on: () => {}, write: () => {} } }
+    cwd: () => fixtureRoot, getuid: () => 1000, stdout: { write: () => {} }, stderr: { on: () => {}, write: () => {} } }
   const git = new LifecycleGit(memory, process.env)
   const spawnSync = (program: string, args: string[], options: Record<string, unknown>) => {
     try { return { status: 0, stdout: git.run(program, args, options), stderr: '' } }
@@ -32,20 +33,21 @@ export function fullLifecycleFixture() {
     copyTree(memory, source, target); fs.rmSync(source, { recursive: true })
   }, cpSync: (source: string, target: string) => copyTree(memory, source, target) }
   const modules = { 'node:fs': files, 'node:child_process': { execFileSync: git.run, spawnSync, spawn: launcher(memory, process, git) },
-    'node:os': { homedir: () => '/fixture/home', tmpdir: () => '/fixture', userInfo: () => ({ homedir: '/fixture/home' }) } }
+    'node:os': { homedir: () => join(fixtureRoot, 'home'), tmpdir: () => fixtureRoot, userInfo: () => ({ homedir: join(fixtureRoot, 'home') }) } }
   const sandbox = moduleSandbox(modules, { process, console, Date: Clock, structuredClone, queueMicrotask,
     setTimeout: (callback: () => void) => { queueMicrotask(callback); return 1 }, clearTimeout: () => {} })
   const plugin = resolve(import.meta.dirname, '../../../../../plugin')
   fs.mkdirSync(resolve(plugin, 'packs'), { recursive: true })
   const require = createRequire(import.meta.url)
   const sdkRequire = Object.assign((name: string) => require(name), { resolve: require.resolve })
-  const skill = '/fixture/changelog.md'; fs.writeFileSync(skill, '---\nname: changelog\n---\n# Write release records\n')
+  const skill = join(fixtureRoot, 'changelog.md'); fs.writeFileSync(skill, '---\nname: changelog\n---\n# Write release records\n')
   const create = sandbox.load(resolve(plugin, 'bin/lib/sdk-pilot-lifecycle-server.mjs')).createLifecycleServer as (options: Record<string, unknown>) => Server
   return { ...memory, process, Date: Clock, spawnSync, execFileSync: git.run, load: sandbox.load,
     createLifecycleServer: (options: Record<string, unknown>) => create({ git: git.run, sdk: lifecycleSdkFixture, sdkRequire, executorEnv: {}, changelogSkillPath: skill, ...options }) }
 }
 
 function copyTree(memory: ReturnType<typeof memoryFiles>, source: string, target: string) {
+  source = fixtureKey(source)
   memory.fs.mkdirSync(target, { recursive: true })
   for (const [name, value] of [...memory.entries]) {
     if (!name.startsWith(`${source}/`)) continue
