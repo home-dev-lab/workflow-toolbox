@@ -38,7 +38,7 @@ it.each(platforms)('%s fidelity fixture recognizes native absolute symlink looku
   fs.writeFileSync(paths.join(root, 'gate.log'), 'fixture')
   const link = paths.join(root, 'inside.log')
   fs.symlinkSync('gate.log', link)
-  expect(fs.lstatSync(paths.resolve(link)).isSymbolicLink()).toBe(true)
+  expect(fs.lstatSync(paths.resolve(link))?.isSymbolicLink()).toBe(true)
   expect(fs.readFileSync(paths.resolve(link), 'utf8')).toBe('fixture')
   expect(fs.readlinkSync(paths.resolve(link))).toBe('gate.log')
 })
