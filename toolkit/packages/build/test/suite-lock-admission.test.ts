@@ -6,6 +6,11 @@ import { runAdmissionSelftest } from '../../../test-support/suite-lock-admission
 // Expose new locks individually in the suite count while retaining the original
 // aggregate cases. Each standalone case executes once, not again in its aggregate.
 const addedCases = [
+  ['suite-lock-admission-seams', 'started publication hides deliberately split content until atomic rename'],
+  ['suite-lock-admission-seams', 'injected freshness remains independent of a wall clock beyond five seconds'],
+  ['suite-lock-admission-seams', 'default freshness reads Date.now and the default launcher spawns the real watchdog'],
+  ['suite-lock-admission-seams', 'optional watchdog launcher receives the root and generation'],
+  ['suite-lock-admission-seams', 'default watchdog extraction preserves base outputs errors and ordered effects'],
   ['suite-lock-admission-comparison', 'round seven warning extractions preserve every read and release side effect'],
   ['suite-lock-admission-recovery', 'legacy section publishes only an empty reclaim directory'],
   ['suite-lock-admission-recovery', 'legacy section retains the sixty-second ownerless bound'],
@@ -31,8 +36,8 @@ const addedCases = [
   ['suite-lock-admission-recovery', 'R5 publication rechecks heartbeat freshness inside the writer'],
   ['suite-lock-admission-recovery', 'R5 publication rechecks windows freshness inside the writer'],
   ['suite-lock-admission-recovery', 'R6 unknown supervision never becomes an automatic stop'],
-  ['suite-lock-admission-recovery', 'R6 real watchdog pause never stops its healthy child'],
-  ['suite-lock-admission-recovery', 'R6 real watchdog kill never stops its healthy child'],
+  ['suite-lock-admission-watchdog.integration', 'R6 real watchdog pause never stops its healthy child'],
+  ['suite-lock-admission-watchdog.integration', 'R6 real watchdog kill never stops its healthy child'],
   ['suite-lock-admission-recovery', 'R5 unknown falls through to exclusive without a holder'],
   ['suite-lock-admission-recovery', 'R5 heartbeat falls through to exclusive without a holder'],
   ['suite-lock-admission-recovery', 'R5 windows falls through to exclusive without a holder'],

@@ -20,37 +20,42 @@
 // pid_max the window is real and is not closed here.
 import { spawn } from 'node:child_process'
 
-const GROUPS = process.platform !== 'win32'
-const held = new Set()
-let exitHookInstalled = false
-
-export function spawnHeld(command, args = [], options = {}) {
-  const child = spawn(command, args, GROUPS ? { ...options, detached: true } : options)
-  held.add(child)
-  child.once('exit', () => { if (!GROUPS) held.delete(child) })
-  if (!exitHookInstalled) {
-    exitHookInstalled = true
-    process.on('exit', () => { reapHeld() })
-  }
-  return child
+function realHost() {
+  return { platform: process.platform, spawn: (...args) => spawn(...args), on: (event, listener) => process.on(event, listener), kill: (pid, signal) => process.kill(pid, signal) }
 }
 
-// Signals the child's whole group. The group outlives its leader while any member is alive, so a
-// leader that already exited still lets its stray children be reached. ESRCH means nothing is left.
-export function stopHeld(child, signal = 'SIGKILL') {
-  held.delete(child)
-  if (child.pid === undefined) return
-  if (!GROUPS) {
-    if (child.exitCode === null && child.signalCode === null) child.kill(signal)
-    return
+export function createHeldProcesses(host = realHost()) {
+  const GROUPS = host.platform !== 'win32'
+  const held = new Set()
+  let exitHookInstalled = false
+  function spawnHeld(command, args = [], options = {}) {
+    const child = host.spawn(command, args, GROUPS ? { ...options, detached: true } : options)
+    held.add(child)
+    child.once('exit', () => { if (!GROUPS) held.delete(child) })
+    if (!exitHookInstalled) {
+      exitHookInstalled = true
+      host.on('exit', () => { reapHeld() })
+    }
+    return child
   }
-  try { process.kill(-child.pid, signal) } catch (error) {
-    if (error.code !== 'ESRCH') throw error
+  // The group can outlive its leader; ESRCH means the group is already gone.
+  function stopHeld(child, signal = 'SIGKILL') {
+    held.delete(child)
+    if (child.pid === undefined) return
+    if (!GROUPS) {
+      if (child.exitCode === null && child.signalCode === null) child.kill(signal)
+      return
+    }
+    try { host.kill(-child.pid, signal) } catch (error) {
+      if (error.code !== 'ESRCH') throw error
+    }
   }
+  function reapHeld() {
+    for (const child of [...held]) {
+      try { stopHeld(child) } catch { /* Reaping is best effort: one failure must not keep the others alive. */ }
+    }
+  }
+  return { spawnHeld, stopHeld, reapHeld }
 }
 
-export function reapHeld() {
-  for (const child of [...held]) {
-    try { stopHeld(child) } catch { /* Reaping is best effort: one failure must not keep the others alive. */ }
-  }
-}
+export const { spawnHeld, stopHeld, reapHeld } = createHeldProcesses()

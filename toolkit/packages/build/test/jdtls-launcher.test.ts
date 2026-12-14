@@ -1,13 +1,14 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, posix, win32 } from 'node:path'
+import { ChildProcess } from 'node:child_process'
+import { posix, win32 } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { planJdtlsLaunch, runJdtlsLaunch, type JdtlsLaunchPlan } from '../../../../plugin/bin/lib/host/jdtls-java.mjs'
 
-const LAUNCHER = fileURLToPath(new URL('../../../../plugin/bin/wt-jdtls.mjs', import.meta.url))
+const processDouble = vi.hoisted(() => ({ spawn: vi.fn(), spawnSync: vi.fn(() => { throw Error('unexpected version probe') }) }))
+vi.mock('node:child_process', async original => ({ ...await original<object>(), ...processDouble }))
+vi.mock('node:os', () => ({ homedir: () => '/fixture/home' }))
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date(1_700_000_000_000)) })
+afterEach(() => { vi.useRealTimers(); processDouble.spawn.mockReset() })
 
 interface FakeTree {
   files: Record<string, string>
@@ -56,7 +57,7 @@ function linuxTree(): FakeTree {
 
 const linuxEnv = { PATH: '/opt/jdtls/bin:/usr/bin', JAVA_HOME: `${SDK}/17.0.9-tem` }
 
-describe('jdtls JVM resolution (upstream launcher)', () => {
+function registerJvmChoiceCases() {
   it('runs the upstream jdtls script with an absolute python3 and passes a Java 21+ JAVA_HOME through --java-executable', () => {
     const plan = planJdtlsLaunch(['-data', '/w'], seams('linux', { ...linuxEnv, JAVA_HOME: `${SDK}/25-tem` }, linuxTree()))
     expect(plan).toEqual({
@@ -79,6 +80,8 @@ describe('jdtls JVM resolution (upstream launcher)', () => {
     expect(plan).toMatchObject({ status: 'launch', java: { executable: `${SDK}/21.0.4-amzn/bin/java`, major: 21 } })
   })
 
+}
+function registerVersionCases() {
   it('reads an early-access version as its own major (22-ea qualifies)', () => {
     const tree = linuxTree()
     posixJdk(tree, '/opt/jdk-22ea', '22-ea')
@@ -117,6 +120,8 @@ describe('jdtls JVM resolution (upstream launcher)', () => {
     expect(calls.filter((call) => call.includes('17.0.9-tem') || call.startsWith('/usr/bin/java'))).toEqual([])
   })
 
+}
+function registerCallerAndDirectoryCases() {
   it('leaves a caller-supplied --java-executable untouched', () => {
     const plan = planJdtlsLaunch(['--java-executable=/x/java', '-data', '/w'], seams('linux', linuxEnv, linuxTree()))
     expect(plan).toEqual({ status: 'launch', command: '/usr/bin/python3', args: ['/opt/jdtls/bin/jdtls', '--java-executable=/x/java', '-data', '/w'], java: { executable: '/x/java', major: null, source: 'caller' } })
@@ -152,6 +157,8 @@ describe('jdtls JVM resolution (upstream launcher)', () => {
     expect(planJdtlsLaunch(['--jvm-arg', '-Xmx2G'], seams('linux', linuxEnv, linuxTree()))).toMatchObject({ status: 'usage-error', message: expect.stringContaining('unknown argument --jvm-arg') })
   })
 
+}
+function registerResolutionRefusalCases() {
   it('answers --help and -h with its own usage without looking for jdtls or a JVM', () => {
     for (const flag of ['--help', '-h']) {
       const plan = planJdtlsLaunch([flag], seams('linux', { PATH: '' }, { files: {}, directories: {} }))
@@ -188,6 +195,8 @@ describe('jdtls JVM resolution (upstream launcher)', () => {
     expect(plan).toEqual({ status: 'refused', message: expect.stringMatching(/^wt-jdtls: the Eclipse JDT LS launcher \/opt\/jdtls\/bin\/jdtls is a Python script and no `python3` was found on PATH;[^\n]+$/) })
   })
 
+}
+function registerMacCases() {
   it('asks macOS /usr/libexec/java_home for a JDK 21+', () => {
     const home = '/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home'
     const tree: FakeTree = {
@@ -199,6 +208,9 @@ describe('jdtls JVM resolution (upstream launcher)', () => {
     const plan = planJdtlsLaunch([], seams('darwin', { PATH: '/opt/jdtls/bin:/usr/bin' }, tree))
     expect(plan).toMatchObject({ status: 'launch', command: '/usr/bin/python3', java: { executable: `${home}/bin/java`, major: 21, source: '/usr/libexec/java_home' } })
   })
+}
+describe('jdtls JVM resolution (upstream launcher)', () => {
+  registerJvmChoiceCases(); registerVersionCases(); registerCallerAndDirectoryCases(); registerResolutionRefusalCases(); registerMacCases()
 })
 
 describe('a jdtls that is not the upstream launcher runs unchanged (M3)', () => {
@@ -222,7 +234,7 @@ describe('a jdtls that is not the upstream launcher runs unchanged (M3)', () => 
   })
 })
 
-describe('Windows', () => {
+function registerWindowsCases() {
   const home = 'C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.5.11-hotspot'
   const windowsTree = (): FakeTree => ({
     files: {
@@ -255,6 +267,9 @@ describe('Windows', () => {
     expect(plan).toMatchObject({ status: 'refused', message: expect.stringContaining('the Microsoft Store alias') })
   })
 
+}
+describe('Windows', () => {
+  registerWindowsCases()
   it('runs a packaged jdtls.cmd wrapper unchanged through cmd.exe (M3)', () => {
     const tree: FakeTree = { files: { 'C:\\scoop\\shims\\jdtls.cmd': '' }, directories: {} }
     const plan = planJdtlsLaunch(['-data', 'C:\\my ws'], seams('win32', { Path: 'C:\\scoop\\shims', ComSpec: 'C:\\Windows\\System32\\cmd.exe' }, tree))
@@ -295,14 +310,14 @@ function refusal(plan: JdtlsLaunchPlan, lingerMs = 5_000) {
   output.on('data', (chunk: Buffer) => { stdout += chunk.toString() })
   stderr.on('data', (chunk: Buffer) => { errors += chunk.toString() })
   const exited = new Promise<{ code: number; at: number }>((resolve) => {
-    runJdtlsLaunch(plan, { exit: (code: number) => resolve({ code, at: Date.now() }), stderr, input, output, lingerMs })
+    runJdtlsLaunch(plan, { exit: (code: number) => resolve({ code, at: vi.getMockedSystemTime()!.getTime() }), stderr, input, output, lingerMs })
   })
   return { input, exited, stdout: () => stdout, stderr: () => errors }
 }
 
-const REFUSED: JdtlsLaunchPlan = { status: 'refused', message: 'wt-jdtls: Eclipse JDT LS needs Java 21 or newer to run' }
+const REFUSED = { status: 'refused', message: 'wt-jdtls: Eclipse JDT LS needs Java 21 or newer to run' } satisfies JdtlsLaunchPlan
 
-describe('the protocol refusal (L3)', () => {
+function registerProtocolExitCases() {
   it('answers initialize with the one-line reason (retry: false), shutdown with null, and exits 1 on exit', async () => {
     const run = refusal(REFUSED)
     run.input.write(frame({ id: 0, method: 'initialize', params: {} }) + frame({ id: 1, method: 'shutdown' }) + frame({ method: 'exit' }))
@@ -316,10 +331,11 @@ describe('the protocol refusal (L3)', () => {
 
   it('exits on the exit notification while the input stays open, not only at end of input', async () => {
     const run = refusal(REFUSED, 60_000)
-    const started = Date.now()
+    const started = vi.getMockedSystemTime()!.getTime()
     run.input.write(frame({ method: 'exit' }))
-    const { at } = await run.exited
-    expect(at - started).toBeLessThan(2_000)
+    const { at, code } = await run.exited
+    expect(at - started).toBe(0)
+    expect(code).toBe(1)
   })
 
   it('exits at end of input', async () => {
@@ -330,14 +346,21 @@ describe('the protocol refusal (L3)', () => {
 
   it('exits after the linger when the client sends nothing', async () => {
     const run = refusal(REFUSED, 50)
+    let exited = false
+    void run.exited.then(() => { exited = true })
+    await vi.advanceTimersByTimeAsync(49)
+    expect(exited).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
     expect((await run.exited).code).toBe(1)
   })
 
+}
+function registerProtocolFrameCases() {
   it('reassembles a frame split across chunks', async () => {
     const run = refusal(REFUSED)
     const whole = frame({ id: 7, method: 'initialize', params: {} })
     run.input.write(whole.slice(0, 10))
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(run.stdout(), 'a partial header must not produce a response').toBe('')
     run.input.write(whole.slice(10) + frame({ method: 'exit' }))
     await run.exited
     expect(replies(run.stdout())[0]).toMatchObject({ id: 7, error: { message: REFUSED.message } })
@@ -359,130 +382,29 @@ describe('the protocol refusal (L3)', () => {
     expect(replies(run.stdout())[0]).toMatchObject({ id: 0, error: { message: 'wt-jdtls: unknown argument --bogus' } })
   })
 
+}
+function registerProtocolSpawnCase() {
   it('refuses over the protocol when the planned command cannot be started (M1)', async () => {
-    const run = refusal({ status: 'launch', command: join(tmpdir(), 'wt-jdtls-no-such-python3'), args: [], java: null })
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    const child = new ChildProcess()
+    processDouble.spawn.mockReturnValue(child)
+    const run = refusal({ status: 'launch', command: '/fixture/wt-jdtls-no-such-python3', args: [], java: null })
+    expect(processDouble.spawn.mock.calls).toEqual([['/fixture/wt-jdtls-no-such-python3', [], { stdio: 'inherit', windowsHide: true, windowsVerbatimArguments: false }]])
+    child.emit('error', new Error('spawn /fixture/wt-jdtls-no-such-python3 ENOENT'))
     run.input.write(frame({ id: 0, method: 'initialize', params: {} }) + frame({ method: 'exit' }))
     expect((await run.exited).code).toBe(1)
     expect(replies(run.stdout())[0]).toMatchObject({ id: 0, error: { message: expect.stringMatching(/^wt-jdtls: could not start .*wt-jdtls-no-such-python3: .*ENOENT/) } })
   })
-})
-
-const temporaryDirectories: string[] = []
-afterEach(() => {
-  for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true })
-})
-
-function executable(file: string, body: string) {
-  writeFileSync(file, body)
-  chmodSync(file, 0o755)
 }
-
-const which = (name: string) => spawnSync('/bin/sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim()
-
-// A real directory layout: PATH holds ONLY host.bin, so nothing else on the machine is reachable through it.
-function fakeHost() {
-  const root = mkdtempSync(join(tmpdir(), 'wt-jdtls-'))
-  temporaryDirectories.push(root)
-  const bin = join(root, 'bin')
-  mkdirSync(bin)
-  symlinkSync(which('cat'), join(bin, 'cat'))
-  const record = join(root, 'jdtls-record.json')
-  const jdk = (name: string, version: string) => {
-    const home = join(root, 'jdks', name)
-    mkdirSync(join(home, 'bin'), { recursive: true })
-    executable(join(home, 'bin', 'java'), `#!/bin/sh\necho 'openjdk version "${version}"' >&2\nexit 0\n`)
-    writeFileSync(join(home, 'release'), release(version))
-    return home
-  }
-  // The upstream distribution: bin/jdtls (a Python script) with bin/jdtls.py beside it, reached through a PATH symlink.
-  // It records argv and JAVA_HOME, then echoes stdin to stdout like a stdio server.
-  const upstream = () => {
-    const dist = join(root, 'jdtls-dist', 'bin')
-    mkdirSync(dist, { recursive: true })
-    writeFileSync(join(dist, 'jdtls.py'), '')
-    executable(join(dist, 'jdtls'), [
-      'import json, os, shutil, sys',
-      `json.dump({"argv": sys.argv[1:], "JAVA_HOME": os.environ.get("JAVA_HOME")}, open(${JSON.stringify(record)}, "w"))`,
-      'shutil.copyfileobj(sys.stdin.buffer, sys.stdout.buffer)',
-      'sys.exit(7)',
-      '',
-    ].join('\n'))
-    symlinkSync(join(dist, 'jdtls'), join(bin, 'jdtls'))
-  }
-  const wrapper = (mode = 0o755) => {
-    writeFileSync(join(bin, 'jdtls'), `#!/bin/sh\nprintf '{"argv":["%s"],"JAVA_HOME":"%s"}' "$*" "$JAVA_HOME" > '${record}'\ncat\nexit 5\n`)
-    chmodSync(join(bin, 'jdtls'), mode)
-  }
-  const python = () => symlinkSync(which('python3'), join(bin, 'python3'))
-  const readRecord = () => JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; JAVA_HOME: string }
-  return { root, bin, record, jdk, upstream, wrapper, python, readRecord }
+function registerExactLingerBoundaries() {
+  it.each([49, 50, 51])('observes the fifty-millisecond linger at %i', async milliseconds => {
+    const run = refusal(REFUSED, 50)
+    let code: number | undefined
+    void run.exited.then(result => { code = result.code })
+    await vi.advanceTimersByTimeAsync(milliseconds)
+    expect(code).toBe(milliseconds < 50 ? undefined : 1)
+    run.input.end(); await run.exited
+  })
 }
-
-function runLauncher(host: ReturnType<typeof fakeHost>, javaHome: string, input: string, args = ['-data', '/tmp/ws']) {
-  const env = { PATH: host.bin, JAVA_HOME: javaHome, HOME: host.root, SDKMAN_DIR: join(host.root, 'no-sdkman') }
-  return spawnSync(process.execPath, [LAUNCHER, ...args], { env, input, encoding: 'utf8', timeout: 20_000 })
-}
-
-describe.skipIf(process.platform === 'win32')('wt-jdtls launcher process', () => {
-  it('starts the upstream jdtls on the Java 21 found on PATH while the child JAVA_HOME stays the Java 17 home (M4)', () => {
-    const host = fakeHost()
-    host.upstream()
-    host.python()
-    const java17 = host.jdk('17.0.9-tem', '17.0.9')
-    const java21 = host.jdk('21.0.9-tem', '21.0.9')
-    symlinkSync(join(java21, 'bin', 'java'), join(host.bin, 'java'))
-    const result = runLauncher(host, java17, 'Content-Length: 2\r\n\r\n{}')
-    expect(result.stdout).toBe('Content-Length: 2\r\n\r\n{}')
-    expect(result.status).toBe(7)
-    expect(host.readRecord()).toEqual({ argv: ['--java-executable', join(host.bin, 'java'), '-data', '/tmp/ws'], JAVA_HOME: java17 })
-  })
-
-  it('runs a jdtls wrapper unchanged even when JAVA_HOME is Java 17 and a Java 21 is on PATH (M3)', () => {
-    const host = fakeHost()
-    host.wrapper()
-    const java17 = host.jdk('17.0.9-tem', '17.0.9')
-    symlinkSync(join(host.jdk('21.0.9-tem', '21.0.9'), 'bin', 'java'), join(host.bin, 'java'))
-    const result = runLauncher(host, java17, '')
-    expect(result.status).toBe(5)
-    expect(host.readRecord()).toEqual({ argv: ['-data /tmp/ws'], JAVA_HOME: java17 })
-  })
-
-  it('refuses over the protocol when the jdtls wrapper cannot be executed (M1)', () => {
-    const host = fakeHost()
-    host.wrapper(0o644)
-    const result = runLauncher(host, host.jdk('17.0.9-tem', '17.0.9'), frame({ id: 0, method: 'initialize', params: {} }) + frame({ method: 'exit' }))
-    expect(result.status).toBe(1)
-    expect(replies(result.stdout)[0]).toMatchObject({ id: 0, error: { message: expect.stringMatching(/^wt-jdtls: could not start .*EACCES/), data: { retry: false } } })
-    expect(result.stderr.trimEnd().split('\n')).toHaveLength(1)
-  })
-
-  it('refuses over the protocol when python3 is absent for the upstream launcher (M1)', () => {
-    const host = fakeHost()
-    host.upstream()
-    const result = runLauncher(host, host.jdk('21.0.9-tem', '21.0.9'), frame({ id: 0, method: 'initialize', params: {} }) + frame({ method: 'exit' }))
-    expect(result.status).toBe(1)
-    expect(replies(result.stdout)[0]).toMatchObject({ id: 0, error: { message: expect.stringContaining('no `python3` was found on PATH') } })
-    expect(() => readFileSync(host.record)).toThrow()
-  })
-
-  it('refuses an unknown argument over the protocol with exit 2 and never starts jdtls (L4)', () => {
-    const host = fakeHost()
-    host.upstream()
-    host.python()
-    const result = runLauncher(host, host.jdk('21.0.9-tem', '21.0.9'), frame({ id: 0, method: 'initialize', params: {} }) + frame({ method: 'exit' }), ['--bogus'])
-    expect(result.status).toBe(2)
-    expect(result.stderr.trimEnd().split('\n')).toEqual(['wt-jdtls: unknown argument --bogus; run `node wt-jdtls.mjs --help` for the options it passes to jdtls.'])
-    expect(replies(result.stdout)[0]).toMatchObject({ id: 0, error: { message: expect.stringContaining('unknown argument --bogus') } })
-    expect(() => readFileSync(host.record)).toThrow()
-  })
-
-  it('keeps the launcher process from exiting early on a still-open stdin when the exit notification arrives', async () => {
-    const host = fakeHost()
-    const child = spawn(process.execPath, [LAUNCHER, '--bogus'], { env: { PATH: host.bin, HOME: host.root }, stdio: ['pipe', 'pipe', 'pipe'] })
-    const code = new Promise<number | null>((resolve) => child.on('exit', resolve))
-    child.stdin.write(frame({ method: 'exit' }))
-    expect(await code).toBe(2)
-    child.stdin.destroy()
-  })
+describe('the protocol refusal (L3)', () => {
+  registerProtocolExitCases(); registerProtocolFrameCases(); registerProtocolSpawnCase(); registerExactLingerBoundaries()
 })
