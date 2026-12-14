@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { runInNewContext } from 'node:vm'
-import { sourceFunctions } from './source-functions.mjs'
-import { resolveWorkflowToolboxOption } from '../../plugin/bin/lib/plugin-options.mjs'
-import { EXECUTOR_DEFAULTS } from '../../plugin/bin/lib/executor-defaults.mjs'
+import { writeFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { historicalModule } from './model-selection-history.mjs'
+import { entryPointModels, profileModels, selectionRuntime } from './model-entry-selections.mjs'
 
-const fixture = new URL('../packages/build/test/fixtures/model-selection-before.mjs.txt', import.meta.url)
-const source = readFileSync(fixture, 'utf8').replace(/from '([^']+)'/g, (_, specifier) => `from '${new URL(specifier, fixture).href}'`)
-const before = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+const before = { ...await historicalModule('lib/lane-model-allowlist.mjs'), ...await historicalModule('wt-opencode-verify.mjs') }
 const variants = await import('../../plugin/bin/lib/lane-model-allowlist.mjs')
 const verifier = await import('../../plugin/bin/wt-opencode-verify.mjs')
 
@@ -98,25 +95,80 @@ export function compareModelSelection(configDir, current = {}) {
     arguments: compareArgs(current.parseArgs ?? verifier.parseArgs, configDir) }
 }
 
-export function compareEntryPointDefaults(env) {
-  const resolveOption = key => resolveWorkflowToolboxOption(key, { env })
-  const plugin = relative => new URL(`../../plugin/bin/${relative}`, import.meta.url)
-  const observer = readFileSync(plugin('wt-observer.mjs'), 'utf8').match(/^const observerModel = (.+)$/m)[1]
-  assertDeclaredSelection('observer', 'openai/gpt-5.4', runInNewContext(observer, { resolveWorkflowToolboxOption: resolveOption }))
-  const hook = sourceFunctions(plugin('wt-envelope-intercept-hook.mjs'), ['directive', 'chosenModel'], { resolveWorkflowToolboxOption: resolveOption })
-  assertDeclaredSelection('intercept', 'openai/gpt-5.4', hook.chosenModel('check facts'))
-  const probe = sourceFunctions(new URL('../../probes/host-platform/opencode-dir-spelling.mjs', import.meta.url), ['measure'], {
-    isolatedEnv: () => ({}), runToFile: (_command, args) => ({ raw: args }), command: 'fixture', prefix: [],
-    resolveWorkflowToolboxOption: resolveOption, join: (...parts) => parts.join('/'), root: '/synthetic',
-    storeRows: () => ({}), pathReading: () => ({}), realpathSync: { native() {} }, directoryLogs: () => [],
-  })
-  const args = probe.measure('/synthetic', 0).output
-  assertDeclaredSelection('directoryProbe', 'openai/gpt-5', args[args.indexOf('--model') + 1])
-  assertDeclaredSelection('executorHardCritic', 'openai/gpt-6-astra', EXECUTOR_DEFAULTS['gpt-lane'].hard.critic)
-  for (const tier of ['standard', 'hard']) {
-    assertDeclaredSelection('executorReview', 'openai/gpt-6-astra', EXECUTOR_DEFAULTS['gpt-lane'][tier].review)
-    assertDeclaredSelection('executorRefutation', 'openai/gpt-6-astra', EXECUTOR_DEFAULTS['gpt-lane'][tier].refutation)
-    assertDeclaredSelection('implementation', 'openai/gpt-6.1-sol', EXECUTOR_DEFAULTS['gpt-lane'][tier].code)
+export const COMPONENT_SELECTION_OPTIONS = Object.freeze({
+  opencode_verify_model: 'verifier', opencode_verify_fallback_model: 'verifierRetry',
+  opencode_envelope_model: 'envelope', opencode_envelope_fallback_model: 'envelopeRetry',
+  observer_model: 'observer', envelope_intercept_model: 'intercept',
+  second_opinion_model: 'secondOpinion', second_opinion_claude_model: 'claudeOpinion',
+})
+
+function compareSelections(oldModels, newModels, configured = {}) {
+  for (const [site, oldModel] of Object.entries(oldModels)) {
+    if (site in configured) assert.equal(newModels[site], configured[site], `${site}: configured selection must reach the entry point`)
+    else assertDeclaredSelection(site, oldModel, newModels[site])
   }
-  return 10
+  return Object.keys(oldModels).length
+}
+
+export async function historicalEntryPointModels(env, inputs) {
+  return entryPointModels(await selectionRuntime(true, env), inputs)
+}
+
+export async function compareComponentSettings(configDir, keys = Object.keys(COMPONENT_SELECTION_OPTIONS)) {
+  let count = 0
+  for (const key of keys) {
+    const site = COMPONENT_SELECTION_OPTIONS[key]
+    for (const source of ['env', 'plugin']) {
+      const env = { CLAUDE_CONFIG_DIR: configDir }, value = 'synthetic/configured'
+      if (source === 'env') env[`WT_${key.toUpperCase()}`] = value
+      else writeFileSync(join(configDir, 'settings.json'), JSON.stringify({ pluginConfigs: { 'workflow-toolbox@fixture': { options: { [key]: value } } } }))
+      const oldModels = await historicalEntryPointModels(env)
+      const newModels = await entryPointModels(await selectionRuntime(false, env))
+      // New options did not exist historically. Observer's legacy env option did.
+      if (site !== 'observer' || source !== 'env') assertDeclaredSelection(site, oldModels[site], (await entryPointModels(await selectionRuntime(false, { CLAUDE_CONFIG_DIR: configDir + '/absent' })))[site])
+      count += compareSelections(oldModels, newModels, { [site]: value })
+      rmSync(join(configDir, 'settings.json'), { force: true })
+    }
+  }
+  return count
+}
+
+function executorDeclaration(site) {
+  const [consent, hard, role] = site.split('.')
+  if (consent !== 'true') return site
+  if (role === 'review') return 'executorReview'
+  if (role === 'refutation') return 'executorRefutation'
+  return hard === 'true' && role === 'critic' ? 'executorHardCritic' : site
+}
+
+export const PROFILE_SELECTION_OPTIONS = Object.freeze(['executor_critic_model', 'executor_code_model', 'executor_review_model', 'executor_refutation_model',
+  'pilot_model', 'pilot_hard_model', 'orchestrator_model', 'sdk_pilot_model', 'sdk_pilot_hard_model', 'sdk_orchestrator_model'])
+
+export async function compareProfiles(env, keys = PROFILE_SELECTION_OPTIONS) {
+  const before = await selectionRuntime(true, env), after = await selectionRuntime(false, env)
+  const oldModels = profileModels(before), newModels = profileModels(after)
+  for (const site of Object.keys(oldModels)) assertDeclaredSelection(executorDeclaration(site), oldModels[site], newModels[site])
+  let count = Object.keys(oldModels).length
+  for (const key of keys) {
+    for (const source of ['env', 'plugin']) {
+      const configured = { ...env }
+      if (source === 'env') configured[`WT_${key.toUpperCase()}`] = 'sonnet'
+      else writeFileSync(join(env.CLAUDE_CONFIG_DIR, 'settings.json'), JSON.stringify({ pluginConfigs: { 'workflow-toolbox@fixture': { options: { [key]: 'sonnet' } } } }))
+      const old = profileModels(await selectionRuntime(true, configured)), current = profileModels(await selectionRuntime(false, configured))
+      for (const site of Object.keys(old)) assertDeclaredSelection(old[site] === 'sonnet' ? site : executorDeclaration(site), old[site], current[site])
+      count += Object.keys(old).length
+      rmSync(join(env.CLAUDE_CONFIG_DIR, 'settings.json'), { force: true })
+    }
+  }
+  return count
+}
+
+export async function compareHistoricalEntryPoints(configDir, { componentKeys, profileKeys } = {}) {
+  const env = { CLAUDE_CONFIG_DIR: configDir }
+  const defaults = compareSelections(await historicalEntryPointModels(env), await entryPointModels(await selectionRuntime(false, env)))
+  const settings = await compareComponentSettings(configDir, componentKeys)
+  const inputs = { argv: ['--model', 'synthetic/cli', '--fallback-model', 'synthetic/retry'], prompt: 'OPENCODE_MODEL: synthetic/prompt' }
+  const explicit = compareSelections(await historicalEntryPointModels(env, inputs), await entryPointModels(await selectionRuntime(false, env), inputs),
+    { verifier: 'synthetic/cli', verifierRetry: 'synthetic/retry', envelope: 'synthetic/cli', envelopeRetry: 'synthetic/retry', intercept: 'synthetic/prompt' })
+  return { defaults, settings, explicit, profiles: await compareProfiles(env, profileKeys) }
 }

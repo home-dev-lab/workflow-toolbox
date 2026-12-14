@@ -12,7 +12,9 @@ import { resolveWorkflowToolboxOption } from '../../../../plugin/bin/lib/plugin-
 import { createSecondOpinionDependencies, runSecondOpinion } from '../../../../plugin/bin/lib/second-opinion-core.mjs'
 import manifest from '../../../../plugin/.claude-plugin/plugin.json'
 // @ts-expect-error Standalone historical contract helper.
-import { assertDeclaredSelection } from '../../../test-support/model-selection-parity.mjs'
+import { assertDeclaredSelection, COMPONENT_SELECTION_OPTIONS, historicalEntryPointModels } from '../../../test-support/model-selection-parity.mjs'
+// @ts-expect-error Standalone executable selection adapter.
+import { entryPointModels, selectionRuntime } from '../../../test-support/model-entry-selections.mjs'
 
 const roots: string[] = []
 const plugin = resolve(import.meta.dirname, '../../../../plugin')
@@ -83,12 +85,14 @@ it.each(Object.keys(COMPONENT_MODEL_DEFAULTS))('declares and resolves %s', key =
   expect(resolveWorkflowToolboxOption(key, { env: f.env }).value).toBe('synthetic/plugin')
 })
 
-it.each(['default', 'env', 'plugin'])('uses configured verifier and retry models: %s', source => {
+it.each(['default', 'env', 'plugin'])('uses configured verifier and retry models: %s', async source => {
   for (const key of ['opencode_verify_model', 'opencode_verify_fallback_model']) {
     const f = fixture(), expected = configure(f, key, source)
     if (key.endsWith('fallback_model')) f.env.WT_MODEL_RETRY = join(f.root, 'retry')
     const models = runCli(f, 'wt-opencode-verify.mjs', ['--dir', f.root, '--id', 'model', '--stdin'], 'check facts')
-    expect(models).toEqual(key.endsWith('fallback_model') ? [COMPONENT_MODEL_DEFAULTS.opencode_verify_model, expected] : [expected])
+    const oldModels = await historicalEntryPointModels({ CLAUDE_CONFIG_DIR: f.config })
+    if (key.endsWith('fallback_model')) assertDeclaredSelection('verifier', oldModels.verifier, models[0])
+    expect(models.at(-1)).toBe(expected)
   }
 })
 
@@ -143,20 +147,11 @@ it.each(['default', 'env', 'plugin'])('passes configured Claude opinion model to
   expect(query).toHaveBeenCalledWith(expect.objectContaining({ options: expect.objectContaining({ model: expected }) }))
 })
 
-const historicalDefaults = {
-  opencode_verify_model: ['verifier', 'openai/gpt-6-sol'],
-  opencode_verify_fallback_model: ['verifierRetry', 'openai/gpt-6-sol'],
-  opencode_envelope_model: ['envelope', 'openai/gpt-6-luna'],
-  opencode_envelope_fallback_model: ['envelopeRetry', 'openai/gpt-6-luna'],
-  observer_model: ['observer', 'openai/gpt-5.4'],
-  envelope_intercept_model: ['intercept', 'openai/gpt-5.4'],
-  second_opinion_model: ['secondOpinion', 'gpt-6-astra'],
-  second_opinion_claude_model: ['claudeOpinion', 'opus'],
-}
-
-it.each(Object.entries(historicalDefaults))('locks the declared historical default for %s', (key, [site, oldModel]) => {
+it.each(Object.entries(COMPONENT_SELECTION_OPTIONS))('locks the executed historical default for %s', async (key, site) => {
   const f = fixture()
-  assertDeclaredSelection(site, oldModel, resolveWorkflowToolboxOption(key, { env: f.env }).value)
+  const oldModels = await historicalEntryPointModels(f.env)
+  const currentModels = await entryPointModels(await selectionRuntime(false, f.env))
+  assertDeclaredSelection(site, oldModels[site], currentModels[site])
 })
 
 it('uses the retry setting when the envelope fallback argument has no value', () => {
@@ -166,6 +161,16 @@ it('uses the retry setting when the envelope fallback argument has no value', ()
   f.env.WT_MODEL_RETRY = join(f.root, 'retry')
   const tasks = join(f.root, 'tasks.json'); writeFileSync(tasks, '[{"id":"one","prompt":"check facts"}]')
   expect(runCli(f, 'wt-opencode-envelope.mjs', [tasks, '--dir', f.root, '--fallback-model'])).toEqual(['synthetic/primary', 'synthetic/retry'])
+})
+
+it('preserves an explicit fallback before a repeated trailing valueless fallback flag', () => {
+  const f = fixture()
+  f.env.WT_OPENCODE_ENVELOPE_MODEL = 'synthetic/primary'
+  f.env.WT_OPENCODE_ENVELOPE_FALLBACK_MODEL = 'synthetic/configured-retry'
+  f.env.WT_MODEL_RETRY = join(f.root, 'retry')
+  const tasks = join(f.root, 'tasks.json'); writeFileSync(tasks, '[{"id":"one","prompt":"check facts"}]')
+  expect(runCli(f, 'wt-opencode-envelope.mjs', [tasks, '--dir', f.root, '--fallback-model', 'openai/custom', '--fallback-model']))
+    .toEqual(['synthetic/primary', 'openai/custom'])
 })
 
 it.each(['', '   ', 'unknown', ' openai/custom '])('documents component environment values without provider validation: %j', value => {

@@ -24,6 +24,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- Envelope retries preserve an explicit `--fallback-model` when a repeated trailing flag
+  has no value; the configured fallback applies only when no value was supplied.
 - The machine suite lock's holder publication no longer grants twice. An acquirer suspended
   between creating `holder.json` and writing it now writes through the descriptor that created the
   file, reads its holder back, and takes the lock only if it is still the published one. Otherwise,
