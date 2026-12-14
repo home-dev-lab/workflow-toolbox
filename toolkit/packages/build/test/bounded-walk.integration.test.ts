@@ -1,5 +1,5 @@
 // Real filesystem metadata, directory cursors, and the default host adapter are the behavior under test.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -19,15 +19,29 @@ it('uses the production filesystem adapter when fs is omitted', () => {
 })
 
 function populateWalk(fs: Pick<typeof import('node:fs'), 'mkdirSync' | 'writeFileSync' | 'symlinkSync'>, root: string) {
-  fs.mkdirSync(`${root}/nested`)
-  fs.writeFileSync(`${root}/nested/agent.md`, 'fixture')
-  fs.writeFileSync(`${root}/ignore.txt`, 'fixture')
-  fs.symlinkSync(`${root}/missing`, `${root}/broken`)
-  fs.symlinkSync(root, `${root}/nested/loop`)
-  fs.symlinkSync(`${root}/nested`, `${root}/alias`)
+  fs.mkdirSync(join(root, 'nested'))
+  fs.writeFileSync(join(root, 'nested', 'agent.md'), 'fixture')
+  fs.writeFileSync(join(root, 'ignore.txt'), 'fixture')
+  fs.symlinkSync(join(root, 'missing'), join(root, 'broken'), 'file')
+  fs.symlinkSync(root, join(root, 'nested', 'loop'), 'dir')
+  fs.symlinkSync(join(root, 'nested'), join(root, 'alias'), 'dir')
 }
 
-it('compares complete walk envelopes for real metadata and the memory fixture', async () => {
+function canCreateSymlinks(root: string) {
+  try {
+    symlinkSync(root, join(root, 'probe'), 'dir')
+    rmSync(join(root, 'probe'))
+    symlinkSync(join(root, 'missing'), join(root, 'probe'), 'file')
+    rmSync(join(root, 'probe'))
+    return true
+  } catch (error) {
+    // Windows runners without symlink privilege cannot exercise real-link metadata parity.
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false
+    throw error
+  }
+}
+
+it('compares complete walk envelopes for real metadata and the memory fixture', async (context) => {
   const real = await import('node:fs')
   const temporary = mkdtempSync(join(tmpdir(), 'walk-parity-'))
   const root = join(temporary, 'tree1')
@@ -35,6 +49,7 @@ it('compares complete walk envelopes for real metadata and the memory fixture', 
   real.mkdirSync(root)
   expect(memory.mkdtempSync(root.slice(0, -1))).toBe(root)
   try {
+    if (!canCreateSymlinks(root)) { context.skip(); return }
     populateWalk(real, root)
     populateWalk(memory as unknown as Parameters<typeof populateWalk>[0], root)
     for (const limits of [{}, { maxDirs: 1 }, { maxEntries: 1 }, { maxDepth: 0 }]) {

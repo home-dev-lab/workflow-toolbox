@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import path from 'node:path/posix'
+import path from 'node:path'
 import { createWalkMemory } from './helpers/walk-memory.js'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
 import { createBudget, walkFiles as realWalkFiles } from '../../../../plugin/bin/lib/bounded-walk.mjs'
 
 const { fs, createSpecialFile: execFileSync } = createWalkMemory()
-const os = { tmpdir: () => '/walk-fixture' }
+const os = { tmpdir: () => path.resolve(path.sep, 'walk-fixture') }
+// The in-process filesystem models FIFOs and links on every host; no OS calls are made.
 const process = { platform: 'linux' }
 const walkFiles = (roots: string[], options: object = {}) => realWalkFiles(roots, { fs, ...options })
 

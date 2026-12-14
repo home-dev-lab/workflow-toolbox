@@ -1,4 +1,4 @@
-import path from 'node:path/posix'
+import path from 'node:path'
 
 type Entry = { kind: 'directory' | 'file' | 'link' | 'fifo'; value: string }
 type Lookup = (file: string) => Entry
@@ -13,11 +13,11 @@ function metadata(entry: Entry) {
 
 function linkResolver(entries: Map<string, Entry>, lookup: Lookup) {
   const resolve = (file: string): string => {
-    const parts = file.split('/')
+    const parts = file.split(path.sep)
     for (let i = 1; i <= parts.length; i++) {
-      const prefix = parts.slice(0, i).join('/')
+      const prefix = parts.slice(0, i).join(path.sep)
       const entry = entries.get(prefix)
-      if (entry?.kind === 'link') return resolve(path.join(entry.value, ...parts.slice(i)))
+      if (entry?.kind === 'link') return resolve(path.resolve(path.dirname(prefix), entry.value, ...parts.slice(i)))
     }
     lookup(file)
     return file
@@ -66,7 +66,7 @@ function fixtureWriters(entries: Map<string, Entry>, lookup: Lookup) {
     },
     rmSync: (file: string, options: { recursive: boolean; force: boolean }) => {
       if (!options.recursive || !options.force) throw new Error('fixture cleanup must be recursive and forced')
-      for (const name of entries.keys()) if (name === file || name.startsWith(`${file}/`)) entries.delete(name)
+      for (const name of entries.keys()) if (name === file || name.startsWith(`${file}${path.sep}`)) entries.delete(name)
     },
   }
 }

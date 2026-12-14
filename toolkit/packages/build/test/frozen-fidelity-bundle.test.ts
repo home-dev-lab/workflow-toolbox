@@ -1,5 +1,5 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fidelityMemory } from './helpers/fidelity-memory.js'
 
@@ -23,7 +23,7 @@ import { freezeFidelityBundle, verifyFidelityBundle } from '../../../../plugin/b
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
 const roots: string[] = []
-const tmpdir = () => '/scratch'
+const tmpdir = () => resolve(sep, 'scratch')
 afterEach(() => roots.splice(0).forEach((root) => { try { rmSync(laneHostDir(root), { recursive: true, force: true }) } catch {} rmSync(root, { recursive: true, force: true }) }))
 
 function canonical(value: unknown): string {

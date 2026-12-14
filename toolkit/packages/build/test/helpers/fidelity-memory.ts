@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { snapshotMemoryFiles } from './snapshot-memory-files.js'
 
 type Repository = { head: string; commits: Set<string> }
@@ -41,7 +41,7 @@ function fileAdapter(memory: ReturnType<typeof snapshotMemoryFiles>) {
 
 export function fidelityMemory() {
   const memory = snapshotMemoryFiles()
-  memory.fs.mkdirSync('/scratch')
+  memory.fs.mkdirSync(resolve(sep, 'scratch'))
   const repositories = new Map<string, Repository>()
   const repository = (root: string) => {
     const state = { head: 'a'.repeat(40), commits: new Set(['a'.repeat(40)]) }
