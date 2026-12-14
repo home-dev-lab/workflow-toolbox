@@ -1,4 +1,8 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import * as crypto from 'node:crypto'
+import { createContext, runInContext } from 'node:vm'
+import ts from 'typescript'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -6,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+const process = { env: {} as NodeJS.ProcessEnv, execPath: '/fixture/node', platform: 'linux' }
 const MONITOR = join(REPO_ROOT, 'plugin/bin/wt-cache-keepalive.mjs')
 const MONITORS_JSON = join(REPO_ROOT, 'plugin/monitors/monitors.json')
 const roots: string[] = []
@@ -14,6 +19,70 @@ const PROVIDER_KEYS = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLA
 const FETCH_ENV_KEYS = ['DISABLE_GROWTHBOOK', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK',
   'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST', ...PROVIDER_KEYS]
 const CLEAN_FETCH_ENV = Object.fromEntries(FETCH_ENV_KEYS.map((key) => [key, undefined]))
+
+const compiled = new Map<string, string>()
+function scriptCode(file: string) {
+  const original = readFileSync(file, 'utf8')
+  if (!compiled.has(original)) compiled.set(original, ts.transpileModule(original.replace(/^#![^\n]*\n/, '')
+    .replaceAll('import.meta.url', JSON.stringify(pathToFileURL(file).href))
+    .replace(/catch\s*\((\w+)\)\s*\{/g, 'catch ($1) { if ($1 === fixtureExit) throw $1;'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText)
+  return compiled.get(original)!
+}
+
+function scriptFiles() {
+  return { readFile: fs.readFileSync,
+    lstat: fs.lstatSync, mkdir: fs.mkdirSync, writeFile: writeFileSync,
+    appendFile: fs.appendFileSync, stat: fs.statSync,
+    open: (file: string, flags: string) => {
+      const fd = fs.openSync(file, flags)
+      return { stat: () => fs.fstatSync(fd), close: () => fs.closeSync(fd),
+        read: (buffer: Buffer, offset: number, length: number, position: number) => ({
+          bytesRead: fs.readSync(fd, buffer, offset, length, position), buffer,
+        }) }
+    } }
+}
+
+function spawnSync(command: string, argv: string[], options: { env?: NodeJS.ProcessEnv; encoding: string } = { encoding: 'utf8' }) {
+  expect(command).toBe('/fixture/node')
+  expect(options.encoding).toBe('utf8')
+  const root = mkdtempSync(join(tmpdir(), 'wt-cache-entry-')); roots.push(root)
+  const result = { status: 0, stdout: '', stderr: '' }, fixtureExit = new Error('fixture exit')
+  const runtime = { env: options.env ?? {}, argv: [command, ...argv], platform: 'linux', cwd: () => root,
+    stdout: { on: () => {}, write: (text: string) => { result.stdout += text } },
+    stderr: { write: (text: string) => { result.stderr += text } }, exit: (code: number) => { result.status = code; throw fixtureExit } }
+  const realm = createContext({ process: runtime, Buffer, fixtureExit, URL, done: false, failure: undefined,
+    console: { log: (text: string) => { result.stdout += `${text}\n` } } }, { microtaskMode: 'afterEvaluate' })
+  const promises = scriptFiles(), cache = new Map<string, object>()
+  const builtins = { 'node:fs/promises': promises, 'node:path': path, 'node:crypto': crypto,
+    'node:os': { homedir: () => root }, 'node:module': { syncBuiltinESMExports: () => {} } }
+  const load = (file: string): object => {
+    if (file.startsWith('file:')) file = fileURLToPath(file)
+    if (cache.has(file)) return cache.get(file)!
+    const exports = {}; cache.set(file, exports)
+    const require = (name: string): object => name in builtins ? builtins[name as keyof typeof builtins]
+      : load(path.resolve(dirname(file), name))
+    runInContext(`(function(require,exports){${scriptCode(file)}\n})`, realm)(require, exports)
+    if (file.endsWith('/cache-keepalive-settings.mjs')) {
+      const settings = exports as { compactionSettings: (config: string, project: string, options?: object) => unknown }
+      const actual = settings.compactionSettings
+      settings.compactionSettings = (config, project, options) => actual(config, project,
+        options ?? { env: runtime.env, managedFile: join(root, 'absent-managed-policy.json') })
+    }
+    return exports
+  }
+  const require = (name: string) => name in builtins ? builtins[name as keyof typeof builtins]
+    : load(name.startsWith('file:') ? name : path.resolve(dirname(MONITOR), name))
+  realm.require = require; realm.exports = {}
+  const evaluate = argv[0] === '--input-type=module'
+  if (argv[0] === '--import') { runtime.argv = [command, ...argv.slice(2)] }
+  const source = evaluate ? ts.transpileModule(argv[2]!, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText : scriptCode(MONITOR)
+  runInContext(`(async()=>{${source}\n})().then(()=>{done=true},error=>{failure=error;done=true})`, realm)
+  if (realm.failure && realm.failure !== fixtureExit) throw realm.failure
+  expect(realm.done, 'single-poll script settled without host timers').toBe(true)
+  return result
+}
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
@@ -577,7 +646,7 @@ describe('cache keepalive stop-id TTL and platform policy locations', () => {
   })
 })
 
-// Counts the bytes callsSince reads through the real file handle, in a separate process.
+// Counts bytes through the real private-file handle in an isolated module realm.
 function scanReads(transcriptPath: string, stopId: string | null, change?: { append?: string, rewrite?: string }) {
   const url = pathToFileURL(join(REPO_ROOT, 'plugin/bin/lib/host/cache-keepalive-transcript.mjs')).href
   const script = `import fs from 'node:fs/promises'
@@ -621,7 +690,8 @@ function managedReadPaths(platform: string, env = {}) {
   const script = `import fs from 'node:fs/promises'
     import { syncBuiltinESMExports } from 'node:module'
     const files = []
-    fs.readFile = async (file) => { files.push(file); return '{}' }
+    fs.readFile = async (file) => { files.push(file); throw Object.assign(new Error('missing fixture'), { code: 'ENOENT' }) }
+    fs.lstat = async () => { throw Object.assign(new Error('missing fixture'), { code: 'ENOENT' }) }
     syncBuiltinESMExports()
     const host = await import(${JSON.stringify(url)})
     await host.compactionSettings('config', 'project', ${JSON.stringify({ platform, env })})

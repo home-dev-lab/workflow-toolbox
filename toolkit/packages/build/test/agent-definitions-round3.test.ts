@@ -2,13 +2,24 @@ import { describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-// @ts-expect-error plugin runtime modules are untyped JavaScript.
-import { resolveAgentDefinition } from '../../../../plugin/bin/lib/agent-definitions.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
 import { readFrontmatterFile } from '../../../../plugin/bin/lib/frontmatter.mjs'
 
+// Model a filesystem volume whose root is owned by this case. Real fs operations
+// still run unchanged; ancestor discovery cannot consult the host's /tmp or /.
+let volumeRoot = ''
+const sandbox = moduleSandbox({ 'node:fs': fs,
+  'node:path': { ...path, dirname: (file: string) => file === volumeRoot ? file : path.dirname(file) },
+  'node:os': { homedir: () => { throw new Error('fixture configDir is required') } },
+}, {})
+const { resolveAgentDefinition } = sandbox.load(path.resolve(import.meta.dirname, '../../../../plugin/bin/lib/agent-definitions.mjs')) as {
+  resolveAgentDefinition: (name: string, options: object) => unknown
+}
+
 function setup(run: (root: string, options: object, write: (file: string, data: string) => void) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-discovery-lock-'))
+  volumeRoot = root
   const write = (file: string, data: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, data)
     if (file.endsWith('installed_plugins.json')) {

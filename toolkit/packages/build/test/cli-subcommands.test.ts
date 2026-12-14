@@ -9,6 +9,22 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { main, hasClassicCompilerApi, findNearestTsconfig, typecheckViaCli } from '../src/cli.js'
 import { resetCompilerDouble, assertCompilerBoundary } from './helpers/compiler-double.js'
+import { defineWorkflow } from '../src/define-workflow.js'
+import { definePipeline } from '../src/define-pipeline.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+const { tmpDirs } = vi.hoisted(() => ({ tmpDirs: [] as string[] }))
+
+vi.mock('esbuild', () => ({ build: async (options: { entryPoints: string[]; globalName: string; write: boolean }) => {
+  expect(options.write).toBe(false)
+  expect(options.entryPoints).toHaveLength(1)
+  expect(['__wt', '__wtp']).toContain(options.globalName)
+  const fixture = moduleSandbox({ '../../src/define-workflow.js': { defineWorkflow },
+    '../../src/define-pipeline.js': { definePipeline } }, {}).load(options.entryPoints[0]!).default as {
+      spec?: object; meta?: object; run?: () => void
+    }
+  const value = fixture.spec ? `{spec:${JSON.stringify(fixture.spec)}}` : `{meta:${JSON.stringify(fixture.meta)},run:async()=>{}}`
+  return { outputFiles: [{ text: `var ${options.globalName}={default:${value}};` }], warnings: [], errors: [] }
+} }))
 
 vi.mock('typescript', async (original) => {
   const { compilerDouble, fakeProgram } = await import('./helpers/compiler-double.js')
@@ -22,13 +38,21 @@ vi.mock('node:child_process', async () => {
   return { spawnSync: fakeTsc }
 })
 beforeEach(({ task }) => { resetCompilerDouble(task.name); vi.stubEnv('CLAUDE_CONFIG_DIR', makeTmpDir()) })
+beforeEach(() => {
+  vi.spyOn(process, 'cwd').mockReturnValue(makeTmpDir())
+  vi.stubEnv('DWT_WORKFLOW_LOG_DIR', '')
+})
+vi.mock('node:path', async (original) => {
+  const actual = await original<typeof path>()
+  return { ...actual, resolve: (...parts: string[]) => actual.resolve(process.cwd(), ...parts),
+    parse: (file: string) => ({ ...actual.parse(file), root: tmpDirs.includes(file) ? file : actual.parse(file).root }),
+    dirname: (file: string) => tmpDirs.includes(file) ? file : actual.dirname(file) }
+})
 afterEach(assertCompilerBoundary)
 afterEach(() => vi.unstubAllEnvs())
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES = path.join(__dirname, 'fixtures')
-
-const tmpDirs: string[] = []
 
 function makeTmpDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-sub-test-'))
