@@ -36,7 +36,11 @@ async function copyEntry(source, target, state, recursive) {
   await checkSourceParents(source, state)
   const stat = await lstat(source)
   state.budget.entry()
-  if (stat.isFile()) return copyFile(source, target, state, stat)
+  if (stat.isFile()) {
+    await copyFile(source, target, state, stat)
+    state.fileCount += 1
+    return
+  }
   if (stat.isSymbolicLink()) {
     // Classify before Windows stats the target to choose the symlink type.
     try { await realpath(source) } catch (error) { throw new Error(`unresolved snapshot symlink: ${source}: ${error.code}`, { cause: error }) }
@@ -105,7 +109,7 @@ async function validateLinks(root, state) {
 export async function copyBoundedSnapshot(source, target, options = {}) {
   const budget = snapshotBudget(options)
   const onProgress = options.onProgress ?? (() => {})
-  const state = { budget, source, links: [], directories: new Set(), parents: new Map() }
+  const state = { budget, source, links: [], directories: new Set(), parents: new Map(), fileCount: 0 }
   try {
     await checkSourceParents(path.join(source, 'entry'), state)
     onProgress('SNAPSHOT_START: preparing private input; limits apply to bytes, entries and elapsed time')
@@ -116,5 +120,6 @@ export async function copyBoundedSnapshot(source, target, options = {}) {
     budget.check()
     onProgress('SNAPSHOT_READY: private input copy complete')
     budget.check()
+    return { fileCount: state.fileCount }
   } finally { budget.dispose() }
 }
