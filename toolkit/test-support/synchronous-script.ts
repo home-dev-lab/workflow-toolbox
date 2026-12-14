@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { createContext, Script } from 'node:vm'
 import ts from 'typescript'
 import * as files from './memory-files.js'
-import * as path from 'node:path'
+import { virtualPath } from './virtual-path.mjs'
 
 let instant = 1_800_000_000_000
 const pending: { at: number, callback: () => void }[] = []
@@ -33,7 +33,7 @@ function execute(file: string, context: ReturnType<typeof createContext>, cache:
   cache.set(file, module.exports)
   const require = (name: string) => {
     if (name === 'node:fs') return files
-    if (name === 'node:path') return path
+    if (name === 'node:path') return virtualPath()
     if (!name.startsWith('.')) throw new Error(`undeclared script dependency: ${name}`)
     return execute(resolve(dirname(file), name), context, cache)
   }

@@ -1,4 +1,5 @@
 import * as path from 'node:path'
+import { virtualPath } from '../../../../test-support/virtual-path.mjs'
 import * as url from 'node:url'
 import { expect } from 'vitest'
 import { isolatedModule } from './isolated-module.js'
@@ -47,7 +48,7 @@ export async function artifactContextFixture(remoteUrl: string | null = null, li
 
 function artifactImports(fs: object, calls: unknown[]) {
   return { 'node:child_process': {}, 'node:crypto': {}, 'node:fs': fs,
-    'node:os': { homedir: () => '/fixture/home' }, 'node:path': path,
+    'node:os': { homedir: () => '/fixture/home' }, 'node:path': virtualPath(),
     './lane-supervisor-core.mjs': {}, './host/process-signal-boundary.mjs': {
       retainProcessOwner: (pid: number) => { calls.push(['alive', pid]); expect(pid).toBe(123); return true },
     }, './plugin-options.mjs': {}, './host/artifact-binaries.mjs': {}, './host/adapter.mjs': {} }
@@ -84,7 +85,7 @@ function contextOperations(f: Context) {
 
 function cliImports(lib: object) {
   return { 'node:child_process': {}, 'node:crypto': {}, 'node:http': {}, 'node:fs': {}, 'node:fs/promises': {},
-    'node:path': path, 'node:url': url, './lib/artifact-server.mjs': lib,
+    'node:path': virtualPath(), 'node:url': url, './lib/artifact-server.mjs': lib,
     './lib/cli-help.mjs': { handleHelpFlag: (args: string[]) => expect(args[0]).toBe('url') },
     './lib/artifact-markdown-title.mjs': {}, './lib/artifact-mermaid.mjs': {}, './lib/host/artifact-assets.mjs': {},
     './lib/artifact-tailnet.mjs': {}, './lib/artifact-tailnet-admission.mjs': {}, './lib/host/procfs.mjs': {},

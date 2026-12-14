@@ -10,6 +10,7 @@ import ts from 'typescript'
 import { memoryFiles } from './unit-memory-files.mjs'
 import { fixedDate, NOW } from './unit-host-clock.mjs'
 import { repositoryReads } from './unit-host-files.mjs'
+import { virtualPath } from '../../../../test-support/virtual-path.mjs'
 
 const root = path.resolve(url.fileURLToPath(new URL('../../../../../', import.meta.url)))
 const compiled = new Map()
@@ -57,7 +58,7 @@ function consoleFor(process) {
 }
 
 function builtins(host, name) {
-  const standard = { fs: host.fs, path, url, crypto: host.crypto, util, assert, 'assert/strict': assert,
+  const standard = { fs: host.fs, path: virtualPath(host.process.cwd, root), url, crypto: host.crypto, util, assert, 'assert/strict': assert,
     os: { homedir: () => host.process.env.HOME || '/fixture/home', tmpdir: () => '/tmp' },
     module: { syncBuiltinESMExports: () => {} }, child_process: { spawnSync: (...args) => host.spawn(...args) } }
   return standard[name.replace(/^node:/, '')]

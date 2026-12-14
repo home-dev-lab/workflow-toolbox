@@ -1,15 +1,16 @@
 // The announced shell command must run through the real hook, discovery, HTTP probe and CLI entry.
 import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createServer } from 'node:http'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 
-it('executes the hook announcement without CLAUDE_PLUGIN_ROOT through the real shell', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'artifact-context-entry-'))
+it.each([false, true])('executes the hook announcement without CLAUDE_PLUGIN_ROOT through the real shell (aliased temp: %s)', async (alias) => {
+  const fixture = contextRoot(alias)
+  const root = realpathSync(fixture.root)
   const server = createServer((_request, response) => response.end(JSON.stringify({
     service: 'workflow-toolbox-artifact-server', version: 'test', pid: process.pid,
     uid: process.getuid?.() ?? userInfo().username, port: (server.address() as { port: number }).port, registeredSessions: 1,
@@ -31,9 +32,18 @@ it('executes the hook announcement without CLAUDE_PLUGIN_ROOT through the real s
     expect([result.status, result.stdout, result.stderr]).toEqual([0, 'https://fixture.example/artifacts/reports/report.md\n', ''])
   } finally {
     server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve()))
-    rmSync(root, { recursive: true, force: true })
+    fixture.cleanup()
   }
 })
+
+function contextRoot(alias: boolean) {
+  const parent = mkdtempSync(join(tmpdir(), 'artifact-context-entry-'))
+  const target = join(parent, 'canonical'); mkdirSync(target)
+  const temporary = join(parent, 'alias')
+  if (alias) symlinkSync(target, temporary, 'junction')
+  return { root: mkdtempSync(join(alias ? temporary : target, 'state-')),
+    cleanup: () => rmSync(parent, { recursive: true, force: true }) }
+}
 
 function hookAnnouncement(env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
