@@ -19,10 +19,16 @@ function integrationQualityDirectory(root) {
   }
   throw new Error('integration quality missing: add scripts.quality to the target package.json before integrating')
 }
+// Git records canonical worktree paths; native realpath also expands Windows 8.3 temp aliases.
+// A canonicalization failure removes the directory just allocated and rethrows the original error.
+function canonicalTemporaryDirectory() {
+  const allocated = mkdtempSync(path.join(tmpdir(), 'wt-certification-'))
+  try { return (realpathSync.native ?? realpathSync)(allocated) }
+  catch (error) { rmSync(allocated, { recursive: true, force: true }); throw error }
+}
 export function prepareCertification(root, runner, base) {
   const directory = integrationQualityDirectory(root)
-  // Git records canonical worktree paths; native realpath also expands Windows 8.3 temp aliases.
-  const temp = (realpathSync.native ?? realpathSync)(mkdtempSync(path.join(tmpdir(), 'wt-certification-')))
+  const temp = canonicalTemporaryDirectory()
   const checkout = path.join(temp, 'target')
   const certification = { root, temp, checkout, directory: path.join(checkout, path.relative(root, directory)), nonce: randomUUID() }
   try {

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -68,4 +68,19 @@ it('uses the resolved absolute Git executable for worktree cleanup including ret
   expect(second).toEqual(first)
   expect(first?.[1]?.slice(-4)).toEqual(['worktree', 'remove', '--force', checkout])
   expect(first?.[2]).toMatchObject({ encoding: 'utf8', stdio: 'pipe', timeout: 120000 })
+})
+
+it('removes the allocated directory and rethrows the original error when canonicalizing it fails', () => {
+  const base = mkdtempSync(join(tmpdir(), 'wt-quality-realpath-')); roots.push(base)
+  const root = join(base, 'repository'); mkdirSync(root)
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { quality: 'node quality.mjs' } }))
+  const failure = Object.assign(new Error('EACCES: realpath denied'), { code: 'EACCES' })
+  vi.mocked(tmpdir).mockReturnValueOnce(base)
+  const native = vi.spyOn(realpathSync, 'native').mockImplementationOnce(() => { throw failure })
+  const runner = vi.fn()
+  try {
+    expect(() => prepareCertification(root, runner, 'HEAD')).toThrow(failure)
+  } finally { native.mockRestore() }
+  expect(readdirSync(base).filter((name) => name.startsWith('wt-certification-')), 'the allocated directory must not leak').toEqual([])
+  expect(runner).not.toHaveBeenCalled()
 })
