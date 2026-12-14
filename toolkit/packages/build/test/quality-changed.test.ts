@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { join } from 'node:path'
 // @ts-expect-error Node ESM quality module
 import { lintText } from '../../../scripts/quality-changed-lint.mjs'
 // @ts-expect-error Node ESM quality module
@@ -12,8 +13,8 @@ it.each(['absent result', 'ignored result', 'wrong path', 'wrong config'])('cove
     } }),
     lintText: async (text: string, options: { filePath: string }) => {
       expect(text).toBe('')
-      expect(options.filePath).toBe('/fixture/code.mjs')
-      return mode === 'absent result' ? [] : [{ filePath: mode === 'wrong path' ? '/fixture/other.mjs' : '/fixture/code.mjs',
+      expect(options.filePath).toBe(join('/fixture', 'code.mjs'))
+      return mode === 'absent result' ? [] : [{ filePath: join('/fixture', mode === 'wrong path' ? 'other.mjs' : 'code.mjs'),
         messages: mode === 'ignored result' ? [{ message: 'File ignored because of a matching ignore pattern.' }] : [] }]
     },
   }

@@ -4,19 +4,20 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { wakeFloorFixture } from './helpers/wake-floor-fixture.js'
+import { fixtureKey, fixtureRoot } from './helpers/fixture-path.js'
 const fixture = wakeFloorFixture(), { fs, Clock: Date } = fixture
 const process = { platform: 'linux', pid: 42, execPath: 'node' }
 const mkdirSync = fs.mkdirSync, mkdtempSync = fs.mkdtempSync, rmSync = fs.rmSync, writeFileSync = fs.writeFileSync
 const readdirSync = fs.readdirSync
-const readFileSync = (file: string, encoding: string) => file.startsWith('/fixture') ? String(fs.readFileSync(file, encoding)) : readCommittedFile(file, 'utf8')
-const tmpdir = () => '/fixture'
+const readFileSync = (file: string, encoding: string) => fixtureKey(file).startsWith('/fixture/') ? String(fs.readFileSync(file, encoding)) : readCommittedFile(file, 'utf8')
+const tmpdir = () => fixtureRoot
 const sealedPluginCliEnv = (_root: string, env: NodeJS.ProcessEnv = {}) => ({ PATH: '/fixture/bin', ...env })
 const children: { kill: () => void }[] = []
-const laneHostDir = (worktree: string) => join('/fixture/home/.local/state/wt-lane-host', createHash('sha256').update(worktree).digest('hex').slice(0, 32))
+const laneHostDir = (worktree: string) => join('/fixture/home/.local/state/wt-lane-host', createHash('sha256').update(resolve(worktree)).digest('hex').slice(0, 32))
 function spawnSync(command: string, args: string[], options?: unknown) {
   if (command === 'git') {
-    if (args[0] === 'init') fixture.worktrees.set(args[1]!, [args[1]!])
-    else if (args[2] === 'worktree') fixture.worktrees.get(args[1]!)!.push(args.at(-1)!)
+    if (args[0] === 'init') fixture.worktrees.set(fixtureKey(args[1]!), [resolve(args[1]!)])
+    else if (args[2] === 'worktree') fixture.worktrees.get(fixtureKey(args[1]!))!.push(resolve(args.at(-1)!))
     return { status: 0, stdout: '', stderr: '' }
   }
   expect(command).toBe('node')

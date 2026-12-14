@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { posix, join, relative } from 'node:path'
 import { deepStrictEqual } from 'node:assert'
+import { fixtureKey } from './fixture-path.js'
 
 type Repository = { root: string; branch: string; head: string; tracked: Set<string>; committed: Map<string, string>; staged: Set<string> }
 const repositories = new Map<string, Repository>()
@@ -18,16 +19,16 @@ function digest(root: string, file: string) {
   return `${stat.mode & 0o7777}:${stat.isSymbolicLink() ? fs.readlinkSync(target) : fs.readFileSync(target).toString('hex')}`
 }
 function repoAt(cwd: string) {
-  for (let current = cwd;; current = dirname(current)) {
+  for (let current = fixtureKey(cwd);; current = posix.dirname(current)) {
     const repo = repositories.get(current)
     if (repo) return repo
-    if (dirname(current) === current) throw new Error('not a git repository')
+    if (posix.dirname(current) === current) throw new Error('not a git repository')
   }
 }
 export function fixtureGit(cwd: string, args: string[]): string {
   if (args[0] === '-C') return fixtureGit(args[1]!, args.slice(2))
   if (args[0] === 'init') {
-    repositories.set(cwd, { root: cwd, branch: 'main', head: '', tracked: new Set(), committed: new Map(), staged: new Set() })
+    repositories.set(fixtureKey(cwd), { root: cwd, branch: 'main', head: '', tracked: new Set(), committed: new Map(), staged: new Set() })
     return ''
   }
   const repo = repoAt(cwd)

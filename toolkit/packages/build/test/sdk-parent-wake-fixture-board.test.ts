@@ -18,7 +18,7 @@ afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursiv
 const finding = { title: 'Fixture follow-up', l4Reason: 'different subsystem: fixture reporting', risk: 'P1', effort: 'S' }
 
 function fixtureRoot() {
-  const root = fs.mkdtempSync('/fixture/sdk-parent-wake-board-')
+  const root = resolve(fs.mkdtempSync('/fixture/sdk-parent-wake-board-'))
   roots.push(root)
   return root
 }

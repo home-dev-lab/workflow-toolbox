@@ -4,6 +4,7 @@ import { moduleSandbox } from './module-sandbox.js'
 import { memoryFiles } from './memory-files.js'
 import { expect } from 'vitest'
 import { EventEmitter } from 'node:events'
+import { fixtureKey } from './fixture-path.js'
 
 export function lifecycleSandbox() {
   const memory = memoryFiles()
@@ -16,7 +17,7 @@ export function lifecycleSandbox() {
   const sdkRequire = Object.assign((specifier: string) => require(specifier), { resolve: require.resolve })
   const git = (command: string, args: string[], options: Record<string, unknown>): string => {
     expect(command).toBe('git')
-    expect(String(options.cwd)).toMatch(/^\/fixture\//)
+    expect(fixtureKey(String(options.cwd))).toMatch(/^\/fixture\//)
     expect(fs.statSync(String(options.cwd)).isDirectory()).toBe(true)
     if (JSON.stringify(args) === '["rev-parse","HEAD"]') return '0123456789abcdef0123456789abcdef01234567\n'
     if (JSON.stringify(args) === '["check-ignore","--no-index",".claude/reports/archive"]') return ''
