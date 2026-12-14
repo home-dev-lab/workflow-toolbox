@@ -1,8 +1,9 @@
 import { readFileSync as readSource } from 'node:fs'
-import path, { join, resolve } from 'node:path'
+import path, { join, posix, resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { expect } from 'vitest'
 import * as files from '../../../../test-support/memory-hook-files.js'
+import { fixtureKey, fixtureRoot } from './fixture-path.js'
 // @ts-expect-error runtime test-support module
 import { sourceFunctions } from '../../../../test-support/source-functions.mjs'
 // @ts-expect-error runtime module
@@ -30,14 +31,15 @@ const pointers = sourceFunctions(pointerSource, ['resolveBoardPointer', 'canonic
 
 export const removeLifecycleWorktree = report.removeLifecycleWorktree
 export const resolveBoardPointer = pointers.resolveBoardPointer
-export const tmpdir = () => '/fixture'
+export const tmpdir = () => fixtureRoot
 export const { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } = files
 export function symlinkSync(target: string, file: string, type: string) {
   expect(type).toBe('junction'); files.symlinkSync(target, file)
 }
 export function resetFixture() { files.prepareFiles() }
+export const isOrchestratorSource = (file: string) => /[\\/]wt-run-orchestrator\.mjs$/.test(file)
 export function readFileSync(file: string, encoding: string) {
-  return file.endsWith('/wt-run-orchestrator.mjs') ? readSource(file, 'utf8') : files.readFileSync(file, encoding)
+  return isOrchestratorSource(file) ? readSource(file, 'utf8') : files.readFileSync(file, encoding)
 }
 
 type Card = { id: string; listId: string; boardId?: string } | null
@@ -71,18 +73,24 @@ function boardRequest(state: BoardState) {
   }
 }
 
-function removalGit(project: string) {
+const sameFixturePath = (actual: unknown, expected: string) => expect(fixtureKey(String(actual))).toBe(fixtureKey(expected))
+
+export function removalGit(project: string) {
   return (program: string, args: string[], options: Record<string, unknown>) => {
     expect(program).toBe('git')
     const root = args.at(-1)!
     if (args[2] === 'rev-parse') {
-      expect(args).toEqual(['-C', args[1], 'rev-parse', '--git-common-dir'])
-      expect(options).toEqual({ cwd: resolve(args[1]!, '..'), encoding: 'utf8' })
+      expect([args[0], ...args.slice(2)]).toEqual(['-C', 'rev-parse', '--git-common-dir'])
+      sameFixturePath(options.cwd, posix.dirname(fixtureKey(args[1]!)))
+      expect(options.encoding).toBe('utf8')
       return join(project, '.git')
     }
-    expect(args).toEqual(['-C', project, 'worktree', 'remove', '--force', root])
-    expect(options).toEqual({ cwd: project, stdio: 'inherit' })
-    files.rmSync(root, { recursive: true, force: true })
+    expect([args[0], ...args.slice(2, 5)]).toEqual(['-C', 'worktree', 'remove', '--force'])
+    sameFixturePath(args[1], project)
+    expect(args).toHaveLength(6)
+    sameFixturePath(options.cwd, project)
+    expect(options.stdio).toBe('inherit')
+    files.rmSync(fixtureKey(root), { recursive: true, force: true })
     return ''
   }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { fixtureKey } from './fixture-path.js'
+import { fixtureKey } from './fixture-path.mjs'
 
 export function memoryFiles(paths = path) {
   const files = new Map(), directories = new Set(['/']), handles = new Map()
