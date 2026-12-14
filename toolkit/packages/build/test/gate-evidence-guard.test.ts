@@ -8,6 +8,33 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { requiredGateProblems } from '../../../../plugin/bin/lib/gate-evidence.mjs'
+import { gateEvidenceUnit } from './helpers/gate-evidence-unit.js'
+
+describe('gate record decisions without git or machine state', () => {
+  const gate = { name: 'test' }
+  const green = { version: 2, exit: 0, tree: 'tree', head: 'commit', dirty: false }
+  it.each([
+    [null, 'MISSING'],
+    [{ ...green, exit: 7 }, 'RED (exit 7)'],
+    [{ ...green, version: 1 }, 'STALE (record predates version 2)'],
+    [{ ...green, head: 'other' }, 'STALE (recorded tree does not match pushed commit)'],
+    [{ ...green, dirty: true }, 'STALE (recorded tree does not match pushed commit)'],
+  ])('classifies pushed record %j', (record, status) => {
+    const unit = gateEvidenceUnit(record)
+    expect(unit.problems('/selected', { gates: [gate] }, { pushedCommit: 'commit' })).toEqual([{ gate, status }])
+    expect(unit.reads).toHaveLength(1)
+  })
+  it('accepts the exact clean pushed commit without querying the index', () => {
+    expect(gateEvidenceUnit(green).problems('/selected', { gates: [gate] }, { pushedCommit: 'commit' })).toEqual([])
+  })
+  it('accepts an equal tree with no staged paths', () => {
+    expect(gateEvidenceUnit(green).problems('/selected', { gates: [gate] }, { signature: 'tree' })).toEqual([])
+  })
+  it('refuses a different tree even with no staged paths', () => {
+    expect(gateEvidenceUnit(green).problems('/selected', { gates: [gate] }, { signature: 'other' }))
+      .toEqual([{ gate, status: 'STALE (signature differs or staged file changed after gate)' }])
+  })
+})
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-gate-evidence-guard-hook.mjs')
@@ -230,26 +257,29 @@ function recordFile(root: string) {
   })
 
   it('accepts an unchanged staged set with over 40,000 characters of literal pathspecs in batches', () => {
-    const root = repo()
+    const root = '/selected'
     const paths = Array.from({ length: 600 }, (_, index) => `plugin/${String(index).padStart(4, '0')}-${'long-filename-'.repeat(5)}.mjs`)
     expect(paths.map((file) => `:(literal)${file}`).join('').length).toBeGreaterThan(40_000)
-    for (const file of paths) write(root, file, '// gated\n')
-    git(root, 'add', '-A')
-    record(root)
-    const signature = JSON.parse(readFileSync(recordFile(root), 'utf8')).tree
-    vi.stubEnv('WT_GUARD_JOURNAL_DIR', states.get(root)!)
+    const signature = 'gated-tree'
     const calls: string[][] = []
-    const problems = requiredGateProblems(root, { gates: [{ name: 'test' }] }, {
+    const unit = gateEvidenceUnit({ version: 2, exit: 0, tree: signature })
+    const problems = unit.problems(root, { gates: [{ name: 'test' }] }, {
       signature,
       paths,
-      gitRunner: (cwd: string, args: string[]) => {
-        if (args.includes('diff')) calls.push(args)
-        return git(cwd, ...args)
+      gitRunner: (cwd: string, args: string[], options: { env: Record<string, string> }) => {
+        expect(cwd).toBe('/selected')
+        expect(options).toEqual({ env: {} })
+        const batch = Math.floor(calls.length / 2)
+        const prefix = calls.length % 2 === 0 ? ['ls-files', '-v', '-z'] : ['diff', '--no-ext-diff', '--no-textconv', '--binary']
+        expect(args).toEqual([...prefix, '--', ...paths.slice(batch * 100, (batch + 1) * 100).map((file) => `:(literal)${file}`)])
+        calls.push(args)
+        return args[0] === 'ls-files' ? paths.slice(batch * 100, (batch + 1) * 100).map((file) => `H ${file}\0`).join('') : ''
       },
     })
     expect(problems).toEqual([])
     expect(calls.length).toBeGreaterThan(1)
     expect(calls.every((args) => args.slice(args.indexOf('--') + 1).length <= 100)).toBe(true)
+    expect(calls).toHaveLength(12)
   })
 
   it('finds a gate record through a junction alias of the repository root', () => {

@@ -13,6 +13,7 @@ const CHILD_PROCESS_MODULES = new Set([
   '../../../test-support/quality-changed-runner.mjs',
   './helpers/launcher-gate-fixtures.mjs',
   './helpers/producer-completion.js',
+  './helpers/journal-family-fixture.js',
 ])
 const PROCESS_FUNCTIONS = new Set([
   'exec',
@@ -28,6 +29,7 @@ const PROCESS_FUNCTIONS = new Set([
   'runQualityFixture',
   'runCli',
   'producerCompletion',
+  'journalFamilyFixture',
 ])
 
 // This is the scheduling-policy boundary. `--check` makes additions fail until
@@ -271,7 +273,7 @@ export const spawningTestFiles = [
   'packages/build/test/what-is-running-render-props.test.ts',
   'packages/build/test/what-is-running.test.ts',
   'packages/build/test/work-journal-cli.test.ts',
-  'packages/build/test/worktree-remove-board-id.test.ts',
+  'packages/build/test/worktree-remove-board-id.integration.test.ts',
   'packages/build/test/worktree-sweep-holders.test.ts',
   'packages/build/test/worktree-sweep-hooks.test.ts',
   'packages/build/test/worktree-sweep-report.test.ts',

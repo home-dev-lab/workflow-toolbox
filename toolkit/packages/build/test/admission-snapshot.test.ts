@@ -8,6 +8,7 @@ import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { sealedSecondOpinionSdk } from './helpers/sealed-second-opinion-provider.js'
 import { observeSnapshotLinkOrder } from './helpers/snapshot-link-ordering.js'
 import { admittingImportPolicy, admissionTestPlatform, containmentLoader, platformRefusal, policyCause, refusingImportPolicy } from './helpers/admission-platform.js'
+import { snapshotTextFixture } from './helpers/snapshot-unit.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const PLUGIN = process.env.WT_ADMISSION_SNAPSHOT_TEST_PLUGIN ?? join(ROOT, 'plugin')
@@ -728,13 +729,9 @@ const liveRootDelimiters = [
   ['NBSP', '\u00a0', '\u00a0'], ['tab', '\t', '\t'], ['start', '', ''],
 ] as const
 
-it.each(liveRootDelimiters)('never passes through a live-root delimiter: %s', async (_name, before, after) => {
-  const f = fixture('second-opinion')
-  const alias = join(f.root, 'repo-alias')
-  symlinkSync(f.repo, alias, process.platform === 'win32' ? 'junction' : 'dir')
-  const { createAdmissionSnapshot } = await import(pathToFileURL(join(PLUGIN, 'bin/lib/host/admission-snapshot.mjs')).href)
-  const snapshot = createAdmissionSnapshot(f.repo, [alias])
-  try {
+it.each(liveRootDelimiters)('never passes through a live-root delimiter: %s', (_name, before, after) => {
+  const { repo, alias, snapshot } = snapshotTextFixture()
+  const f = { repo }
     for (const spelling of [f.repo, alias]) {
       const text = `${before}${spelling}/source.txt${after}`
       let rewritten: string
@@ -745,7 +742,6 @@ it.each(liveRootDelimiters)('never passes through a live-root delimiter: %s', as
       expect(rewritten, 'a delimiter must never preserve a reachable live root').not.toContain(spelling)
       expect(rewritten).toContain(`${snapshot.repo}/source.txt`)
     }
-  } finally { snapshot.dispose() }
 })
 
 it.each(kinds)('rewrites or refuses a bold live repository path before launching %s', kind => {
@@ -840,29 +836,22 @@ function invariantResult(snapshot: { rewrite: (text: string) => string }, text: 
   for (const alias of aliases) expect(rewritten, 'every live-root byte occurrence must be removed or refused').not.toContain(alias)
 }
 
-it.each(invariantWrappers)('enforces the byte invariant for generated wrapper %s', async (_name, before, after) => {
-  const f = fixture('second-opinion')
-  const alias = join(f.root, 'repo-alias')
-  symlinkSync(f.repo, alias, process.platform === 'win32' ? 'junction' : 'dir')
-  const { createAdmissionSnapshot } = await import(pathToFileURL(join(PLUGIN, 'bin/lib/host/admission-snapshot.mjs')).href)
-  const snapshot = createAdmissionSnapshot(f.repo, [alias])
-  try {
+it.each(invariantWrappers)('enforces the byte invariant for generated wrapper %s', (_name, before, after) => {
+  const { repo, alias, snapshot } = snapshotTextFixture()
+  const f = { repo }
     for (const spelling of [f.repo, alias]) for (const suffix of ['', '/source.txt']) {
       for (const [left, right] of [[before, ''], ['', after], [before, after]]) {
         invariantResult(snapshot, `${left}${spelling}${suffix}${right}`, [f.repo, alias])
         if (suffix) invariantResult(snapshot, `${left}${spelling}${right}${suffix}`, [f.repo, alias])
       }
     }
-  } finally { snapshot.dispose() }
 })
 
-it.each(['__', '_', '~~', '\\'])('refuses the reviewed live-root bypass %s', async wrapper => {
-  const f = fixture('second-opinion')
-  const { createAdmissionSnapshot } = await import(pathToFileURL(join(PLUGIN, 'bin/lib/host/admission-snapshot.mjs')).href)
-  const snapshot = createAdmissionSnapshot(f.repo)
+it.each(['__', '_', '~~', '\\'])('refuses the reviewed live-root bypass %s', wrapper => {
+  const { repo, snapshot } = snapshotTextFixture()
+  const f = { repo }
   const text = wrapper === '\\' ? `Read \\${f.repo}/source.txt` : `Read ${wrapper}${f.repo}${wrapper}`
-  try { expect(() => snapshot.rewrite(text)).toThrow(/^live repository path left unrewritten at offset \d+$/) }
-  finally { snapshot.dispose() }
+  expect(() => snapshot.rewrite(text)).toThrow(/^live repository path left unrewritten at offset \d+$/)
 })
 
 it.each(kinds)('refuses a real sibling symlink into the repository without corrupting its path for %s', kind => {

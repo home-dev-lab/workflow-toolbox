@@ -4,27 +4,26 @@
 // — this test globs plugin/bin/*guard*.mjs itself, so a new file is covered automatically.
 // The notice-delivery scan covers every *-hook.mjs recording a warned decision. It cannot
 // see multi-line if conditions or silencing hidden in a helper; library tests carry behaviour.
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync as committedExists, readdirSync as committedDirectory, readFileSync as committedRead } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { sealRuleNarrative, sealRuleNarrativeFile } from '../../../test-support/rule-narrative-stub.js'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { journalFamilyFixture } from './helpers/journal-family-fixture.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BIN_DIR = join(REPO_ROOT, 'plugin/bin')
 const GUARD_JOURNAL_LIB = join(BIN_DIR, 'lib/guard-journal.mjs')
-const fileSeal = sealRuleNarrativeFile()
-afterAll(fileSeal.restore)
+let fixture = journalFamilyFixture()
+const process = { env: {} }
+const tmpdir = () => '/fixture'
+const mkdirSync = (...args: Parameters<typeof fixture.mkdirSync>) => fixture.mkdirSync(...args)
+const mkdtempSync = (prefix: string) => fixture.mkdtempSync(prefix)
+const rmSync = (...args: Parameters<typeof fixture.rmSync>) => fixture.rmSync(...args)
+const writeFileSync = (...args: Parameters<typeof fixture.writeFileSync>) => fixture.writeFileSync(...args)
+const sealRuleNarrative = (root: string, env: NodeJS.ProcessEnv) => fixture.sealRuleNarrative(root, env)
+const readdirSync = (path: string) => path === BIN_DIR ? committedDirectory(path) : fixture.readdirSync(path)
+const readFileSync = (path: string, encoding: 'utf8') => path.startsWith(BIN_DIR) ? committedRead(path, encoding) : fixture.readFileSync(path, encoding)
+const existsSync = (path: string) => path === GUARD_JOURNAL_LIB ? committedExists(path) : fixture.existsSync(path)
 
 // Files that legitimately do NOT call the shared journal, and WHY — never a silent exclusion.
 // Both are `plugin/bin/*guard*.mjs` matches, so without this list the family scan below would
@@ -143,6 +142,7 @@ describe('guard-journal family invariant — every guard-hook file is wired', ()
 let journalDir: string
 
 beforeEach(() => {
+  fixture = journalFamilyFixture()
   journalDir = mkdtempSync(join(tmpdir(), 'wt-guard-journal-live-'))
 })
 
@@ -153,11 +153,7 @@ afterEach(() => {
 function runHook(hookFile: string, payload: Record<string, unknown>, extraEnv: NodeJS.ProcessEnv = {}) {
   const env: NodeJS.ProcessEnv = { ...process.env, WT_GUARD_JOURNAL_DIR: journalDir, ...extraEnv }
   for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key]
-  return spawnSync(process.execPath, [join(BIN_DIR, hookFile)], {
-    input: JSON.stringify(payload),
-    encoding: 'utf8',
-    env,
-  })
+  return fixture.run(hookFile, payload, env)
 }
 
 function journalEntries(): Array<Record<string, unknown>> {
@@ -173,13 +169,8 @@ function journalEntries(): Array<Record<string, unknown>> {
 }
 
 function initGitRepo(dir: string, branch = 'main') {
-  mkdirSync(dir, { recursive: true })
-  spawnSync('git', ['init', '-q', '-b', branch, dir])
-  spawnSync('git', ['-C', dir, 'config', 'user.email', 't@t.co'])
-  spawnSync('git', ['-C', dir, 'config', 'user.name', 't'])
-  writeFileSync(join(dir, 'f.txt'), 'x')
-  spawnSync('git', ['-C', dir, 'add', '-A'])
-  spawnSync('git', ['-C', dir, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init'])
+  expect(branch).toBe('main')
+  fixture.initGitRepo(dir)
 }
 
 describe('guard-journal — live wiring proof across the code-shape spread', () => {
