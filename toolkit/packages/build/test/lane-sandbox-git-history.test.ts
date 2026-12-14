@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { gitHistoryAliasPlan } from './helpers/git-history-alias-fixture.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -71,7 +72,7 @@ function initialize(f: ReturnType<typeof fixture>) {
   writeFileSync(object, 'placeholder history')
   return object
 }
-function masked(p: Plan, target: string) {
+function masked(p: Pick<Plan, 'wrap'>, target: string) {
   const args = p.wrap('/bin/true', [])[1]
   return args.some((flag, i) => flag === '--tmpfs' && (target === args[i + 1] || target.startsWith(`${args[i + 1]}/`)) && args[i + 2] === '--remount-ro')
 }
@@ -117,10 +118,8 @@ it.skipIf(process.platform !== 'linux')('refuses when Git cannot resolve the his
   expect(() => plan(f)).toThrow('cannot resolve repository git history')
 })
 it('late caller binds through an alias cannot reopen history', () => {
-  const f = fixture(); initialize(f)
-  const alias = join(f.root, 'history-alias'); symlinkSync(join(f.repo, '.git'), alias, 'dir')
-  const p = plan(f, f.repo, { paths: { readable: [alias] } })
+  const { plan: p, alias } = gitHistoryAliasPlan()
   try {
-    expect(masked(p, join(alias, 'objects/placeholder'))).toBe(true)
+    expect(masked(p, `${alias}/objects/placeholder`)).toBe(true)
   } finally { p.dispose() }
 })
