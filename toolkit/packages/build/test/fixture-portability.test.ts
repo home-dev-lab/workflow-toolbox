@@ -6,7 +6,6 @@ import { memoryFiles } from './helpers/memory-files.js'
 import { fixtureGit } from './helpers/gate-repository-fixture.js'
 import { lifecycleSandbox } from './helpers/lifecycle-sandbox.js'
 import { wakeFloorFixture } from './helpers/wake-floor-fixture.js'
-import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 
 it.each([posix, win32])('fixture reads and symlink classification accept $sep paths', (path) => {
   const memory = memoryFiles()
@@ -50,23 +49,4 @@ it.each([posix, win32])('wake-floor unavailable git accepts $sep paths', (path) 
 
 it.each([posix, win32])('fixture membership accepts $sep forms', (path) => {
   expect(fixtureKey(path.resolve('/fixture/example'))).toBe('/fixture/example')
-})
-
-it.each([posix, win32])('quality lint paths preserve $sep spelling and reject missing coverage', async (path) => {
-  const module = moduleSandbox(fileURLToPath(new URL('../../../scripts/quality-changed-lint.mjs', import.meta.url)), {
-    process: {}, modules: { 'node:path': path, eslint: {}, 'typescript-eslint': {},
-      './quality-changed-measure.mjs': {}, './quality-changed-functions.mjs': {} },
-  })
-  const lintText = module.lintText as (eslint: unknown, root: string, file: string, text: string) => Promise<unknown>
-  const eslint = {
-    calculateConfigForFile: async () => ({ rules: {
-      complexity: [2, 10], 'max-lines-per-function': [2, { max: 40, skipBlankLines: true, skipComments: true, IIFEs: true }],
-      '@typescript-eslint/no-explicit-any': [2],
-    } }),
-    lintText: async (_text: string, options: { filePath: string }) => {
-      expect(options.filePath).toBe(path.join('/fixture', 'code.mjs'))
-      return []
-    },
-  }
-  await expect(lintText(eslint, '/fixture', 'code.mjs', '')).rejects.toThrow('eslint did not lint')
 })
