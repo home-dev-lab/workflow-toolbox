@@ -1,12 +1,12 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'node:child_process'
 
 /** Only a local checkout with mechanically demonstrated missing ancestry may skip. */
-export function historySkipReason(root: string, ci: string | undefined): string | null {
+export function historySkipReason(root: string, ci: string | undefined, start: ProbeSpawn = spawnSync): string | null {
   if (ci) return null
   const options = { cwd: root, encoding: 'utf8' as const }
-  const shallow = spawnSync('git', ['rev-parse', '--is-shallow-repository'], options)
+  const shallow = start('git', ['rev-parse', '--is-shallow-repository'], options)
   if (shallow.status === 0 && shallow.stdout.trim() === 'true') return 'local shallow clone has incomplete history'
-  const history = spawnSync('git', ['rev-list', '--parents', '--max-count=3', 'HEAD'], options)
+  const history = start('git', ['rev-list', '--parents', '--max-count=3', 'HEAD'], options)
   if (history.status !== 0) return null
   const commits = history.stdout.trim().split('\n')
   const rootCommit = commits.at(-1) ?? ''

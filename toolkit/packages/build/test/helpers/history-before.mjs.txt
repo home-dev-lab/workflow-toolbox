@@ -1,0 +1,12 @@
+function historySkipReason(root, ci) {
+  if (ci) return null
+  const options = { cwd: root, encoding: 'utf8' }
+  const shallow = spawnSync('git', ['rev-parse', '--is-shallow-repository'], options)
+  if (shallow.status === 0 && shallow.stdout.trim() === 'true') return 'local shallow clone has incomplete history'
+  const history = spawnSync('git', ['rev-list', '--parents', '--max-count=3', 'HEAD'], options)
+  if (history.status !== 0) return null
+  const commits = history.stdout.trim().split('\n')
+  const rootCommit = commits.at(-1) ?? ''
+  if (commits.length > 2 || !/^[0-9a-f]{40,64}$/.test(rootCommit)) return null
+  return `local history-free repository: HEAD ancestry has ${commits.length} commit(s), ending at a parentless root`
+}
