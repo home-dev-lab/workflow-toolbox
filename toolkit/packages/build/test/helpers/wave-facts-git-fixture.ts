@@ -2,6 +2,7 @@ import { expect } from 'vitest'
 import { dirname, join } from 'node:path'
 import { memoryFiles } from './memory-files.js'
 import { assertWaveGitCall } from './wave-facts-git-contract.js'
+import { fixtureKey } from './fixture-path.js'
 
 type Commit = { sha: string; message: string; files: Map<string, Buffer>; parent?: string }
 type Repo = { head: string; branch: string; branches: Map<string, string>; commits: Map<string, Commit>; shallow: boolean; remote?: string }
@@ -15,6 +16,7 @@ class WaveGit {
     fs.mkdirSync(dirname(join(repo, name)), { recursive: true }); fs.writeFileSync(join(repo, name), bytes)
   }
   snapshot(root: string) {
+    root = fixtureKey(root)
     return new Map([...this.entries].filter(([file, value]) => file.startsWith(`${root}/`) && !value.directory && !file.includes('/.git/'))
       .map(([file, value]) => [file.slice(root.length + 1), Buffer.from(value.content)]))
   }
@@ -22,7 +24,7 @@ class WaveGit {
     const { fs, repos } = this
     fs.mkdirSync(join(root, '.git/info'), { recursive: true })
     const repo: Repo = { head: '', branch: 'main', branches: new Map(), commits: new Map(), shallow: false }
-    repos.set(root, repo); return repo
+    repos.set(fixtureKey(root), repo); return repo
   }
   commit(root: string, repo: Repo, args: string[]) {
     const sha = (++this.sequence).toString(16).padStart(40, '0')
@@ -32,7 +34,7 @@ class WaveGit {
   }
   clone(args: string[]) {
     const target = args.at(-1)!, source = args.at(-2)!.replace(/^file:\/\//, '')
-    const original = this.repos.get(source)!, repo = this.initialize(target)
+    const original = this.repos.get(fixtureKey(source))!, repo = this.initialize(target)
     Object.assign(repo, { head: original.branches.get('main') ?? original.head, branches: new Map(original.branches), commits: new Map(original.commits), shallow: args.includes('--depth'), remote: source })
     repo.branches.set('origin/HEAD', repo.head)
     for (const [name, bytes] of repo.commits.get(repo.head)!.files) this.put(target, name, bytes)
@@ -62,7 +64,7 @@ class WaveGit {
   execute(root: string, args: string[]) {
     if (args[0] === 'clone') return this.clone(args)
     if (args[0] === 'init') { this.initialize(root); return '' }
-    const repo = this.repos.get(root)
+    const repo = this.repos.get(fixtureKey(root))
     if (!repo) throw new Error(`not a git repository: ${root}`)
     while (args[0] === '-c') args = args.slice(2)
     if (args[0] === 'add' || args[0] === 'config') return ''
@@ -77,7 +79,7 @@ class WaveGit {
     return this.reads(repo, root, args)
   }
   push(repo: Repo) {
-    const remote = this.repos.get(repo.remote!)!
+    const remote = this.repos.get(fixtureKey(repo.remote!))!
     remote.commits = new Map(repo.commits); remote.head = repo.head
     remote.branches.set('main', repo.head); repo.branches.set('origin/HEAD', repo.head)
     return ''
@@ -99,7 +101,7 @@ export function waveGitFixture(fs: ReturnType<typeof memoryFiles>['fs'], entries
 function gitLocation(argv: string[], cwd?: string) {
   let args = [...argv], root = cwd ?? '/fixture'
   if (args[0] === '-C') { root = args[1]!; args = args.slice(2) }
-  if (args[0] === 'init' && args.at(-1)?.startsWith('/')) root = args.at(-1)!
+  if (args[0] === 'init' && /^[\\/]|^[A-Za-z]:/.test(args.at(-1)!)) root = args.at(-1)!
   return { args, root }
 }
 

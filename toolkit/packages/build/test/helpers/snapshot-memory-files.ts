@@ -1,5 +1,7 @@
-import { dirname, resolve } from 'node:path'
+import { posix, resolve } from 'node:path'
 import { memoryFiles } from './memory-files.js'
+import { fixtureKey } from './fixture-path.js'
+const { dirname } = posix
 
 export function snapshotMemoryFiles() {
   const memory = memoryFiles(), base = memory.fs
@@ -7,25 +9,28 @@ export function snapshotMemoryFiles() {
   const descriptors = new Map<number, { path: string; position: number }>()
   let serial = 500
   const target = (file: string): string => {
-    for (const [link, value] of links) if (file === link || file.startsWith(`${link}/`)) return resolve(dirname(link), value) + file.slice(link.length)
+    file = fixtureKey(file)
+    for (const [link, value] of links) if (file === link || file.startsWith(`${link}/`)) return posix.resolve(dirname(link), /^[\\/]|^[A-Za-z]:/.test(value) ? fixtureKey(value) : value) + file.slice(link.length)
     return file
   }
-  const lstatSync = (file: string) => links.has(file) ? { ...base.statSync(dirname(file)), isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true } : base.lstatSync(file)
+  const lstatSync = (file: string) => links.has(fixtureKey(file)) ? { ...base.statSync(dirname(fixtureKey(file))), isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true } : base.lstatSync(file)
   const realpath = (file: string) => {
-    if (file.startsWith('/proc/self/fd/')) return descriptors.get(Number(file.split('/').at(-1)))!.path
+    if (fixtureKey(file).startsWith('/proc/self/fd/')) return resolve(descriptors.get(Number(fixtureKey(file).split('/').at(-1)))!.path)
     return base.realpathSync(target(file))
   }
   const readdirSync = (file: string, options?: { withFileTypes?: boolean }) => {
+    file = fixtureKey(file)
     const names = [...base.readdirSync(file) as string[], ...[...links.keys()].filter(link => dirname(link) === file).map(link => link.slice(file.length + 1))]
     return options?.withFileTypes ? names.map(name => ({ name, isDirectory: () => lstatSync(`${file}/${name}`).isDirectory(), isFile: () => lstatSync(`${file}/${name}`).isFile(), isSymbolicLink: () => links.has(`${file}/${name}`) })) : names
   }
   const fs = { ...base, lstatSync, statSync: (file: string) => base.statSync(target(file)), realpathSync: Object.assign(realpath, { native: realpath }),
-    readdirSync, readlinkSync: (file: string) => links.get(file)!, readFileSync: (file: string, encoding?: unknown) => base.readFileSync(target(file), encoding),
-    symlinkSync: (value: string, file: string) => { base.statSync(dirname(file)); links.set(file, value) },
-    existsSync: (file: string) => links.has(file) || base.existsSync(file),
-    rmSync: (file: string, options = {}) => { links.delete(file); base.rmSync(file, options) } }
+    readdirSync, readlinkSync: (file: string) => links.get(fixtureKey(file))!, readFileSync: (file: string, encoding?: unknown) => base.readFileSync(target(file), encoding),
+    symlinkSync: (value: string, file: string) => { base.statSync(dirname(fixtureKey(file))); links.set(fixtureKey(file), value) },
+    existsSync: (file: string) => links.has(fixtureKey(file)) || base.existsSync(file),
+    rmSync: (file: string, options = {}) => { links.delete(fixtureKey(file)); base.rmSync(file, options) } }
   const promises = asyncFiles(fs, open)
   function open(file: string, flags: string | number) {
+    file = fixtureKey(file)
     if (flags === 'wx') base.writeFileSync(file, '', { flag: 'wx' })
     else if (links.has(file)) throw new Error('symlink open refused')
     const fd = ++serial; descriptors.set(fd, { path: file, position: 0 })

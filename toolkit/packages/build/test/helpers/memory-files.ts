@@ -1,5 +1,7 @@
-import { dirname, resolve } from 'node:path'
+import { posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fixtureKey } from './fixture-path.js'
+const { dirname } = posix
 
 type Entry = { content: Buffer; directory: boolean; mode: number; mtimeMs: number; ino: number }
 type Options = { recursive?: boolean; force?: boolean; mode?: number; withFileTypes?: boolean }
@@ -16,7 +18,7 @@ class MemoryStorage {
 
   key = (path: unknown): string => {
     if (typeof path === 'number') return this.descriptors.get(path) ?? `/invalid-fd/${path}`
-    const absolute = resolve(path instanceof URL ? fileURLToPath(path) : String(path))
+    const absolute = fixtureKey(path instanceof URL ? fileURLToPath(path) : String(path))
     for (const [from, to] of this.links) if (absolute === from || absolute.startsWith(`${from}/`)) return `${to}${absolute.slice(from.length)}`
     return absolute
   }
@@ -87,7 +89,7 @@ class MemoryStorage {
     for (const name of this.entries.keys()) if (name === absolute || (options.recursive && name.startsWith(`${absolute}/`))) this.entries.delete(name)
   }
 
-  realpath = (path: string) => { this.entry(path); return this.key(path) }
+  realpath = (path: string) => { this.entry(path); return resolve(this.key(path)) }
 
   renameSync = (from: string, to: string) => {
     const found = this.entry(from)
@@ -138,7 +140,7 @@ function fileAdapter(storage: MemoryStorage) {
     },
     symlinkSync: (target: string, path: string, type?: string) => {
       if (type !== undefined && type !== 'junction') throw new Error(`unsupported link type: ${type}`)
-      s.entry(target); s.entry(dirname(path)); s.links.set(resolve(path), s.key(target))
+      s.entry(target); s.entry(dirname(s.key(path))); s.links.set(s.key(path), s.key(target))
     },
   }
 }

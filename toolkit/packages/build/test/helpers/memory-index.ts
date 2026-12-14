@@ -1,5 +1,7 @@
-import { dirname, join, resolve } from 'node:path'
+import { posix, join, resolve } from 'node:path'
 import { deepStrictEqual } from 'node:assert'
+import { fixtureKey } from './fixture-path.js'
+const { dirname } = posix
 
 const absent = (file: string) => Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' })
 
@@ -7,25 +9,29 @@ export function memoryFiles() {
   const files = new Map<string, string>()
   const directories = new Set(['/'])
   function mkdirSync(file: string, options?: { recursive?: boolean }) {
+    file = fixtureKey(file)
     if (options?.recursive && dirname(file) !== file) mkdirSync(dirname(file), options)
     if (!directories.has(dirname(file))) throw absent(dirname(file))
     directories.add(file)
   }
   function writeFileSync(file: string, body: string) {
+    file = fixtureKey(file)
     if (!directories.has(dirname(file))) throw absent(dirname(file))
     files.set(file, String(body))
   }
   function readFile(file: string, encoding?: string) {
+    file = fixtureKey(file)
     if (!files.has(file)) throw absent(file)
     const body = files.get(file)!
     return encoding ? body : Buffer.from(body)
   }
   const fs = {
     mkdirSync, writeFileSync, readFileSync: readFile,
-    existsSync: (file: string) => files.has(file) || directories.has(file),
-    appendFileSync: (file: string, body: string) => writeFileSync(file, (files.get(file) ?? '') + body),
-    statSync: (file: string) => { if (!files.has(file)) throw absent(file); return { mtimeMs: 0 } },
+    existsSync: (file: string) => files.has(fixtureKey(file)) || directories.has(fixtureKey(file)),
+    appendFileSync: (file: string, body: string) => writeFileSync(file, (files.get(fixtureKey(file)) ?? '') + body),
+    statSync: (file: string) => { if (!files.has(fixtureKey(file))) throw absent(file); return { mtimeMs: 0 } },
     readdirSync: (file: string) => {
+      file = fixtureKey(file)
       if (!directories.has(file)) throw absent(file)
       return [...new Set([...files.keys(), ...directories].filter((candidate) => candidate !== file && dirname(candidate) === file).map((candidate) => candidate.slice(file.length + 1)))]
     },
@@ -41,8 +47,8 @@ export function memoryIndex(root: string, memory: ReturnType<typeof memoryFiles>
   let branch = 'main'
   function stage(paths: string[]) {
     for (const [file, text] of memory.files) {
-      const relative = file.slice(root.length + 1)
-      if (file.startsWith(`${root}/`) && (paths.includes('.') || paths.includes(relative))) {
+      const relative = file.slice(fixtureKey(root).length + 1)
+      if (file.startsWith(`${fixtureKey(root)}/`) && (paths.includes('.') || paths.map(path => path.replace(/\\/g, '/')).includes(relative))) {
         index.set(relative, text); staged.add(relative)
       }
     }
@@ -58,8 +64,8 @@ export function memoryIndex(root: string, memory: ReturnType<typeof memoryFiles>
   }
   const run = (program: string, args: string[], options: Record<string, unknown>, release = false) => {
     deepStrictEqual(program, 'git')
-    deepStrictEqual(options.cwd, root)
-    return queryIndex(args, options, { root, index, staged, tagged, branch, release, read: (file) => memory.fs.readFileSync(join(root, file), 'utf8') as string })
+    deepStrictEqual(fixtureKey(String(options.cwd)), fixtureKey(root))
+    return queryIndex(args, { ...options, cwd: root }, { root, index, staged, tagged, branch, release, read: (file) => memory.fs.readFileSync(join(root, file), 'utf8') as string })
   }
   return { git, run, index, staged }
 }
