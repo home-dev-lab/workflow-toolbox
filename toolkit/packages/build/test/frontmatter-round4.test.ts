@@ -1,23 +1,48 @@
 import { expect, it } from 'vitest'
-import fs from 'node:fs'
-import os from 'node:os'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { isDeepStrictEqual } from 'node:util'
+import { memoryFiles } from './helpers/memory-files.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 // @ts-expect-error runtime JS modules
-import { resolveAgentDefinition } from '../../../../plugin/bin/lib/agent-definitions.mjs'
+import type { resolveAgentDefinition as resolveAgentType } from '../../../../plugin/bin/lib/agent-definitions.mjs'
 // @ts-expect-error runtime JS modules
-import { parseFrontmatter } from '../../../../plugin/bin/lib/frontmatter.mjs'
+import { parseFrontmatter, splitFrontmatter } from '../../../../plugin/bin/lib/frontmatter.mjs'
 // @ts-expect-error runtime JS modules
-import { createBudget, walkFiles } from '../../../../plugin/bin/lib/bounded-walk.mjs'
+import type { createBudget as budgetType, walkFiles as walkType } from '../../../../plugin/bin/lib/bounded-walk.mjs'
 // @ts-expect-error runtime JS modules
-import { boundedJson } from '../../../../plugin/bin/lib/host/bounded-json.mjs'
+import type { boundedJson as boundedType } from '../../../../plugin/bin/lib/host/bounded-json.mjs'
 // @ts-expect-error runtime JS modules
-import { agentHasNoMessagingTool } from '../../../../plugin/bin/lib/subagent-delivery-shape.mjs'
+import type { agentHasNoMessagingTool as messagingType } from '../../../../plugin/bin/lib/subagent-delivery-shape.mjs'
 // @ts-expect-error runtime JS modules
 import { skillIsUnlistedByInit } from '../../../../plugin/bin/lib/sdk-role-profile.mjs'
 
+const { fs } = memoryFiles()
+fs.mkdirSync('/fixture/tmp', { recursive: true })
+const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => '/fixture/home' } },
+  { process: { env: {}, cwd: () => '/fixture' } })
+const load = (file: string) => sandbox.load(path.resolve(import.meta.dirname, '../../../../plugin/bin/lib', file))
+const resolveAgentDefinition = load('agent-definitions.mjs').resolveAgentDefinition as typeof resolveAgentType
+const { createBudget, walkFiles } = load('bounded-walk.mjs') as { createBudget: typeof budgetType; walkFiles: typeof walkType }
+const boundedJson = load('host/bounded-json.mjs').boundedJson as typeof boundedType
+const agentHasNoMessagingTool = load('subagent-delivery-shape.mjs').agentHasNoMessagingTool as typeof messagingType
+const yaml = createRequire(new URL('../package.json', import.meta.url))('yaml')
+
+function corpus(root: string) {
+  return inProcessCli(new URL('../../../scripts/frontmatter-corpus-diff.mjs', import.meta.url), {
+    args: ['--examples', '0', root], modules: { 'node:fs': fs, 'node:path': path,
+      'node:module': { createRequire: () => () => yaml }, 'node:util': { isDeepStrictEqual },
+      '../../plugin/bin/lib/frontmatter.mjs': { parseFrontmatter, splitFrontmatter } },
+    globals: { URL, console: { log: (text: string) => { output.push(text) } } },
+  })
+}
+const output: string[] = []
+function execCorpus(root: string) { output.length = 0; expect(corpus(root).status).toBe(0); return output.join('\n') }
+
 function fixture(run: (root: string, write: (file: string, text: string) => void) => void) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-frontmatter-r4-'))
+  const root = fs.mkdtempSync('/fixture/tmp/wt-frontmatter-r4-')
   const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text) }
   try { run(root, write) } finally { fs.rmSync(root, { recursive: true, force: true }) }
 }
@@ -107,15 +132,13 @@ it('A6 charges directory roots to the entry budget', () => fixture((root) => {
 
 it('A7 compares cyclic aliases in the corpus CLI', () => fixture((root, write) => {
   write(path.join(root, 'agent.md'), '---\nmetadata: &a {x: *a}\n---\n')
-  const script = path.resolve(import.meta.dirname, '../../../scripts/frontmatter-corpus-diff.mjs')
-  const output = execFileSync('node', [script, '--examples', '0', root], { encoding: 'utf8' })
+  const output = execCorpus(root)
   expect(JSON.parse(output.split('\n')[0]!)).toMatchObject({ agree: 1, mismatch: 0 })
 }))
 
 it('A4 corpus independently classifies invalid indicators rather than counting extensions', () => fixture((root, write) => {
   write(path.join(root, 'agent.md'), '---\ndescription: @reserved: value\n---\n')
-  const script = path.resolve(import.meta.dirname, '../../../scripts/frontmatter-corpus-diff.mjs')
-  const output = execFileSync('node', [script, '--examples', '0', root], { encoding: 'utf8' })
+  const output = execCorpus(root)
   expect(JSON.parse(output.split('\n')[0]!)).toMatchObject({ bothReject: 1, extension: 0, readerOkYamlReject: 0 })
 }))
 
@@ -132,7 +155,7 @@ it('A9 bounds JSON reads to the remaining allowance when a file grows', () => fi
 }))
 
 it('A11 exempts only the byte-identity-checked vendor artifact from lint', () => {
-  const config = fs.readFileSync(path.resolve(import.meta.dirname, '../../../eslint.config.mjs'), 'utf8')
+  const config = readFileSync(path.resolve(import.meta.dirname, '../../../eslint.config.mjs'), 'utf8')
   expect(config).toContain("'plugin/bin/lib/vendor/yaml.mjs'")
   expect(config).not.toContain("'plugin/bin/lib/vendor/**'")
   expect(config).not.toContain("'../plugin/bin/lib/vendor/**'")

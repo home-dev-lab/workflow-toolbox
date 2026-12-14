@@ -1,10 +1,7 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { replayGuardDelivery } from './helpers/guard-delivery-fixture.js'
 import { createHash } from 'node:crypto'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 
-const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HELPER = fileURLToPath(new URL('./helpers/guard-deny-replay.mjs', import.meta.url))
 const GUARDS = ['right-sized-spawn', 'plugin-release-record', 'concurrent-test', 'grounding-pre-send', 'release-push-evidence']
 const DELIVERING = new Set(['plugin-release-record', 'release-push-evidence'])
 const MAIN_BYTES: Record<string, string> = {
@@ -19,15 +16,12 @@ let enforced: Replay[]
 let observed: Replay[]
 
 function replay(mode: string): Replay[] {
-  const script = `import { replayGuardCases } from ${JSON.stringify(pathToFileURL(HELPER).href)}; console.log(JSON.stringify(replayGuardCases(${JSON.stringify(ROOT)}, ${JSON.stringify(mode)})))`
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' })
-  expect(result.status, result.stderr).toBe(0)
-  return JSON.parse(result.stdout) as Replay[]
+  return replayGuardDelivery(mode)
 }
 
 beforeAll(() => { enforced = replay('enforce'); observed = replay('observe') })
 
-describe('real guard processes: delegate denials and journal truth', () => {
+describe('complete guard entries: delegate denials and journal truth', () => {
   it.each(GUARDS)('%s delivers a deny only under its explicit delegate policy', (guard) => {
     const row = enforced.find((row) => row.guard === guard && row.actor === 'delegate')!
     expect(row.status).toBe(0)
@@ -47,14 +41,13 @@ describe('real guard processes: delegate denials and journal truth', () => {
     const row = enforced.find((row) => row.guard === guard && row.actor === 'main')!
     expect(row.status).toBe(0)
     expect(row.stderr).toBe('')
-    const stdout = process.platform === 'win32' && guard === 'concurrent-test'
-      ? row.stdout.replace('process enumeration is not supported on Windows', '`ps` is unavailable') : row.stdout
+    const stdout = row.stdout
     expect(createHash('sha256').update(stdout).digest('hex')).toBe(MAIN_BYTES[guard])
     expect(JSON.parse(row.journal).decision).toBe('blocked')
   })
 })
 
-describe('real guard processes: observe mode keeps journal decisions truthful', () => {
+describe('complete guard entries: observe mode keeps journal decisions truthful', () => {
   it.each(GUARDS)('%s journals muted delegate denials as silent in observe mode', (guard) => {
     const row = observed.find((row) => row.guard === guard && row.actor === 'delegate')!
     expect(row.status).toBe(0)
