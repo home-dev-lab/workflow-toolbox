@@ -1,13 +1,29 @@
 // Tests for the off-repo `workflow-toolbox` subcommands: scaffold / debug / report and
 // `build --typecheck`. debug/report are exercised through the literal
 // journal-path mode (no ~/.claude dependency); scaffold through a spec fixture.
-import { describe, it, expect, afterEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { main, hasClassicCompilerApi, findNearestTsconfig, typecheckViaCli } from '../src/cli.js'
+import { resetCompilerDouble, assertCompilerBoundary } from './helpers/compiler-double.js'
+
+vi.mock('typescript', async (original) => {
+  const { compilerDouble, fakeProgram } = await import('./helpers/compiler-double.js')
+  const actual = await original<typeof import('typescript')>()
+  const api = { ...actual, createProgram: fakeProgram, getPreEmitDiagnostics: () => compilerDouble.diagnostics,
+  formatDiagnosticsWithColorAndContext: () => 'fixture type error' }
+  return { ...api, default: api }
+})
+vi.mock('node:child_process', async () => {
+  const { fakeTsc } = await import('./helpers/compiler-double.js')
+  return { spawnSync: fakeTsc }
+})
+beforeEach(({ task }) => { resetCompilerDouble(task.name); vi.stubEnv('CLAUDE_CONFIG_DIR', makeTmpDir()) })
+afterEach(assertCompilerBoundary)
+afterEach(() => vi.unstubAllEnvs())
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES = path.join(__dirname, 'fixtures')

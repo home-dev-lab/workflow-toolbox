@@ -57,7 +57,7 @@ export const spawningTestFiles = [
   'packages/build/test/artifact-server-context-hook.integration.test.ts',
   'packages/build/test/artifact-server.test.ts',
   'packages/build/test/autonomy-watch.test.ts',
-  'packages/build/test/bounded-hook-spawn.test.ts',
+  'packages/build/test/bounded-hook-spawn.integration.test.ts',
   'packages/build/test/cache-keepalive.test.ts',
   'packages/build/test/cancelled-call-relay-guard-hook.test.ts',
   'packages/build/test/changelog-skill.integration.test.ts',
