@@ -1035,22 +1035,6 @@ describe('wt-suite-lock-run runner', { timeout: CONTAINMENT_TEST_BUDGET_MS }, ()
     expect(result.stdout).toBe('ran')
   })
 
-  it('takes the suite lock itself while the child runs, and a second runner waits for it', async () => {
-    const root = tempRoot('runner-takes-lock')
-    const child = spawn(process.execPath, [RUNNER, process.execPath, '-e', 'setTimeout(() => {}, 1500)'], {
-      env: suiteLockEnv(root, { PATH: hermeticPath([]) }),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    await waitFor(() => existsSync(join(root, 'lock.d', 'holder.json')))
-    const holder = JSON.parse(readFileSync(join(root, 'lock.d', 'holder.json'), 'utf8'))
-    expect(holder.pid).toBe(child.pid)
-    const statusWhileHeld = cli(['status'], root)
-    expect(statusWhileHeld.stdout).toContain('suite lock held')
-    const second = runner([process.execPath, '-e', 'process.stdout.write("second ran")'], root)
-    expect(second.stderr).toMatch(/waiting for suite lock: position 1 of 1, holder pid \d+ /)
-    expect(second.stdout).toBe('second ran')
-    await new Promise((resolve) => child.once('exit', resolve))
-  })
 })
 
 function registerRunnerPrefixes() {

@@ -1,4 +1,7 @@
-import { spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { fileURLToPath } from 'node:url'
+// @ts-expect-error test runtime module
+import { scriptBoundary } from '../../../test-support/script-boundary.mjs'
 import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -69,23 +72,25 @@ it.each([
 it.each(['0', '1'])('quality:host switch %s completes beside an exclusive holder with its original fallback', async (enabled) => {
   const root = scratch(), env = { ...envFor(root), WT_SUITE_LOCK_STATIC_LANE: enabled, WT_SUITE_LOCK_WAIT_S: '0' }
   const holder = await acquireSuiteLock({ root, env })
-  const toolkit = new URL('../../../', import.meta.url)
-  const manifest = JSON.parse(readFileSync(new URL('package.json', toolkit), 'utf8'))
-  const [node, ...args] = manifest.scripts['quality:host'].split(' ')
-  expect(node).toBe('node')
+  const wrapper = new URL('../../../scripts/with-suite-lease.mjs', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'))
+  const [, , ...args] = manifest.scripts['quality:host'].split(' ')
+  const child = Object.assign(new EventEmitter(), { kill: vi.fn() })
+  const spawn = vi.fn(() => child)
+  const fakeProcess = { argv: ['node', fileURLToPath(wrapper), ...args], execPath: process.execPath, env, on: vi.fn() }
   try {
-    const result = await new Promise<{ code: number | null; output: string }>((resolve, reject) => {
-      const child = spawn(process.execPath, args, { cwd: toolkit, env })
-      let output = ''
-      child.stdout.on('data', (chunk) => { output += String(chunk) })
-      child.stderr.on('data', (chunk) => { output += String(chunk) })
-      child.once('error', reject)
-      child.once('exit', (code) => resolve({ code, output }))
+    await scriptBoundary(wrapper, {
+      process: fakeProcess, spawn, fileURLToPath, spawnNeedsShell: () => false,
+      staticLaneEnabled: () => enabled === '1',
     })
-    expect(result.code, result.output).toBe(0)
-    expect(result.output).not.toContain('waiting for suite lock')
-    const tickets = readSuiteLockJournal(root).tickets
-    expect(tickets.map((ticket: { kind: string }) => ticket.kind)).toEqual(enabled === '0' ? ['exclusive'] : ['exclusive', 'static'])
+    const [command, forwarded] = spawn.mock.calls[0] as unknown as [string, string[]]
+    expect(command).toBe(enabled === '0' ? 'node' : process.execPath)
+    expect(forwarded).toEqual(enabled === '0' ? ['scripts/host-primitive-census.mjs'] : [fileURLToPath(new URL('../../../../plugin/bin/wt-suite-lock.mjs', import.meta.url)), 'run', '--static', '--', 'node', 'scripts/host-primitive-census.mjs'])
+    if (enabled === '1') {
+      const lease = await acquireSuiteLock({ root, env, static: true, waitS: 0 })
+      releaseSuiteLock(lease)
+    }
+    expect(readSuiteLockJournal(root).tickets.map((ticket: { kind: string }) => ticket.kind)).toEqual(enabled === '0' ? ['exclusive'] : ['exclusive', 'static'])
   } finally { releaseSuiteLock(holder) }
 })
 

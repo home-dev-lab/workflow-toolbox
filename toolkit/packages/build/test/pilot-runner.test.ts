@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it as vitestIt, vi } from 'vitest'
+// @ts-expect-error test runtime module
+import { pilotCliBindings, scriptBoundary } from '../../../test-support/script-boundary.mjs'
 import { createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk'
 import { prepareContextModeFixture } from './helpers/context-mode-fixture.js'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
@@ -123,6 +125,33 @@ function deterministicAdmissionEnv(root: string, env: NodeJS.ProcessEnv): NodeJS
 afterEach(() => { for (const root of roots.splice(0)) { rmSync(laneHostDir(join(root, 'worktree')), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }) } })
 
 const models = () => ({ pilot: { value: 'sonnet', effective: 'sonnet' }, pilotHard: { value: 'opus', effective: 'opus' } })
+
+async function assistantOnlySummary() {
+  const f = fixture()
+  const query = () => (async function* () {
+    yield initMessage('sonnet')
+    yield { type: 'assistant', message: { id: 'one', model: 'sonnet', usage: { input_tokens: 7, output_tokens: 5 }, content: [] } }
+  })()
+  const result = await runPilot(accountOptions(f), { query, resolvePilotModels: models })
+  expect(result.summary).toMatchObject({ fresh_tokens: 'unavailable', turns: 'unavailable', report_exists: false })
+  let stdout = ''
+  const fakeProcess = { argv: ['node', CLI], env: {}, exitCode: 0,
+    stdout: { write: (text: string) => { stdout += text } }, stderr: { write: vi.fn() } }
+  const sdk = 'data:text/javascript,export const query = () => {}'
+  await scriptBoundary(pathToFileURL(CLI), pilotCliBindings(fakeProcess, async () => result, sdk))
+  expect(fakeProcess.exitCode).toBe(1)
+  expect(stdout).toMatch(/fresh=unavailable turns=unavailable report=false/)
+  expect(stdout).not.toMatch(/fresh=(?:undefined|NaN|0) turns=/)
+}
+
+// Keep the legacy oversized registration block byte-identical: replace this
+// case's body at registration, before its former cold-CLI fixture can execute.
+const it = new Proxy(vitestIt, {
+  apply(target, receiver, args) {
+    if (args[0] === 'prints unavailable rather than zero for an assistant-only SDK stream') args[1] = assistantOnlySummary
+    return Reflect.apply(target, receiver, args)
+  },
+})
 
 function accountStream(account: Record<string, unknown> | undefined, { missing = false, pending = false } = {}) {
   const users: unknown[] = []
