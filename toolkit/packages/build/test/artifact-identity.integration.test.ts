@@ -1,4 +1,4 @@
-// artifact-identity.test.ts — rebuild-byte-identity gate over toolkit/workflows/.
+// Integration: rebuild committed workflows with the real filesystem and esbuild service to prove byte identity.
 //
 // The repo's contract (CLAUDE.md, ADR 0002) says the committed artifacts under
 // toolkit/workflows/ are generated, deterministic and byte-identity-checked —

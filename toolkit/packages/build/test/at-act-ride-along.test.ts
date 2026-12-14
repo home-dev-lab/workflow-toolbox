@@ -1,34 +1,61 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 type Spec = { triggers: Record<string, unknown>[], compliance: Record<string, unknown> }
 type Trigger = { kind: string, beforeFirstAct: boolean }
 type Rule = { name: string, triggers: Trigger[] }
 type Input = Record<string, unknown>
 type Item = { channel: string, tool: string, command: unknown, path: unknown, input: Input }
-const engine = (file: string) => new URL(`../../../../plugins/wt-rules-on-demand/${file}`, import.meta.url).href
-const { readSpec, frontmatter } = await import(engine('scripts/rule-lifecycle-lib.mjs')) as {
+const engine = (file: string) => fileURLToPath(new URL(`../../../../plugins/wt-rules-on-demand/${file}`, import.meta.url))
+const RULES_DIR = fileURLToPath(new URL('../../../../plugin/rules/', import.meta.url))
+const specTexts = new Map<string, string>()
+let instant = 1_800_000_000_000
+class RuleClock extends Date {
+  constructor(value: number | string = instant++) { super(value) }
+  static override now() { return instant++ }
+}
+const sandbox = moduleSandbox({
+  'node:fs': { realpathSync: (file: string) => {
+    expect(file).toBe(engine(''))
+    return file
+  } },
+  'node:fs/promises': { readFile: async (file: string, encoding: string) => {
+    expect(encoding).toBe('utf8')
+    if (specTexts.has(file)) return specTexts.get(file)!
+    expect(file.startsWith(RULES_DIR)).toBe(true)
+    expect(file.endsWith('.spec.json')).toBe(true)
+    return readFileSync(file, 'utf8')
+  } },
+}, { process: { env: {} }, Date: RuleClock, performance: { now: () => instant++ },
+  Math: Object.assign(Object.create(Math) as Math, { random: () => 0.25 }) })
+const { readSpec, frontmatter } = sandbox.load(engine('scripts/rule-lifecycle-lib.mjs')) as {
   readSpec: (path: string) => Promise<Spec>, frontmatter: (spec: Spec) => string,
 }
-const { parseRuntimeRule } = await import(engine('hooks/runtime-rule.js')) as {
+const { parseRuntimeRule } = sandbox.load(engine('hooks/runtime-rule.js')) as {
   parseRuntimeRule: (name: string, text: string) => Rule,
 }
-const { triggerMatches } = await import(engine('hooks/trigger-match.js')) as {
+const { triggerMatches } = sandbox.load(engine('hooks/trigger-match.js')) as {
   triggerMatches: (trigger: Trigger, item: Item, onError: (error: unknown) => never) => boolean,
 }
 type Handler = (host: object, event: Input, next: () => Promise<Input>) => Promise<Input>
-const { register, resetForSelftest } = await import(engine('hooks/hooks.js')) as {
+const { register, resetForSelftest } = sandbox.load(engine('hooks/hooks.js')) as {
   register: (on: (event: string, handler: Handler) => void, options: { enabled: boolean }) => void,
   resetForSelftest: () => void,
 }
-const RULES_DIR = fileURLToPath(new URL('../../../../plugin/rules/', import.meta.url))
 const VERIFY = 'wt-verify-by-ground-truth-at-act'
 const WORKTREE = 'wt-concurrent-sessions-worktree-at-act'
 const DELEGATION = ['wt-delegation-ladder-at-act', 'wt-delegation-routing-at-act', 'wt-delegation-addressing-at-act']
 const CHANGED = [VERIFY, WORKTREE, ...DELEGATION, 'wt-proportionate-verification-at-act']
+const BEFORE_FIRST_ACT: Record<string, boolean[]> = {
+  [VERIFY]: [true, false, false, false], [WORKTREE]: [true, true],
+  'wt-delegation-ladder-at-act': [true, true, true, true],
+  'wt-delegation-routing-at-act': [true, true, true, true],
+  'wt-delegation-addressing-at-act': [true, true, true, true],
+  'wt-proportionate-verification-at-act': [true, true, true, true, true],
+}
 const MESSAGE_RULES = readdirSync(RULES_DIR).filter((file) => {
   if (!file.endsWith('-at-act.spec.json')) return false
   const spec = JSON.parse(readFileSync(join(RULES_DIR, file), 'utf8')) as { 'on-demand': Spec }
@@ -200,17 +227,17 @@ it('classifies refusing and riding rules across the shipped family', async () =>
 })
 
 it.each(CHANGED)('keeps the revised contract through CRLF JSON and frontmatter: %s', async (name) => {
-  const dir = mkdtempSync(join(tmpdir(), 'wt-ride-along-'))
+  const path = `/fixture/${name}.spec.json`
+  specTexts.set(path, readFileSync(join(RULES_DIR, `${name}.spec.json`), 'utf8').replace(/\r?\n/g, '\r\n'))
   try {
-    const path = join(dir, 'rule.spec.json')
-    writeFileSync(path, readFileSync(join(RULES_DIR, `${name}.spec.json`), 'utf8').replace(/\r?\n/g, '\r\n'))
     const spec = await readSpec(path)
+    expect(spec.triggers.map((trigger) => trigger['before-first-act'])).toEqual(BEFORE_FIRST_ACT[name])
     const rule = parseRuntimeRule(name, frontmatter(spec).replace(/\n/g, '\r\n') + 'body\r\n')
     expect(rule.triggers.map((trigger) => trigger.beforeFirstAct)).toEqual(spec.triggers.map((trigger) => trigger['before-first-act']))
     if (name === VERIFY) expect(refuses(rule, 'Bash', { command: 'pnpm test' })).toBe(false)
     else if (name === WORKTREE) expect(matching(rule, 'Bash', { command: 'git worktree list' })).toEqual([])
     else expect(matching(rule, 'SendMessage', { to: 'a0123456789abcdef' })).toEqual([])
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+  } finally { specTexts.delete(path) }
 })
 
 const SDLC = 'wt-sdlc-at-act'

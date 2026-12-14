@@ -1,15 +1,14 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
+import { memoryFiles } from './helpers/memory-files.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error runtime .mjs helper shipped by the plugin has no TypeScript declaration
 import { createHostAdapter } from '../../../../plugin/bin/lib/host/adapter.mjs'
 // @ts-expect-error runtime .mjs helper shipped by the plugin has no TypeScript declaration
 import { retainProcessOwner, signalProcess } from '../../../../plugin/bin/lib/host/process-signal-boundary.mjs'
-// @ts-expect-error runtime .mjs helper shipped by the plugin has no TypeScript declaration
-import { acquireArtifactControlClaim } from '../../../../plugin/bin/lib/host/artifact-control-claim.mjs'
 // @ts-expect-error runtime .mjs helper shipped by the plugin has no TypeScript declaration
 import { artifactServerProcessStatus } from '../../../../plugin/bin/lib/artifact-server.mjs'
 
@@ -24,6 +23,8 @@ const BIRTH = { status: 'known', pid: 42, startIdentity: 'boot-id:123456' }
 const SERVER = fileURLToPath(new URL('../../../../plugin/bin/wt-artifact-server.mjs', import.meta.url))
 const platforms = ['linux', 'darwin', 'win32']
 const actions = ['stop', 'restart']
+// Source selection is fixture-owned; the unit cases never consult the host environment.
+const process: { env: { WT_ARTIFACT_STOP_SOURCE?: string } } = { env: {} }
 
 // Execute the CLI's actual control functions with a deterministic clock and host IO.
 // The optional source override is used only by the external mutation proof.
@@ -352,17 +353,40 @@ describe('host birth identity evidence', () => {
 
 describe('artifact controller claim', () => {
   it('admits one controller, refuses competitors and releases idempotently', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'artifact-control-claim-'))
-    try {
-      const release = acquireArtifactControlClaim(directory)
-      expect(release).toBeTypeOf('function')
-      expect(acquireArtifactControlClaim(directory)).toBeNull()
-      release()
-      const second = acquireArtifactControlClaim(directory)
-      expect(second).toBeTypeOf('function')
-      release()
-      expect(acquireArtifactControlClaim(directory), 'an old release must not delete a new claim').toBeNull()
-      second()
-    } finally { rmSync(directory, { recursive: true, force: true }) }
+    const { acquire, calls, claim } = controllerFixture()
+    const release = acquire()
+    expect(release).toBeTypeOf('function')
+    expect(acquire()).toBeNull()
+    release!()
+    const second = acquire()
+    expect(second).toBeTypeOf('function')
+    release!()
+    expect(acquire(), 'an old release must not delete a new claim').toBeNull()
+    second!()
+    expect(calls).toEqual([
+      ['mkdir', claim, { mode: 0o700 }], ['mkdir', claim, { mode: 0o700 }], ['rmdir', claim],
+      ['mkdir', claim, { mode: 0o700 }], ['mkdir', claim, { mode: 0o700 }], ['rmdir', claim],
+    ])
   })
 })
+
+function controllerFixture() {
+  const { fs } = memoryFiles()
+  const directory = fileURLToPath(new URL('file:///fixture/artifact-control'))
+  fs.mkdirSync(directory, { recursive: true })
+  const calls: unknown[][] = []
+  const adapter = {
+    mkdirSync: (file: string, options: { mode: number }) => { calls.push(['mkdir', file, options]); fs.mkdirSync(file, options) },
+    rmdirSync: (file: string) => {
+      calls.push(['rmdir', file])
+      expect(fs.statSync(file).isDirectory()).toBe(true)
+      expect(fs.readdirSync(file)).toEqual([])
+      fs.rmSync(file)
+    },
+  }
+  const entry = fileURLToPath(new URL('../../../../plugin/bin/lib/host/artifact-control-claim.mjs', import.meta.url))
+  const loaded = moduleSandbox({ 'node:fs': adapter }, {}).load(entry) as {
+    acquireArtifactControlClaim: (directory: string) => (() => void) | null,
+  }
+  return { acquire: () => loaded.acquireArtifactControlClaim(directory), calls, claim: join(directory, 'control.d') }
+}
