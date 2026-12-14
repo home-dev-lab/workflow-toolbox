@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { renameRetryingTransient, TRANSIENT_RENAME_ATTEMPTS } from '../../../../plugin/bin/lib/host/adopt-placement.mjs'
 
@@ -72,11 +72,18 @@ describe('renameRetryingTransient — pausing', () => {
     expect(events).toEqual(['rename', 'pause', 'check', 'rename'])
   })
 
-  it('pauses for real by default', () => {
+  it('uses the blocking Atomics wait by default without measuring wall time', () => {
     const seams = scripted(['EBUSY', null])
-    const started = performance.now()
-    expect(renameRetryingTransient('a', 'b', { rename: seams.rename, pauseMs: 30, platform: 'win32' })).toEqual({ renamed: true })
-    expect(performance.now() - started).toBeGreaterThanOrEqual(25)
+    const wait = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out')
+    try {
+      expect(renameRetryingTransient('a', 'b', { rename: seams.rename, pauseMs: 30, platform: 'win32' })).toEqual({ renamed: true })
+      expect(seams.calls).toEqual([['a', 'b'], ['a', 'b']])
+      expect(wait).toHaveBeenCalledExactlyOnceWith(expect.any(Int32Array), 0, 0, 30)
+      const buffer = wait.mock.calls[0]![0]
+      expect(buffer.buffer).toBeInstanceOf(SharedArrayBuffer)
+      expect(buffer.byteLength).toBe(4)
+      expect([...buffer]).toEqual([0])
+    } finally { wait.mockRestore() }
   })
 })
 
