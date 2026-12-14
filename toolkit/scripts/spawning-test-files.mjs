@@ -39,10 +39,6 @@ const PROCESS_FUNCTIONS = new Set([
 export const spawningTestFiles = [
   'examples/test/dev-implement-plugin-root-resolution.test.ts',
   'packages/build/test/actionability-bounded-refresh.test.ts',
-  'packages/build/test/admission-containment.test.ts',
-  'packages/build/test/admission-descriptor-output.test.ts',
-  'packages/build/test/actionability-gate.test.ts',
-  'packages/build/test/actionability-planka-producer.test.ts',
   'packages/build/test/admission-containment.integration.test.ts',
   'packages/build/test/admission-descriptor-output.integration.test.ts',
   'packages/build/test/admission-snapshot.test.ts',
