@@ -1,5 +1,5 @@
 import { assert } from './helpers/unit-host.mjs'
-import path from 'node:path'
+import { paths as path } from './helpers/launcher-cases.mjs'
 import { test, fs, process, events, fixture, fresh, held, live, moduleUrl, scanner, journalModule } from './helpers/launcher-cases.mjs'
 const mkdirSync = (...args) => fs.mkdirSync(...args)
 const readFileSync = (...args) => fs.readFileSync(...args)

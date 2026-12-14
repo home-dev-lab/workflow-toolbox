@@ -1,6 +1,6 @@
 // integration: proves the real CLI and Git worktree admission order before consent.
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -8,7 +8,7 @@ import { afterEach, expect, it } from 'vitest'
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'lane-consent-contract-')); roots.push(root)
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'lane-consent-contract-'))); roots.push(root)
   const project = join(root, 'project'), home = join(root, 'home'), config = join(root, 'config')
   for (const directory of [project, home, config]) mkdirSync(directory)
   const env = { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config, WT_LANE_FIXTURE_HOME: home,

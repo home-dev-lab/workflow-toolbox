@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import path from 'node:path'
+import { virtualFixturePaths } from '../../../../test-support/fixture-paths.mjs'
 import { inProcessCli } from './in-process-cli.mjs'
 import { memoryFiles } from './memory-files.mjs'
 
@@ -18,7 +18,7 @@ export function launcherGateUnit(args, { env = { WT_LAUNCHER_AGENT: 'fixture', C
   const runtimeEnv = { ...env }
   const result = inProcessCli(new URL('../../../../../plugin/bin/wt-run-gate.mjs', import.meta.url), {
     args, source, env: runtimeEnv, modules: {
-      'node:fs': files, 'node:path': path,
+      'node:fs': files, 'node:path': virtualFixturePaths,
       'node:child_process': { spawnSync(command, argv, options) {
         calls.push({ command, argv, options, env: { ...runtimeEnv } })
         assert.equal(options.shell, false); assert.equal(options.encoding, 'utf8')

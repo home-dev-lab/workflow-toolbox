@@ -79,7 +79,7 @@ export function createWalkMemory() {
   const entries = new Map<string, Entry>()
   const lookup = (file: string) => {
     const entry = entries.get(fixtureKey(file))
-    if (!entry) throw Object.assign(new Error(`missing: ${file}`), { code: 'ENOENT' })
+    if (!entry) throw Object.assign(new Error(`missing: ${hostResolve(file)}`), { code: 'ENOENT' })
     return entry
   }
   const resolveLink = linkResolver(entries, lookup)

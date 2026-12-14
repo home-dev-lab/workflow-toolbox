@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 import { memoryFiles } from './helpers/memory-files.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { fixturePaths } from '../../../test-support/fixture-paths.mjs'
 // @ts-expect-error runtime .mjs helper shipped by the plugin has no TypeScript declaration
 import { createHostAdapter } from '../../../../plugin/bin/lib/host/adapter.mjs'
 // @ts-expect-error runtime .mjs helper shipped by the plugin has no TypeScript declaration
@@ -372,7 +373,7 @@ describe('artifact controller claim', () => {
 
 function controllerFixture() {
   const { fs } = memoryFiles()
-  const directory = fileURLToPath(new URL('file:///fixture/artifact-control'))
+  const directory = fixturePaths().file('artifact-control')
   fs.mkdirSync(directory, { recursive: true })
   const calls: unknown[][] = []
   const adapter = {

@@ -1,4 +1,5 @@
 import * as path from 'node:path'
+import { FixtureMap } from '../../../test-support/fixture-paths.mjs'
 import * as url from 'node:url'
 import * as crypto from 'node:crypto'
 import { describe, expect, it } from 'vitest'
@@ -34,7 +35,7 @@ function reading(pct: number, reset: string | null = null): Reading {
 
 function fixture(env: Record<string, string>) {
   const config = '/fixture/config'
-  const files = new Map<string | number, string>([
+  const files = new FixtureMap<string | number, string>([
     [path.join(config, '.quota-cache.json'), 'untouched'],
     [path.join(config, 'projects', '-fixture-project', 'session.jsonl'), '{"type":"assistant","message":{"model":"gpt-test"}}\n'],
   ])
