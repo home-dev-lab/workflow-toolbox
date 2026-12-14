@@ -324,6 +324,12 @@ function fixture(name, variant, trace) {
   })
   const args = Object.values(roundSevenTargets).flat().includes(name)
     ? roundSevenFixture(name, variant, globals, call, trace) : functionFixture(name, variant, globals, call, effects, trace)
+  if (name === 'pollReservationLease') {
+    // This frozen policy fixture stubs state preparation; optional acquisition seams
+    // are exercised separately by the seam tests, not serialized as stub effects.
+    const prepare = globals.prepareState
+    globals.prepareState = (root) => prepare(root)
+  }
   return { globals, args, effects }
 }
 

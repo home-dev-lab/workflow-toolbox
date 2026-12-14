@@ -29,6 +29,8 @@ const { acquireSuiteLock: acquireRealSuiteLock, releaseSuiteLock, suiteLeaseMark
 // Policy fixtures train on controlled successful samples, not this test runner's
 // incidental process tree (an incomplete success correctly revokes sharing).
 const acquireSuiteLock = (options) => acquireRealSuiteLock({ ...options,
+  now: options.now ?? (() => reservations.readReservationState(options.root)?.watchdog.heartbeat || 1000),
+  launchWatchdog: () => ({ pid: process.pid }),
   resourceSampler: () => ({ stop: () => ({ peakCores: 1, peakMemMiB: 100, wallMs: 1000, unknownReasons: [] }) }) })
 const { formatSuiteLockStatus, suiteLockStatusJson } = await import(pathToFileURL(path.join(scratch, 'bin/lib/suite-lock-status.mjs')))
 const { replaceQueuedCommand } = await import(pathToFileURL(path.join(scratch, 'bin/lib/host/suite-lock-replace.mjs')))
@@ -80,21 +82,23 @@ function history(root, cores = 1, memMiB = 100) {
 }
 
 // Sharing assertions need a fresh supervisor: round-five cold starts grant exclusively.
-function warmSupervisor(root) {
+function warmSupervisor(root, now = 1000) {
   mkdirSync(root, { recursive: true })
   writeFileSync(path.join(root, 'admission-reservation.enabled'), '')
   const generation = `${path.basename(root)}-supervised`
-  const child = spawn(process.execPath, [path.join(scratch, 'bin/lib/host/suite-lock-watchdog.mjs'), root, generation],
-    { stdio: 'ignore' })
-  children.add(child)
   writeFileSync(path.join(root, 'reservations.json'), JSON.stringify({ version: 1, generation, holders: [], bypasses: {},
-    createdAt: Date.now(), watchdog: { pid: child.pid, pidNamespace: currentPidNamespace(), heartbeat: 0 } }))
-  const deadline = Date.now() + 5000
-  while (Date.now() < deadline) {
-    if (reservations.readReservationState(root).watchdog.heartbeat > 0) return
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
-  }
-  assert.fail('fixture watchdog must be warm before testing shared admission')
+    createdAt: now, watchdog: { pid: process.pid, pidNamespace: currentPidNamespace(), heartbeat: now } }))
+}
+
+function realSupervisor(root) {
+  const state = reservations.readReservationState(root)
+  if (!state || state.watchdog.pid !== process.pid) return
+  state.createdAt = Date.now()
+  const child = spawn(process.execPath, [path.join(scratch, 'bin/lib/host/suite-lock-watchdog.mjs'), root, state.generation],
+    { stdio: 'ignore', env: { ...process.env, WT_SUITE_LOCK_DIR: root } })
+  children.add(child)
+  state.watchdog = { pid: child.pid, pidNamespace: currentPidNamespace(), heartbeat: Date.now() }
+  writeFileSync(path.join(root, 'reservations.json'), JSON.stringify(state))
 }
 
 function legacyHead(root, queued, acquired, release) {
@@ -543,6 +547,7 @@ reservationTest('queue status exposes the same full-precision reservation used b
 })
 
 function managedChild(root, script) {
+  realSupervisor(root)
   mkdirSync(root, { recursive: true })
   writeFileSync(path.join(root, 'admission-reservation.enabled'), '')
   const child = spawn(process.execPath, [path.join(scratch, 'bin/wt-suite-lock.mjs'), 'run', '--job-class', 'fixture', '--', process.execPath, '-e', script], {
@@ -650,6 +655,7 @@ test('a foreign PID namespace cannot replace a live watchdog (Linux bwrap requir
 test('real CLI children overlap and see their reservation environment', { skip: process.platform === 'win32' }, async () => {
   const root = path.join(scratch, 'real')
   history(root)
+  realSupervisor(root)
   const launch = (name) => {
     const marker = path.join(scratch, name)
     const script = `require('fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify({mode:process.env.WT_SUITE_LEASE_MODE,reservation:process.env.WT_SUITE_LEASE_RESERVATION}));setInterval(()=>{},1000)`
@@ -680,6 +686,7 @@ test('real memory stop escalates TERM to KILL then requeues the same ranked tick
   assert.equal(typeof reservations.watchReservationMemory, 'function', 'memory watchdog must support real-process exercise')
   const root = path.join(scratch, 'real-requeue')
   history(root)
+  realSupervisor(root)
   const marker = path.join(scratch, 'restarts')
   const script = `const fs=require('fs');const p=${JSON.stringify(marker)};const n=Number(fs.existsSync(p)?fs.readFileSync(p,'utf8'):0)+1;fs.writeFileSync(p,String(n));if(n===1){process.on('SIGTERM',()=>{});setInterval(()=>{},1000)}`
   const child = spawn(process.execPath, [path.join(scratch, 'bin/wt-suite-lock.mjs'), 'run', '--job-class', 'fixture', '--priority', 'P2', '--', process.execPath, '-e', script], {
@@ -708,6 +715,7 @@ test('real memory stop escalates TERM to KILL then requeues the same ranked tick
 test('watchdog death keeps its managed child running and elects a replacement', { skip: process.platform === 'win32' }, async () => {
   const root = path.join(scratch, 'watchdog-death')
   history(root)
+  realSupervisor(root)
   const marker = path.join(scratch, 'watchdog-death-started')
   const script = `require('fs').writeFileSync(${JSON.stringify(marker)},'started');setInterval(()=>{},1000)`
   const child = spawn(process.execPath, [path.join(scratch, 'bin/wt-suite-lock.mjs'), 'run', '--job-class', 'fixture', '--', process.execPath, '-e', script], {
@@ -731,6 +739,7 @@ test('watchdog death keeps its managed child running and elects a replacement', 
 for (const trigger of ['memory', 'signal']) reservationTest(`${trigger} process-group stop error retains capacity until completion is confirmed`, async () => {
   const root = path.join(scratch, `stop-error-${trigger}`)
   history(root)
+  realSupervisor(root)
   const restore = injectStopError(trigger)
   const marker = path.join(scratch, `stop-error-started-${trigger}`)
   const script = `require('fs').writeFileSync(${JSON.stringify(marker)},'started');setInterval(()=>{},1000)`

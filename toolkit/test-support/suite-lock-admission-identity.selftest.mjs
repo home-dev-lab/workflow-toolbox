@@ -7,6 +7,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { pathToFileURL } from 'node:url'
 import { childClosed } from './suite-lock-admission-fixtures.mjs'
+import { startedWriter, waitForStarted } from './suite-lock-admission-events.mjs'
 
 const scratch = mkdtempSync(path.join(os.tmpdir(), 'suite-identity-'))
 const source = process.env.WT_ADMISSION_BIN ?? path.resolve(import.meta.dirname, '../../plugin/bin')
@@ -78,7 +79,7 @@ function environment(root, overrides = {}) {
 
 function launch(root, flags = [], overrides = {}, script) {
   const body = script ?? `const fs=require('fs'),p=${JSON.stringify(root)};
-fs.writeFileSync(p+'/started',JSON.stringify(process.env));
+${startedWriter};publishStarted(p+'/started',JSON.stringify(process.env));
 const t=setInterval(()=>{if(fs.existsSync(p+'/done')){clearInterval(t)}},20)`
   const child = spawn(process.execPath, [cli, 'run', ...flags, '--', process.execPath, '-e', body], {
     env: environment(root, overrides), stdio: ['ignore', 'pipe', 'pipe'],
@@ -101,7 +102,7 @@ async function finish(run, root) {
 async function inspectRun(root, flags, env, inspect) {
   const run = launch(root, flags, env)
   try {
-    await until(() => existsSync(path.join(root, 'started')) || run.child.exitCode !== null, 'covered command must start')
+    await waitForStarted(root, path.join(root, 'started'), run.child)
     assert.equal(run.child.exitCode, null, run.stderr())
     await inspect(run, JSON.parse(readFileSync(path.join(root, 'started'), 'utf8')))
   } finally { assert.equal(await finish(run, root), 0, run.stderr()) }
