@@ -16,10 +16,16 @@ mkdirSync(path.join(scratch, '.claude-plugin'))
 cpSync(path.join(source, '../.claude-plugin/plugin.json'), path.join(scratch, '.claude-plugin/plugin.json'))
 const reservationFile = path.join(scratch, 'bin/lib/host/suite-lock-reservations.mjs')
 const text = readFileSync(reservationFile, 'utf8')
-const anchor = '      startWatchdog(lease.root, state)'
+const anchor = '      startWatchdog(lease.root, state)\n      publish(lease.root, state)'
 assert.ok(text.includes(anchor))
-writeFileSync(reservationFile, text.replace(anchor,
-  "      if (state.watchdog.heartbeat === 1) writeFileSync(path.join(lease.root, 'silence-observed'), '')\n" + anchor))
+writeFileSync(reservationFile, text.replace(anchor, `      state.maintenanceProof = (state.maintenanceProof ?? 0) + 1
+` + anchor + `
+      if (existsSync(path.join(lease.root, 'silence-seeded'))) {
+        const proof = path.join(lease.root, 'silence-observed')
+        writeFileSync(proof + '.tmp', JSON.stringify({ healthy, prior, watchdog: state.watchdog,
+          published: readReservationState(lease.root).maintenanceProof === state.maintenanceProof }))
+        renameSync(proof + '.tmp', proof)
+      }`))
 writeFileSync(path.join(scratch, 'bin/lib/host/suite-lock-machine.mjs'), `
 export const readSuiteMachine = () => ({ cores:8, memMiB:7000, load:0, loadLimit:8, availableMiB:8000, floorMiB:1000 });
 export const reservationHostSupported = () => true;
@@ -27,6 +33,8 @@ export const isWsl = () => false;
 export const startWindowsMemoryReader = () => { throw new Error('unexpected Windows reader') };
 `)
 const reservations = await import(pathToFileURL(reservationFile))
+const { claimSuiteSection, RECLAIM_BUSY } = await import(pathToFileURL(path.join(scratch, 'bin/lib/host/suite-lock-section.mjs')))
+const { claimOwnedSuiteSection } = await import(pathToFileURL(path.join(scratch, 'bin/lib/host/suite-lock-owned-section.mjs')))
 after(() => rmSync(scratch, { recursive: true, force: true }))
 
 function launch(root) {
@@ -42,20 +50,46 @@ function launch(root) {
   return { child, marker, ended: childClosed(child) }
 }
 
+async function seedSilence(root, child) {
+  await observeDirectory(root, () => claimSuiteSection(root, () => claimOwnedSuiteSection(root, 'reservation-write.d', () => {
+    assert.ok(existsSync(path.join(root, 'reclaim.d')) && existsSync(path.join(root, 'reservation-write.d', 'owner.json')),
+      'synthetic silence must hold both production writer locks')
+    const state = reservations.readReservationState(root)
+    // Stale for sensors (5 s), fresh for replacement (15 s).
+    state.watchdog.heartbeat = Date.now() - 8000
+    const temporary = path.join(root, 'silence.tmp')
+    writeFileSync(temporary, JSON.stringify(state)); renameSync(temporary, path.join(root, 'reservations.json'))
+    writeFileSync(path.join(root, 'silence-seeded'), '')
+    return true
+  })) !== RECLAIM_BUSY, child)
+}
+
+function watchdogReplaced(state, pid) {
+  const watchdog = state?.watchdog
+  return Boolean(watchdog && watchdog.pid !== pid)
+}
+
+test('replacement observation requires a published watchdog with a new pid', () => {
+  assert.equal(watchdogReplaced(null, 123), false, 'absent state must not acknowledge watchdog replacement')
+  assert.equal(watchdogReplaced({}, 123), false)
+  assert.equal(watchdogReplaced({ watchdog: { pid: 123 } }, 123), false)
+  assert.equal(watchdogReplaced({ watchdog: { pid: 456 } }, 123), true)
+})
+
 async function exercise(root, run, action, pid) {
   process.kill(pid, action === 'pause' ? 'SIGSTOP' : 'SIGKILL')
   if (action === 'pause') {
-    const state = reservations.readReservationState(root)
-    // Synthetic silence exceeds eight seconds; acknowledgement comes from maintenance, not a sleep.
-    state.watchdog.heartbeat = 1
-    state.watchdog.startedAt = Date.now() + 60_000
-    const temporary = path.join(root, 'silence.tmp')
-    writeFileSync(temporary, JSON.stringify(state)); renameSync(temporary, path.join(root, 'reservations.json'))
+    await seedSilence(root, run.child)
     await observeDirectory(root, () => existsSync(path.join(root, 'silence-observed')), run.child)
+    const observed = JSON.parse(readFileSync(path.join(root, 'silence-observed'), 'utf8'))
+    assert.equal(observed.published, true, 'silence acknowledgement must follow maintenance publication')
+    assert.equal(observed.healthy, false, 'eight seconds of silence must mark sensors stale')
+    assert.equal(observed.watchdog.pid, pid, 'eight seconds of silence must not replace the paused watchdog')
+    assert.equal(reservations.readReservationState(root).watchdog.pid, pid, 'maintenance must publish the original watchdog')
     assert.equal(run.child.exitCode, null, 'eight seconds of watchdog silence must not stop a healthy child')
     process.kill(pid, 'SIGCONT')
   } else {
-    await observeDirectory(root, () => reservations.readReservationState(root)?.watchdog.pid !== pid, run.child)
+    await observeDirectory(root, () => watchdogReplaced(reservations.readReservationState(root), pid), run.child)
     assert.equal(run.child.exitCode, null, 'watchdog death must not stop a healthy child')
   }
   assert.ok(reservations.readReservationState(root).holders.every((entry) => !entry.stop), 'supervision loss journals no memory stop')

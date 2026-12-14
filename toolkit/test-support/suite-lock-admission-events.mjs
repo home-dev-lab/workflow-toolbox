@@ -8,12 +8,13 @@ export function observeDirectory(root, check, child) {
     const sample = () => {
       try { if (check()) { cleanup(); resolve() } } catch (error) { cleanup(); reject(error) }
     }
-    const cleanup = () => { watcher?.close(); child?.off('close', closed) }
+    const cleanup = () => { watcher?.close(); child?.off('exit', closed) }
     closed = () => { cleanup(); reject(new Error('covered command exited before publication')) }
     watcher = watch(root, sample)
     watcher.on('error', (error) => { cleanup(); reject(error) })
-    child?.once('close', closed)
-    sample()
+    child?.once('exit', closed)
+    if (child && (child.exitCode != null || child.signalCode != null)) closed()
+    else sample()
   })
   return ready
 }

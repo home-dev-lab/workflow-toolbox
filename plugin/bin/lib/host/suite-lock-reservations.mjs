@@ -131,10 +131,15 @@ function createFence(root, state, withdrawDuringReclaim = false) {
 }
 
 function startWatchdog(root, state, options = {}) {
+  const now = options.now?.()
   if (state.watchdog && !watchdogProvesGone(state.watchdog)
-    && (options.now?.() ?? Date.now()) - (state.watchdog.heartbeat || state.watchdog.startedAt || state.createdAt) <= 15_000) return
+    && (now ?? Date.now()) - (state.watchdog.heartbeat || state.watchdog.startedAt || state.createdAt) <= 15_000) return
   const child = options.launchWatchdog ? options.launchWatchdog(root, state.generation) : launchWatchdog(root, state)
-  state.watchdog = { pid: child.pid, startTime: processStartTime(child.pid), pidNamespace: currentPidNamespace(), heartbeat: 0, startedAt: Date.now() }
+  state.watchdog = { pid: child.pid, startTime: processStartTime(child.pid), pidNamespace: currentPidNamespace(), heartbeat: 0, startedAt: watchdogTimestamp(now) }
+}
+
+function watchdogTimestamp(now) {
+  return now ?? Date.now()
 }
 
 function launchWatchdog(root, state) {
