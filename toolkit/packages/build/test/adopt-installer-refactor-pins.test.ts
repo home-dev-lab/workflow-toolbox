@@ -1,16 +1,16 @@
-import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync as fsRealpath, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { privateAdoptCli, privateAdoptEnv } from './helpers/private-adopt-cli.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = process.env.WT_ADOPT_PIN_SCRIPT ?? join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')
 const PLUGIN = join(REPO_ROOT, 'plugin')
 const RULE = 'wt-delegation-ladder.md'
-const ENV_ROOT = join(tmpdir(), `wt-adopt-refactor-pins-env-${process.pid}`)
+const ENV_ROOT = mkdtempSync(join(tmpdir(), 'wt-adopt-refactor-pins-env-'))
 const roots: string[] = []
 
 afterEach(() => {
@@ -25,7 +25,7 @@ function tempDir(prefix = 'wt-adopt-refactor-pin-'): string {
 }
 
 function env(config: string, plugin = PLUGIN): NodeJS.ProcessEnv {
-  return sealedPluginCliEnv(ENV_ROOT, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: plugin })
+  return privateAdoptEnv(ENV_ROOT, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: plugin })
 }
 
 function run(
@@ -33,7 +33,7 @@ function run(
   options: { cwd?: string; config?: string; plugin?: string; script?: string } = {},
 ) {
   const config = options.config ?? tempDir('wt-adopt-refactor-config-')
-  const result = spawnSync(process.execPath, [options.script ?? SCRIPT, ...args], {
+  const result = privateAdoptCli(process.execPath, [options.script ?? SCRIPT, ...args], {
     cwd: options.cwd,
     encoding: 'utf8',
     env: env(config, options.plugin),
@@ -42,9 +42,7 @@ function run(
 }
 
 function childProcessCwd(cwd: string): string {
-  const result = spawnSync(process.execPath, ['-e', 'process.stdout.write(process.cwd())'], { cwd, encoding: 'utf8' })
-  expect(result.status, result.stderr).toBe(0)
-  return result.stdout
+  return fsRealpath(cwd)
 }
 
 function fixturePlugin(): { root: string; script: string } {

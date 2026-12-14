@@ -31,6 +31,7 @@ import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, it, expect } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { privateAdoptCli, privateAdoptEnv } from './helpers/private-adopt-cli.js'
 // @ts-expect-error read-only JS plugin renderer has no TypeScript declaration
 import { frontmatter } from '../../../../plugins/wt-rules-on-demand/scripts/rule-lifecycle-lib.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -40,8 +41,8 @@ import { TRANSIENT_RENAME_ATTEMPTS } from '../../../../plugin/bin/lib/host/adopt
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')
-const ENV_ROOT = join(tmpdir(), `wt-adopt-installer-env-${process.pid}`)
-const INSTALLER_ENV: NodeJS.ProcessEnv = sealedPluginCliEnv(ENV_ROOT, {
+const ENV_ROOT = mkdtempSync(join(tmpdir(), 'wt-adopt-installer-env-'))
+const INSTALLER_ENV: NodeJS.ProcessEnv = privateAdoptEnv(ENV_ROOT, {
   CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin'),
 })
 const RULE = 'wt-delegation-ladder.md'
@@ -97,7 +98,7 @@ function copiedPlugin(): { script: string; spec: string } {
   return { script: join(plugin, 'skills/adopt/scripts/install.mjs'), spec: join(plugin, 'rules/wt-task-tracking-at-act.spec.json') }
 }
 function runCopied(script: string, args: string[], dir: string) {
-  return spawnSync(process.execPath, [script, '--set', 'rules', ...args, '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV }).stdout
+  return privateAdoptCli(process.execPath, [script, '--set', 'rules', ...args, '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV }).stdout
 }
 
 const roots: string[] = []
@@ -111,22 +112,22 @@ function mkDir(): string {
   return r
 }
 function run(args: string[], dir: string): string {
-  const res = spawnSync(process.execPath, [SCRIPT, ...args, '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV })
+  const res = privateAdoptCli(process.execPath, [SCRIPT, ...args, '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV })
   return (res.stdout ?? '') + (res.stderr ?? '')
 }
 function runResult(args: string[], dir: string) {
-  const res = spawnSync(process.execPath, [SCRIPT, ...args, '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV })
+  const res = privateAdoptCli(process.execPath, [SCRIPT, ...args, '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV })
   return { status: res.status, out: (res.stdout ?? '') + (res.stderr ?? '') }
 }
 // Run WITHOUT a forced --dir, at a chosen cwd, so the script uses each set's OWN
 // default dir (.claude/rules, .claude/agents) under that cwd — the only way to
 // exercise the `--set all` SUCCESS path, which rejects an explicit --dir.
 function runInCwd(args: string[], cwd: string): string {
-  const res = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8', env: INSTALLER_ENV })
+  const res = privateAdoptCli(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8', env: INSTALLER_ENV })
   return (res.stdout ?? '') + (res.stderr ?? '')
 }
 function runInCwdResult(args: string[], cwd: string, env: NodeJS.ProcessEnv = INSTALLER_ENV) {
-  const res = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8', env })
+  const res = privateAdoptCli(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8', env })
   return { status: res.status, out: (res.stdout ?? '') + (res.stderr ?? '') }
 }
 const rulePath = (dir: string) => join(dir, RULE)
