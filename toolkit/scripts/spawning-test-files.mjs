@@ -78,6 +78,8 @@ export const spawningTestFiles = [
   'packages/build/test/crossos-dispatch.test.ts',
   'packages/build/test/deep-grounding.test.ts',
   'packages/build/test/duplicate-pilot-guard.test.ts',
+  'packages/build/test/endpoint-relay-parity.test.ts',
+  'packages/build/test/endpoint-relay.integration.test.ts',
   'packages/build/test/env-prerequisite-drift-hook.test.ts',
   'packages/build/test/frontmatter-consumers-round3.test.ts',
   'packages/build/test/frontmatter-round3.test.ts',
