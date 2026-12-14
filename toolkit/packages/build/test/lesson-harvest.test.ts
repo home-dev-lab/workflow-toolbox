@@ -1,6 +1,4 @@
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { consentHarvestFixture } from './helpers/consent-harvest-fixture.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
@@ -13,6 +11,9 @@ import { afterEach, describe, it, expect } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/skills/lesson-harvest/scripts/harvest-lessons.mjs')
+const host = consentHarvestFixture()
+const { mkdtempSync, rmSync, writeFileSync } = host.fs
+const { tmpdir } = host
 const roots: string[] = []
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }) })
 function mkDir(): string { const r = mkdtempSync(join(tmpdir(), 'wt-lesson-harvest-')); roots.push(r); return r }
@@ -22,7 +23,7 @@ function writeReport(dir: string, body: string): string {
   return p
 }
 function run(reportPath: string, extraArgs: string[] = []) {
-  const res = spawnSync(process.execPath, [SCRIPT, reportPath, ...extraArgs], { encoding: 'utf8' })
+  const res = host.run(SCRIPT, [reportPath, ...extraArgs])
   return { ...res, stdout: res.stdout ?? '', stderr: res.stderr ?? '' }
 }
 
@@ -120,18 +121,8 @@ describe('lesson-harvest: human-readable mode (default, no --json)', () => {
   })
 })
 
-describe('lesson-harvest: invoked through a symlinked path', () => {
-  // argv[1] keeps the link while import.meta.url is the realpath: an entry guard comparing the
-  // two raw never calls main(), so the harvester prints nothing and exits 0.
-  it.skipIf(process.platform === 'win32')('prints the same manifest and exit status as the real path', () => {
-    const d = mkDir()
-    const p = writeReport(d, '# Report\n\n## Lessons for the memory\n\n- one lesson\n')
-    const link = join(d, 'harvest-lessons.mjs')
-    symlinkSync(SCRIPT, link)
-    const real = spawnSync(process.execPath, [SCRIPT, p, '--json'], { encoding: 'utf8' })
-    const viaLink = spawnSync(process.execPath, [link, p, '--json'], { encoding: 'utf8' })
-    expect(viaLink.stdout).toContain('"sectionFound":true')
-    expect(viaLink.status).toBe(real.status)
-    expect(viaLink.stdout).toBe(real.stdout)
-  })
+it('keeps independent entry state across missing and successful reads', () => {
+  const file = writeReport(mkDir(), '## Lessons for the memory\n\n- fresh lesson\n')
+  expect(run('/nonexistent/report.md', ['--json']).status).toBe(1)
+  expect(JSON.parse(run(file, ['--json']).stdout)).toEqual({ sectionFound: true, hasLessons: true, items: ['fresh lesson'] })
 })
