@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 // @ts-expect-error executable JavaScript fixtures
 import { terminalEvents } from './suite-lock-terminal-review-cases.mjs'
@@ -192,14 +192,24 @@ it('reaps a killed waiter with the stored canonical base', async () => {
 
 it('keeps the first abort cause when the static deadline expires later', async () => {
   const { staticWaitDeadline } = await runtime('suite-lock-static-deadline')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   const controller = new AbortController()
   const reason = Object.assign(new Error('signal'), { code: 'ABORT_ERR', signal: 'SIGTERM' })
   const deadline = staticWaitDeadline({ staticDomain: true, waitS: 0.01, signal: controller.signal })
-  controller.abort(reason)
-  await new Promise((resolve) => setTimeout(resolve, 30))
-  expect(deadline.options.signal.reason).toBe(reason)
-  expect(deadline.failure(reason)).toBe(reason)
-  deadline.close()
+  try {
+    controller.abort(reason)
+    vi.advanceTimersByTime(9)
+    expect(deadline.options.signal.reason).toBe(reason)
+    vi.advanceTimersByTime(1)
+    expect(deadline.options.signal.reason).toBe(reason)
+    vi.advanceTimersByTime(20)
+    expect(deadline.options.signal.reason).toBe(reason)
+    expect(deadline.failure(reason)).toBe(reason)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    deadline.close()
+    vi.useRealTimers()
+  }
 })
 
 it('does not abort a published lease from its leftover ticket', async () => {
