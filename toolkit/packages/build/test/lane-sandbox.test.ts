@@ -788,9 +788,9 @@ function registerSlowSocketScanTests() {
       expect(command).toBe('/usr/bin/find'); expect(args.slice(1)).toEqual(['-type', 's', '-print0'])
       expect([source, join(source, names[2]!)]).toContain(args[0])
       budgets.push(options.timeout)
-      // Execute find on the synthetic tree; charge virtual IO time against its real budget.
-      const result = spawnSync(command, args, options)
-      expect(result.status, String(result.stderr)).toBe(0)
+      expect(options).toEqual({ encoding: 'buffer', timeout: options.timeout, maxBuffer: 16 * 1024 * 1024 })
+      const paths = args[0] === source ? names.map((name) => join(source, name)) : [args[0]!]
+      const result = { status: 0, signal: null, stdout: Buffer.from(paths.join('\0') + '\0'), stderr: Buffer.alloc(0) }
       return options.timeout < Number(duration) ? timedOutScan(Buffer.from(`${source}/stale.sock\0`)) : result
     }
     const masks = sandbox.socketMasks(bindings, null, sandbox.realFs, '/usr/bin', '/usr/bin/find', walker)

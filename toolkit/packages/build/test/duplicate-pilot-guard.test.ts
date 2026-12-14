@@ -2,14 +2,20 @@ import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+// @ts-expect-error production JavaScript module has no declaration file
+import { pilotCardIds, respawnOf } from '../../../../plugin/bin/lib/pilot-card-ids.mjs'
+// @ts-expect-error production JavaScript module has no declaration file
+import * as ownershipFiles from '../../../../plugin/bin/lib/host/duplicate-pilot-files.mjs'
+// @ts-expect-error production JavaScript module has no declaration file
+import * as journalReader from '../../../../plugin/bin/lib/guard-journal-read.mjs'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(ROOT, 'plugin/bin/wt-duplicate-pilot-guard-hook.mjs')
 const OUTBOUND = join(ROOT, 'plugin/bin/wt-outbound-guard-hook.mjs')
 const SCAN = join(ROOT, 'plugin/bin/wt-spawn-registry-scan.mjs')
-const PARSER = join(ROOT, 'plugin/bin/lib/pilot-card-ids.mjs')
 const JOURNAL_READER = join(ROOT, 'plugin/bin/lib/guard-journal-read.mjs')
 const OWNERSHIP_FILES = join(ROOT, 'plugin/bin/lib/host/duplicate-pilot-files.mjs')
 const GUARD = 'wt-duplicate-pilot-guard-hook.mjs'
@@ -90,14 +96,12 @@ function silent(payload = pre()) {
   expect(r.stdout, 'an allowed spawn must be silent').toBe('')
 }
 function moduleValue(file: string, expression: string) {
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e',
-    `const m = await import(${JSON.stringify(pathToFileURL(file).href)}); console.log(JSON.stringify(${expression}))`,
-  ], { encoding: 'utf8', env })
-  expect(r.status).toBe(0)
-  return JSON.parse(r.stdout)
+  const modules = { [OWNERSHIP_FILES]: ownershipFiles, [JOURNAL_READER]: journalReader }
+  expect(Object.hasOwn(modules, file)).toBe(true)
+  return JSON.parse(runInNewContext(`JSON.stringify(${expression})`, { m: modules[file], process: { env } }))
 }
 function parse(prompt: string, fn = 'pilotCardIds') {
-  return moduleValue(PARSER, `m[${JSON.stringify(fn)}](${JSON.stringify(prompt)})`)
+  return fn === 'respawnOf' ? respawnOf(prompt) : pilotCardIds(prompt)
 }
 
 describe('duplicate pilot spawn guard', () => {
