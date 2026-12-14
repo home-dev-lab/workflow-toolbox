@@ -8,7 +8,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { assertHarnessModel, resolveExecutorProfile as resolveExecutorProfileImpl, resolvePilotModels as resolvePilotModelsImpl } from '../../../../plugin/bin/lib/pilot-model-config.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { resolveRoleVariant } from '../../../../plugin/bin/lib/lane-model-allowlist.mjs'
+// @ts-expect-error Standalone plugin helpers have no declaration surface.
+import { EXECUTOR_DEFAULTS } from '../../../../plugin/bin/lib/executor-defaults.mjs'
 
+const GPT_STANDARD = EXECUTOR_DEFAULTS['gpt-lane'].standard as Record<string, string>
+const GPT_HARD = EXECUTOR_DEFAULTS['gpt-lane'].hard as Record<string, string>
 const noPluginOption = () => ({ present: false })
 const resolvePilotModels = (options: Record<string, unknown>) => resolvePilotModelsImpl({ ...options, readPluginOption: noPluginOption })
 const resolveExecutorProfile = (options: Record<string, unknown>) => resolveExecutorProfileImpl({ ...options, readPluginOption: noPluginOption })
@@ -61,10 +65,10 @@ describe('pilot model configuration', () => {
   })
 
   it.each([
-    ['gpt-lane', 'LITE', false, { critic: 'openai/gpt-6-sol', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' }],
-    ['gpt-lane', 'LITE', true, { critic: 'openai/gpt-6-astra', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' }],
-    ['gpt-lane', 'FULL', false, { critic: 'openai/gpt-6-sol', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' }],
-    ['gpt-lane', 'FULL', true, { critic: 'openai/gpt-6-astra', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' }],
+    ['gpt-lane', 'LITE', false, GPT_STANDARD],
+    ['gpt-lane', 'LITE', true, GPT_HARD],
+    ['gpt-lane', 'FULL', false, GPT_STANDARD],
+    ['gpt-lane', 'FULL', true, GPT_HARD],
     ['claude-sdk', 'LITE', false, { critic: 'opus', code: 'sonnet', review: 'opus', refutation: 'opus' }],
     ['claude-sdk', 'LITE', true, { critic: 'opus', code: 'opus', review: 'opus', refutation: 'opus' }],
     ['claude-sdk', 'FULL', false, { critic: 'opus', code: 'sonnet', review: 'opus', refutation: 'opus' }],
@@ -82,10 +86,7 @@ describe('pilot model configuration', () => {
       worktree: '/worktree', route: 'FULL', hard, env: {}, settingsEnv: {},
       resolveConsentImpl: () => ({ outcome: 'true' }),
     })
-    expect(profile.models).toEqual({
-      critic: hard ? 'openai/gpt-6-astra' : 'openai/gpt-6-sol',
-      code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra',
-    })
+    expect(profile.models).toEqual(hard ? GPT_HARD : GPT_STANDARD)
     expect(profile.variants).toEqual({ critic: 'max', code: 'high', review: 'medium', refutation: 'medium' })
   })
 

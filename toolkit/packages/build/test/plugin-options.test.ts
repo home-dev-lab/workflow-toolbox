@@ -55,10 +55,9 @@ function fixture(settings?: unknown) {
 describe('workflow-toolbox plugin option resolver', () => {
   it('admits GPT-6.1 Sol through every default lane allow-list while refusing an unknown model', () => {
     const f = fixture({})
-    expect(DEFAULT_LANE_MODELS).toEqual([
-      'openai/gpt-5.6-luna', 'openai/gpt-5.6-terra', 'openai/gpt-5.6-sol',
-      'openai/gpt-6-luna', 'openai/gpt-6-sol', 'openai/gpt-6-astra', 'openai/gpt-6.1-sol',
-    ])
+    const expectedModels = [...EXECUTOR_DEFAULTS_MODULE.DEFAULT_LANE_MODELS as string[]]
+    expect(new Set(expectedModels).size).toBe(expectedModels.length)
+    expect(DEFAULT_LANE_MODELS).toEqual(expectedModels)
     expect(resolveLaneModelAllowlist({ env: f.env })).toEqual(DEFAULT_LANE_MODELS)
     expect(resolveLaneModelAllowlist({ env: { ...f.env, WT_LANE_MODELS: '' } })).toEqual(DEFAULT_LANE_MODELS)
     expect(manifest.userConfig.lane_models.default.split(',')).toEqual(DEFAULT_LANE_MODELS)

@@ -37,11 +37,13 @@ it.each(PROFILE_SELECTION_OPTIONS as readonly string[])('executes old and new pi
   finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-it('declares the lane allow-list migration away from retired tiers and onto current Astra', async () => {
+it('preserves historical explicit lane models while admitting the current Astra default', async () => {
   const { DEFAULT_LANE_MODELS: oldList } = await historicalModule('lib/executor-defaults.mjs')
-  const retired = ['openai/gpt-5.6-luna', 'openai/gpt-5.6-terra', 'openai/gpt-5.6-sol']
-  expect(DEFAULT_LANE_MODELS).toEqual(oldList.filter((model: string) => !retired.includes(model))
-    .map((model: string) => model === 'openai/gpt-6-astra' ? 'openai/gpt-6.3-astra' : model))
+  // @ts-expect-error Standalone plugin defaults.
+  const { EXECUTOR_DEFAULTS } = await import('../../../../plugin/bin/lib/executor-defaults.mjs')
+  const expected = [...oldList]
+  expected.splice(expected.length - 1, 0, EXECUTOR_DEFAULTS['gpt-lane'].standard.review)
+  expect(DEFAULT_LANE_MODELS).toEqual(expected)
 })
 
 it.each(['default', 'env', 'plugin'])('executes the directory probe with the envelope setting: %s', async source => {

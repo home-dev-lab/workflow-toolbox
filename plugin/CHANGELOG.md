@@ -13,8 +13,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   from retired `openai/gpt-5` to the envelope default, `openai/gpt-6-luna`.
 - Astra defaults move from `gpt-6-astra` to `gpt-6.3-astra` for second opinions, and from
   `openai/gpt-6-astra` to `openai/gpt-6.3-astra` for executor review, refutation, and hard
-  critic roles. The default lane allow-list drops retired GPT-5.6 tiers and replaces its
-  Astra entry with `openai/gpt-6.3-astra`. Implementation remains on `openai/gpt-6.1-sol`.
+  critic roles. The default lane allow-list adds `openai/gpt-6.3-astra` while retaining
+  previously allowed explicit model selections. Implementation remains on `openai/gpt-6.1-sol`.
 
 ### Added
 

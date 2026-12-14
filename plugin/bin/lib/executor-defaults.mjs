@@ -32,8 +32,12 @@ export function executorFamilyForModel(model) {
 // lane_models option default from it and lane-model-allowlist.mjs re-exports it; the manifest
 // (plugin.json, which cannot import) is held equal by the plugin-options resolver-default lock.
 export const DEFAULT_LANE_MODELS = Object.freeze([
+  'openai/gpt-5.6-luna',
+  'openai/gpt-5.6-terra',
+  'openai/gpt-5.6-sol',
   'openai/gpt-6-luna',
   'openai/gpt-6-sol',
+  'openai/gpt-6-astra',
   'openai/gpt-6.3-astra',
   'openai/gpt-6.1-sol',
 ])
