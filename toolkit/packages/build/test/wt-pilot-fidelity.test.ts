@@ -1,11 +1,12 @@
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { hookSandbox } from './helpers/hook-sandbox.js'
+import { fixtureKey, fixtureRoot } from './helpers/fixture-path.js'
 
 let sandbox = hookSandbox()
 const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
 const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
-const tmpdir = () => '/fixture'
+const tmpdir = () => fixtureRoot
 const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
 const readFileSync = (path: string, encoding: string) => String(sandbox.fs.readFileSync(path, encoding))
 const writeFileSync = (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args)
@@ -29,7 +30,7 @@ function fixture() {
   const execFileSync = (command: string, argv: string[], options: Record<string, unknown>) => {
     expect(command).toBe('git')
     expect(options).toEqual(argv[0] === 'cat-file' ? { cwd: root, stdio: 'ignore' }
-      : { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      : { cwd: sandbox.fs.realpathSync(root), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
     const responses: Record<string, string> = {
       '["cat-file","-e","0123456789abcdef0123456789abcdef01234567^{commit}"]': '',
       '["rev-parse","HEAD"]': `${head}\n`,
@@ -51,7 +52,7 @@ function fixture() {
 
 function fidelityFiles() {
   const fs = sandbox.fs
-  const linked = (path: string) => !sandbox.entries.has(path) && fs.existsSync(path)
+  const linked = (path: string) => !sandbox.entries.has(fixtureKey(path)) && fs.existsSync(path)
   return { ...fs, lstatSync: (path: string) => {
     const stat = fs.lstatSync(path)
     return linked(path) ? { ...stat, isFile: () => false, isSymbolicLink: () => true } : stat

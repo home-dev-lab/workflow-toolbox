@@ -26,6 +26,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll } from 'vitest'
+import { isolateGitEnvironment } from './git-config-environment.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'wt-git-config-suite-'))
 const globalConfig = join(dir, 'gitconfig')
@@ -40,13 +41,7 @@ writeFileSync(globalConfig, [
   '',
 ].join('\n'))
 
-process.env.GIT_CONFIG_GLOBAL = globalConfig
-process.env.GIT_CONFIG_NOSYSTEM = '1'
-delete process.env.GIT_CONFIG_PARAMETERS
-for (const key of Object.keys(process.env)) {
-  if (/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/.test(key)) delete process.env[key]
-}
-delete process.env.SSH_AUTH_SOCK
+isolateGitEnvironment(process.env, globalConfig)
 
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true })

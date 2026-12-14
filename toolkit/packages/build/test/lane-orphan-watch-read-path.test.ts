@@ -1,18 +1,19 @@
 import { hookSandbox } from './helpers/hook-sandbox.js'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
+import { fixtureKey, fixtureRoot } from './helpers/fixture-path.js'
 
 let sandbox = hookSandbox()
 const process = { execPath: '/runtime/node', env: {}, platform: 'linux' }
-const tmpdir = () => '/fixture'
+const tmpdir = () => fixtureRoot
 const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
 const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
 const readFileSync = (path: string, encoding: string) => String(sandbox.fs.readFileSync(path, encoding))
 const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
 const writeFileSync = (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args)
 const laneHostDir = (tree: string, options: { insideSandbox: boolean; home: string; env: { WT_LANE_HOST_STATE: string } }) =>
-  join(options.env.WT_LANE_HOST_STATE, createHash('sha256').update(tree).digest('hex').slice(0, 32))
+  join(options.env.WT_LANE_HOST_STATE, createHash('sha256').update(resolve(tree)).digest('hex').slice(0, 32))
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); sandbox = hookSandbox() })
@@ -89,10 +90,10 @@ async function sweepInProcess(f: ReturnType<typeof fixture>, deleted: boolean) {
   })
   await Promise.resolve(); await Promise.resolve()
   const calls = sandbox.calls.slice(start)
-  expect(calls.filter((call) => call.method === 'readFileSync' && String(call.args[0]).endsWith('/10-20.json')).length,
+  expect(calls.filter((call) => call.method === 'readFileSync' && fixtureKey(String(call.args[0])).endsWith('/10-20.json')).length,
     'the actual sweep must read supervision records, not just list the root').toBeGreaterThan(0)
   writeFileSync(join(f.root, 'counts.json'), JSON.stringify({
-    markers: calls.filter((c) => c.method === 'statSync' && String(c.args[0]).endsWith('/worktree')).length,
+    markers: calls.filter((c) => c.method === 'statSync' && fixtureKey(String(c.args[0])).endsWith('/worktree')).length,
     listings: calls.filter((c) => c.method === 'readdirSync' && c.args[0] === f.state).length,
     writes: calls.filter((c) => c.method === 'mkdirSync' && String(c.args[0]).startsWith(f.state)).length,
   }))

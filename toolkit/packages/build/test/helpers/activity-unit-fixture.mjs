@@ -8,10 +8,10 @@ import { memoryFiles } from './memory-files.mjs'
 
 const entry = new URL('../../../../../plugin/bin/wt-lane-activity.mjs', import.meta.url)
 const log = readFileSync(new URL('../fixtures/lane-activity/real-log-tail.txt', import.meta.url), 'utf8')
-export function activityFixture() {
-  const files = memoryFiles(), stores = new Map()
+export function activityFixture(paths = path) {
+  const path = paths, files = memoryFiles(paths), stores = new Map()
   let serial = 0
-  const directory = () => { const value = `/fixture/${++serial}`; files.mkdirSync(value, { recursive: true }); return value }
+  const directory = () => { const value = path.resolve(`/fixture/${++serial}`); files.mkdirSync(value, { recursive: true }); return value }
   const dataDir = ({ withStore = true, withLog = true, worktreePath }) => {
     const dir = directory()
     if (withStore) {
@@ -21,10 +21,11 @@ export function activityFixture() {
     if (withLog) { files.mkdirSync(path.join(dir, 'log')); files.writeFileSync(path.join(dir, 'log/opencode.log'), log.replaceAll('/tmp/fixture-worktree', worktreePath)) }
     return dir
   }
-  return { files, stores, directory, dataDir, alive: false }
+  return { files, stores, directory, dataDir, alive: false, path }
 }
 
 export function activityResult(f, args, platform = 'linux', source) {
+  const path = f.path
   class DatabaseSync {
     constructor(uri, options) {
       assert.equal(options.readOnly, true); assert.ok(uri.startsWith('file:')); assert.ok(uri.endsWith('?mode=ro'))

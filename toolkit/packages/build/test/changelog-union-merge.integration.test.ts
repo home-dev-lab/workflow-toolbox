@@ -1,3 +1,4 @@
+// integration: real Git union-driver merge and rebase semantics are the behavior under test.
 // Every card branch adds its plugin/CHANGELOG.md entry right under `### Added` or `### Fixed` of
 // `## [Unreleased]`, so two branches merged one after the other always touch the same lines and
 // git stops on a conflict whose only correct answer is "keep both". The repository's

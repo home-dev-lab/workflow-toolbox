@@ -3,15 +3,16 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { hookSandbox } from './helpers/hook-sandbox.js'
+import { fixtureKey, fixtureRoot } from './helpers/fixture-path.js'
 
 const HOOK_SPAWN_TIMEOUT_MS = 30_000
 let sandbox = hookSandbox()
 const process: { execPath: string; env: Record<string, string | undefined> } = { execPath: 'node', env: {} }
-const tmpdir = () => '/fixture'
+const tmpdir = () => fixtureRoot
 const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
 const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
 const readdirSync = (path: string) => sandbox.fs.readdirSync(path) as string[]
-const readFileSync = (path: string, encoding: string): string => path.startsWith('/fixture')
+const readFileSync = (path: string, encoding: string): string => fixtureKey(path).startsWith('/fixture/')
   ? String(sandbox.fs.readFileSync(path, encoding)) : readCommittedFile(path, 'utf8')
 const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
 const symlinkSync = (...args: Parameters<typeof sandbox.fs.symlinkSync>) => sandbox.fs.symlinkSync(...args)
@@ -28,7 +29,7 @@ function spawnSync(binary: string, argv: string[], options: { input?: string; en
     const dir = args[1]!
     expect(args).toEqual(['-C', dir, 'log', '-1', '--format=%ct%x00%B'])
     expect(opts).toEqual({ encoding: 'utf8', timeout: 3000 })
-    const message = messages.get(sandbox.fs.realpathSync(dir))
+    const message = messages.get(fixtureKey(sandbox.fs.realpathSync(dir)))
     return { status: message === undefined ? 128 : 0, stdout: `${message === null ? 978307200 : 1797120000}\0${message ?? ''}` }
   }
   const result = sandbox.run('wt-stray-tool-markup-guard-hook.mjs', input, options.env, [], {
@@ -190,7 +191,7 @@ it.each(detectionCases)('pure detector: %j', async (text, expected) => {
 function repo(message: string, old = false, sub = '') {
   let dir = scratch()
   if (sub) { dir = join(dir, sub); mkdirSync(dir) }
-  messages.set(dir, old ? null : message)
+  messages.set(fixtureKey(dir), old ? null : message)
   return dir
 }
 function bash(cwd: string, command: string) {

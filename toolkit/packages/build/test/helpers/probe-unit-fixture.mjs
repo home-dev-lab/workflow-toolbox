@@ -6,18 +6,18 @@ import { memoryFiles } from './memory-files.mjs'
 
 const entry = new URL('../../../../../plugin/bin/wt-lane-probe.mjs', import.meta.url)
 export const probeProcesses = new Map()
-export function fixtureProcess(cwd) {
+export function fixtureProcess(cwd, paths = path) {
   const pid = 100 + probeProcesses.size
   const marker = `wt-lane-probe-fixture-${pid}`
   const child = Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null,
     kill() { this.signalCode = 'SIGKILL'; probeProcesses.delete(pid); this.emit('exit') },
   })
-  probeProcesses.set(pid, { cwd, marker })
+  probeProcesses.set(pid, { cwd: paths.resolve(cwd), marker })
   return { child, marker }
 }
 
 export function probeResult(args, wrapper = false, overrides = {}) {
-  const { files = memoryFiles(), ...runtime } = overrides
+  const { paths = path, files = memoryFiles(paths), ...runtime } = overrides
   const patternIndex = args.indexOf('--pattern')
   const pattern = patternIndex < 0 ? 'opencode' : args[patternIndex + 1]
   const matches = [...probeProcesses].filter(([, value]) => value.marker === pattern)
@@ -31,7 +31,7 @@ export function probeResult(args, wrapper = false, overrides = {}) {
     return argv[1] === 'ppid=' ? '1\n' : `node wt-lane-probe-fixture-${argv[3]}\n`
   }
   const result = inProcessCli(entry, { args, modules: {
-    'node:child_process': { execFileSync }, 'node:fs': files, 'node:path': path,
+    'node:child_process': { execFileSync }, 'node:fs': files, 'node:path': paths,
     './lib/cli-help.mjs': { handleHelpFlag() {} },
     './lib/host/procfs.mjs': { hostProcfs: { readWorkingDirectory(pid) {
       if (wrapper && [41, 7].includes(pid)) return '/fixture/wrapper'

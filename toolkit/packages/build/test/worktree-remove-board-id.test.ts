@@ -1,35 +1,24 @@
-import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+  removeLifecycleWorktree, resolveBoardPointer, resetFixture, runRemoval, tmpdir } from './helpers/worktree-remove-memory.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createBoardClient, resolveBoardPointer } from '../../../../plugin/bin/lib/board-http-client.mjs'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { removeLifecycleWorktree } from '../../../../plugin/bin/lib/lifecycle-report-edge.mjs'
+import { createBoardClient } from '../../../../plugin/bin/lib/board-http-client.mjs'
 
-const cli = fileURLToPath(new URL('../../../../plugin/bin/wt-worktree-remove.mjs', import.meta.url))
 const orchestrator = fileURLToPath(new URL('../../../../plugin/bin/wt-run-orchestrator.mjs', import.meta.url))
 const noHandEdit = /edit|correct expiry\.boardId|record the board id in the retention marker/i
+const process = { platform: 'linux', getuid: () => 1000 }
 let container: string
 let project: string
-let config: string
 let worktree: string
 let calls: string[]
 let cardCalls: string[]
 let card: { id: string, listId: string, boardId?: string } | null
-let server: ReturnType<typeof createServer>
-
-function git(...args: string[]) {
-  const result = spawnSync('git', args, { cwd: project, encoding: 'utf8' })
-  expect(result.status, result.stderr).toBe(0)
-}
 
 function addWorktree(name: string, boardId: string | null = null) {
   const target = join(container, 'trees', name)
-  git('worktree', 'add', '-q', '-b', name, target)
+  mkdirSync(target)
   mkdirSync(join(target, '.lane'))
   writeFileSync(join(target, '.lane', 'worktree-retention.json'), JSON.stringify({
     version: 1, cardId: 'card', worktree: realpathSync(target), retainedAt: '2026-09-17T10:00:00.000Z',
@@ -53,61 +42,21 @@ function replaceMarker(target: string, change: (marker: { cardId: string, expiry
 }
 
 function run(target = worktree, args: string[] = [], cwd = container) {
-  return new Promise<{ code: number | null, stderr: string }>((done, reject) => {
-    const child = spawn(process.execPath, [cli, '--dir', target, '--force', ...args], {
-      cwd, env: { ...process.env, CLAUDE_CONFIG_DIR: config, WT_PLANKA_MCP_URL: '' },
-    })
-    let stderr = ''
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (chunk: string) => { stderr += chunk })
-    child.on('error', reject)
-    child.on('close', (code) => done({ code, stderr }))
-  })
+  return runRemoval(target, args, cwd, project, { card, calls, cardCalls })
 }
 
 beforeEach(async () => {
+  resetFixture()
   container = mkdtempSync(join(tmpdir(), 'wt-remove-board-'))
   // Every no-pointer case assumes nothing above the temporary directory carries a board pointer.
   expect(resolveBoardPointer(realpathSync(container))).toBeNull()
-  project = join(container, 'repo'); config = join(container, 'config')
-  mkdirSync(project); mkdirSync(config); mkdirSync(join(container, 'trees'))
+  project = join(container, 'repo')
+  mkdirSync(project); mkdirSync(join(project, '.git')); mkdirSync(join(container, 'trees'))
   writeFileSync(join(project, 'tracked'), 'base\n')
-  git('init', '-q'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Board Test')
-  git('config', 'commit.gpgSign', 'false'); git('add', '-A'); git('commit', '-qm', 'base')
   worktree = addWorktree('first')
   card = { id: 'card', listId: 'done', boardId: 'B1' }
   calls = []
   cardCalls = []
-  server = createServer((request, response) => {
-    let body = ''
-    request.setEncoding('utf8')
-    request.on('data', (chunk) => { body += chunk })
-    request.on('end', () => {
-      const rpc = JSON.parse(body) as { id?: number, method: string, params?: { name: string, arguments: { boardId?: string } } }
-      let value: unknown = {}
-      if (rpc.method === 'tools/call') {
-        const name = rpc.params?.name
-        if (name === 'get_card') { cardCalls.push('card'); value = card }
-        if (name === 'get_board') {
-          const id = rpc.params?.arguments.boardId ?? ''
-          calls.push(id)
-          value = { lists: id === 'B1' ? [{ id: 'done', name: 'Done' }, { id: 'open', name: 'In Progress' }] : [] }
-        }
-        value = { content: [{ type: 'text', text: JSON.stringify(value) }] }
-      }
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? null, result: value }))
-    })
-  })
-  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready))
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('fixture has no port')
-  writeFileSync(join(config, 'settings.json'), JSON.stringify({ pluginConfigs: { 'workflow-toolbox@test': { options: { planka_mcp_url: `http://127.0.0.1:${address.port}/mcp` } } } }))
-})
-
-afterEach(async () => {
-  await new Promise<void>((done) => server.close(() => done()))
-  rmSync(container, { recursive: true, force: true })
 })
 
 describe('retained worktree board resolution', () => {

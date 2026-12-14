@@ -1,5 +1,5 @@
 import { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -190,31 +190,52 @@ function registerEgressHalfCloseCases() {
     expect(reply).toMatch(/^HTTP\/1\.1 403 Forbidden/)
   })
 
-  it('closes a client that ends before a complete request header (half-open never leaks a socket)', async () => {
+  it('closes a client that ends before a complete request header (half-open never leaks a socket)', () => {
     const log: Array<Record<string, unknown>> = []
-    const port = await listen(proxy.createEgressProxy({ allow, log: (r: Record<string, unknown>) => log.push(r) }))
-    const reply = await new Promise<string>((resolve) => {
-      const socket = net.connect(port, '127.0.0.1', () => socket.end('CONNECT chatgpt.com:443'))
-      let seen = ''
-      socket.on('data', (chunk) => { seen += chunk.toString() })
-      socket.on('close', () => resolve(seen))
+    withProxyClient({ allow, log: (r: Record<string, unknown>) => log.push(r) }, (client) => {
+      client.emit('data', Buffer.from('CONNECT chatgpt.com:443'))
+      expect(client.end).not.toHaveBeenCalled()
+      client.emit('end')
+      expect(client.end).toHaveBeenCalledExactlyOnceWith('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
     })
-    expect(reply).toMatch(/^HTTP\/1\.1 403/)
     expect(log).toEqual([{ host: null, port: null, decision: 'denied', reason: 'request ended before its header' }])
   })
 
 }
 function registerEgressLoopbackCase() {
-  it('refuses an allowed name that resolves to a loopback address (a host service is never reachable through it)', async () => {
+  it('refuses an allowed name that resolves to a loopback address (a host service is never reachable through it)', () => {
     const log: Array<Record<string, unknown>> = []
-    const connected: unknown[] = []
-    const server = proxy.createEgressProxy({ allow, log: (r: Record<string, unknown>) => log.push(r), resolve: (_h: string, _o: unknown, cb: (e: Error | null, a?: string) => void) => cb(null, '127.0.0.1'), connect: (t: unknown) => { connected.push(t); return new net.Socket() } })
-    const port = await listen(server)
-    const reply = await exchange(port, 'CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n')
-    expect(reply).toMatch(/^HTTP\/1\.1 403/)
-    expect(connected).toEqual([])
+    const connect = vi.fn(() => { throw new Error('forbidden address reached connector') })
+    const resolve = vi.fn((host: string, options: unknown, cb: (e: Error | null, a?: string) => void) => {
+      expect(host).toBe('chatgpt.com')
+      expect(options).toEqual({ all: false })
+      cb(null, '127.0.0.1')
+    })
+    withProxyClient({ allow, log: (r: Record<string, unknown>) => log.push(r), resolve, connect }, (client) => {
+      client.emit('data', Buffer.from('CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n'))
+      expect(client.end).toHaveBeenCalledExactlyOnceWith('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      expect(resolve).toHaveBeenCalledOnce()
+      expect(connect).not.toHaveBeenCalled()
+    })
     expect(log).toEqual([{ host: 'chatgpt.com', port: 443, decision: 'denied', reason: 'resolves to a forbidden address 127.0.0.1' }])
   })
+}
+
+function withProxyClient(options: Record<string, unknown>, inspect: (client: EventEmitter & { end: ReturnType<typeof vi.fn> }) => void) {
+  const client = Object.assign(new EventEmitter(), { end: vi.fn(), destroy: vi.fn() })
+  const server = {} as net.Server
+  const create = vi.spyOn(net, 'createServer').mockImplementation((settings, listener) => {
+    expect(settings).toEqual({ allowHalfOpen: true })
+    listener!(client as unknown as net.Socket)
+    return server
+  })
+  vi.useFakeTimers()
+  try {
+    expect(proxy.createEgressProxy(options)).toBe(server)
+    inspect(client)
+    client.emit('close')
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers(); create.mockRestore() }
 }
 describe('egress proxy server (loopback, injected resolver)', () => {
   registerEgressTunnelCase()
@@ -389,20 +410,28 @@ function registerProxyRefusalCases(PROXY: string) {
     expect(r.stderr).toContain('lane egress proxy stopped: cannot listen on its socket')
   })
 
-  it('times out a client that never sends its request header', async () => {
+  it('times out a client that never sends its request header', () => {
     const log: Array<Record<string, unknown>> = []
-    const server = proxy.createEgressProxy({ allow, log: (r: Record<string, unknown>) => log.push(r) })
-    servers.push(server)
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
-    const port = (server.address() as net.AddressInfo).port
-    const reply = await new Promise<string>((resolve) => {
-      const socket = net.connect(port, '127.0.0.1', () => socket.write('CONNECT chat'))
-      let seen = ''
-      socket.on('data', (d) => { seen += d.toString() })
-      socket.on('close', () => resolve(seen))
+    const client = Object.assign(new EventEmitter(), { end: vi.fn(), destroy: vi.fn() })
+    const server = {} as net.Server
+    const create = vi.spyOn(net, 'createServer').mockImplementation((options, listener) => {
+      expect(options).toEqual({ allowHalfOpen: true })
+      listener!(client as unknown as net.Socket)
+      return server
     })
-    expect(reply).toMatch(/^HTTP\/1\.1 403/)
-    expect(log).toEqual([{ host: null, port: null, decision: 'denied', reason: 'request header timed out' }])
+    vi.useFakeTimers()
+    try {
+      expect(proxy.createEgressProxy({ allow, log: (r: Record<string, unknown>) => log.push(r) })).toBe(server)
+      client.emit('data', Buffer.from('CONNECT chat'))
+      vi.advanceTimersByTime(9_999)
+      expect(client.end).not.toHaveBeenCalled()
+      expect(log).toEqual([])
+      vi.advanceTimersByTime(1)
+      expect(client.end).toHaveBeenCalledExactlyOnceWith('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      expect(log).toEqual([{ host: null, port: null, decision: 'denied', reason: 'request header timed out' }])
+      client.emit('close')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers(); create.mockRestore() }
   }, 20_000)
 
 }

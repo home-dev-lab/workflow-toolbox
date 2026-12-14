@@ -4,11 +4,12 @@ import { moduleSandbox } from './module-sandbox.js'
 import { memoryFiles } from './memory-files.js'
 import { expect } from 'vitest'
 import { EventEmitter } from 'node:events'
+import { fixtureKey, fixtureRoot } from './fixture-path.js'
 
 export function lifecycleSandbox() {
   const memory = memoryFiles()
   const { fs } = memory
-  const root = '/fixture/work', archiveRoot = '/fixture/archive'
+  const root = resolve(fixtureRoot, 'work'), archiveRoot = resolve(fixtureRoot, 'archive')
   for (const directory of [root, archiveRoot, `${root}/.lane`, '/fixture/home']) fs.mkdirSync(directory, { recursive: true })
   const changelogSkillPath = '/fixture/changelog.md'
   fs.writeFileSync(changelogSkillPath, '---\nname: changelog\n---\nChangelog fixture instructions.\n')
@@ -16,7 +17,7 @@ export function lifecycleSandbox() {
   const sdkRequire = Object.assign((specifier: string) => require(specifier), { resolve: require.resolve })
   const git = (command: string, args: string[], options: Record<string, unknown>): string => {
     expect(command).toBe('git')
-    expect(String(options.cwd)).toMatch(/^\/fixture\//)
+    expect(fixtureKey(String(options.cwd))).toMatch(/^\/fixture\//)
     expect(fs.statSync(String(options.cwd)).isDirectory()).toBe(true)
     if (JSON.stringify(args) === '["rev-parse","HEAD"]') return '0123456789abcdef0123456789abcdef01234567\n'
     if (JSON.stringify(args) === '["check-ignore","--no-index",".claude/reports/archive"]') return ''
@@ -38,7 +39,7 @@ export function lifecycleSandbox() {
     setTimeout: (callback: () => void, ms: number) => { instant += ms; queueMicrotask(callback); return 1 }, clearTimeout: () => {} })
   const file = resolve(import.meta.dirname, '../../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs')
   const createLifecycleServer = sandbox.load(file).createLifecycleServer as (options: Record<string, unknown>) => unknown
-  return { ...memory, root, archiveRoot, load: sandbox.load, childProcess, Clock, process, createLifecycleServer: (options: Record<string, unknown>) =>
+  return { ...memory, root, archiveRoot, load: sandbox.load, childProcess, Clock, process, git, createLifecycleServer: (options: Record<string, unknown>) =>
     createLifecycleServer({ ...options, git, now: () => 1_800_000_000_000, sdkRequire, executorEnv: {}, testFramework: 'vitest', changelogSkillPath }) }
 }
 

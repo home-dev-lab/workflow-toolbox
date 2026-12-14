@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { retryInvocation } from './helpers/ssh-sign-retry-unit.js'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const INSTALLER = join(ROOT, 'plugin/skills/adopt/scripts/install.mjs')
@@ -71,21 +72,18 @@ function hideLookupMarker(f: Fixture) {
   f.env.NODE_OPTIONS += ` --require ${JSON.stringify(preload)}`
 }
 
-  fakeIt.each([0, 1, 2, 3])('sign with %i initial failures: bounded retries and uncontaminated output', (failures) => {
-    const f = fixture()
-    const wrapper = installed(f)
-    scenario(f, failures)
-    const result = invoke(f, SIGN, wrapper)
-    expect(result.error).toBeUndefined()
-    expect(state(f).calls, 'a third signing attempt must never happen').toHaveLength(Math.min(failures + 1, 2))
+  it.each([0, 1, 2, 3])('sign with %i initial failures: bounded retries and uncontaminated output', async (failures) => {
+    const result = await retryInvocation(SIGN, failures)
+    expect(result.calls, 'a third signing attempt must never happen').toHaveLength(Math.min(failures + 1, 2))
     expect(result.status, result.stderr.toString()).toBe(failures >= 2 ? 23 : 0)
     expect(result.stdout).toEqual(failures >= 2 ? Buffer.alloc(0) : Buffer.from([83, 73, 71, 0, 255, 10]))
     expect(result.stderr.toString().match(/retrying because/g) ?? []).toHaveLength(Math.min(failures, 1))
-    for (const call of state(f).calls) {
+    expect(result.delays).toEqual(failures ? [1000] : [])
+    for (const call of result.calls) {
       expect(call.args).toEqual(SIGN)
       expect(call.input).toBe(Buffer.from([0, 255, 13, 10, 120]).toString('base64'))
     }
-  }, 15000)
+  })
 
   fakeIt('verify executes once and preserves binary stdin, stdout, stderr and exit code', () => {
     const f = fixture()
@@ -97,25 +95,21 @@ function hideLookupMarker(f: Fixture) {
     expect(result.stdout).toEqual(Buffer.from('FAILED-OUTPUT'))
     expect(result.stderr).toEqual(Buffer.from('No private key found for public key\n'))
   })
-  fakeIt.each(['No private key found', 'communication with agent failed', 'agent refused', 'agent not present'])('retries matched diagnostic: %s', (message) => {
-    const f = fixture()
-    scenario(f, 1, message)
-    const started = performance.now()
-    const result = invoke(f)
+  it.each(['No private key found', 'communication with agent failed', 'agent refused', 'agent not present'])('retries matched diagnostic: %s', async (message) => {
+    const result = await retryInvocation(SIGN, 1, message)
     expect(result.status, result.stderr.toString()).toBe(0)
-    expect(state(f).calls).toHaveLength(2)
+    expect(result.calls).toHaveLength(2)
     expect(result.stderr.toString()).toContain(`retrying because ${message} (attempt 2/2 in 1s)`)
-    expect(performance.now() - started).toBeGreaterThanOrEqual(1000)
+    expect(result.delays).toEqual([1000])
   })
 
-  fakeIt.each(['agent contains no identities', 'bad key format', 'permission denied'])('does not retry unmatched diagnostic: %s', (message) => {
-    const f = fixture()
-    scenario(f, 3, message)
-    const result = invoke(f)
+  it.each(['agent contains no identities', 'bad key format', 'permission denied'])('does not retry unmatched diagnostic: %s', async (message) => {
+    const result = await retryInvocation(SIGN, 3, message)
     expect(result.status).toBe(23)
-    expect(state(f).calls).toHaveLength(1)
+    expect(result.calls).toHaveLength(1)
     expect(result.stderr).toEqual(Buffer.from(message + '\n'))
     expect(result.stdout).toEqual(Buffer.alloc(0))
+    expect(result.delays).toEqual([])
   })
 
   fakeIt.each([['-Y', 'find-principals'], ['-Y', 'check-novalidate'], ['-l'], ['-Y', 'verify']])('passes through %j once with binary output', (...args) => {
@@ -166,12 +160,10 @@ function hideLookupMarker(f: Fixture) {
     expect(state(f).calls).toEqual([{ args: SIGN, input: Buffer.from('payload').toString('base64') }])
   })
 
-  fakeIt('does not retry an ambiguous vector with multiple operations', () => {
-    const f = fixture()
-    scenario(f, 3)
-    const result = invoke(f, ['-Y', 'verify', '-Y', 'sign'])
+  it('does not retry an ambiguous vector with multiple operations', async () => {
+    const result = await retryInvocation(['-Y', 'verify', '-Y', 'sign'], 3)
     expect(result.status).toBe(23)
-    expect(state(f).calls).toHaveLength(1)
+    expect(result.calls).toHaveLength(1)
     expect(result.stdout).toEqual(Buffer.from('FAILED-OUTPUT'))
   })
 
@@ -337,26 +329,22 @@ fakeIt.each([['-Y', 'sign'], ['-Y', 'verify']])('review: skips distinct wrapper 
   expect(state(f).calls).toHaveLength(1)
 })
 
-fakeIt.each([
+it.each([
   ['-Y', 'sign', '-Yverify'], ['-Ysign', '-Yverify'], ['--', '-Y', 'sign'],
   ['-f', '-Y', 'sign'], ['-n', '-Y', 'sign'], ['-Y', 'sign', '-l'],
-])('review: passes ambiguous or non-signing option vector %j once', (...args) => {
-  const f = fixture()
-  scenario(f, 3)
-  const result = invoke(f, args)
+])('review: passes ambiguous or non-signing option vector %j once', async (...args) => {
+  const result = await retryInvocation(args, 3)
   expect(result.status).toBe(23)
-  expect(state(f).calls).toHaveLength(1)
+  expect(result.calls).toHaveLength(1)
   expect(result.stdout).toEqual(Buffer.from('FAILED-OUTPUT'))
   expect(result.stderr).toEqual(Buffer.from('No private key found for public key\n'))
 })
 
-fakeIt('review: attached signing operation retries and replays input', () => {
-  const f = fixture()
-  scenario(f, 1)
-  const result = invoke(f, ['-qYsign', '-n', 'git', '-fkey', '-'])
+it('review: attached signing operation retries and replays input', async () => {
+  const result = await retryInvocation(['-qYsign', '-n', 'git', '-fkey', '-'], 1)
   expect(result.status).toBe(0)
-  expect(state(f).calls).toHaveLength(2)
-  expect(new Set(state(f).calls.map((call) => call.input)).size).toBe(1)
+  expect(result.calls).toHaveLength(2)
+  expect(new Set(result.calls.map((call) => call.input)).size).toBe(1)
 })
 
 fakeIt('review: verify with a final attached operation exits without stdin EOF', async () => {
@@ -549,12 +537,10 @@ it.each(['include', 'relative include', 'home include', 'conditional include', '
   expect(existsSync(`${file}.lock`)).toBe(false)
 })
 
-fakeIt.each([['named-file'], ['a', 'b'], ['--', 'named-file'], ['-', '-'], ['--', '-', '-']])('r3: named-file signing %j executes once without repeating side effects', (...operands) => {
-  const f = fixture()
-  scenario(f, 3, 'agent refused')
+it.each([['named-file'], ['a', 'b'], ['--', 'named-file'], ['-', '-'], ['--', '-', '-']])('r3: named-file signing %j executes once without repeating side effects', async (...operands) => {
   const args = ['-Y', 'sign', '-f', 'fake key', '-n', 'git', ...operands]
-  const result = invoke(f, args)
-  expect(state(f).calls).toHaveLength(1)
+  const result = await retryInvocation(args, 3, 'agent refused')
+  expect(result.calls).toHaveLength(1)
   expect(result.status).toBe(23)
   expect(result.stdout).toEqual(Buffer.from('FAILED-OUTPUT'))
   expect(result.stderr).toEqual(Buffer.from('agent refused\n'))

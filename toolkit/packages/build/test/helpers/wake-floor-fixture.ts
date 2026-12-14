@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { moduleSandbox } from './module-sandbox.js'
 import { memoryFiles } from './memory-files.js'
+import { fixtureKey } from './fixture-path.js'
 
 function floorRunner(fs: ReturnType<typeof memoryFiles>['fs'], Clock: { new(value?: string | number): Date; now(): number }, advance: () => void,
   identities: Map<number, { pid: number; argv: string[]; startTime: number }>, worktrees: Map<string, string[]>) {
@@ -18,8 +19,8 @@ function floorRunner(fs: ReturnType<typeof memoryFiles>['fs'], Clock: { new(valu
       if (binary !== 'git' || JSON.stringify(argv.slice(2)) !== '["worktree","list","--porcelain","-z"]') throw new Error(`unexpected process ${binary} ${JSON.stringify(argv)}`)
       if (options.encoding !== 'utf8' || options.timeout !== 5000) throw new Error('unexpected git options')
       const project = argv[1]!
-      return env.PATH?.endsWith('/empty-path') ? { status: null, error: { code: 'ENOENT' } }
-        : { status: 0, stdout: (worktrees.get(project) ?? [project]).map(path => `worktree ${path}\0HEAD ${'1'.repeat(40)}\0\0`).join('') }
+      return fixtureKey(env.PATH ?? '').endsWith('/empty-path') ? { status: null, error: { code: 'ENOENT' } }
+        : { status: 0, stdout: (worktrees.get(fixtureKey(project)) ?? [project]).map(path => `worktree ${path}\0HEAD ${'1'.repeat(40)}\0\0`).join('') }
     }
     const modules = { 'node:fs': fs, 'node:os': { homedir: () => '/fixture/home', tmpdir: () => '/fixture', userInfo: () => ({ homedir: '/fixture/home' }) },
       'node:child_process': { spawnSync } }

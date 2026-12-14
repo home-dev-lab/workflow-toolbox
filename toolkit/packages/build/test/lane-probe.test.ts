@@ -4,6 +4,7 @@ import { readPidToPpidMap } from '../../../../plugin/bin/wt-lane-probe.mjs'
 import { fixtureProcess, probeProcesses, probeResult } from './helpers/probe-unit-fixture.mjs'
 // @ts-expect-error ESM fixture module
 import { memoryFiles } from './helpers/memory-files.mjs'
+import { fixtureKey } from './helpers/fixture-path.js'
 
 beforeEach(() => { probeProcesses.clear() })
 const args = ['--worktree', '/fixture/worktree', '--pattern', 'fixture']
@@ -44,7 +45,7 @@ it('reports a matching process outside every worktree with cwd+ppid+args capture
   expect(result.json.worktrees?.[0]?.status).toBe('idle')
   expect(result.json.unattributed?.length ?? 0).toBeGreaterThan(0)
   expect(entry).toBeDefined()
-  expect(entry?.cwd).toContain('/fixture/elsewhere')
+  expect(fixtureKey(entry!.cwd!)).toBe('/fixture/elsewhere')
   expect(typeof entry?.pid).toBe('number')
   expect(entry?.argsTruncated).toContain('wt-lane-probe-fixture-')
 })
