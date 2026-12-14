@@ -1,93 +1,77 @@
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { afterAll, describe, expect, it } from 'vitest'
-// @ts-expect-error Plain ESM test-support script has no TypeScript declarations.
-import { spawnHeld, stopHeld } from '../../../test-support/held-processes.mjs'
+import { EventEmitter } from 'node:events'
+import { expect, it, vi } from 'vitest'
+// @ts-expect-error Plain ESM test support.
+import { createHeldProcesses } from '../../../test-support/held-processes.mjs'
+import { withoutRealDeps } from './helpers/no-real-deps.js'
 
-const FIXTURE = pathToFileURL(join(import.meta.dirname, '../../../test-support/held-processes.mjs')).href
-const POSIX = process.platform !== 'win32'
-const dirs: string[] = []
-afterAll(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
-
-function scratch(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'wt-held-processes-'))
-  dirs.push(dir)
-  return dir
+function fixture(platform = 'linux') {
+  const events = new EventEmitter()
+  const child = Object.assign(new EventEmitter(), { pid: 42 as number | undefined, exitCode: null as number | null,
+    signalCode: null as string | null, kill: vi.fn() })
+  const spawn = vi.fn(() => child), kill = vi.fn(), on = vi.fn((name: string, listener: () => void) => events.on(name, listener))
+  return { child, events, spawn, kill, on, ...createHeldProcesses({ platform, spawn, kill, on }) }
 }
 
-// A wrapper that starts a keepalive grandchild and writes the grandchild's pid: the shape of
-// `wt-suite-lock run -- node -e …`, whose child outlives a wrapper killed with SIGKILL.
-function wrapperSource(pidFile: string): string {
-  return `const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});require('fs').writeFileSync(${JSON.stringify(pidFile)},String(c.pid));setInterval(()=>{},1000)`
-}
+it.each(['linux', 'darwin', 'win32'])('passes exact spawn arguments and options on %s', platform => withoutRealDeps(() => {
+  const f = fixture(platform), options = { stdio: ['ignore', 'pipe', 'pipe'], detached: false, env: { SENTINEL: 'λ' } }
+  expect(f.spawnHeld('fixture-node', ['--flag', '', 'a b'], options)).toBe(f.child)
+  expect(f.spawn.mock.calls).toEqual([['fixture-node', ['--flag', '', 'a b'], platform === 'win32' ? options : { ...options, detached: true }]])
+  expect(options.detached).toBe(false)
+}))
 
-function alive(pid: number): boolean {
-  try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH' }
-}
+it('keeps default argv and options without consulting external dependencies', () => withoutRealDeps(() => {
+  const f = fixture()
+  f.spawnHeld('fixture-node')
+  expect(f.spawn.mock.calls).toEqual([['fixture-node', [], { detached: true }]])
+}))
 
-// The cap only bounds a hang; every wait below exits on the predicate. Process death of a
-// re-parented grandchild has no event this process can await, so it is polled.
-async function waitFor(predicate: () => boolean, timeoutMs = 15_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs
-  while (!predicate()) {
-    if (Date.now() >= deadline) return false
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-  return true
-}
+it.each(['SIGKILL', 'SIGTERM'])('signals the whole group, including an exited leader, with %s', signal => withoutRealDeps(() => {
+  const f = fixture()
+  f.spawnHeld('fixture-node'); f.child.exitCode = 7; f.child.emit('exit', 7)
+  f.stopHeld(f.child, signal)
+  expect(f.kill.mock.calls).toEqual([[-42, signal]])
+  expect(f.child.kill).not.toHaveBeenCalled()
+}))
 
-async function grandchildOf(pidFile: string): Promise<number> {
-  expect(await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '')).toBe(true)
-  return Number(readFileSync(pidFile, 'utf8'))
-}
+it('uses SIGKILL when the signal is omitted and stops tracking a stopped child', () => withoutRealDeps(() => {
+  const f = fixture()
+  f.spawnHeld('fixture-node'); f.stopHeld(f.child); f.reapHeld(); f.events.emit('exit')
+  expect(f.kill.mock.calls).toEqual([[-42, 'SIGKILL']])
+}))
 
-describe.skipIf(!POSIX)('held test processes (skips: process groups are POSIX-only)', () => {
-  it('stopHeld kills the grandchild a wrapper started, not only the wrapper', async () => {
-    const pidFile = join(scratch(), 'grandchild.pid')
-    const wrapper = spawnHeld(process.execPath, ['-e', wrapperSource(pidFile)], { stdio: 'ignore' })
-    const grandchild = await grandchildOf(pidFile)
-    const exited = new Promise((resolve) => wrapper.once('exit', resolve))
-    stopHeld(wrapper)
-    await exited
-    expect(await waitFor(() => !alive(grandchild)), `grandchild ${grandchild} survived stopHeld`).toBe(true)
-  })
+it('does not signal a child without a pid', () => withoutRealDeps(() => {
+  const f = fixture(); f.child.pid = undefined
+  f.spawnHeld('fixture-node'); f.stopHeld(f.child); f.reapHeld()
+  expect(f.kill).not.toHaveBeenCalled()
+}))
 
-  let leftBehind = 0
-  it('leaves a held wrapper running at the end of a test (setup for the next case)', async () => {
-    const pidFile = join(scratch(), 'left.pid')
-    spawnHeld(process.execPath, ['-e', wrapperSource(pidFile)], { stdio: 'ignore' })
-    leftBehind = await grandchildOf(pidFile)
-    expect(alive(leftBehind)).toBe(true)
-  })
+it.each(['ESRCH', 'EPERM'])('only suppresses a gone group error (%s)', code => withoutRealDeps(() => {
+  const f = fixture(), error = Object.assign(new Error(code), { code })
+  f.kill.mockImplementation(() => { throw error })
+  if (code === 'ESRCH') expect(() => f.stopHeld(f.child)).not.toThrow()
+  else expect(() => f.stopHeld(f.child)).toThrow(error)
+}))
 
-  it('reaps what the previous test left running, in the afterEach of the shared setup', async () => {
-    expect(leftBehind).toBeGreaterThan(0)
-    expect(await waitFor(() => !alive(leftBehind)), `grandchild ${leftBehind} survived the previous test's teardown`).toBe(true)
-  })
+it.each(['live', 'exited', 'signalled'])('only kills a live direct child on Windows (%s)', state => withoutRealDeps(() => {
+  const f = fixture('win32')
+  if (state === 'exited') f.child.exitCode = 9
+  if (state === 'signalled') f.child.signalCode = 'SIGTERM'
+  f.stopHeld(f.child)
+  expect(f.child.kill.mock.calls).toEqual(state === 'live' ? [['SIGKILL']] : [])
+  expect(f.kill).not.toHaveBeenCalled()
+}))
 
-  it('reaps held processes when the process that spawned them exits', async () => {
-    const pidFile = join(scratch(), 'exit.pid')
-    const script = `import {spawnHeld} from ${JSON.stringify(FIXTURE)};import {existsSync,readFileSync} from 'node:fs';spawnHeld(process.execPath,['-e',${JSON.stringify(wrapperSource(pidFile))}],{stdio:'ignore'});const t=setInterval(()=>{if(existsSync(${JSON.stringify(pidFile)})&&readFileSync(${JSON.stringify(pidFile)},'utf8')!==''){clearInterval(t);process.exit(0)}},20)`
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20_000 })
-    expect(result.status, result.stderr).toBe(0)
-    const grandchild = Number(readFileSync(pidFile, 'utf8'))
-    expect(await waitFor(() => !alive(grandchild)), `grandchild ${grandchild} survived its spawner's exit`).toBe(true)
-  }, 45_000)
+it('forgets a Windows child after its exit event', () => withoutRealDeps(() => {
+  const f = fixture('win32')
+  f.spawnHeld('fixture-node'); f.child.emit('exit', 0); f.reapHeld()
+  expect(f.child.kill).not.toHaveBeenCalled()
+}))
 
-  it('stopHeld is a no-op for a group that is already gone', async () => {
-    const child = spawnHeld(process.execPath, ['-e', ''], { stdio: 'ignore' })
-    await new Promise((resolve) => child.once('exit', resolve))
-    expect(() => stopHeld(child)).not.toThrow()
-  })
-
-  it('passes spawn options through, so a caller can still pipe output', async () => {
-    const child = spawnHeld(process.execPath, ['-e', 'process.stdout.write("held ok")'], { stdio: ['ignore', 'pipe', 'pipe'] })
-    let out = ''
-    child.stdout!.on('data', (chunk: Buffer) => { out += String(chunk) })
-    await new Promise((resolve) => child.once('close', resolve))
-    expect(out).toBe('held ok')
-  })
-})
+it('installs one exit hook and continues reaping after one signal fails', () => withoutRealDeps(() => {
+  const f = fixture(), second = Object.assign(new EventEmitter(), { pid: 43 })
+  f.spawn.mockReturnValueOnce(f.child).mockReturnValueOnce(second as typeof f.child)
+  f.kill.mockImplementationOnce(() => { throw Error('denied') })
+  f.spawnHeld('first'); f.spawnHeld('second'); f.events.emit('exit'); f.reapHeld()
+  expect(f.on.mock.calls.map(([name]: [string, ...unknown[]]) => name)).toEqual(['exit'])
+  expect(f.kill.mock.calls).toEqual([[-42, 'SIGKILL'], [-43, 'SIGKILL']])
+}))
