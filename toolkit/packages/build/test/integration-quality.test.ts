@@ -1,19 +1,48 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 // @ts-expect-error Node ESM host module
-import { certifiedIndexDifference, cleanupCertification } from '../../../../plugin/bin/lib/host/integration-quality.mjs'
+import { certifiedIndexDifference, cleanupCertification, prepareCertification } from '../../../../plugin/bin/lib/host/integration-quality.mjs'
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(), execFileSync: vi.fn(),
 }))
+vi.mock('node:os', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:os')>()
+  return { ...original, tmpdir: vi.fn(original.tmpdir) }
+})
 const execute = vi.mocked(execFileSync)
 const roots: string[] = []
 afterEach(() => {
   execute.mockReset()
+  vi.mocked(tmpdir).mockClear()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+it('canonicalizes an aliased temporary directory before registering and removing its own certification checkout', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'wt-quality-alias-')); roots.push(temp)
+  const actual = join(temp, 'actual'); mkdirSync(actual)
+  const alias = join(temp, 'alias'); symlinkSync(actual, alias, 'junction')
+  const root = join(temp, 'repository'); mkdirSync(root)
+  const manifest = JSON.stringify({ scripts: { quality: 'node quality.mjs' } })
+  writeFileSync(join(root, 'package.json'), manifest)
+  vi.mocked(tmpdir).mockReturnValueOnce(alias)
+  const additions: string[] = []
+  const runner = (_program: string, args: string[]) => {
+    const checkout = args.at(-2)!
+    mkdirSync(checkout)
+    additions.push(checkout)
+    writeFileSync(join(checkout, 'package.json'), manifest)
+    return { status: 0, stdout: '' }
+  }
+  const certification = prepareCertification(root, runner, 'HEAD')
+  const canonicalCheckout = (realpathSync.native ?? realpathSync)(certification.checkout)
+  execute.mockReturnValue('')
+  cleanupCertification({ certification })
+  expect(additions, 'Git registration must receive the canonical checkout spelling').toEqual([canonicalCheckout])
+  expect(execute.mock.calls[0]?.[1]?.at(-1), 'Git removal must use the same canonical checkout').toBe(canonicalCheckout)
 })
 
 it('uses the same absolute Git executable for every certified index operation', () => {

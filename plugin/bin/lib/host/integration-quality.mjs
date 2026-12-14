@@ -21,7 +21,8 @@ function integrationQualityDirectory(root) {
 }
 export function prepareCertification(root, runner, base) {
   const directory = integrationQualityDirectory(root)
-  const temp = mkdtempSync(path.join(tmpdir(), 'wt-certification-'))
+  // Git records canonical worktree paths; native realpath also expands Windows 8.3 temp aliases.
+  const temp = (realpathSync.native ?? realpathSync)(mkdtempSync(path.join(tmpdir(), 'wt-certification-')))
   const checkout = path.join(temp, 'target')
   const certification = { root, temp, checkout, directory: path.join(checkout, path.relative(root, directory)), nonce: randomUUID() }
   try {

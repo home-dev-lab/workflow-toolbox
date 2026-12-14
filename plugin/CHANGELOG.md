@@ -36,6 +36,9 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   than five seconds after the holder recorded itself (the tolerance absorbs clock differences).
   `status` no longer reports such a holder as stale, and `release` without `--force` no longer
   removes it. Waiters from older releases still reclaim by age on Windows.
+- Lane integration on Windows no longer fails to remove its own certification checkout when the temp
+  directory is reached through an 8.3 short path (the checkout path is now canonicalized before Git
+  registers it).
 
 ## [0.205.0] - 2026-12-11
 
