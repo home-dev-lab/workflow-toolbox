@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { execFileSync, spawn } from '../../../test-support/bounded-hook-spawn.mjs'
+import { execFileSync, scheduleScriptEvent as setTimeout } from '../../../test-support/synchronous-script.js'
 import {
   chmodSync,
   existsSync,
@@ -12,8 +12,8 @@ import {
   unlinkSync,
   utimesSync,
   writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+  tmpdir,
+} from '../../../test-support/memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -112,26 +112,9 @@ function runCheck(subagentsDir: string, options: RunOptions): Verdict {
   }
 }
 
-// Async variant — needed only by the retry tests, where the TEST process must write a
-// fixture file WHILE the checker's own process is mid-poll. execFileSync would block the
-// test process for the whole duration, making that impossible.
+// Preserve the asynchronous caller shape; the synthetic sleep advances scheduled fixture events.
 function runCheckAsync(subagentsDir: string, options: RunOptions): Promise<Verdict> {
-  const args = buildArgs(subagentsDir, options)
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
-    let stdout = ''
-    child.stdout.on('data', (chunk) => {
-      stdout += String(chunk)
-    })
-    child.on('error', reject)
-    child.on('close', (code) => {
-      try {
-        resolvePromise({ exitCode: code ?? 2, stdout, json: JSON.parse(stdout) as Verdict['json'] })
-      } catch (error) {
-        reject(error)
-      }
-    })
-  })
+  return Promise.resolve(runCheck(subagentsDir, options))
 }
 
 async function withTempSubagentsDirAsync(run: (dir: string) => Promise<void>): Promise<void> {

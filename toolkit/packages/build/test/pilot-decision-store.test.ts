@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join, posix, win32 } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { fileEvent } from './helpers/file-event.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { bindPilotDecision, decidePilotRun, displayedDecisionStateRoot, initializePilotDecisionStore, pilotDecisionCommand, pilotDecisionStateRoot, readPilotDecisions, registerPilotDecisionRequest, unregisterPilotDecisionRequest } from '../../../../plugin/bin/lib/host/pilot-decision-store.mjs'
 
@@ -355,7 +356,10 @@ describe('pilot parent decision store', () => {
         return childJson(spawn(process.execPath, [PROCESS, file, root, runId, index === 16 ? 'fallback' : 'parent', gate, label, process.env.WT_DECISION_MUTANT || '']), label)
       })
       const markersReady = () => Array.from({ length: 17 }, (_, index) => existsSync(`${gate}.${index}.ready`)).every(Boolean)
-      await startWhenReady(markersReady, children, () => new Promise((resolve) => setTimeout(resolve, 5)), () => writeFileSync(gate, ''))
+      const ready = fileEvent(root, markersReady)
+      const pause = () => Promise.race([ready.promise, ...children.map(child => child.then(() => {}, () => {}))])
+      try { await startWhenReady(markersReady, children, pause, () => writeFileSync(gate, '')) }
+      finally { ready.close() }
       const results = await Promise.all(children)
       const winners = results.filter((result) => !result.loser)
       expect(winners, `iteration ${iteration}`).toHaveLength(1)
@@ -375,8 +379,9 @@ describe('pilot parent decision store', () => {
     const file = initializePilotDecisionStore('crash', { root })
     registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: Date.now() + 60_000 })
     const ready = join(root, 'ready')
+    const readyEvent = fileEvent(root, () => existsSync(ready))
     const child = spawn(process.execPath, [PROCESS, file, root, 'crash', 'ready', ready])
-    while (!existsSync(ready)) await new Promise((resolve) => setTimeout(resolve, 5))
+    try { await readyEvent.promise } finally { readyEvent.close() }
     child.kill('SIGKILL')
     await new Promise((resolve) => child.on('exit', resolve))
     const start = Date.now()

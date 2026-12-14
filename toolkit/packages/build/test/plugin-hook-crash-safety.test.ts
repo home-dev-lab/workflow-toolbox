@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,6 +6,7 @@ import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sealRuleNarrative, sealRuleNarrativeFile } from '../../../test-support/rule-narrative-stub.js'
 import { producerCompletion } from './helpers/producer-completion.js'
+import { fileEvent } from './helpers/file-event.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const fileSeal = sealRuleNarrativeFile()
@@ -689,8 +690,13 @@ async function assertSweepWorkerExited(file: string): Promise<void> {
   const marker = join(sandbox.root, 'worker-exited')
   const release = join(sandbox.root, 'worker-release')
   const preload = `if (process.argv[1]?.endsWith('worker.mjs')) {
-    const { existsSync, writeFileSync } = await import('node:fs')
-    while (!existsSync(process.env.WT_SWEEP_WORKER_RELEASE)) await new Promise(resolve => setTimeout(resolve, 20))
+    const { existsSync, writeFileSync, watch } = await import('node:fs')
+    const { dirname } = await import('node:path')
+    await new Promise(resolve => {
+      const inspect = () => { if (existsSync(process.env.WT_SWEEP_WORKER_RELEASE)) { watcher.close(); resolve() } }
+      const watcher = watch(dirname(process.env.WT_SWEEP_WORKER_RELEASE), inspect)
+      inspect()
+    })
     process.on('exit', () => writeFileSync(process.env.WT_SWEEP_WORKER_EXIT, 'exited'))
   }`
   sandbox.env.WT_SWEEP_WORKER_EXIT = marker
@@ -705,7 +711,8 @@ async function assertSweepWorkerExited(file: string): Promise<void> {
   } finally {
     // A red run also lets the observed worker finish, rather than deleting under it.
     writeFileSync(release, 'released')
-    await vi.waitUntil(() => existsSync(marker), { timeout: 15_000 })
+    const completion = fileEvent(sandbox.root, () => existsSync(marker))
+    try { await completion.promise } finally { completion.close() }
     cleanupSandbox(sandbox)
   }
 }

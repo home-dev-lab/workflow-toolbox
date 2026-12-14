@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawn, type ChildProcess, type ChildProcessByStdio } from 'node:child_process'
+import type { ChildProcess, ChildProcessByStdio } from 'node:child_process'
+import { spawn, setTimeout, clearTimeout, setInterval, clearInterval } from '../../../test-support/virtual-watcher.js'
 import {
   existsSync,
   mkdirSync,
@@ -9,8 +10,10 @@ import {
   symlinkSync,
   utimesSync,
   writeFileSync,
-} from 'node:fs'
-import os from 'node:os'
+} from '../../../test-support/memory-files.js'
+import { tmpdir } from '../../../test-support/memory-files.js'
+import { FixtureDate as Date, loadScriptModule, scriptContext } from '../../../test-support/async-script.js'
+import { existsSync as committedExists } from 'node:fs'
 import type { Readable } from 'node:stream'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,7 +23,11 @@ import { fileURLToPath } from 'node:url'
 // can resolve. Narrow, explicit suppression of TS7016 is the same pattern used by
 // stop-correlation.test.ts for the same out-of-project plain-JS reason.
 // @ts-expect-error TS7016 -- liveness.mjs has no declaration file (see note above)
-import { defaultLivenessDir, sanitizeLivenessKey, validateLivenessRecord, readLivenessRecord, worktreeRecentlyActive } from '../../../../plugin/bin/lib/liveness.mjs'
+import type * as Liveness from '../../../../plugin/bin/lib/liveness.mjs'
+const { defaultLivenessDir, sanitizeLivenessKey, validateLivenessRecord, readLivenessRecord, worktreeRecentlyActive } = loadScriptModule(
+  fileURLToPath(new URL('../../../../plugin/bin/lib/liveness.mjs', import.meta.url)), scriptContext({}, [], () => {}, () => {}),
+) as typeof Liveness
+const os = { tmpdir }
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const ARC_WATCH = path.join(REPO_ROOT, 'plugin/bin/wt-arc-watch.mjs')
@@ -62,7 +69,6 @@ async function runIdleRegistryScenario(records: unknown[], runForMs = 11_000): P
 
   const child = spawn(process.execPath, [ARC_WATCH, '--project', projectDir, '--poll', '5'], {
     env: {
-      ...process.env,
       HOME: home,
       CLAUDE_CONFIG_DIR: configDir,
       CLAUDE_CODE_SESSION_ID: sessionId,
@@ -285,7 +291,6 @@ async function runWatchScenario(options: WatchScenarioOptions = {}): Promise<str
   }
   if (!s.manualTranscript && !s.transcriptAfterArm) prepareTranscript()
   const env = {
-    ...process.env,
     HOME: home,
     CLAUDE_CONFIG_DIR: configDir,
     CLAUDE_CODE_SESSION_ID: '',
@@ -1385,6 +1390,6 @@ describe('arc wake filtering safety: observer transcripts', () => {
 
 describe('test harness sanity', () => {
   it('uses the real watcher script path', () => {
-    expect(existsSync(ARC_WATCH)).toBe(true)
+    expect(committedExists(ARC_WATCH)).toBe(true)
   })
 })

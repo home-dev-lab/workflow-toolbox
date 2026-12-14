@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { sealRuleNarrative, sealRuleNarrativeFile } from '../../../test-support/rule-narrative-stub.js'
 import { runSplitChild } from '../../../../plugin/bin/lib/rule-narrative-split.mjs'
+import { fileEvent } from './helpers/file-event.js'
 
 // Up to four sequential hook invocations, followed by teardown.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
@@ -253,11 +254,9 @@ describe.skipIf(process.platform === 'win32')('rule narrative hook', { timeout: 
       env, signal: controller.signal })
     let record: { pid: number; grandchild: number } | undefined
     try {
-      const readyUntil = Date.now() + 15000
-      while (Date.now() < readyUntil && !record) {
-        await new Promise(resolve => setTimeout(resolve, 10))
-        if (existsSync(env.TEST_RULE_STUB_RECORD!)) record = JSON.parse(readFileSync(env.TEST_RULE_STUB_RECORD!, 'utf8'))
-      }
+      const ready = fileEvent(f.root, () => existsSync(env.TEST_RULE_STUB_RECORD!))
+      try { await ready.promise } finally { ready.close() }
+      record = JSON.parse(readFileSync(env.TEST_RULE_STUB_RECORD!, 'utf8'))
       expect(record?.grandchild).toBeGreaterThan(0)
       const stat = `/proc/${record!.grandchild}/stat`
       if (!existsSync(stat)) context.skip('Grandchild liveness assertion requires readable /proc/<pid>/stat; unavailable on this host.')
