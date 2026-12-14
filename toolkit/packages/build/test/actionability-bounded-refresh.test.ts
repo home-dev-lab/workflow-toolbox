@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
+// @ts-expect-error runtime module
+import { collectCompleteCards } from '../../../../plugin/bin/lib/actionability-board-collect.mjs'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BIN = join(ROOT, 'plugin/bin')
@@ -125,13 +127,6 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
   p.env = { ...p.env, WT_ACTIONABLE_REFRESH_BIN: path } as typeof p.env
   return path
 }
-function collect(p: Project, source: string) {
-  const result = run(`import { collectCompleteCards } from ${JSON.stringify(pathToFileURL(REFRESH).href)};
-    ${source}`, p)
-  expect(result.status, result.stderr).toBe(0)
-  return JSON.parse(result.stdout)
-}
-
   it('bounded actionability producer: writes a snapshot from a ten MiB spilled board payload', () => {
     const p = project()
     const path = join(p.root, 'board-spill.json')
@@ -273,61 +268,70 @@ function collect(p: Project, source: string) {
 
 // Stable board acquisition.
   for (const shape of ['empty', 'duplicate', 'missing', 'over-count']) {
-    it(`retries an unstable ${shape} scan from offset zero`, () => {
-      const p = project()
-      expect(collect(p, `let scans = 0; const shape = ${JSON.stringify(shape)};
-        const result = await collectCompleteCards(async (offset, limit) => { scans++;
+    it(`retries an unstable ${shape} scan from offset zero`, async () => {
+      let scans = 0
+      const result = await collectCompleteCards(async (offset: number, limit: number) => {
+          expect([offset, limit]).toEqual([0, 5000]); scans++
           if (scans === 1) { const cards = shape === 'empty' ? [] : shape === 'missing' ? [{}] : [{ id: '1' }, { id: '1' }];
             return { offset, total: shape === 'over-count' || shape === 'missing' ? 1 : 2, cards } }
-          return { offset, total: 1, cards: [{ id: '1' }] } });
-        process.stdout.write(JSON.stringify({ count: result.length, scans }))`)).toEqual({ count: 1, scans: 2 })
+          return { offset, total: 1, cards: [{ id: '1' }] }
+      })
+      expect({ count: result.length, scans }).toEqual({ count: 1, scans: 2 })
     })
   }
-  it('reads a board of this size in one 5000-card page', () => {
-    const p = project()
-    expect(collect(p, `const calls = []; const cards = Array.from({ length: 2481 }, (_, i) => ({ id: String(i) }));
-      const result = await collectCompleteCards(async (offset, limit) => { calls.push([offset, limit]);
-        return { offset, total: cards.length, cards: cards.slice(offset, offset + limit) } });
-      process.stdout.write(JSON.stringify({ count: result.length, calls }))`)).toEqual({ count: 2481, calls: [[0, 5000]] })
+  it('reads a board of this size in one 5000-card page', async () => {
+    const calls: number[][] = [], cards = Array.from({ length: 2481 }, (_, i) => ({ id: String(i) }))
+    const result = await collectCompleteCards(async (offset: number, limit: number) => {
+      calls.push([offset, limit])
+      return { offset, total: cards.length, cards: cards.slice(offset, offset + limit) }
+    })
+    expect({ count: result.length, calls }).toEqual({ count: 2481, calls: [[0, 5000]] })
   })
 
-  it('restarts a moving total and accepts two agreeing complete scans', () => {
-    const p = project()
-    expect(collect(p, `let scans = 0; const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i) }));
-      const result = await collectCompleteCards(async (offset, limit) => { if (offset === 0) scans++;
-        return { offset, total: scans === 1 && offset > 0 ? 5002 : 5001, cards: cards.slice(offset, offset + limit) } });
-      process.stdout.write(JSON.stringify({ count: result.length, scans }))`)).toEqual({ count: 5001, scans: 3 })
+  it('restarts a moving total and accepts two agreeing complete scans', async () => {
+    let scans = 0
+    const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i) })), calls: number[][] = []
+    const result = await collectCompleteCards(async (offset: number, limit: number) => {
+      calls.push([offset, limit]); if (offset === 0) scans++
+      return { offset, total: scans === 1 && offset > 0 ? 5002 : 5001, cards: cards.slice(offset, offset + limit) }
+    })
+    expect({ count: result.length, scans }).toEqual({ count: 5001, scans: 3 })
+    expect(calls).toEqual([[0, 5000], [5000, 5000], [0, 5000], [5000, 5000], [0, 5000], [5000, 5000]])
   })
 
-  it('a same-total list move requires a third agreeing scan', () => {
-    const p = project()
-    expect(collect(p, `let scans = 0; const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i), listId: 'next' }));
-      const result = await collectCompleteCards(async (offset, limit) => { if (offset === 0) scans++;
-        if (scans === 1 && offset > 0) cards[0].listId = 'done';
-        const page = cards.slice(offset, offset + limit).map(card => ({ ...card }));
-        return { offset, total: cards.length, cards: page } });
-      process.stdout.write(JSON.stringify({ listId: result[0].listId, scans }))`)).toEqual({ listId: 'done', scans: 3 })
+  it('a same-total list move requires a third agreeing scan', async () => {
+    let scans = 0
+    const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i), listId: 'next' }))
+    const result = await collectCompleteCards(async (offset: number, limit: number) => {
+      expect(limit).toBe(5000); if (offset === 0) scans++
+      if (scans === 1 && offset > 0) cards[0]!.listId = 'done'
+      return { offset, total: cards.length, cards: cards.slice(offset, offset + limit).map(card => ({ ...card })) }
+    })
+    expect({ listId: result[0].listId, scans }).toEqual({ listId: 'done', scans: 3 })
   })
 
-  it('a board that keeps changing fails plainly after three scans', () => {
-    const p = project()
-    expect(collect(p, `let scans = 0; const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i) }));
-      try { await collectCompleteCards(async (offset, limit) => { if (offset === 0) scans++;
-        return { offset, total: cards.length, cards: cards.slice(offset, offset + limit).map(card => ({ ...card, updatedAt: scans })) } }) }
-      catch (error) { process.stdout.write(JSON.stringify({ scans, message: error.message })) }`)).toMatchObject({ scans: 3,
-        message: expect.stringContaining('board kept changing over 3 scans') })
+  it('a board that keeps changing fails plainly after three scans', async () => {
+    let scans = 0
+    const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i) }))
+    const result = collectCompleteCards(async (offset: number, limit: number) => {
+      expect(limit).toBe(5000); if (offset === 0) scans++
+      return { offset, total: cards.length, cards: cards.slice(offset, offset + limit).map(card => ({ ...card, updatedAt: scans })) }
+    })
+    await expect(result).rejects.toThrow('board kept changing over 3 scans')
+    expect(scans).toBe(3)
   })
 
   for (const field of ['updatedAt', 'description']) {
-    it(`detects a changed ${field} across complete scans`, () => {
-      const p = project()
-      expect(collect(p, `let scans = 0; const field = ${JSON.stringify(field)};
-        const source = Array.from({ length: 5001 }, (_, i) => ({ id: String(i), listId: 'next', updatedAt: 'old', description: 'old' }));
-        const result = await collectCompleteCards(async (offset, limit) => { if (!offset) scans++;
+    it(`detects a changed ${field} across complete scans`, async () => {
+      let scans = 0
+      const source = Array.from({ length: 5001 }, (_, i) => ({ id: String(i), listId: 'next', updatedAt: 'old', description: 'old' }))
+      const result = await collectCompleteCards(async (offset: number, limit: number) => {
+          expect(limit).toBe(5000); if (!offset) scans++
           const cards = source.slice(offset, offset + limit).map(card => ({ ...card }));
-          if (scans > 1 && !offset) cards[0][field] = 'new-value';
-          return { offset, total: source.length, cards } });
-        process.stdout.write(JSON.stringify({ value: result[0][field], scans }))`)).toEqual({ value: 'new-value', scans: 3 })
+          if (scans > 1 && !offset) cards[0]![field as 'updatedAt' | 'description'] = 'new-value'
+          return { offset, total: source.length, cards }
+      })
+      expect({ value: result[0][field], scans }).toEqual({ value: 'new-value', scans: 3 })
     })
   }
 // Unrefreshable readings and detached refresh.
