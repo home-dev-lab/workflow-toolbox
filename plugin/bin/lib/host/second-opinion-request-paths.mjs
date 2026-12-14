@@ -1,5 +1,7 @@
 import { quoteRemedyWord } from '../remedy-quote.mjs'
 import { laneSandboxReadRemedyAllowed } from './lane-sandbox.mjs'
+import { existsSync, statSync } from 'node:fs'
+import path from 'node:path'
 
 // `~/x` becomes `<home>/x` by concatenation: path.join would fold a `..` that the kernel resolves
 // through a symlink, and so check a different file than the one the reviewer would open.
@@ -45,17 +47,33 @@ function spellingsFrom(line, start, home) {
   return [...new Set(spellings)].filter((value) => value !== '/')
 }
 
-export function requestNamedPaths(text, home) {
+export function requestNamedPaths(text, home, repo) {
   const candidates = []
+  const starts = repo ? /(?:~\/|\.{1,2}\/|\/|[\w.-]+\/|(?<=[`'"])[\w-]+\.[a-zA-Z][\w.-]*)/g : START
   for (const line of text.split(/\r?\n/)) {
-    for (const match of line.matchAll(START)) {
+    for (const match of line.matchAll(starts)) {
       if (NOT_A_START_AFTER.test(line[match.index - 1] ?? '')) continue
       if (match[0] === '/' && line[match.index - 1] === '~') continue
       const spellings = spellingsFrom(line, match.index, home)
-      if (spellings.length) candidates.push(spellings)
+      if (spellings.length) candidates.push(spellings.map((value) => repo && !path.isAbsolute(value) ? `${repo}${path.sep}${value}` : value))
     }
   }
   return [...new Map(candidates.map((entry) => [entry.join('\0'), entry])).values()]
+}
+
+// Resolve longest existing spellings against the source before rewriting: an untracked source file
+// still exists there, even though the snapshot deliberately omitted it. Relative paths use --repo.
+export function snapshotRequestPathRefusal(snapshot, text, home = '') {
+  const missing = []
+  for (const variants of requestNamedPaths(text, home, snapshot.originalRepo)) {
+    const named = variants.find((value) => existsSync(value))
+    if (!named) continue
+    const relative = path.relative(snapshot.originalRepo, named)
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue
+    if (statSync(named).isFile() && !existsSync(snapshot.rewrite(named))) missing.push(named)
+  }
+  if (!missing.length) return null
+  return `SNAPSHOT_REQUEST_PATH: the request names ${[...new Set(missing)].join(', ')} absent from snapshot. Only Git-tracked files travel; add the required files with git add -- <path> and re-run, or change the request to name tracked inputs.`
 }
 
 export function unreadEscape(value, home) {

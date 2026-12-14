@@ -1,4 +1,7 @@
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { posix } from 'node:path'
+const { basename, join, sep } = posix
+const resolve = (...parts: string[]) => posix.resolve(...parts.map(file => file.replace(/\\/g, '/').replace(/^[A-Za-z]:\//, '/')))
+const dirname = (file: string) => posix.dirname(resolve(file))
 
 type Inode = { bytes: Buffer; mode: number; kind: 'file' | 'dir' | 'link'; target?: string; mtimeMs: number }
 const files = new Map<string, Inode>()

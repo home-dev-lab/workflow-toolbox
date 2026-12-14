@@ -21,6 +21,8 @@ const GLOBALS_DTS = path.resolve(__dirname, '../../runtime/globals.d.ts')
 // CompilerOptions that match how the glue snippet will be consumed:
 // strict, noEmit, ES2022, ESNext modules, bundler resolution.
 const COMPILER_OPTIONS: ts.CompilerOptions = {
+  types: [],
+  lib: ['lib.es2022.d.ts'],
   strict: true,
   noEmit: true,
   target: ts.ScriptTarget.ES2022,
@@ -29,6 +31,9 @@ const COMPILER_OPTIONS: ts.CompilerOptions = {
 }
 
 const snippets = new Map<string, string>()
+// These are real compiler integration checks. Exclude ambient installed @types;
+// they are not part of the sandbox contract and can dwarf the declaration graph.
+const COMPILER_INTEGRATION_MS = 120_000
 
 function writeTmp(content: string, suffix = '.ts'): string {
   const file = path.resolve('/virtual', `snippet-${snippets.size}${suffix}`)
@@ -81,7 +86,7 @@ describe('globals-typecheck — positive: glue snippet typechecks', () => {
     const diagnostics = getDiagnostics(snippetFile)
 
     expect(diagnostics).toHaveLength(0)
-  })
+  }, COMPILER_INTEGRATION_MS)
 
   it('globals.d.ts itself compiles without errors', () => {
     // A minimal snippet that just imports — verifies the .d.ts is self-consistent
@@ -94,7 +99,7 @@ describe('globals-typecheck — positive: glue snippet typechecks', () => {
       d => d.file?.fileName === GLOBALS_DTS,
     )
     expect(globalsErrors).toHaveLength(0)
-  })
+  }, COMPILER_INTEGRATION_MS)
 })
 
 // ---------------------------------------------------------------------------
@@ -112,7 +117,7 @@ describe('globals-typecheck — negative: bogus global produces diagnostic', () 
     const diagnostics = getDiagnostics(snippetFile)
 
     expect(diagnostics.length).toBeGreaterThan(0)
-  })
+  }, COMPILER_INTEGRATION_MS)
 
   it('diagnostic message mentions zzyzx', () => {
     const snippet = [
@@ -127,5 +132,5 @@ describe('globals-typecheck — negative: bogus global produces diagnostic', () 
       ts.flattenDiagnosticMessageText(d.messageText, '\n'),
     )
     expect(messages.some(m => m.includes('zzyzx'))).toBe(true)
-  })
+  }, COMPILER_INTEGRATION_MS)
 })

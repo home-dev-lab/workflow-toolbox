@@ -1,5 +1,6 @@
 import { assert } from './unit-host.mjs'
 import path from 'node:path'
+import { virtualFixturePaths as fixturePaths } from '../../../../test-support/fixture-paths.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { unitHost } from './unit-host.mjs'
 export { assert } from './unit-host.mjs'
@@ -30,13 +31,13 @@ export function fixture(_t, startMs) {
   active = launcherHost(startMs === undefined ? {} : { clock: { value: startMs } })
   fs.mkdirSync('/tmp', { recursive: true })
   const root = fs.mkdtempSync('/tmp/launcher-event-')
-  const stateRoot = path.join(root, 'host'), livenessDir = path.join(root, 'live')
+  const stateRoot = fixturePaths.join(root, 'host'), livenessDir = fixturePaths.join(root, 'live')
   fs.mkdirSync(stateRoot); fs.mkdirSync(livenessDir)
   const options = { stateRoot, livenessDir, now: active.clock.value }
   options.monotonicClock = () => options.now
   const record = { owner: 'session', ownerSessionId: 'session', launcherAgentId: 'delegate',
     runId: '10-20', worktree: root, state: 'exited', exitedAt: new Date(options.now).toISOString(), exit: 0 }
-  return { root, options, record, host: active, box: path.join(root, 'wt-launcher-events', 'delegate') }
+  return { root, options, record, host: active, box: fixturePaths.join(root, 'wt-launcher-events', 'delegate') }
 }
 
 export function live(f, complete = false) {

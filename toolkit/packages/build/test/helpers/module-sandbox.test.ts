@@ -1,13 +1,15 @@
 import { expect, it } from 'vitest'
 import { moduleSandbox } from './module-sandbox.js'
+import { fixturePaths } from '../../../../test-support/fixture-paths.mjs'
 
 it('executes the real entry, keeps import metadata and caches one module instance', () => {
   const calls: string[] = []
   const sandbox = moduleSandbox({ 'node:fs': { writeFileSync: (file: string, text: string) => calls.push(`${file}:${text}`) } }, {},
     () => "import {writeFileSync} from 'node:fs'; export const url=import.meta.url; writeFileSync('out','entry')")
-  const first = sandbox.load('/fixture/entry.mjs')
-  expect(first.url).toBe('file:///fixture/entry.mjs')
-  expect(sandbox.load('/fixture/entry.mjs')).toBe(first)
+  const fixture = fixturePaths()
+  const first = sandbox.load(fixture.file('entry.mjs'))
+  expect(first.url).toBe(fixture.url('entry.mjs').href)
+  expect(sandbox.load(fixture.file('entry.mjs'))).toBe(first)
   expect(calls).toEqual(['out:entry'])
 })
 

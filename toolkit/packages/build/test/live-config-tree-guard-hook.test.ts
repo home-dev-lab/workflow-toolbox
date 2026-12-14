@@ -5,14 +5,16 @@
 import { spawnSync, files, process } from './helpers/hook-unit-host.mjs'
 const { existsSync, mkdtempSync, mkdirSync, rmSync } = files
 const tmpdir = () => '/tmp'
-import { join, sep } from 'node:path'
+import { join as nativeJoin } from 'node:path'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+const { join, sep } = virtualPath()
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error -- plain .mjs host module without type declarations
 import { foldsPathCase, nativeDrivePath } from '../../../../plugin/bin/lib/host/live-config-tree-host.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-live-config-tree-guard-hook.mjs')
+const HOOK = nativeJoin(REPO_ROOT, 'plugin/bin/wt-live-config-tree-guard-hook.mjs')
 
 // On Windows the commands run in Git Bash, which reads an unquoted backslash as an escape: a
 // command spells a Windows path with forward slashes, the form Git Bash passes through intact.

@@ -17,7 +17,7 @@ function fixtureHost(env, cwd) {
   const child = unitHost({ fs: files, env, clock: { get value() { return now } } })
   child.process.cwd = () => cwd
   child.spawn = (binary, args, options) => {
-    if (binary !== '/node' || !args[0].endsWith('/wt-spawn-registry-scan.mjs')) throw new Error('unexpected command')
+    if (binary !== '/node' || path.basename(args[0]) !== 'wt-spawn-registry-scan.mjs') throw new Error('unexpected command')
     if (options.encoding !== 'utf8' || options.timeout !== 10_000) throw new Error('unexpected scan options')
     return invoke(args[0], args.slice(1), { env, cwd })
   }

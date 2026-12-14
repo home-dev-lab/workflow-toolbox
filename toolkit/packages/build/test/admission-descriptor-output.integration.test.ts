@@ -54,6 +54,8 @@ function fixture(launcher: Launcher, descriptor: number, platform: string = proc
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'admission-descriptors-')))
   roots.push(root)
   const repo = join(root, 'repo'); mkdirSync(repo)
+  // A reviewed repository holds at least one file: an empty snapshot is refused before descriptor isolation runs.
+  writeFileSync(join(repo, 'README.md'), 'fixture repository')
   const request = join(root, 'request.md'); writeFileSync(request, 'Review this repository.')
   const input = join(root, 'tasks.json'); writeFileSync(input, JSON.stringify([{ id: 'task', prompt: 'Review this repository.' }]))
   const policy = join(root, 'policy # space.mjs')

@@ -67,6 +67,35 @@ it('publishes a named Git refusal before policy or model launch', () => {
   expect(readFileSync(f.out, 'utf8')).not.toContain('SNAPSHOT_FALLBACK:')
 })
 
+it.each(['empty', 'missing'] as const)('publishes a terminal %s snapshot refusal before policy or model launch', mode => {
+  const f = fixture('throw new Error("policy must not run")')
+  const selection = mode === 'empty' ? [] : [['request.md']]
+  if (mode === 'missing') {
+    writeFileSync(join(f.repo, 'untracked.md'), 'omitted input')
+    writeFileSync(f.request, `Review ${join(f.repo, 'untracked.md')}`)
+  }
+  const loader = readFileSync(f.loader, 'utf8').replace('export async function load', 'async function originalLoad')
+  writeFileSync(f.loader, loader + `
+    export async function load(url, context, next) {
+      if (url.endsWith('/host/admission-snapshot-git.mjs')) return {
+        format: 'module', shortCircuit: true,
+        source: ${JSON.stringify(`export async function trackedSnapshotPaths() { return ${JSON.stringify(selection)} }`)}
+      };
+      return originalLoad(url, context, next);
+    }`)
+  expectRefusal(f, f.module, mode === 'empty' ? 'SNAPSHOT_EMPTY:' : 'SNAPSHOT_REQUEST_PATH:', 5000, false)
+})
+
+it('documents Git tracked-only snapshots and the non-Git fallback in help', () => {
+  const f = fixture()
+  const result = launch(f, undefined, false, false, ['--help'])
+  expect(result.status).toBe(0)
+  expect(result.stdout).toContain('--repo must be a Git work tree for tracked-only admission snapshots')
+  expect(result.stdout).toContain('In Git work trees, only tracked files travel')
+  expect(result.stdout).toContain('Only non-Git directories use a named bounded filesystem fallback')
+  expect(result.stdout).toContain('copying regular files, directories and internal symlinks while excluding .git at every level')
+})
+
 function restoreFixtureScratch(file: string) {
   if (!existsSync(file)) return
   const stat = lstatSync(file)

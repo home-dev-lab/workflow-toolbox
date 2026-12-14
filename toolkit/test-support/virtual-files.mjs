@@ -1,10 +1,10 @@
-import path from 'node:path'
+import { posix as path } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const FIXED_NOW = Date.UTC(2026, 11, 1, 12)
 export const nodes = new Map()
 let serial = 0
-export const filePath = (value) => path.resolve(value instanceof URL ? fileURLToPath(value) : String(value))
+export const filePath = (value) => path.resolve((value instanceof URL ? fileURLToPath(value) : String(value)).replace(/\\/g, '/').replace(/^[A-Za-z]:\//, '/'))
 export const failure = (code, file) => Object.assign(new Error(`${code}: ${file}`), { code, path: file })
 
 export function nodeAt(file, follow = true) {
@@ -37,6 +37,7 @@ export function mkdirSync(file, options = {}) {
     throw failure('EEXIST', target)
   }
   const parent = path.dirname(target)
+  if (parent === target) throw failure('ENOENT', target)
   if (options.recursive && !nodes.has(parent)) mkdirSync(parent, options)
   parentOf(target).mtimeMs = FIXED_NOW + ++serial
   nodes.set(target, newNode(true, options.mode))

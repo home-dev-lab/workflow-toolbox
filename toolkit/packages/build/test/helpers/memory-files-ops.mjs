@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import path from 'node:path'
+import { posix as path } from 'node:path'
 import { fileError } from './unit-memory-files.mjs'
 
 function children(s, directory) {
@@ -35,6 +35,7 @@ function exclusive(s, file) {
 function mkdir(s, file, options) {
   const name = s.key(file)
   if (s.nodes.has(name)) { if (!options.recursive) throw fileError('EEXIST'); return }
+  if (path.dirname(name) === name) throw fileError('ENOENT')
   if (options.recursive) mkdir(s, path.dirname(name), options)
   s.parent(name); s.nodes.set(name, s.make('directory', options.mode ?? 0o755))
 }

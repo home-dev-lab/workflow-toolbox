@@ -5,7 +5,9 @@ const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sym
 const tmpdir = () => '/virtual/tmp'
 const Date = fixedDate()
 const process = { env: sandboxEnv, platform: 'linux', getuid: () => 1000 }
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+const { join } = virtualPath()
 import { afterEach, describe, expect, it } from 'vitest'
 
 const MODULE = resolve(__dirname, '../../../../plugin/bin/lib/lane-exit-notices.mjs')

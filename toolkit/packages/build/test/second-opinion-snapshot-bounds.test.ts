@@ -69,6 +69,7 @@ it('normalizes git paths for a repository subdirectory including spaces and newl
   const name = process.platform === 'win32' ? 'unicode-λ.txt' : 'line\nbreak-λ.txt'
   writeFileSync(join(repo, name), 'nested content')
   git(f.repo, 'add', '--', 'sub directory')
+  writeFileSync(f.request, 'Review this repository.')
   await withSecondOpinionSnapshot({ ...f, repo, repoSpelling: repo }, async (options: { repo: string }) => {
     expect(readFileSync(join(options.repo, name), 'utf8')).toBe('nested content')
     expect(existsSync(join(options.repo, 'source.txt'))).toBe(false)
@@ -133,6 +134,7 @@ it('applies the byte bound to git-tracked input too', async () => {
 it('omits working-tree deletions and excludes .git at every fallback depth', async () => {
   const f = trackedFixture()
   rmSync(join(f.repo, 'source.txt'))
+  writeFileSync(f.request, 'Review this repository.')
   await withSecondOpinionSnapshot(f, async ({ repo }: { repo: string }) => {
     expect(existsSync(join(repo, 'source.txt'))).toBe(false)
   })

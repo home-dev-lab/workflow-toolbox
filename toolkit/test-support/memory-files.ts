@@ -1,10 +1,10 @@
-import * as posix from 'node:path'
+import { posix } from 'node:path'
 
 type Entry = { kind: 'file' | 'directory' | 'link', text: string, mtimeMs: number, mode: number }
 const entries = new Map<string, Entry>([[posix.resolve('/'), { kind: 'directory', text: '', mtimeMs: 0, mode: 0o700 }]])
 let sequence = 0
 const descriptors = new Map<number, Entry>()
-const key = (file: string) => posix.resolve(file)
+const key = (file: string) => posix.resolve(file.replace(/\\/g, '/').replace(/^[A-Za-z]:\//, '/'))
 const error = (code: string, file: string) => Object.assign(new Error(`${code}: ${file}`), { code })
 
 function entry(file: string): Entry {
@@ -26,7 +26,9 @@ export function mkdirSync(file: string, options?: { recursive?: boolean }) {
     if (!options?.recursive) throw error('EEXIST', file)
     return
   }
-  if (options?.recursive) mkdirSync(posix.dirname(absolute), options)
+  const parent = posix.dirname(absolute)
+  if (parent === absolute) throw error('ENOENT', file)
+  if (options?.recursive) mkdirSync(parent, options)
   writableParent(file)
   entries.set(absolute, { kind: 'directory', text: '', mtimeMs: 0, mode: 0o700 })
 }

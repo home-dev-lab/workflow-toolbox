@@ -208,8 +208,8 @@ export async function createBoundedAdmissionSnapshot(source, spellings = [], opt
     const repo = path.join(root, 'repo')
     mkdirSync(repo)
     const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
-    await copyBoundedSnapshot(originalRepo, repo, { ...options, signal })
-    return snapshotView(root, realpathSync.native(repo), originalRepo, spellings, lifetime)
+    const selection = await copyBoundedSnapshot(originalRepo, repo, { ...options, signal })
+    return { ...snapshotView(root, realpathSync.native(repo), originalRepo, spellings, lifetime), ...selection }
   } catch (error) {
     lifetime?.dispose()
     throw new AdmissionSnapshotError(`snapshot refused: ${error.message}`)

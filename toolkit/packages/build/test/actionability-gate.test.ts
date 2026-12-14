@@ -6,15 +6,17 @@ const tmpdir = () => '/virtual/tmp'
 const Date = fixedDate()
 const process = { env: sandboxEnv }
 import { readFileSync as readRepositoryFile } from 'node:fs'
-import { join } from 'node:path'
+import { join as nativeJoin } from 'node:path'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+const join = (...parts: string[]) => parts[0] === REPO_ROOT ? nativeJoin(...parts) : virtualPath().join(...parts)
 import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-actionable-gate-hook.mjs')
-const CORE = join(REPO_ROOT, 'plugin/bin/lib/actionability-core.mjs')
-const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const HOOK = nativeJoin(REPO_ROOT, 'plugin/bin/wt-actionable-gate-hook.mjs')
+const CORE = nativeJoin(REPO_ROOT, 'plugin/bin/lib/actionability-core.mjs')
+const MANIFEST = nativeJoin(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 const roots: string[] = []
 
 afterEach(() => {

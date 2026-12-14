@@ -70,7 +70,7 @@ function emitGit(child: EventEmitter & { stdout: PassThrough; stderr: PassThroug
   let output = ''
   if (JSON.stringify(command) === '["rev-parse","--is-inside-work-tree"]') output = 'true\n'
   else if (JSON.stringify(command) === '["rev-parse","--show-prefix"]') output = repo === fixtureKey(root) ? '\n' : `${repo.slice(fixtureKey(root).length + 1)}/\n`
-  else if (JSON.stringify(command) === '["ls-files","--cached","--deduplicate","--full-name","-z","--","."]') output = tracked.get(root)!.filter(name => repo === fixtureKey(root) || name.startsWith(`${repo.slice(fixtureKey(root).length + 1)}/`)).join('\0') + '\0'
+  else if (JSON.stringify(command) === '["ls-files","--cached","--deduplicate","--full-name","-z","--","."]') output = tracked.get(root)!.filter(name => repo === fixtureKey(root) || name.startsWith(`${repo.slice(fixtureKey(root).length + 1)}/`)).map(name => `${name}\0`).join('')
   else throw new Error(`unscripted git ${JSON.stringify(command)}`)
   child.stdout.emit('data', Buffer.from(output)); child.emit('close', 0)
 }

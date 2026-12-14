@@ -1,7 +1,8 @@
 import { files, process } from './helpers/hook-unit-host.mjs'
 const { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } = files
 const tmpdir = () => '/tmp'
-import { join } from 'node:path'
+import { virtualFixturePaths } from '../../../test-support/fixture-paths.mjs'
+const { join } = virtualFixturePaths
 import { afterEach, describe, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { unitHost } from './helpers/unit-host.mjs'

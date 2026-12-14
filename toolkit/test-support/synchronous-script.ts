@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import paths, { dirname, resolve } from 'node:path'
 import { createContext, Script } from 'node:vm'
 import ts from 'typescript'
 import * as files from './memory-files.js'
-import * as path from 'node:path'
+import { virtualFixturePaths } from './fixture-paths.mjs'
 
 let instant = 1_800_000_000_000
 const pending: { at: number, callback: () => void }[] = []
@@ -26,16 +26,16 @@ class Exit {
   constructor(readonly status: number) {}
 }
 
-function execute(file: string, context: ReturnType<typeof createContext>, cache: Map<string, object>): object {
+function execute(file: string, context: ReturnType<typeof createContext>, cache: Map<string, object>, pathApi = paths): object {
   const cached = cache.get(file)
   if (cached) return cached
   const module = { exports: {} }
   cache.set(file, module.exports)
   const require = (name: string) => {
     if (name === 'node:fs') return files
-    if (name === 'node:path') return path
+    if (name === 'node:path') return pathApi
     if (!name.startsWith('.')) throw new Error(`undeclared script dependency: ${name}`)
-    return execute(resolve(dirname(file), name), context, cache)
+    return execute(resolve(dirname(file), name), context, cache, pathApi)
   }
   const source = ts.transpileModule(readFileSync(file, 'utf8').replace(/^#![^\n]*/, ''), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -45,7 +45,7 @@ function execute(file: string, context: ReturnType<typeof createContext>, cache:
   return module.exports
 }
 
-export function execFileSync(binary: string, args: string[], options: { encoding: string }): string {
+export function execFileSync(binary: string, args: string[], options: { encoding: string; paths?: typeof paths }): string {
   if (binary !== process.execPath || options.encoding !== 'utf8') throw new Error('unexpected script invocation')
   let stdout = ''
   const context = createContext({ Date: FixtureDate, SharedArrayBuffer, Int32Array,
@@ -53,7 +53,8 @@ export function execFileSync(binary: string, args: string[], options: { encoding
     process: { argv: [binary, ...args], stdout: { write: (text: string) => { stdout += text } },
       stderr: { write: () => { throw new Error('unexpected stderr') } }, exit: (status: number) => { throw new Exit(status) } },
   })
-  try { execute(args[0]!, context, new Map()) } catch (error) {
+  const pathApi = options.paths ?? (args.slice(1).some(value => /^[A-Za-z]:[\\/]/.test(value)) ? paths.win32 : virtualFixturePaths)
+  try { execute(args[0]!, context, new Map(), pathApi) } catch (error) {
     if (!(error instanceof Exit)) throw error
     if (error.status !== 0) throw Object.assign(new Error(`script exited ${error.status}`), { status: error.status, stdout })
   }
