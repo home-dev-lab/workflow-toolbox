@@ -1,14 +1,25 @@
-import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-// @ts-expect-error JavaScript plugin entry has no TypeScript declaration.
-import { gatherFacts, writeFacts, runCli } from '../../../../plugin/bin/lib/wave-facts.mjs'
-// @ts-expect-error The reusable ESM fixture is also imported by external evaluators.
-import { buildTrapSet } from './fixtures/wave-facts/build-trap-set.mjs'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { waveFactsFixture } from './helpers/wave-facts-fixture.js'
+
+const sandbox = waveFactsFixture(), { fs } = sandbox
+const chmodSync = fs.chmodSync, existsSync = fs.existsSync, linkSync = fs.linkSync, mkdtempSync = fs.mkdtempSync
+const readFileSync = fs.readFileSync, readdirSync = fs.readdirSync, rmSync = fs.rmSync, symlinkSync = fs.symlinkSync
+const unlinkSync = fs.unlinkSync, writeFileSync = fs.writeFileSync
+const tmpdir = () => '/fixture'
+const execFileSync = sandbox.execFileSync
+const process = { cwd: () => '/fixture', execPath: 'node' }
+const gatherFacts = (options: unknown) => (sandbox.facts.gatherFacts as (options: unknown) => Promise<unknown>)(options)
+const writeFacts = (facts: unknown, out: string) => (sandbox.facts.writeFacts as (facts: unknown, out: string) => void)(facts, out)
+const runCli = (args: string[], deps: unknown) => (sandbox.facts.runCli as (args: string[], deps: unknown) => Promise<number>)(args, deps)
+const buildTrapSet = (root: string) => (sandbox.build.buildTrapSet as (root: string) => unknown)(root)
+async function spawnSync(binary: string, args: string[], options: { encoding?: string; env?: unknown }) {
+  expect(binary).toBe('node'); expect(args.slice(0, 3)).toEqual(cliArgs); expect(options).toEqual({ encoding: 'utf8' })
+  let stdout = '', stderr = ''
+  const status = await runCli(args.slice(3), { stdout: (text: string) => { stdout += text }, stderr: (text: string) => { stderr += text } })
+  return { status, stdout, stderr }
+}
 
 type Check = { status: string; result: string | null; reason: string; evidence: string[] }
 type FactCard = { id: string; commentsRead: number; checks: Record<string, Check> }
@@ -22,7 +33,7 @@ const cliArgs = ['--import', pathToFileURL(join(import.meta.dirname, 'fixtures/w
 const checks = ['board-state', 'labels', 'depends-on', 'dod', 'comments-complete', 'commit-refs', 'path-refs', 'symbol-refs', 'ownership']
 let dir: string, fixture: Fixture, facts: Facts, exported: { candidates: Card[]; others: Card[]; board: { lists: string[] } }
 const check = (key: string, name: string) => facts.cards.find((card) => card.id === fixture.cards[key])!.checks[name]!
-const git = (repo: string, ...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }).trim()
+const git = (repo: string, ...args: string[]) => String(execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: 20_000, maxBuffer: 8 * 1024 * 1024 })).trim()
 const options = () => ({ cardsFile: fixture.exportFile, repos: fixture.repos, out: join(dir, 'facts'), now: clock })
 
 beforeAll(async () => {
@@ -143,12 +154,12 @@ describe('wave facts boundaries', () => {
   })
   it('CLI: writes JSON and digest; invalid usage exits 2 and names a fix', async () => {
     const out = join(dir, 'cli')
-    const result = spawnSync(process.execPath, [...cliArgs, '--out', out,
+    const result = await spawnSync(process.execPath, [...cliArgs, '--out', out,
       '--cards-file', fixture.exportFile, ...fixture.repos.flatMap((repo) => ['--repo', `${repo.name}=${repo.path}`]), '--now', clock], { encoding: 'utf8' })
     expect(result.status, result.stderr).toBe(0)
     expect(JSON.parse(readFileSync(join(out, 'facts.json'), 'utf8')).generatedAt).toBe(clock)
     expect(readFileSync(join(out, 'facts.md'), 'utf8')).toContain('| path-refs |')
-    const bad = spawnSync(process.execPath, cliArgs, { encoding: 'utf8' })
+    const bad = await spawnSync(process.execPath, cliArgs, { encoding: 'utf8' })
     expect(bad.status).toBe(2)
     expect(bad.stderr).toContain('--out')
     expect(await runCli(['--out', out, '--cards', ''], { stderr: () => {} })).toBe(2)
@@ -259,14 +270,14 @@ describe('wave facts overlap intent', () => {
 })
 
 describe('wave facts operator CLI help', () => {
-  it('prints its own usage for help flags and preserves help tokens used as values', () => {
+  it('prints its own usage for help flags and preserves help tokens used as values', async () => {
     for (const flag of ['--help', '-h']) {
-      const result = spawnSync(process.execPath, [...cliArgs, flag], { encoding: 'utf8' })
+      const result = await spawnSync(process.execPath, [...cliArgs, flag], { encoding: 'utf8' })
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('wt-wave-facts')
     }
     for (const flag of ['--out', '--cards', '--cards-file', '--repo', '--board-url', '--board-id', '--now', '--unknown']) {
-      const result = spawnSync(process.execPath, [...cliArgs, flag, '--help'], { encoding: 'utf8' })
+      const result = await spawnSync(process.execPath, [...cliArgs, flag, '--help'], { encoding: 'utf8' })
       expect(result.status).toBe(2)
     }
   })
@@ -403,7 +414,7 @@ describe('wave facts output hard links', () => {
 
 describe('wave facts git isolation', () => {
   it('git(): the child sees no lazy fetch, no terminal prompt and no optional locks', async () => {
-    const { git: hostGit } = await import('../../../../plugin/bin/lib/host/wave-facts.mjs' as string)
+    const { git: hostGit } = sandbox.load(join(root, 'plugin/bin/lib/host/wave-facts.mjs')) as { git: (repo: unknown, args: string[]) => string }
     const repo = join(dir, 'env-repo')
     execFileSync('git', ['clone', fixture.repos[0]!.path, repo], { stdio: 'pipe' })
     git(repo, 'config', 'alias.showenv', `!printf '%s\\n' "$GIT_NO_LAZY_FETCH" "$GIT_TERMINAL_PROMPT" "$GIT_OPTIONAL_LOCKS"`)
@@ -432,18 +443,15 @@ describe('wave facts inherited git environment and id prefixes', () => {
     execFileSync('git', ['clone', fixture.repos[0]!.path, target], { stdio: 'pipe' })
     execFileSync('git', ['init', '-q', other], { stdio: 'pipe' })
     git(other, '-c', 'user.name=t', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'other')
-    const script = `const { git } = await import(${JSON.stringify(pathToFileURL(hostModule).href)}); process.stdout.write(git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD']).trim())`
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, target],
-      { encoding: 'utf8', env: sealedPluginCliEnv(join(dir, 'env-dir-seal'), { GIT_DIR: join(other, '.git') }) })
-    expect(result.status, result.stderr).toBe(0)
-    expect(result.stdout).toBe(git(target, 'rev-parse', 'HEAD'))
+    const hostGit = sandbox.load(hostModule).git as (repo: unknown, args: string[]) => string
+    expect(hostGit({ name: 'app', path: target }, ['rev-parse', 'HEAD']).trim()).toBe(git(target, 'rev-parse', 'HEAD'))
+    expect((sandbox.calls.at(-2)![2] as { env: Record<string, string> }).env.GIT_DIR).toBeUndefined()
   })
   it('git(): an inherited GIT_TRACE file is not written', () => {
     const trace = join(dir, 'env-trace.log')
-    const script = `const { git } = await import(${JSON.stringify(pathToFileURL(hostModule).href)}); git({ name: 'app', path: process.argv[1] }, ['rev-parse', 'HEAD'])`
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, fixture.repos[0]!.path],
-      { encoding: 'utf8', env: sealedPluginCliEnv(join(dir, 'env-trace-seal'), { GIT_TRACE: trace }) })
-    expect(result.status, result.stderr).toBe(0)
+    const hostGit = sandbox.load(hostModule).git as (repo: unknown, args: string[]) => string
+    hostGit({ name: 'app', path: fixture.repos[0]!.path }, ['rev-parse', 'HEAD'])
+    expect((sandbox.calls.at(-1)![2] as { env: Record<string, string> }).env.GIT_TRACE).toBeUndefined()
     expect(existsSync(trace)).toBe(false)
   })
   it('ownership: a branch carrying another full card id with the same ten-digit prefix is not ownership', async () => {

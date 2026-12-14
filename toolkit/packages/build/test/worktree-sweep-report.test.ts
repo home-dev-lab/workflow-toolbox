@@ -3,6 +3,9 @@ import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, r
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import path from 'node:path'
+// @ts-expect-error ESM module linker
+import { sourceFunctions } from '../../../test-support/source-functions.mjs'
 // @ts-expect-error runtime module
 import { fixture, fingerprint, git, repository, sweepDiagnostics, sweepModule } from '../../../test-support/worktree-sweep-fixture.mjs'
 const moduleUrl = sweepModule('bin/lib/worktree-sweep/scan.mjs')
@@ -65,12 +68,19 @@ function entry(f: ReturnType<typeof fixture>) { return sweep!.scanProject(f.opti
     chmodSync(fake, 0o755)
     expect(entry(f)).toMatchObject({ verdict: 'KEEP', reason: 'git-status-failed' })
   })
-  it('G5 a timed-out git status is KEEP git-status-failed', () => {
-    const f = setup(); repository(f)
-    f.options.gitRun = (cmd: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => args.includes('status')
-      ? { status: null, stdout: '', error: Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }) }
-      : spawnSync(cmd, args, options)
-    expect(entry(f)).toMatchObject({ verdict: 'KEEP', reason: 'git-status-failed' })
+   it('G5 a timed-out git status is KEEP git-status-failed', () => {
+     const seen: string[][] = []
+     const gitRun = (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => {
+       expect(command).toBe('git')
+       expect(options).toEqual({ env: { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_PAGER: '', GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' }, encoding: 'utf8', timeout: 60000, maxBuffer: 67108864, input: undefined, stdio: ['ignore', 'pipe', 'pipe'] })
+       seen.push(args)
+       return args.includes('status') ? { status: null, stdout: '', error: Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }) } : { status: 0, stdout: '' }
+     }
+     expect(virtualGitVerdict().gitVerdict('/fixture', { env: {}, gitRun })).toEqual({ reason: 'git-status-failed' })
+     expect(seen.map(args => args.slice(9))).toEqual([
+       ['ls-files', '--stage', '-z'], ['ls-files', '--others', '--exclude-standard', '-z'],
+       ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
+     ])
   })
   it.each(['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG'])('G6 %s is KEEP operation-in-progress', marker => {
     const f = setup(); const dir = repository(f)
@@ -123,11 +133,13 @@ function entry(f: ReturnType<typeof fixture>) { return sweep!.scanProject(f.opti
      git(dir, f.env, 'reset', '--hard', head)
      expect(entry(f)).toMatchObject({ verdict: 'ELIGIBLE (report only)' })
    })
-   it('failed preserving-ref enumeration is KEEP', () => {
-     const f = setup(); repository(f)
-     f.options.gitRun = (cmd: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => args.includes('for-each-ref')
-       ? { status: 1, stdout: '' } : spawnSync(cmd, args, options)
-     expect(entry(f)).toMatchObject({ verdict: 'KEEP', reason: 'commits not preserved elsewhere' })
+    it('failed preserving-ref enumeration is KEEP', () => {
+      const gitRun = (command: string, args: string[]) => {
+        expect(command).toBe('git')
+        expect(args.slice(0, 9)).toEqual(['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '--no-optional-locks', '-c', 'core.untrackedCache=false', '-C', '/fixture'])
+        return { status: args.includes('for-each-ref') ? 37 : 0, stdout: args.includes('--absolute-git-dir') ? '/fixture/.git' : '' }
+      }
+      expect(virtualGitVerdict().gitVerdict('/fixture', { env: {}, gitRun })).toEqual({ branch: '(detached)', reason: 'commits not preserved elsewhere' })
    })
    it('an index.lock directory in a base snapshot cannot hide unpreserved bytes', () => {
      const f = setup(); repository(f); const base = join(f.source, 'copy.base')
@@ -400,6 +412,19 @@ function entry(f: ReturnType<typeof fixture>) { return sweep!.scanProject(f.opti
    })
 
 const quietMs = 72 * 3600_000
+
+function virtualGitVerdict() {
+  const module = sweepModule('bin/lib/worktree-sweep/git.mjs')
+  const names = ['readOnlyGitEnv', 'readGit', 'statusPaths', 'filterRisk', 'statusRisk', 'changedCount', 'branchFor', 'headPreserved', 'gitVerdict']
+  return sourceFunctions(module, names, {
+    path, SAFE_CONFIG_ENV: new Set(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM']),
+    INDEX_UNAVAILABLE: 'git index unavailable for read-only status', ATTRIBUTES_UNAVAILABLE: 'git attributes unavailable for read-only status',
+    BASE_REFS: new Set(['refs/heads/develop', 'refs/heads/main', 'refs/heads/master']),
+    gitFailed: (result: { status: number, error?: unknown }) => result.status !== 0 || result.error,
+    existsSync: () => false,
+    hardenedGitArgs: (args: string[]) => ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
+  })
+}
 type SweepRow = { name: string; reason: string; verdict: string; bytes: number | null; ageHours: number | null }
 const row = (report: { entries: SweepRow[] }, name: string) => report.entries.find(entry => entry.name === name)!
 

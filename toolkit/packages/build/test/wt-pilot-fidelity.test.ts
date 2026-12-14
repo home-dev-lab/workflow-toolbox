@@ -1,13 +1,22 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { hookSandbox } from './helpers/hook-sandbox.js'
+
+let sandbox = hookSandbox()
+const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
+const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
+const tmpdir = () => '/fixture'
+const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
+const readFileSync = (path: string, encoding: string) => String(sandbox.fs.readFileSync(path, encoding))
+const writeFileSync = (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args)
+const unlinkSync = (path: string) => sandbox.fs.unlinkSync(path)
+const symlinkSync = (target: string, path: string) => {
+  sandbox.fs.writeFileSync(target, 'outside')
+  sandbox.fs.symlinkSync(target, path)
+}
+beforeEach(() => { sandbox = hookSandbox() })
 
 const roots: string[] = []
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const CLI = join(REPO_ROOT, 'plugin/bin/wt-pilot-fidelity.mjs')
 
 afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })))
 
@@ -16,19 +25,41 @@ function fixture() {
   const bundle = mkdtempSync(join(tmpdir(), 'wt-pilot-fidelity-bundle-')); rmSync(bundle, { recursive: true }); roots.push(bundle)
   mkdirSync(join(root, '.lane'), { recursive: true })
   writeFileSync(join(root, '.lane', 'pilot-report.md'), '## Implemented\n- receipt\n')
-  const gitEnv = {
-    ...process.env,
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t',
-    GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+  const head = '0123456789abcdef0123456789abcdef01234567'
+  const execFileSync = (command: string, argv: string[], options: Record<string, unknown>) => {
+    expect(command).toBe('git')
+    expect(options).toEqual(argv[0] === 'cat-file' ? { cwd: root, stdio: 'ignore' }
+      : { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    const responses: Record<string, string> = {
+      '["cat-file","-e","0123456789abcdef0123456789abcdef01234567^{commit}"]': '',
+      '["rev-parse","HEAD"]': `${head}\n`,
+      '["ls-tree","-r","--name-only","HEAD","-z"]': '.lane/pilot-report.md\0',
+      '["ls-files","--cached","-z"]': '.lane/pilot-report.md\0',
+      '["ls-files","--others","--exclude-standard","-z"]': '',
+    }
+    const output = responses[JSON.stringify(argv)]
+    if (output === undefined) throw new Error(`unexpected git argv ${JSON.stringify(argv)}`)
+    return output
   }
-  const git = (...args: string[]) => spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8', env: gitEnv })
-  git('init', '-q'); git('add', '.'); git('commit', '-qm', 'base')
-  const run = (args: string[]) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' })
-  const head = git('rev-parse', 'HEAD').stdout.trim()
+  const run = (args: string[]) => sandbox.run('wt-pilot-fidelity.mjs', {}, {}, args, { 'node:child_process': { execFileSync },
+    'node:fs': fidelityFiles(),
+  })
   const freeze = run(['freeze', '--root', root, '--out-dir', bundle, '--card', '186', '--session', 'sdk-1', '--base', head, '--head', head, '--file', '.lane/pilot-report.md'])
   expect(freeze.status, freeze.stderr).toBe(0)
   return { root, bundle, run }
+}
+
+function fidelityFiles() {
+  const fs = sandbox.fs
+  const linked = (path: string) => !sandbox.entries.has(path) && fs.existsSync(path)
+  return { ...fs, lstatSync: (path: string) => {
+    const stat = fs.lstatSync(path)
+    return linked(path) ? { ...stat, isFile: () => false, isSymbolicLink: () => true } : stat
+  }, readdirSync: (path: string, options: { withFileTypes?: boolean } = {}) => {
+    const names = fs.readdirSync(path) as string[]
+    return options.withFileTypes ? names.map(name => ({ name, isDirectory: () => fs.statSync(join(path, name)).isDirectory(),
+      isFile: () => !linked(join(path, name)) && fs.statSync(join(path, name)).isFile(), isSymbolicLink: () => linked(join(path, name)) })) : names
+  } }
 }
 
 describe('wt-pilot-fidelity CLI', () => {

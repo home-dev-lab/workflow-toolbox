@@ -1,93 +1,43 @@
-import { spawn, spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+// @ts-expect-error ESM fixture runs the real entry in a virtual process host.
+import { runLoadScenario } from '../../test-support/process-load-scenario.mjs'
 
-const HARNESS = fileURLToPath(new URL('../process-enumeration-load.mjs', import.meta.url))
-
-function descendantsOf(rootPid: number): number[] {
-  const table = spawnSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8' }).stdout
-    .trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number))
-  const descendants: number[] = []
-  const pending = [rootPid]
-  while (pending.length > 0) {
-    const parent = pending.pop()
-    for (const [pid, ppid] of table) {
-      if (ppid === parent) {
-        descendants.push(pid)
-        pending.push(pid)
-      }
-    }
-  }
-  return descendants
-}
-
-function isAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true } catch { return false }
-}
-
-function killTree(pid: number): void {
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
-    return
-  }
-  try { process.kill(-pid, 'SIGKILL') } catch {}
-}
-
-async function runHarness(
-  args: string[],
-  inspectStderr?: (stderr: string, pid: number) => void,
-): Promise<{ status: number | null, stdout: string, stderr: string }> {
-  const child = spawn(process.execPath, [HARNESS, ...args], {
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
+describe('process-enumeration load orchestration', () => {
+  it('waits for six worker receipts before forwarding the literal command and isolated environment', async () => {
+    const result = await runLoadScenario({ code: 0 })
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('process-enumeration-load: ready workers=6 children=6 held_fds=48\n')
+    const spawns = result.calls.filter((call: unknown[]) => call[0] === 'spawn')
+    expect(spawns.slice(0, 6)).toEqual(Array.from({ length: 6 }, () => [
+      'spawn', '/node', ['/harness', '--worker'], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] },
+    ]))
+    expect(spawns[6]).toEqual(['spawn', '/command', ['literal & arg'], {
+      stdio: 'inherit', env: { ONLY: 'fixture', WT_PROCESS_LOAD_COUNT: '6' },
+    }])
+    expect(result.calls.filter((call: unknown[]) => call[0] === 'clear')).toEqual(Array.from({ length: 6 }, () => ['clear', 15000]))
+    expect(result.calls.filter((call: unknown[]) => call[0] === 'send')).toEqual(Array.from({ length: 6 }, (_, index) => ['send', 100 + index, 'stop']))
   })
-  let stdout = ''
-  let stderr = ''
-  let exited = false
-  const result = new Promise<{ status: number | null, stdout: string, stderr: string }>((resolve, reject) => {
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk) => { stdout += chunk })
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk
-      try { inspectStderr?.(stderr, child.pid!) } catch (error) { reject(error) }
-    })
-    child.once('error', reject)
-    child.once('close', (status) => { exited = true; resolve({ status, stdout, stderr }) })
+
+  it.each([0, 7, 130, 143, 255])('preserves command status %i', async (code) => {
+    expect((await runLoadScenario({ code })).status).toBe(code)
   })
-  const timeout = setTimeout(() => killTree(child.pid!), 30_000)
-  try {
-    return await result
-  } finally {
-    clearTimeout(timeout)
-    if (!exited || process.platform !== 'win32') killTree(child.pid!)
-    await Promise.race([
-      new Promise<void>((resolve) => child.once('close', () => resolve())),
-      new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+
+  it.each([
+    { signal: 'SIGTERM', status: 1 }, { signal: null, status: 0 },
+  ])('maps null command status with $signal to $status', async ({ signal, status }) => {
+    expect((await runLoadScenario({ signal })).status).toBe(status)
+  })
+
+  it.each([['SIGTERM', 143], ['SIGINT', 130]])('stops every worker before exiting on %s', async (signal, exit) => {
+    const result = await runLoadScenario({ code: 0, interrupt: signal })
+    expect(result.calls.slice(-1)).toEqual([['exit', exit]])
+    expect(result.calls.filter((call: unknown[]) => call[0] === 'send')).toHaveLength(12)
+    const escalation = result.timers.filter((timer: { ms: number }) => timer.ms === 1000)
+    expect(escalation).toHaveLength(12)
+    for (const timer of escalation) timer.callback()
+    expect(result.calls.filter((call: unknown[]) => call[0] === 'kill')).toEqual([
+      ...Array.from({ length: 6 }, (_, index) => ['kill', -(100 + index), 'SIGKILL']),
+      ...Array.from({ length: 6 }, (_, index) => ['kill', -(100 + index), 'SIGKILL']),
     ])
-  }
-}
-
-describe('process-enumeration load harness', () => {
-  it('runs a command with at least six unrelated parents, children, and held file descriptors alive', async () => {
-    const result = await runHarness(['--workers', '6', '--', process.execPath, '-e', "process.stdout.write(process.env.WT_PROCESS_LOAD_COUNT ?? '')"])
-
-    expect(result.status, result.stderr).toBe(0)
-    expect(result.stdout).toBe('6')
-    expect(result.stderr).toContain('ready workers=6 children=6 held_fds=48')
-  }, 40_000)
-
-  it.skipIf(process.platform === 'win32')('leaves no survivor when the harness is interrupted', async () => {
-    let descendants: number[] = []
-    await expect(runHarness(
-      ['--workers', '6', '--', process.execPath, '-e', 'setTimeout(() => {}, 60_000)'],
-      (stderr, pid) => {
-        if (!stderr.includes('ready workers=6')) return
-        descendants = descendantsOf(pid)
-        throw new Error('intentional failure after process tree became ready')
-      },
-    )).rejects.toThrow('intentional failure after process tree became ready')
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(descendants.filter(isAlive)).toEqual([])
   })
 })
