@@ -52,8 +52,6 @@ export const spawningTestFiles = [
   'packages/build/test/adopt-ssh-sign-retry.test.ts',
   'packages/build/test/adopted-wt-lane-consent-parity.test.ts',
   'packages/build/test/agent-definition-guard-unresolved.test.ts',
-  'packages/build/test/artifact-server-context-hook.test.ts',
-  'packages/build/test/agent-definitions.test.ts',
   'packages/build/test/artifact-server-context-hook.integration.test.ts',
   'packages/build/test/artifact-server.test.ts',
   'packages/build/test/autonomy-watch.test.ts',
