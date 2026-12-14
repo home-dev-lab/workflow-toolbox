@@ -76,7 +76,7 @@ describe('a test worker never hands the developer\'s Claude config dir to a chil
 // fixture without an env built by sealedClaudeEnv. Promotion: after ten suite runs in which the list holds only the
 // routed real-host fixtures (card named in the warning), the whole list becomes blocking. Already-sealed files are
 // blocking now, so a fixed file cannot regress.
-const SEALED_FILES = ['toolkit/packages/build/test/plugin-host-validate.test.ts']
+const SEALED_FILES = ['toolkit/packages/build/test/plugin-host-validate.integration.test.ts']
 const SPAWN = /\b(?:spawn|spawnSync|execFile|execFileSync|execa)\(\s*(?:CLAUDE\b|['"`]claude['"`])|\bexec(?:Sync)?\(\s*['"`]claude\s/
 const SHELL_LAUNCH = /['"`](?:env [^'"`]*?)?claude --(?:model|plugin-dir|setting-sources)|\$\(\s*claude\s/
 const SEALED_MARK = /\bsealed\.env\b|\bsealedClaudeEnv\(/
