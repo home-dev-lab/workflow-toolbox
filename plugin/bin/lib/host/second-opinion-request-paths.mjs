@@ -1,6 +1,6 @@
 import { quoteRemedyWord } from '../remedy-quote.mjs'
 import { laneSandboxReadRemedyAllowed } from './lane-sandbox.mjs'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 // `~/x` becomes `<home>/x` by concatenation: path.join would fold a `..` that the kernel resolves
@@ -66,10 +66,11 @@ export function requestNamedPaths(text, home, repo) {
 export function snapshotRequestPathRefusal(snapshot, text, home = '') {
   const missing = []
   for (const variants of requestNamedPaths(text, home, snapshot.originalRepo)) {
-    const named = variants.find((value) => existsSync(value)) ?? variants[0].split(/[\s`'"<>()[\]{},;!?]/)[0]
+    const named = variants.find((value) => existsSync(value))
+    if (!named) continue
     const relative = path.relative(snapshot.originalRepo, named)
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue
-    if (!existsSync(snapshot.rewrite(named))) missing.push(named)
+    if (statSync(named).isFile() && !existsSync(snapshot.rewrite(named))) missing.push(named)
   }
   if (!missing.length) return null
   return `SNAPSHOT_REQUEST_PATH: the request names ${[...new Set(missing)].join(', ')} absent from snapshot. Only Git-tracked files travel; add the required files with git add -- <path> and re-run, or change the request to name tracked inputs.`

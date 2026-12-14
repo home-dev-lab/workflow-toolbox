@@ -38,11 +38,48 @@ it.each(['absolute', 'dot-relative', 'relative'] as const)('refuses an omitted %
   expect(f.run).not.toHaveBeenCalled()
 })
 
-it('refuses an explicitly named nonexistent input', async () => {
+it('admits an explicitly named input that does not exist in the source', async () => {
   const f = fixture()
   f.fs.writeFileSync(f.request, 'Review ./missing.md')
-  await expect(f.review()).rejects.toThrow('SNAPSHOT_REQUEST_PATH:')
-  expect(f.run).not.toHaveBeenCalled()
+  await f.review()
+  expect(f.run).toHaveBeenCalledOnce()
+})
+
+it('admits ordinary slash-joined prose and paths absent from the source', async () => {
+  const f = fixture()
+  f.fs.writeFileSync(join(f.repo, 'README.md'), 'tracked readme')
+  f.tracked.get(f.repo)!.push('README.md')
+  const text = 'Check the read/write path and pass/fail counts, and/or the `README.md` plus src/x.ts and see https://example.com/a/b.'
+  const { snapshotRequestPathRefusal } = f.load(join(f.root, 'second-opinion-request-paths.mjs')) as {
+    snapshotRequestPathRefusal: (snapshot: unknown, text: string) => string | null;
+  }
+  expect(snapshotRequestPathRefusal({ originalRepo: f.repo, rewrite: (named: string) => named }, text)).toBeNull()
+  f.fs.writeFileSync(f.request, text)
+  await f.review()
+  expect(f.run).toHaveBeenCalledOnce()
+})
+
+it('admits a named directory omitted from a tracked-only snapshot', async () => {
+  const f = fixture()
+  f.fs.mkdirSync(join(f.repo, 'reports'))
+  f.fs.writeFileSync(f.request, 'Review ./reports')
+  await f.review()
+  expect(f.run).toHaveBeenCalledOnce()
+})
+
+it('copies non-Git input files through the named bounded filesystem fallback', async () => {
+  const f = fixture(false)
+  f.fs.mkdirSync(join(f.repo, 'nested'))
+  f.fs.writeFileSync(join(f.repo, 'nested', 'notes.md'), 'filesystem input')
+  f.fs.writeFileSync(join(f.repo, 'nested', '.git'), 'excluded metadata')
+  const progress = vi.fn()
+  await (f.snapshot.withSecondOpinionSnapshot as (options: unknown, run: unknown) => Promise<unknown>)({
+    repo: f.repo, repoSpelling: f.repo, request: f.request, route: 'astra', snapshotOptions: { onProgress: progress },
+  }, ({ repo }: { repo: string }) => {
+    expect(f.fs.readFileSync(join(repo, 'nested', 'notes.md'), 'utf8')).toBe('filesystem input')
+    expect(f.fs.existsSync(join(repo, 'nested', '.git'))).toBe(false)
+  })
+  expect(progress).toHaveBeenCalledWith('SNAPSHOT_FALLBACK: not a git work tree; bounded filesystem walk')
 })
 
 it('refuses a bare filename omitted from the snapshot', async () => {

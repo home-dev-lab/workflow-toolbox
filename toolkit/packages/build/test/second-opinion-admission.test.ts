@@ -86,11 +86,14 @@ it.each(['empty', 'missing'] as const)('publishes a terminal %s snapshot refusal
   expectRefusal(f, f.module, mode === 'empty' ? 'SNAPSHOT_EMPTY:' : 'SNAPSHOT_REQUEST_PATH:', 5000, false)
 })
 
-it('documents the Git work tree and tracked-only snapshot requirements in help', () => {
+it('documents Git tracked-only snapshots and the non-Git fallback in help', () => {
   const f = fixture()
   const result = launch(f, undefined, false, false, ['--help'])
   expect(result.status).toBe(0)
-  expect(result.stdout).toContain('--repo must be a Git work tree; only tracked files travel')
+  expect(result.stdout).toContain('--repo must be a Git work tree for tracked-only admission snapshots')
+  expect(result.stdout).toContain('In Git work trees, only tracked files travel')
+  expect(result.stdout).toContain('Only non-Git directories use a named bounded filesystem fallback')
+  expect(result.stdout).toContain('copying regular files, directories and internal symlinks while excluding .git at every level')
 })
 
 function restoreFixtureScratch(file: string) {
