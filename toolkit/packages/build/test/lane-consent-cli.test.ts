@@ -1,6 +1,4 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { consentHarvestFixture } from './helpers/consent-harvest-fixture.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,6 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(REPO_ROOT, 'plugin/bin/wt-lane-consent.mjs')
 const KEY = 'WT_EXECUTOR_LANE_CONSENT'
+const host = consentHarvestFixture()
+const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = host.fs
+const { tmpdir } = host
 
 const roots: string[] = []
 afterEach(() => {
@@ -21,15 +22,11 @@ function fixture(tag: string) {
   const config = join(root, 'config')
   const home = join(root, 'home')
   for (const dir of [project, config, home]) mkdirSync(dir, { recursive: true })
-  return { root, project, config, env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: config } }
+  return { root, project, config, env: { HOME: home, CLAUDE_CONFIG_DIR: config } }
 }
 
 function run(f: ReturnType<typeof fixture>, args: string[]) {
-  return spawnSync(process.execPath, [CLI, ...args], {
-    encoding: 'utf8',
-    env: f.env,
-    cwd: f.project,
-  })
+  return host.run(CLI, args, f.env, f.project)
 }
 
 function accountSettings(f: ReturnType<typeof fixture>) {
@@ -109,4 +106,19 @@ describe('wt-lane-consent CLI', () => {
     expect(parsed.effective).toBe('allowed')
     expect(parsed.written).toEqual([])
   })
+})
+
+it.each([undefined, '', '/fixture/explicit-config'])('resolves config override %s through the actual entry', (override) => {
+  const f = fixture('config-default')
+  const env = { HOME: f.env.HOME, CLAUDE_CONFIG_DIR: override }
+  const config = override || join(f.env.HOME, '.claude')
+  const result = host.run(CLI, ['--on', '--json'], env, f.project)
+  expect(result.status).toBe(0)
+  expect(JSON.parse(result.stdout).account.file).toBe(join(config, 'settings.json'))
+  expect(JSON.parse(readFileSync(join(config, 'settings.json'), 'utf8')).env[KEY]).toBe('true')
+})
+
+it.each([undefined, ''])('uses the original home fallback for HOME %s', (HOME) => {
+  const result = host.run(CLI, ['--json'], { HOME }, '/fixture')
+  expect(JSON.parse(result.stdout).account.file).toBe('/fixture/fallback-home/.claude/settings.json')
 })

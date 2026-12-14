@@ -1,6 +1,4 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { consentHarvestFixture } from './helpers/consent-harvest-fixture.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,6 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(REPO_ROOT, 'plugin/bin/wt-lane-consent-check.mjs')
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-lane-consent-check-hook.mjs')
+const host = consentHarvestFixture()
+const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = host.fs
+const { tmpdir } = host
 
 const roots: string[] = []
 afterEach(() => {
@@ -31,7 +32,7 @@ function fixture(tag: string) {
   return {
     project,
     config,
-    env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: config },
+    env: { HOME: home, CLAUDE_CONFIG_DIR: config },
   }
 }
 
@@ -41,15 +42,11 @@ function writeRule(dir: string, body: string) {
 }
 
 function runCli(project: string, env: NodeJS.ProcessEnv) {
-  return spawnSync(process.execPath, [CLI, '--project', project], { encoding: 'utf8', env })
+  return host.run(CLI, ['--project', project], env)
 }
 
 function runHook(project: string, env: NodeJS.ProcessEnv) {
-  return spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: project }),
-    encoding: 'utf8',
-    env,
-  })
+  return host.run(HOOK, [], env, project, JSON.stringify({ hook_event_name: 'SessionStart', cwd: project }))
 }
 
 const DEFAULT_RULE = `# Delegation ladder
@@ -217,4 +214,19 @@ describe('rule-side precision', () => {
     expect(res.status).toBe(1)
     expect(res.stdout).toContain('DISAGREEMENT')
   })
+})
+
+it.each([undefined, '', '/fixture/explicit-check-config'])('checks the defaulted config directory %s', (override) => {
+  const f = fixture('defaults'), config = override || join(f.env.HOME, '.claude')
+  writeRule(join(config, 'rules'), DEFAULT_RULE)
+  const result = host.run(CLI, ['--project', f.project], { HOME: f.env.HOME, CLAUDE_CONFIG_DIR: override })
+  expect(result.status).toBe(1)
+  expect(result.stdout).toContain(join(config, 'rules/wt-delegation-ladder.md'))
+})
+
+it('uses process cwd when --project is omitted, and isolates consecutive entries', () => {
+  const f = fixture('cwd-default')
+  writeRule(join(f.project, '.claude/rules'), DEFAULT_RULE)
+  expect(host.run(CLI, [], f.env, f.project).status).toBe(1)
+  expect(host.run(CLI, [], f.env, '/fixture').stdout).toBe('')
 })
