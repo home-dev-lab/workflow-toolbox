@@ -6,10 +6,8 @@
 // was never included in any tsconfig. The TypeScript compiler API is used here
 // so we can assert on diagnostics without actually emitting files.
 
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import * as ts from 'typescript'
-import * as fs from 'node:fs'
-import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SANDBOX_GLOBAL_NAMES } from '../src/bundle.js'
@@ -30,21 +28,26 @@ const COMPILER_OPTIONS: ts.CompilerOptions = {
   moduleResolution: ts.ModuleResolutionKind.Bundler,
 }
 
-const tmpFiles: string[] = []
+const snippets = new Map<string, string>()
 
 function writeTmp(content: string, suffix = '.ts'): string {
-  const tmpDir = os.tmpdir()
-  const file = path.join(tmpDir, `wt-typecheck-${Date.now()}-${Math.random().toString(36).slice(2)}${suffix}`)
-  fs.writeFileSync(file, content, 'utf8')
-  tmpFiles.push(file)
+  const file = path.resolve('/virtual', `snippet-${snippets.size}${suffix}`)
+  snippets.set(file, content)
   return file
 }
 
-afterEach(() => {
-  for (const f of tmpFiles.splice(0)) {
-    try { fs.unlinkSync(f) } catch { /* ignore */ }
+function compilerHost(): ts.CompilerHost {
+  const host = ts.createCompilerHost(COMPILER_OPTIONS)
+  const read = host.readFile
+  const exists = host.fileExists
+  host.readFile = (file) => snippets.get(path.resolve(file)) ?? read(file)
+  host.fileExists = (file) => snippets.has(path.resolve(file)) || exists(file)
+  host.getSourceFile = (file, version) => {
+    const text = host.readFile(file)
+    return text === undefined ? undefined : ts.createSourceFile(file, text, version)
   }
-})
+  return host
+}
 
 // TypeScript's internal SourceFile#fileName is always forward-slash-normalized
 // (even on win32), while `snippetFile` comes from Node's path.join and uses
@@ -55,7 +58,7 @@ function toPosix(p: string): string {
 }
 
 function getDiagnostics(snippetFile: string): ts.Diagnostic[] {
-  const program = ts.createProgram([snippetFile, GLOBALS_DTS], COMPILER_OPTIONS)
+  const program = ts.createProgram([snippetFile, GLOBALS_DTS], COMPILER_OPTIONS, compilerHost())
   const target = toPosix(snippetFile)
   return ts.getPreEmitDiagnostics(program).filter(d => d.file !== undefined && toPosix(d.file.fileName) === target) as ts.Diagnostic[]
 }
@@ -84,7 +87,7 @@ describe('globals-typecheck — positive: glue snippet typechecks', () => {
     // A minimal snippet that just imports — verifies the .d.ts is self-consistent
     const snippet = `export {}`
     const snippetFile = writeTmp(snippet)
-    const program = ts.createProgram([snippetFile, GLOBALS_DTS], COMPILER_OPTIONS)
+    const program = ts.createProgram([snippetFile, GLOBALS_DTS], COMPILER_OPTIONS, compilerHost())
     const allDiag = ts.getPreEmitDiagnostics(program)
     // Filter to diagnostics originating in globals.d.ts
     const globalsErrors = Array.from(allDiag).filter(
