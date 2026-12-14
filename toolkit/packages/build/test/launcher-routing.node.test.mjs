@@ -78,10 +78,11 @@ test('pending lane exits survive vanished records and historical lookback', (t) 
   assert.match(s.lines[0], /orphaned-launcher=delegate/)
 })
 
-test('a present but non-consuming launcher eventually falls back', (t) => {
+test('a present but non-consuming launcher stays pending without evidence of death', (t) => {
   const f = fixture(t); live(f)
   const s = scanner(f); s.sweep(); f.options.now += 3_420_001; s.sweep()
-  assert.equal(s.lines.length, 1)
+  assert.deepEqual(s.lines, [])
+  assert.ok(events.takeLauncherEvent('delegate', f.options))
 })
 
 test('main orphan delivery rechecks an intervening delegate consumption', (t) => {
@@ -96,8 +97,62 @@ test('corrupt liveness uses named main fallback and acknowledgement', (t) => {
   writeFileSync(path.join(f.options.livenessDir, 'delegate.json'), '{bad')
   const s = scanner(f, { reportReason: (line) => { reasons.push(line) } }); s.sweep(); s.sweep()
   assert.equal(s.lines.length, 1)
+  assert.match(s.lines[0], /launcher state unknown/)
+  assert.doesNotMatch(s.lines[0], /orphaned-launcher=/)
   assert.match(reasons.join('\n'), /launcher-routing-failed/)
   assert.equal(events.takeLauncherEvent('delegate', f.options), null)
+})
+
+test('a live launcher with an old transcript and current liveness is not orphaned', (t) => {
+  const f = fixture(t), transcript = path.join(f.root, 'transcript.jsonl')
+  writeFileSync(transcript, '{"type":"assistant"}\n')
+  const old = new Date(f.options.now - 3_600_000); utimesSync(transcript, old, old)
+  live(f)
+  const s = scanner(f); s.sweep(); f.options.now += 3_420_001
+  writeFileSync(path.join(f.options.livenessDir, 'delegate.json'), JSON.stringify({
+    agentId: 'delegate', complete: false, updatedAt: new Date(f.options.now).toISOString(),
+  }))
+  s.sweep(); s.sweep()
+  assert.deepEqual(s.lines, [], 'current liveness must keep an old pending event with its live launcher')
+  assert.ok(events.takeLauncherEvent('delegate', f.options))
+})
+
+test('an explicitly ended launcher keeps the orphan suffix even with a fresh record', (t) => {
+  const f = fixture(t); live(f, true)
+  const s = scanner(f); s.sweep(); s.sweep()
+  assert.equal(s.lines.length, 1)
+  assert.match(s.lines[0], /orphaned-launcher=delegate/)
+  assert.doesNotMatch(s.lines[0], /launcher state unknown/)
+})
+
+test('a missing signal after grace is unknown rather than proof the session is gone', (t) => {
+  const f = fixture(t), s = scanner(f); s.sweep()
+  f.options.now += 120_001; s.sweep(); s.sweep()
+  assert.equal(s.lines.length, 1)
+  assert.match(s.lines[0], /launcher state unknown/, 'missing liveness must not claim the launcher ended')
+  assert.doesNotMatch(s.lines[0], /orphaned-launcher=/)
+  assert.equal(events.takeLauncherEvent('delegate', f.options), null)
+})
+
+for (const value of ['{bad', 'null', '{"agentId":"other","complete":true}', '{"agentId":"delegate"}']) {
+  test(`an unreadable or invalid signal is unknown: ${value}`, (t) => {
+    const f = fixture(t), reasons = []
+    writeFileSync(path.join(f.options.livenessDir, 'delegate.json'), value)
+    const s = scanner(f, { reportReason: (line) => { reasons.push(line) } }); s.sweep(); s.sweep()
+    assert.equal(s.lines.length, 1)
+    assert.match(s.lines[0], /launcher state unknown/, 'unreadable liveness must report uncertainty')
+    assert.doesNotMatch(s.lines[0], /orphaned-launcher=/)
+    assert.match(reasons.join('\n'), /launcher-routing-failed/)
+  })
+}
+
+test('an inaccessible liveness signal reports unknown without claiming death', (t) => {
+  const f = fixture(t)
+  mkdirSync(path.join(f.options.livenessDir, 'delegate.json'))
+  const s = scanner(f); s.sweep(); s.sweep()
+  assert.equal(s.lines.length, 1)
+  assert.match(s.lines[0], /launcher state unknown/)
+  assert.doesNotMatch(s.lines[0], /orphaned-launcher=/)
 })
 
 for (const state of ['exited', 'abandoned', 'launch-failed', 'running', 'decision-needed']) {
