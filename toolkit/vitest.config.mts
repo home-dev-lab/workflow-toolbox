@@ -76,7 +76,7 @@ const processSpawningProject = {
     ...commonTestConfig,
     name: 'process-spawning',
     // Standalone node:test files stay in the spawning policy; their Vitest wrapper runs them.
-    include: spawningTestFiles.filter((file) => !file.endsWith('.node.test.mjs')
+    include: spawningTestFiles.filter((file) => !file.endsWith('.mjs')
       && file !== 'packages/build/test/what-is-running.test.ts'),
     ...(testMode === 'blocking' ? { testNamePattern: blockingTestPattern() } : {}),
     maxWorkers: configuredMaxWorkers === undefined ? 2 : Math.min(2, configuredMaxWorkers),

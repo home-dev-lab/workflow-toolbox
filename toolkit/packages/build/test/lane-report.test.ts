@@ -1,12 +1,19 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { files, process } from './helpers/hook-unit-host.mjs'
+const { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } = files
+const tmpdir = () => '/tmp'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-// @ts-expect-error ESM runtime module
-import { laneRunStartMs, resolveLaneReport, standardLaneReport } from '../../../../plugin/bin/lib/host/lane-report.mjs'
+import { fileURLToPath } from 'node:url'
+import { unitHost } from './helpers/unit-host.mjs'
+const { laneRunStartMs, resolveLaneReport, standardLaneReport } = unitHost({ fs: files }).load(
+  fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-report.mjs', import.meta.url))) as {
+    laneRunStartMs: (record: unknown) => number
+    resolveLaneReport: (root: string, start: number) => unknown
+    standardLaneReport: (root: string) => string | null
+  }
 
 // Whole seconds, so the exact-cutoff fixture survives the seconds-based utimes conversion.
-const NOW = Math.floor(Date.now() / 1000) * 1000
+const NOW = Date.UTC(2026, 0, 15, 12)
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) { chmodSync(join(root, '.lane'), 0o755); rmSync(root, { recursive: true, force: true }) } })
 
@@ -90,4 +97,14 @@ describe('standardLaneReport', () => {
     rmSync(join(root, '.lane', 'report.md')); const old = laneFile(root, 'report.md', -3_600_000)
     expect(standardLaneReport(root)).toBe(old)
   })
+})
+
+it.each([1768478400000, 1800014400000])('keeps cutoff equality and either side at synthetic instant %s', (now) => {
+  const root = worktree()
+  for (const offset of [-2001, -2000, -1999]) {
+    const file = join(root, '.lane', 'edge-report.md')
+    writeFileSync(file, 'report')
+    const at = new Date(now + offset); utimesSync(file, at, at)
+    expect(resolveLaneReport(root, now)).toEqual(offset < -2000 ? { ...NONE, older: file } : { status: 'present', path: file })
+  }
 })

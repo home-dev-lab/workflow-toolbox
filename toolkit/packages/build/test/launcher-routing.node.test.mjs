@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
-import { events, fixture, fresh, live, routing, scanner } from './helpers/launcher-fixtures.mjs'
+import { events, fixture, fs, process, live, routing, scanner } from './helpers/launcher-unit-fixtures.mjs'
+const mkdirSync = (...args) => fs.mkdirSync(...args)
+const readFileSync = (...args) => fs.readFileSync(...args)
+const readdirSync = (...args) => fs.readdirSync(...args)
+const rmSync = (...args) => fs.rmSync(...args)
+const symlinkSync = (...args) => fs.symlinkSync(...args)
+const utimesSync = (...args) => fs.utimesSync(...args)
+const writeFileSync = (...args) => fs.writeFileSync(...args)
 
 test('delegate lane completion is silent to main and published once', (t) => {
   const f = fixture(t); live(f)
@@ -148,8 +154,7 @@ for (const owner of ['missing', 'malformed', 'live']) {
     events.appendLauncherEvent('delegate', { key: 'A', line: 'A' }, f.options)
     const name = readdirSync(path.join(f.box, 'pending'))[0], directory = path.join(f.box, 'claimed-unknown')
     mkdirSync(directory, { mode: 0o700 })
-    const result = fresh(f, `fs.renameSync(${JSON.stringify(path.join(f.box, 'pending', name))},${JSON.stringify(path.join(directory, name))});`)
-    assert.equal(result.status, 0)
+    fs.renameSync(path.join(f.box, 'pending', name), path.join(directory, name))
     if (owner !== 'missing') writeFileSync(path.join(directory, 'owner.json'), owner === 'malformed' ? '{bad' : JSON.stringify({ pid: process.pid }))
     const old = new Date(0); utimesSync(directory, old, old)
     assert.equal(events.takeLauncherEvent('delegate', { ...f.options, reportReason: (line) => { reasons.push(line) } }), null)
@@ -171,5 +176,15 @@ for (const target of ['root', 'launcher', 'pending', 'done', 'tmp', 'keys']) {
     assert.equal(result.ok, false)
     assert.deepEqual(readdirSync(victim), [])
     assert.match(reasons.join('\n'), /launcher-publish-failed/)
+  })
+}
+
+for (const start of [1768478400000, 1800014400000]) {
+  test(`monotonic missing grace keeps equality and expires one tick after at ${start}`, () => {
+    const f = fixture(undefined, start); let monotonic = 0
+    f.options.monotonicClock = () => monotonic
+    const s = scanner(f); s.sweep()
+    for (monotonic of [119999, 120000]) { s.sweep(); assert.deepEqual(s.lines, []) }
+    monotonic = 120001; s.sweep(); assert.equal(s.lines.length, 1)
   })
 }

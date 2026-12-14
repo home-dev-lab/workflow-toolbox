@@ -1,5 +1,6 @@
 // Named exemptions for scripts/fixed-wait-census.mjs, keyed by file, signal, resolved number and enclosing statement.
 export const fixedWaitAllowList = new Map([
+  ["packages/build/test/live-config-tree-guard-hook.integration.test.ts:short-deadline:spawnSync timeout: 5000 ms:const result = spawnSync(process.execPath, [hook], { cwd, env, encoding: 'utf8', timeout: 5_000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_nam", { class: 'duration-bound', reason: 'Native parser performance is the integration subject; this unchanged five-second watchdog terminates a parser regression, while the original one-second assertion remains strict.' }],
   // packages/build/test/suite-lock-terminal.test.ts
   // packages/build/test/actionability-bounded-refresh.test.ts
   ["packages/build/test/lane-saturation-hook.test.ts:short-deadline:now() + 10000 ms:const deadline = Date.now() + 10_000", {"class":"duration-bound","reason":"upper bound on polling a real child process until /proc shows the expected wait state; the loop returns as soon as the state is observed and fails if it never is."}],

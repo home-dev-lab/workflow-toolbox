@@ -2,9 +2,9 @@
 // git commands that switch the working tree of a LIVE ambient rules directory. Drives the
 // REAL hook as a child process against isolated fixture paths, never the real ~/.claude.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { spawnSync, files, process } from './helpers/hook-unit-host.mjs'
+const { existsSync, mkdtempSync, mkdirSync, rmSync } = files
+const tmpdir = () => '/tmp'
 import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
@@ -402,7 +402,6 @@ function parityEnv(): NodeJS.ProcessEnv {
 }
 
 function parityVerdict(command: string, cwd: string, extra: Record<string, unknown> = {}, timeout = 10_000) {
-  const started = performance.now()
   const res = spawnSync(process.execPath, [HOOK], {
     cwd,
     encoding: 'utf8',
@@ -410,11 +409,10 @@ function parityVerdict(command: string, cwd: string, extra: Record<string, unkno
     env: parityEnv(),
     input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd, tool_input: { command }, ...extra }),
   })
-  const ms = performance.now() - started
   const out = res.stdout ? (JSON.parse(res.stdout) as Record<string, unknown>) : {}
   const decision = (out['hookSpecificOutput'] as Record<string, unknown> | undefined)?.['permissionDecision']
   const verdict: Verdict = res.stdout ? (typeof decision === 'string' ? (decision as Verdict) : 'warn') : 'silent'
-  return { verdict, ms, status: res.status, out }
+  return { verdict, status: res.status, out }
 }
 
 const git = `git -C ${live}`
@@ -694,31 +692,6 @@ describe('wt-live-config-tree-guard-hook — a shell script keeps its own cwd', 
   })
 })
 
-const repeatedGit = (count: number) => `printf '%s' '${'git '.repeat(count)}switch main'`
-const TIMING_ROWS: [string, string, Verdict, string][] = [
-  ['git, 50000 spaces and reset --hard', `git${' '.repeat(50_000)}reset --hard`, 'deny', live],
-  ['a 30-space redirect target after reset --hard', `git reset --hard > '${' '.repeat(30)}'`, 'deny', live],
-  ['a 100000-space redirect target after reset --hard', `git reset --hard > '${' '.repeat(100_000)}'`, 'deny', live],
-  // Outside the live tree the verdict is found and the target is then extracted and rejected:
-  // the whitespace run is read by target extraction, not skipped before it.
-  ['git, 50000 spaces and reset --hard outside the live tree', `git${' '.repeat(50_000)}reset --hard`, 'silent', home],
-  ['32000 repeated git words (128 KB)', repeatedGit(32_000), 'deny', live],
-  ['64000 repeated git words (256 KB)', repeatedGit(64_000), 'deny', live],
-  // A segment-wide check run once per git word turns quadratic when no word hits the live tree.
-  ['17000 repeated checkouts outside the live tree (256 KB)', 'git checkout x '.repeat(17_000), 'silent', home],
-]
-
-describe('wt-live-config-tree-guard-hook — detection is linear in the command length', () => {
-  for (const [name, command, expected, cwd] of TIMING_ROWS) {
-    it(`${name} finishes within 1 s with the verdict ${expected}`, () => {
-      const r = parityVerdict(command, cwd, {}, 5_000)
-      expect(r.status, 'hook must finish, not time out').toBe(0)
-      expect(r.verdict).toBe(expected)
-      expect(r.ms).toBeLessThan(1_000)
-    })
-  }
-})
-
 describe('wt-live-config-tree-guard-hook — the refusal text routes DATA to Edit or Write', () => {
   const DENY = `sed -i "s#old#CMD='git -C ${live} switch x'#" file`
 
@@ -749,4 +722,22 @@ describe('wt-live-config-tree-guard-hook — a subagent refusal under deny mode'
     expect(r.verdict).toBe('warn')
     expect(JSON.stringify(r.out)).not.toContain('permissionDecision')
   })
+})
+
+it.each([
+  ['PostToolUse', 'Bash'], ['PreToolUse', 'Write'], ['PreToolUse', 'BashSuffix'],
+])('ignores %s/%s carrying an otherwise matching live-tree command', (event, tool) => {
+  const f = gitFixture('tool-filter')
+  const result = spawnSync(process.execPath, [HOOK], { encoding: 'utf8', env: { ...f.env, WT_LIVE_CONFIG_TREE_GUARD_MODE: 'deny' },
+    input: JSON.stringify({ hook_event_name: event, tool_name: tool, cwd: f.root, tool_input: { command: `git -C ${f.rulesDir} reset --hard` } }) })
+  expect(result).toEqual({ status: 0, stdout: '', stderr: '' })
+})
+
+it.each([undefined, '', 'warn', 'off', 'deny'])('keeps mode fallback semantics for %s', (mode) => {
+  const f = gitFixture('mode-fallback')
+  const result = runHook(`git -C ${f.rulesDir} reset --hard`, f.root,
+    { ...f.env, ...(mode === undefined ? {} : { WT_LIVE_CONFIG_TREE_GUARD_MODE: mode }) })
+  expect(result.status).toBe(0)
+  expect(result.decision).toBe(mode === 'deny' ? 'deny' : null)
+  expect(Boolean(result.systemMessage)).toBe(mode === undefined || mode === '' || mode === 'warn')
 })

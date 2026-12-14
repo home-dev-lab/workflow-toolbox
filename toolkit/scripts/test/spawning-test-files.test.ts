@@ -163,3 +163,14 @@ describe('process functions destructured from module bindings', () => {
     expect(scanBindingFixture(source)).toEqual(found ? ['scripts/test/binding.test.ts'] : [])
   })
 })
+
+describe('launcher unit and integration scheduling', () => {
+  it.each([
+    ["import { fixture } from './helpers/launcher-unit-fixtures.mjs'; fixture()", false],
+    ["import { test, fresh } from './helpers/launcher-cases.mjs'; fresh()", false],
+    ["import { integrationCases } from './helpers/launcher-cases.mjs'; await integrationCases()", true],
+    ["import { fixture } from './helpers/launcher-unit-fixtures.mjs'; import { spawn } from 'node:child_process'; spawn('node')", true],
+  ])('classifies explicit host entry %s', (source, spawning) => {
+    expect(scanBindingFixture(source)).toEqual(spawning ? ['scripts/test/binding.test.ts'] : [])
+  })
+})

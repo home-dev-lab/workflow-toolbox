@@ -14,6 +14,7 @@ const CHILD_PROCESS_MODULES = new Set([
   './helpers/launcher-gate-fixtures.mjs',
   './helpers/producer-completion.js',
   './helpers/journal-family-fixture.js',
+  './helpers/launcher-fixtures.mjs',
 ])
 const PROCESS_FUNCTIONS = new Set([
   'exec',
@@ -30,6 +31,7 @@ const PROCESS_FUNCTIONS = new Set([
   'runCli',
   'producerCompletion',
   'journalFamilyFixture',
+  'held', 'fresh', 'integrationCases',
 ])
 
 // This is the scheduling-policy boundary. `--check` makes additions fail until
@@ -119,22 +121,20 @@ export const spawningTestFiles = [
   'packages/build/test/lane-sandbox-git-history.integration.test.ts',
   'packages/build/test/lane-sandbox.test.ts',
   'packages/build/test/lane-saturation-hook.test.ts',
-  'packages/build/test/launcher-completion-helper.node.test.mjs',
-  'packages/build/test/launcher-delivery.node.test.mjs',
+  'packages/build/test/launcher-delivery.integration.test.mjs',
   'packages/build/test/launcher-emitters.node.test.mjs',
   'packages/build/test/launcher-gates.node.test.mjs',
-  'packages/build/test/launcher-journal-append.node.test.mjs',
-  'packages/build/test/launcher-journal.node.test.mjs',
-  'packages/build/test/launcher-maildir.node.test.mjs',
-  'packages/build/test/launcher-review.node.test.mjs',
-  'packages/build/test/launcher-routing.node.test.mjs',
+  'packages/build/test/launcher-journal-append.integration.test.mjs',
+  'packages/build/test/launcher-journal.integration.test.mjs',
+  'packages/build/test/launcher-maildir.integration.test.mjs',
+  'packages/build/test/launcher-review.integration.test.mjs',
   'packages/build/test/launcher-routing.test.ts',
   'packages/build/test/launcher-wait.node.test.mjs',
   'packages/build/test/lesson-harvest-hook.test.ts',
   'packages/build/test/lesson-harvest.test.ts',
   'packages/build/test/lifecycle-phase-identity.test.ts',
   'packages/build/test/lifecycle-recovery.test.ts',
-  'packages/build/test/live-config-tree-guard-hook.test.ts',
+  'packages/build/test/live-config-tree-guard-hook.integration.test.ts',
   'packages/build/test/liveness-cli.integration.test.ts',
   'packages/build/test/loaded-version-cli.test.ts',
   'packages/build/test/main-guard-hook.integration.test.ts',
@@ -156,7 +156,7 @@ export const spawningTestFiles = [
   'packages/build/test/opencode-skill-fence.test.ts',
   'packages/build/test/opencode-verifier-entry.test.ts',
   'packages/build/test/orchestrator-core.test.ts',
-  'packages/build/test/outbound-guard-hooks.test.ts',
+  'packages/build/test/outbound-guard-hooks.integration.test.ts',
   'packages/build/test/owned-lane-process.integration.test.ts',
   'packages/build/test/pgrep-env-dump-guard-hook.test.ts',
   'packages/build/test/pilot-card-reconcile.test.ts',
@@ -569,19 +569,34 @@ function spawnsProcess(path) {
   let found = false
   const visit = (node) => {
     if (found) return
-    if (isProcessCall(node, direct, namespaces)) found = true
+    if (isProcessCall(node, direct, namespaces) || integrationLauncherCall(node)) found = true
     ts.forEachChild(node, visit)
   }
   visit(sourceFile)
   return found
 }
 
+function integrationLauncherCall(node) {
+  return ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'integrationCases'
+}
+
 export function scanSpawningTestFiles(root = ROOT) {
   return TEST_ROOTS.flatMap((directory) => testFilesUnder(resolve(root, directory)))
     // Standalone Node tests run through wrappers, including those spawning through shared helpers.
-    .filter((path) => path.endsWith('.node.test.mjs') || spawnsProcess(path))
+    .filter((path) => standaloneProcessTest(path) || spawnsProcess(path))
     .map((path) => relative(root, path).replaceAll('\\', '/'))
     .sort()
+}
+
+function standaloneProcessTest(path) {
+  if (!path.endsWith('.node.test.mjs')) return false
+  const source = readFileSync(path, 'utf8')
+  // These explicit in-process hosts do not launch children, even when their cases model a child.
+  return !unitLauncherSource(source)
+}
+
+function unitLauncherSource(source) {
+  return /from ['"]\.\/helpers\/launcher-(?:unit-fixtures|cases)\.mjs['"]/.test(source) && !source.includes('await integrationCases()')
 }
 
 export function checkSpawningTestFiles(root = ROOT) {
