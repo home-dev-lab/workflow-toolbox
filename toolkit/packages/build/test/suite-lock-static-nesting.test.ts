@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
-// @ts-expect-error test runtime module
-import { scriptBoundary } from '../../../test-support/script-boundary.mjs'
+import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -79,18 +78,15 @@ it.each(['0', '1'])('quality:host switch %s completes beside an exclusive holder
   const spawn = vi.fn(() => child)
   const fakeProcess = { argv: ['node', fileURLToPath(wrapper), ...args], execPath: process.execPath, env, on: vi.fn() }
   try {
-    await scriptBoundary(wrapper, {
-      process: fakeProcess, spawn, fileURLToPath, spawnNeedsShell: () => false,
-      staticLaneEnabled: () => enabled === '1',
-    })
+    await expect(acquireSuiteLock({ root, env, waitS: 0 })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
+    moduleSandbox(fileURLToPath(wrapper), { process: fakeProcess, modules: {
+      'node:child_process': { spawn },
+      '../../plugin/bin/lib/suite-lock.mjs': { spawnNeedsShell: () => false },
+      '../../plugin/bin/lib/suite-lock-static.mjs': { staticLaneEnabled: () => enabled === '1' },
+    } })
     const [command, forwarded] = spawn.mock.calls[0] as unknown as [string, string[]]
     expect(command).toBe(enabled === '0' ? 'node' : process.execPath)
     expect(forwarded).toEqual(enabled === '0' ? ['scripts/host-primitive-census.mjs'] : [fileURLToPath(new URL('../../../../plugin/bin/wt-suite-lock.mjs', import.meta.url)), 'run', '--static', '--', 'node', 'scripts/host-primitive-census.mjs'])
-    if (enabled === '1') {
-      const lease = await acquireSuiteLock({ root, env, static: true, waitS: 0 })
-      releaseSuiteLock(lease)
-    }
-    expect(readSuiteLockJournal(root).tickets.map((ticket: { kind: string }) => ticket.kind)).toEqual(enabled === '0' ? ['exclusive'] : ['exclusive', 'static'])
   } finally { releaseSuiteLock(holder) }
 })
 

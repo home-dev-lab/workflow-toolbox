@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it as vitestIt, vi } from 'vitest'
-// @ts-expect-error test runtime module
-import { pilotCliBindings, scriptBoundary } from '../../../test-support/script-boundary.mjs'
+import { afterAll, afterEach, describe, expect, it as vitestIt, vi } from 'vitest'
+import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 import { createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk'
 import { prepareContextModeFixture } from './helpers/context-mode-fixture.js'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
@@ -135,20 +134,40 @@ async function assistantOnlySummary() {
   const result = await runPilot(accountOptions(f), { query, resolvePilotModels: models })
   expect(result.summary).toMatchObject({ fresh_tokens: 'unavailable', turns: 'unavailable', report_exists: false })
   let stdout = ''
-  const fakeProcess = { argv: ['node', CLI], env: {}, exitCode: 0,
-    stdout: { write: (text: string) => { stdout += text } }, stderr: { write: vi.fn() } }
-  const sdk = 'data:text/javascript,export const query = () => {}'
-  await scriptBoundary(pathToFileURL(CLI), pilotCliBindings(fakeProcess, async () => result, sdk))
-  expect(fakeProcess.exitCode).toBe(1)
+  let finish!: (code: number) => void
+  const completed = new Promise<number>((resolve) => { finish = resolve })
+  const fakeProcess = { argv: ['node', CLI], env: {}, exit: vi.fn(), set exitCode(code: number) { finish(code) },
+     stdout: { write: (text: string) => { stdout += text } }, stderr: { write: vi.fn() } }
+  moduleSandbox(CLI, { process: fakeProcess, modules: pilotEntryModules(result) })
+  expect(await completed).toBe(1)
   expect(stdout).toMatch(/fresh=unavailable turns=unavailable report=false/)
   expect(stdout).not.toMatch(/fresh=(?:undefined|NaN|0) turns=/)
 }
 
+function pilotEntryModules(result: Awaited<ReturnType<typeof runPilot>>) {
+  return {
+    'node:fs': { existsSync: () => true },
+    './lib/pilot-runner-core.mjs': { parsePilotRunnerArgs: () => ({ dir: '/fixture', contract: '/contract', cardFile: '/card' }), runPilot: async () => result },
+    './lib/pilot-model-config.mjs': { resolvePilotModels: models },
+    './lib/sdk-resolution.mjs': { resolveAgentSdk: () => ({ entryPath: '/fixture/sdk.mjs' }), resolvedAgentSdkCodePaths: () => [] },
+    './lib/session-env-log.mjs': { recordSessionEnvLog: () => {} },
+    './lib/pilot-admission.mjs': { pilotAdmission: { awaitPilotAdmission: async () => ({}), finishPilotAdmission: async () => {} } },
+    './lib/plugin-options.mjs': { resolveWorkflowToolboxOption: () => ({ value: 1 }) },
+    './lib/host/pilot-decision-store.mjs': { decidePilotRun: () => {} },
+    'file:///fixture/sdk.mjs': {},
+  }
+}
+
 // Keep the legacy oversized registration block byte-identical: replace this
 // case's body at registration, before its former cold-CLI fixture can execute.
+let assistantOnlySubstitutions = 0
+afterAll(() => { expect(assistantOnlySubstitutions, 'assistant-only case substitution count').toBe(1) })
 const it = new Proxy(vitestIt, {
   apply(target, receiver, args) {
-    if (args[0] === 'prints unavailable rather than zero for an assistant-only SDK stream') args[1] = assistantOnlySummary
+    if (args[0] === 'prints unavailable rather than zero for an assistant-only SDK stream') {
+      assistantOnlySubstitutions += 1
+      args[1] = assistantOnlySummary
+    }
     return Reflect.apply(target, receiver, args)
   },
 })

@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, it, vi } from 'vitest'
-// @ts-expect-error test runtime module
-import { scriptBoundary } from '../../../test-support/script-boundary.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 it('R3 broker group kill unlinks logs before immediate broker death', async () => {
   const effects: string[] = []
@@ -12,13 +12,17 @@ it('R3 broker group kill unlinks logs before immediate broker death', async () =
   })
   const brokerDeath = new Error('immediate broker death')
   const kill = vi.fn(() => { effects.push('kill'); throw brokerDeath })
-  const start = await scriptBoundary(new URL('../../../../plugin/bin/lib/host/suite-lock-offload-process.mjs', import.meta.url), {
-    spawn: () => child, closeSync: () => {}, mkdtempSync: () => '/logs',
-    rmSync: () => { effects.push('unlink') }, writeFileSync: () => {}, tmpdir: () => '/tmp', path,
-    relayOffloadLog: () => ({ close() {}, finish: async () => {} }), offloadFrame: () => {},
-    openOffloadDirectory: () => 3, process: { execPath: 'node', kill, stderr: { write() {} } },
+  const sandbox = moduleSandbox({
+    'node:child_process': { spawn: () => child },
+    'node:fs': { closeSync: () => {}, mkdtempSync: () => '/logs', rmSync: () => { effects.push('unlink') }, writeFileSync: () => {} },
+    'node:os': { tmpdir: () => '/tmp' }, 'node:path': path,
+    './suite-lock-offload-log.mjs': { relayOffloadLog: () => ({ close() {}, finish: async () => {} }), offloadFrame: () => {} },
+    './suite-lock-offload-directory.mjs': { openOffloadDirectory: () => 3 },
+  }, {
+    process: { execPath: 'node', kill, stderr: { write() {} } },
     setTimeout: () => 1, clearTimeout: () => {},
-  }, 'return startSuiteOffload')
+  })
+  const start = sandbox.load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/suite-lock-offload-process.mjs', import.meta.url))).startSuiteOffload as (...args: unknown[]) => { stop: () => void }
   const offload = start({ env: {}, root: '/fixture' }, { deadlineS: 60 }, {}, vi.fn())
   offload.stop()
   expect(kill).toHaveBeenCalledWith(-42, 'SIGKILL')
