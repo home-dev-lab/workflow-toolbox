@@ -1,5 +1,5 @@
 // Integration: Git tree/index/rename semantics, ESLint diagnostics, and the package-manager CLI are the asserted behavior.
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
@@ -55,9 +55,16 @@ function run(root: string, args: string[] = [], env: Record<string, string | und
   const isolated = { ...fixtureEnv(root), WT_QUALITY_BASE: undefined, WT_QUALITY_CHANGED: undefined, ...env }
   if (!pnpm) return runQualityFixture(root, args, isolated)
   // This one case tests package-manager/cwd wiring, so the real pnpm process is its purpose.
-  return Promise.resolve(spawnSync('pnpm', ['run', 'quality:changed', ...args], {
-    cwd: join(root, 'toolkit'), encoding: 'utf8', shell: process.platform === 'win32', env: isolated,
-  }))
+  return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn('pnpm', ['run', 'quality:changed', ...args], {
+      cwd: join(root, 'toolkit'), shell: process.platform === 'win32', env: isolated,
+    })
+    let stdout = '', stderr = ''
+    child.stdout.on('data', (chunk) => { stdout += chunk })
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+    child.once('error', reject)
+    child.once('close', (status) => resolve({ status, stdout, stderr }))
+  })
 }
 const violation = (count: number) => `export function legacy(x) {\n${'if (x) x++;\n'.repeat(count)}return x\n}\n`
 
@@ -82,7 +89,12 @@ it.each(['clean', 'violation', 'bad revision'])('in-process runner matches the C
 
 it.each(['plugin/new.mjs', 'toolkit/scripts/new.mjs', 'probes/new.mts'])('rejects new tracked violating code in %s', async (file) => {
   const root = fixture(); write(root, file, violation(11)); git(root, 'add', file)
-  expect((await run(root)).status).toBe(1)
+  // Real Git index membership and ESLint complexity diagnostics are the integration contract.
+  const index = readFileSync(join(root, '.git/index')), result = await run(root)
+  expect(result.status, result.stderr).toBe(1)
+  expect(result.stdout).toContain('complexity')
+  expect(result.stdout).toContain(file)
+  expect(readFileSync(join(root, '.git/index'))).toEqual(index)
 })
 it('rejects untracked violating code', async () => {
   const root = fixture(); write(root, 'plugin/new.mjs', violation(11))
@@ -220,7 +232,11 @@ it('subject-ref reads the selected tree rather than working files', async () => 
 })
 it('runs through pnpm from toolkit cwd', async () => {
   const root = fixture(); write(root, 'plugin/new.js', violation(11))
-  expect((await run(root, [], {}, true)).status).toBe(1)
+  // The real package manager must resolve the script from the toolkit directory.
+  const result = await run(root, [], {}, true)
+  expect(result.status, result.stderr).toBe(1)
+  expect(result.stdout).toContain('quality:changed')
+  expect(result.stdout).toContain('plugin/new.js: complexity')
 })
 it('symlink invocation still judges code in the script repository', () => {
   // Integration purpose: exercise Node's real symlink entry-point resolution.

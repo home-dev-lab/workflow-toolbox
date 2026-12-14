@@ -1,23 +1,24 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { files, process, spawnSync, tmpdir, readFileSync,
+  detectedMcpServerNames, initUserRegistry, loadGroundingRegistry, loadGroundingRegistryReport,
+  outboundClaimTool, transcriptGroundingStatus } from './helpers/grounding-unit-fixture.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { withoutRealDeps } from './helpers/no-real-deps.js'
 
-// @ts-expect-error Standalone plugin helpers have no declaration surface.
-import { detectedMcpServerNames, initUserRegistry, loadGroundingRegistry, loadGroundingRegistryReport, outboundClaimTool, transcriptGroundingStatus } from '../../../../plugin/bin/lib/grounding-sources.mjs'
+const { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } = files
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PROMPT_HOOK = join(REPO_ROOT, 'plugin/bin/wt-grounding-prompt-hook.mjs')
 const SEND_HOOK = join(REPO_ROOT, 'plugin/bin/wt-grounding-pre-send-hook.mjs')
 const SOURCES_CLI = join(REPO_ROOT, 'plugin/bin/wt-grounding-sources.mjs')
 const roots: string[] = []
+let sequence = 0
 
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function fixture() {
-  const root = join(tmpdir(), `wt-grounding-${process.pid}-${Math.random().toString(16).slice(2)}`)
+  const root = join(tmpdir(), `wt-grounding-${++sequence}`)
   roots.push(root)
   const pluginRoot = join(root, 'plugin')
   const configDir = join(root, 'config')
@@ -58,6 +59,25 @@ function transcript(file: string, records: unknown[]) {
 const user = (text: string) => ({ type: 'user', message: { role: 'user', content: text } })
 const tool = (name: string, input: unknown = {}) => ({
   type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name, input }] },
+})
+
+describe('grounding dependency boundary', () => {
+  it('executes the public registry and full prompt entry with forbidden native processes and clocks', () => {
+    withoutRealDeps(() => {
+      const f = fixture()
+      expect(loadGroundingRegistry({ cwd: f.projectDir, env: f.env }).map(({ family }) => family)).toEqual(['docs', 'repo'])
+      const result = runHook(PROMPT_HOOK, { hook_event_name: 'UserPromptSubmit', session_id: 'sealed', cwd: f.projectDir, prompt: 'check' }, f.env)
+      expect(result.code).toBe(0)
+      expect(result.stderr).toBe('')
+      expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit',
+        additionalContext: 'Before settling checkable facts: state your prediction; ask which sources could confirm or refute it; treat any departure in either direction as a finding to explain. Applicable source families: docs, repo.' } })
+    })
+  })
+
+  it('refuses fixture writes when the parent is missing', () => {
+    const f = fixture()
+    expect(() => writeFileSync(join(f.root, 'absent', 'file'), 'not written')).toThrow('ENOENT')
+  })
 })
 
 describe('deep-grounding source registry', () => {

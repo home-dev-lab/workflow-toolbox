@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { consentHarvestFixture } from './helpers/consent-harvest-fixture.js'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const HOOK = resolve(HERE, '../../../../plugin/bin/wt-lesson-harvest-hook.mjs')
+const host = consentHarvestFixture()
+const { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } = host.fs
+const { tmpdir } = host
+const process = { execPath: '/fixture/node' }
+const sealedPluginCliEnv = (home: string, env: Record<string, string>) => ({ HOME: home, ...env })
+const spawnSync = (_command: string, _args: string[], options: { input: string; env: Record<string, string>; encoding: string; timeout: number }) => runEntry(options)
+function runEntry(options: { input: string; env: Record<string, string> }) {
+  return host.run(HOOK, [], options.env, '/fixture', options.input)
+}
 
 const roots: string[] = []
 afterEach(() => {
@@ -38,11 +44,9 @@ function run(s: ReturnType<typeof scaffold>) {
 }
 
 function runFrom(cwd: string, env: Record<string, string>) {
-  const res = spawnSync(process.execPath, [HOOK], {
+  const res = runEntry({
     input: JSON.stringify({ cwd }),
-    encoding: 'utf8',
     env: sealedPluginCliEnv(cwd, env),
-    timeout: 20_000,
   })
   const stdout = res.stdout.trim()
   return {

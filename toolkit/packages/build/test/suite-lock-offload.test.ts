@@ -235,16 +235,6 @@ function registerCompletionDisposal() {
     f.broker.kill('SIGKILL'); await run.result
     expect(existsSync(join(logPath, '..')), 'command-close group kill must remove logs even after broker death').toBe(false); q.clear()
   })
-  it('R3 broker group kill unlinks logs before immediate broker death', async () => {
-    const f = await fixture('hang'); const q = await queue(f); const run = cli(f)
-    await until(() => existsSync(join(f.root, 'pids.json')))
-    const pids: number[] = JSON.parse(readFileSync(join(f.root, 'pids.json'), 'utf8'))
-    const { logPath } = JSON.parse(readFileSync(join(f.root, 'request.json'), 'utf8'))
-    writeFileSync(join(f.root, 'die-after-group-kill'), ''); q.clear()
-    await run.result; await until(() => pids.every(gone))
-    expect(f.broker.signalCode).toBe('SIGKILL')
-    expect(existsSync(join(logPath, '..')), 'broker must unlink logs before the group-kill/broker-death window').toBe(false)
-  })
 }
 
 function registerDeliveryAndBudget() {

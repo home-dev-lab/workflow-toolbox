@@ -1,3 +1,4 @@
+// integration: proves the published tsup artifact loads and dispatches with consumer Node resolution.
 // cli-bundle-smoke.test.ts — guards the PUBLISHED `workflow-toolbox` bin's bundle.
 //
 // Why this exists: the scaffold / debug / report subcommands in src/cli.ts are
@@ -13,7 +14,7 @@
 // source-level gates. This test builds the real tsup bundle and proves the guarantee,
 // end-to-end.
 import * as cp from 'node:child_process'
-import * as fs from 'node:fs'
+import * as realFs from 'node:fs'
 import { createRequire } from 'node:module'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -23,6 +24,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const DIST = path.join(PACKAGE_ROOT, 'dist')
 const BUNDLE = path.join(DIST, 'cli.js')
+const ownedRoots: string[] = []
+const fs = { ...realFs, mkdtempSync: (prefix: string) => {
+  const root = realFs.mkdtempSync(prefix)
+  ownedRoots.push(root)
+  return root
+} }
 
 // The workspace packages whose code MUST be inlined (never left as a bare specifier) in
 // the published bundle: every @workflow-toolbox/* sibling that this package does NOT
@@ -68,6 +75,7 @@ beforeAll(() => {
 }, 180_000)
 
 afterAll(() => {
+  for (const root of ownedRoots) realFs.rmSync(root, { recursive: true, force: true })
   // Leave dist/ in place if it was already there; we don't own its lifecycle and other
   // tooling rebuilds it on demand. Nothing to clean — the build is idempotent.
 })
@@ -95,6 +103,8 @@ describe('published CLI bundle — undeclared workspace deps are inlined, declar
       expect(src, `bare require of ${pkg} survived the bundle`).not.toMatch(requireRe)
     }
   })
+
+})
 
   // Each consumer subcommand must LOAD from the built bundle and dispatch into its
   // (bundled) handler without a module-resolution failure. Run with no args: the handler
@@ -139,6 +149,7 @@ describe('published CLI bundle — undeclared workspace deps are inlined, declar
     return path.join(pkgDir, 'cli.js')
   }
 
+describe('published CLI consumer dispatch', () => {
   for (const cmd of ['scaffold', 'debug', 'report', 'pipeline']) {
     it(`\`${cmd}\` loads from the bundle and dispatches (no MODULE_NOT_FOUND)`, () => {
       // Hermetic: `debug` and `report` with no argument look for the latest run of the project the
