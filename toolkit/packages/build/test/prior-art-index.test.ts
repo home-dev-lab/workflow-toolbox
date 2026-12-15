@@ -1,13 +1,27 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+// @ts-expect-error shared JavaScript module loader has no declaration
+import { runVirtualCommand } from '../../../test-support/in-process-plugin.mjs'
+import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PRODUCER_HOOK = join(REPO_ROOT, 'plugin/bin/wt-actionable-snapshot-producer-hook.mjs')
 const CORE = join(REPO_ROOT, 'plugin/bin/lib/prior-art-index-core.mjs')
+const process = { execPath: '/virtual/node', env: {} }
+
+function spawnSync(command: string, args: string[], options: { input?: string; encoding: string; env?: NodeJS.ProcessEnv }) {
+  expect(command).toBe('/virtual/node')
+  expect(options.encoding).toBe('utf8')
+  const root = options.env?.HOME && path.dirname(options.env.HOME)
+  const fixturePath = { ...path, dirname: (value: string) => value === root ? value : path.dirname(value) }
+  return runVirtualCommand(command, args, { ...options, realFilesystem: true, fs,
+    path: fixturePath,
+    env: { ...options.env, WT_GUARD_JOURNAL_DIR: options.env?.HOME } })
+}
 
 const roots: string[] = []
 afterEach(() => {
@@ -168,4 +182,17 @@ describe('wt-actionable-snapshot-producer-hook — prior-art index side effect (
     expect(index).not.toBeNull()
     expect((index!.cards as Array<{ id: string }>).map((c) => c.id)).toEqual(['1'])
   })
+})
+
+it('uses the literal 500-card ceiling at equality and on either side', () => {
+  for (const count of [499, 500, 501]) {
+    const script = `import { buildCardIndex } from ${JSON.stringify(pathToFileURL(CORE).href)};
+      process.stdout.write(JSON.stringify(buildCardIndex(Array.from({length: ${count}}, (_, i) => ({id: String(i), name: 'é', listName: 'Next'})), 1234)))`
+    const result = JSON.parse(spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }).stdout)
+    expect(result.at).toBe(1234)
+    expect(result.scanned).toBe(count)
+    expect(result.cap).toBe(500)
+    expect(result.cards).toHaveLength(count === 501 ? 500 : count)
+    expect(result.truncated).toBe(count === 501)
+  }
 })
