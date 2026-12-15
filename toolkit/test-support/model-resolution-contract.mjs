@@ -8,6 +8,11 @@ import { COMPONENT_SELECTION_OPTIONS } from './model-selection-parity.mjs'
 import { describeWorkflowToolboxOptions, resolveWorkflowToolboxOption } from '../../plugin/bin/lib/plugin-options.mjs'
 import { resolvePilotModels, resolveExecutorProfile } from '../../plugin/bin/lib/pilot-model-config.mjs'
 
+const COMPONENT_OVERRIDE_SELECTIONS = {
+  ...Object.fromEntries(Object.values(COMPONENT_SELECTION_OPTIONS).map(site => [site, 'synthetic/plugin'])),
+  verifier: 'synthetic/legacy', observer: 'synthetic/environment',
+}
+
 function fixture(run) {
   const root = mkdtempSync(join(tmpdir(), 'model-resolution-contract-'))
   const env = { CLAUDE_CONFIG_DIR: root }
@@ -24,13 +29,13 @@ async function componentContract(key, site) {
     if (site === 'verifier') env.OPENCODE_MODEL = 'synthetic/legacy'
     save({ [key]: 'synthetic/plugin' }, { [envKey]: 'synthetic/settings' })
     const models = await entryPointModels(await selectionRuntime(false, env))
-    assert.equal(models[site], 'synthetic/plugin', `${site}: plugin must beat environment`)
+    assert.equal(models[site], COMPONENT_OVERRIDE_SELECTIONS[site], `${site}: preserve legacy override before plugin fallback`)
     const manifest = { userConfig: { [key]: { type: 'string' } } }
     assert.equal(describeWorkflowToolboxOptions({ env, manifest })[0].effective, models[site], `${site}: displayed selection must equal execution`)
     delete env.OPENCODE_MODEL
     if (site === 'verifier') {
       save(); env.OPENCODE_MODEL = 'synthetic/legacy'
-      assert.equal((await entryPointModels(await selectionRuntime(false, env)))[site], 'synthetic/environment', 'canonical environment must beat legacy alias')
+      assert.equal((await entryPointModels(await selectionRuntime(false, env)))[site], 'synthetic/legacy', 'legacy environment must beat canonical fallback')
       delete env[envKey]
       assert.equal((await entryPointModels(await selectionRuntime(false, env)))[site], 'synthetic/legacy')
       delete env.OPENCODE_MODEL; env[envKey] = 'synthetic/environment'

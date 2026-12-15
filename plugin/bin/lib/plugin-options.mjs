@@ -107,7 +107,7 @@ export function readWorkflowToolboxSettingsEnv(env) {
 function modelResolution(key, definition, option, env, explicit, settingsEnv) {
   return resolveModelSetting({ explicit, plugin: option, env, key: definition.envKey,
     settingsEnv: settingsEnv ?? readWorkflowToolboxSettingsEnv(env), fallback: definition.defaultValue,
-    legacyKey: key === 'opencode_verify_model' ? 'OPENCODE_MODEL' : undefined })
+    legacyKey: key === 'opencode_verify_model' ? 'OPENCODE_MODEL' : key === 'observer_model' ? definition.envKey : undefined })
 }
 
 function envValue(definition, env) {

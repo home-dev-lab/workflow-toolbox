@@ -83,7 +83,7 @@ it.each(Object.keys(COMPONENT_MODEL_DEFAULTS))('declares and resolves %s', key =
   writeFileSync(join(f.config, 'settings.json'), JSON.stringify({ pluginConfigs: {
     'workflow-toolbox@fixture': { options: { [key]: 'synthetic/plugin' } },
   } }))
-  expect(resolveWorkflowToolboxOption(key, { env: f.env }).value).toBe('synthetic/plugin')
+  expect(resolveWorkflowToolboxOption(key, { env: f.env }).value).toBe(key === 'observer_model' ? 'synthetic/env' : 'synthetic/plugin')
 })
 
 it.each(['default', 'env', 'plugin'])('uses configured verifier and retry models: %s', async source => {
@@ -184,11 +184,19 @@ it.each(['', '   ', ' openai/custom '])('normalizes component environment and pl
   expect(resolveWorkflowToolboxOption('observer_model', { env: f.env }).value).toBe(value.trim() || COMPONENT_MODEL_DEFAULTS.observer_model)
 })
 
-it('uses plugin over legacy environment and honours an explicit CLI override', () => {
+it('uses legacy environment over plugin and honours an explicit CLI override', () => {
   const f = fixture(); configure(f, 'opencode_verify_model', 'plugin')
   f.env.OPENCODE_MODEL = 'synthetic/legacy'
   f.env.WT_OPENCODE_VERIFY_MODEL = 'synthetic/environment'
   const args = ['--dir', f.root, '--id', 'model', '--stdin']
-  expect(runCli(f, 'wt-opencode-verify.mjs', args, 'check')).toEqual(['openai/synthetic-choice'])
-  expect(runCli(f, 'wt-opencode-verify.mjs', [...args, '--model', 'synthetic/cli'], 'check')).toEqual(['openai/synthetic-choice', 'synthetic/cli'])
+  expect(runCli(f, 'wt-opencode-verify.mjs', args, 'check')).toEqual(['synthetic/legacy'])
+  expect(runCli(f, 'wt-opencode-verify.mjs', [...args, '--model', 'synthetic/cli'], 'check')).toEqual(['synthetic/legacy', 'synthetic/cli'])
+})
+
+it('uses legacy environment before the canonical verifier env without a plugin option', () => {
+  const f = fixture()
+  f.env.OPENCODE_MODEL = 'synthetic/legacy'
+  f.env.WT_OPENCODE_VERIFY_MODEL = 'synthetic/environment'
+  expect(runCli(f, 'wt-opencode-verify.mjs', ['--dir', f.root, '--id', 'model', '--stdin'], 'check'))
+    .toEqual(['synthetic/legacy'])
 })
