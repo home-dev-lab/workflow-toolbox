@@ -18,6 +18,7 @@ import { main as adoptCheckMain } from '../../../../plugin/bin/wt-adopt-check-ho
 import { isCompactSource } from '../../../../plugin/bin/lib/session-start-source.mjs'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { adoptHookClock } from './helpers/adopt-hook-clock.js'
+import { privateAdoptCli } from './helpers/private-adopt-cli.js'
 // @ts-expect-error read-only JS plugin renderer has no TypeScript declaration
 import { frontmatter } from '../../../../plugins/wt-rules-on-demand/scripts/rule-lifecycle-lib.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -42,7 +43,7 @@ function specCopy(dir: string, script = INSTALL_RULES) {
   const file = join(dir, ACT)
   const text = readFileSync(file, 'utf8')
   if (!text.startsWith('---\n')) writeFileSync(file, specHead() + text)
-  spawnSync(process.execPath, [script, '--set', 'rules', '--install', '--file', ACT, '--dir', dir], { encoding: 'utf8', env: sealedPluginCliEnv(dir) })
+  privateAdoptCli(process.execPath, [script, '--set', 'rules', '--install', '--file', ACT, '--dir', dir], { cwd: join(REPO_ROOT, 'toolkit'), encoding: 'utf8', env: sealedPluginCliEnv(dir) })
 }
 
 const roots: string[] = []
@@ -69,7 +70,8 @@ function fixture(tag: string, projectDirName = 'proj') {
 }
 
 function installInto(dir: string, script = INSTALL_RULES): void {
-  const res = spawnSync(process.execPath, [script, '--install', '--set', 'rules', '--dir', dir], {
+  const res = privateAdoptCli(process.execPath, [script, '--install', '--set', 'rules', '--dir', dir], {
+    cwd: join(REPO_ROOT, 'toolkit'),
     encoding: 'utf8',
     env: sealedPluginCliEnv(dir),
   })
