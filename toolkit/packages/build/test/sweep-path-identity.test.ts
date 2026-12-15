@@ -31,7 +31,8 @@ function identity(options = {}) {
 interface PathIdentity { key: (value: string) => string; equals: (a: string, b: string) => boolean; contains: (a: string, b: string) => boolean; fold: (value: string) => string }
 const missing = () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) }
 // The adapter folds case on hosts whose default file system ignores it: Windows and macOS.
-const hostKey = (value: string) => process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value
+const hostKey = (value: string) => process.platform === 'darwin' ? value.replace(/^\/var(?=\/|$)/, '/private/var').toLowerCase()
+  : process.platform === 'win32' ? value.toLowerCase() : value
 
 it('retains a POSIX leaf whose final character is a backslash', () => {
   expect(identity({ platform: 'linux', realpath: missing }).key('/tree/leaf\\')).toBe('/tree/leaf\\')

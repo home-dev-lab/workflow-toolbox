@@ -11,7 +11,7 @@ it.each(['launcher-wait', 'launcher-emitters', 'launcher-gates', 'wt-lane-all-42
   expect(result.status, result.stdout + result.stderr).toBe(0)
 }, 125_000)
 
-it.each(['launcher-routing', 'launcher-completion-helper', 'launcher-delivery', 'launcher-maildir', 'launcher-review', 'launcher-journal', 'launcher-journal-append'])('%s deterministic unit regression locks', async (name) => {
+it.each(['crossos-fixtures', 'launcher-routing', 'launcher-completion-helper', 'launcher-delivery', 'launcher-maildir', 'launcher-review', 'launcher-journal', 'launcher-journal-append'])('%s deterministic unit regression locks', async (name) => {
   const file = fileURLToPath(new URL(`./${name}.node.test.mjs`, import.meta.url))
   const result = await producerCompletion(process.execPath, ['--test', file])
   expect(result.error, result.stderr).toBeUndefined()

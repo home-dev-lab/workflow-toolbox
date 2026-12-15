@@ -21,7 +21,7 @@ export function privateAdoptEnv(root: string, overrides: NodeJS.ProcessEnv = {})
 function compile(file: string) {
   const source = fs.readFileSync(file, 'utf8')
   // This module serializes function.toString(); transpiler formatting would change shipped bytes.
-  if (file.endsWith('/adopted-script-shim.mjs')) {
+  if (path.basename(file) === 'adopted-script-shim.mjs') {
     const names = [...source.matchAll(/export function (\w+)/g)].map(match => match[1]!)
     return importsAsVariables(source).replaceAll('export function ', 'function ') +
       '\n' + names.map(name => `exports.${name} = ${name};`).join('\n')

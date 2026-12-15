@@ -467,7 +467,7 @@ function lifecycleFixture() {
     process: fakeProcess, path, removeReadableLaneBrief() {}, rmSync() {}, GRACE_MS: 0, DECISION_TRANSITION_BOUND_MS: 0,
     Date: class extends Date { constructor() { super('2026-06-02T12:00:00Z') } },
     createLaneDeadline: (options) => { deadline = options; return { clear() {} } },
-    appendFileSync: (file, bytes) => { assert.equal(file, '/synthetic/lane/run.log'); receipts.push(bytes) },
+    appendFileSync: (file, bytes) => { assert.equal(file, path.join(directory, 'run.log')); receipts.push(bytes) },
   })
   const { session, observation } = productionSession(directory, receipts)
   functions.createWorkerLifecycle({ opts: { log: path.join(directory, 'run.log') } }, consent, session, child, state, '', () => {})

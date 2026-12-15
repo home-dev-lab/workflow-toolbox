@@ -1,4 +1,4 @@
-import path from 'node:path'
+import { posix as path } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import { classifyLane } from '../../../../plugin/bin/lib/lane-supervisor-core.mj
 const laneHostDir = (dir: string) => path.join('/fixture/state', createHash('sha256').update(path.resolve(dir)).digest('hex').slice(0, 32))
 const moduleFile = fileURLToPath(new URL('../../../../plugin/bin/lib/wake-floor-in-flight.mjs', import.meta.url))
 const sandbox = moduleSandbox({
+  'node:path': path,
   './host/lane-host-dir.mjs': { laneHostDir },
   './lane-supervisor-core.mjs': { classifyLane },
   'node:os': { tmpdir: () => '/fixture/tmp' },

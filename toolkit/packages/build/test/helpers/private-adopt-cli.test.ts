@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -8,7 +8,7 @@ import { privateAdoptCli, privateAdoptEnv } from './private-adopt-cli.js'
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function entry(source: string) {
-  const root = mkdtempSync(join(tmpdir(), 'private-adopt-cli-')); roots.push(root)
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'private-adopt-cli-'))); roots.push(root)
   const file = join(root, 'install.mjs'); writeFileSync(file, source)
   return { root, file, env: privateAdoptEnv(root) }
 }

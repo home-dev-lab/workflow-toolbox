@@ -7,6 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { wakeFloorFixture } from './helpers/wake-floor-fixture.js'
 import { fixtureKey } from './helpers/fixture-path.js'
+// @ts-expect-error runtime host helper
+import { laneHostDir as nativeLaneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 const fixture = wakeFloorFixture(realFs), { Clock: Date } = fixture
 const fs = realFs
 const process = { platform: 'linux', pid: 42, execPath: 'node' }
@@ -17,7 +19,7 @@ const home = mkdtempSync(join(tmpdir(), 'wake-floor-home-'))
 afterAll(() => rmSync(home, { recursive: true, force: true }))
 const sealedPluginCliEnv = (_root: string, env: NodeJS.ProcessEnv = {}) => ({ HOME: home, PATH: '/fixture/bin', ...env })
 const children: { kill: () => void }[] = []
-const laneHostDir = (worktree: string) => join(home, '.local/state/wt-lane-host', createHash('sha256').update(resolve(worktree)).digest('hex').slice(0, 32))
+const laneHostDir = (worktree: string) => nativeLaneHostDir(worktree, { home, platform: 'linux', insideSandbox: false, env: {} })
 function spawnSync(command: string, args: string[], options?: unknown) {
   if (command === 'git') {
     if (args[0] === 'init') fixture.worktrees.set(fixtureKey(args[1]!), [resolve(args[1]!)])
