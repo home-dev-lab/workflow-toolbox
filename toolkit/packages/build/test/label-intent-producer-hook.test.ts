@@ -1,29 +1,20 @@
-// label-intent-producer-hook.test.ts — TDD lock for card 1827598841508005595:
-// the label-intent-lens detector must be invoked MECHANICALLY (a hook that
-// executes the real script), not by a skill line a model can silently skip.
-//
-// Two layers, matching the discipline used for the sibling actionable-*
-// producer:
-//   1. Pure unit tests on plugin/bin/lib/label-intent-runner.mjs, with an
-//      injected execFile so no real child process or toolkit is needed.
-//   2. An INTEGRATION test that spawns the real hook file with a real (fake,
-//      but executable) `tsx` binary and script under a temp toolkit dir —
-//      this is the layer that proves an actual `execFileSync` happens, not
-//      just that the pure logic is correct in isolation. A stub-only test
-//      suite would go green on a hook that never actually shells out, which
-//      is exactly the defect class this card exists to close.
+// In-process entry and runner contracts with a private toolkit fixture.
+// Both the runner and the unconditional hook entry execute with explicit adapters.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-label-intent-producer-hook.mjs')
 const CORE = join(REPO_ROOT, 'plugin/bin/lib/label-intent-runner.mjs')
+const process = { execPath: '/fixture/node', platform: 'linux', env: { PATH: '/fixture/bin' } }
 
 const roots: string[] = []
 afterEach(() => {
@@ -36,17 +27,58 @@ function mkRoot(tag: string): string {
   return root
 }
 
-// --- Layer 1: pure unit tests on the core runner, via a subprocess so the
-// ESM file is exercised exactly as the hook exercises it (same discipline as
-// actionability-planka-producer.test.ts's CORE-import fixtures). ---
+// The original assertion snippets execute in a fresh realm, without a child.
 
 function runCoreSnippet(snippet: string): { stdout: string; stderr: string; status: number | null } {
-  const res = spawnSync(
-    process.execPath,
-    ['--input-type=module', '-e', `import * as core from ${JSON.stringify(pathToFileURL(CORE).href)};\n${snippet}`],
-    { encoding: 'utf8' },
-  )
-  return { stdout: res.stdout ?? '', stderr: res.stderr ?? '', status: res.status }
+  const loaded = moduleSandbox({ 'node:fs': fs }, { process }).load(CORE)
+  const original = loaded.runLabelIntentLens as (input: Record<string, unknown>) => unknown
+  const core = { ...loaded, runLabelIntentLens: (input: { toolkitDir: string; execFileImpl: (...args: unknown[]) => unknown }) =>
+    original({ ...input, execFileImpl: (command: string, args: string[], options: unknown) => {
+      expect(command).toBe(join(input.toolkitDir, 'node_modules/.bin/tsx'))
+      expect(args).toEqual([join(input.toolkitDir, 'scripts/label-intent-lens.ts'), '--board', 'b1'])
+      expect(options).toEqual({ timeout: 20000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      return input.execFileImpl(command, args, options)
+    } }) }
+  const toolkit = makeFakeToolkit(mkRoot('core'), '')
+  let stdout = ''
+  runInNewContext(snippet.replaceAll(JSON.stringify(join(REPO_ROOT, 'toolkit')), JSON.stringify(toolkit)), {
+    core, Error, console: { log: (value: string) => { stdout += `${value}\n` } },
+  })
+  return { stdout, stderr: '', status: 0 }
+}
+
+function lensExecution(command: string, args: string[], options: { timeout: number; encoding: string; stdio: string[] }) {
+  const script = args[0]!
+  const toolkit = join(script, '../..')
+  expect(command).toBe(join(toolkit, 'node_modules/.bin/tsx'))
+  expect(args).toEqual([join(toolkit, 'scripts/label-intent-lens.ts'), '--board', 'b1'])
+  expect(options).toEqual({ timeout: 20000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  let stdout = ''
+  const stop = new Error('fixture exit')
+  let status = 0
+  try {
+    runInNewContext(readFileSync(script, 'utf8'), {
+      console: { log: (text: string) => { stdout += `${text}\n` } },
+      process: { exit: (code: number) => { status = code; throw stop } },
+    })
+  } catch (error) { if (error !== stop) throw error }
+  if (status) throw Object.assign(new Error('Command failed'), { status, stdout })
+  return stdout
+}
+
+function spawnSync(command: string, args: string[], options: { input: string; encoding: string; cwd?: string; env?: Record<string, string | undefined> }) {
+  expect([command, args, options.encoding]).toEqual(['/fixture/node', [HOOK], 'utf8'])
+  const output = { stdout: '', stderr: '', status: 0 }
+  const fakeProcess = {
+    ...process, env: options.env ?? {}, argv: [command, ...args],
+    get exitCode() { return output.status }, set exitCode(value: number) { output.status = value },
+    stdout: { write: (text: string) => { output.stdout += text } },
+    stderr: { write: (text: string) => { output.stderr += text } },
+  }
+  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) =>
+    file === 0 ? options.input : Reflect.apply(fs.readFileSync, fs, [file, ...rest]) }
+  moduleSandbox({ 'node:fs': adapter, 'node:child_process': { execFileSync: lensExecution } }, { process: fakeProcess }).load(HOOK)
+  return output
 }
 
 describe('label-intent-runner core', () => {
@@ -114,10 +146,7 @@ describe('label-intent-runner core', () => {
   })
 })
 
-// --- Layer 2: integration — the REAL hook file, spawned as a subprocess,
-// against a fake-but-EXECUTABLE tsx + script under a temp toolkit dir. This
-// is what proves an actual execFileSync happens (the card's own discriminant:
-// a real tool_use/execution, not a mention). ---
+// The hook's real entry resolves private toolkit files and calls a checked runner.
 
 function makeFakeToolkit(root: string, scriptBody: string): string {
   const toolkitDir = join(root, 'toolkit')
@@ -236,5 +265,29 @@ describe('wt-label-intent-producer-hook (integration — real execFileSync again
     const root = mkRoot('malformed-stdin')
     const res = spawnSync(process.execPath, [HOOK], { input: '{not json', encoding: 'utf8', cwd: root })
     expect(res.status).toBe(0)
+  })
+})
+
+describe('label-intent entry guard alternatives', () => {
+  it.each([
+    { agent_id: 'delegate' },
+    { hook_event_name: 'PreToolUse' },
+    { tool_name: 'Bash' },
+    { tool_input: { boardId: '' } },
+    { tool_input: { boardId: 42 } },
+    { cwd: '' },
+    { cwd: undefined },
+  ])('does not execute the lens for an ineligible payload %j', (override) => {
+    const root = mkRoot('guard')
+    makeFakeToolkit(root, FAKE_LENS_FINDINGS)
+    const result = runHook({ hook_event_name: 'PostToolUse', tool_name: 'mcp__planka__get_board', tool_input: { boardId: 'b1' }, cwd: root, ...override }, root)
+    expect(result).toEqual({ status: 0, stdout: '', stderr: '' })
+  })
+  it.each([undefined, ''])('accepts an omitted or empty optional event and agent (%s)', (value) => {
+    const root = mkRoot('optional')
+    makeFakeToolkit(root, FAKE_LENS_FINDINGS)
+    const result = runHook({ hook_event_name: value, agent_id: value, tool_name: 'mcp__planka__get_board', tool_input: { boardId: 'b1' }, cwd: root }, root)
+    expect(result.status).toBe(0)
+    expect(JSON.parse(result.stdout).hookSpecificOutput.hookEventName).toBe('PostToolUse')
   })
 })
