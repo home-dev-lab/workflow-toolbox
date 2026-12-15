@@ -1,14 +1,14 @@
-import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { quotaCli } from './helpers/private-quota-cli.js'
 
-const WATCH = resolve(__dirname, '../../../../plugin/bin/wt-quota-watch.mjs')
 const TOKEN = 'token-abc123abc123'
 const roots: string[] = []
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_800_000_000_000) })
+afterEach(() => vi.useRealTimers())
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 type Seed = { key: string, fileKey: string, uuid?: string }
@@ -35,65 +35,55 @@ function fixture(session: Session) {
   mkdirSync(root)
   writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'home-account' } }))
   writeFileSync(join(root, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'quota-fixture-account' } }))
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home }
-  const nodeArgs: string[] = []
+  const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home }
   if (session.differentOsHome) {
     env.HOME = competingHome(join(home, 'competing-home'))
     // osHomeOnly: the injected OS home differs from both variables and uniquely reaches the session tree.
     if (session.osHomeOnly) [env.WT_FIXTURE_OS_HOME, env.USERPROFILE] = [home, competingHome(join(home, 'competing-profile'))]
-    const preload = join(root, 'os-home.mjs')
-    writeFileSync(preload, `import os from 'node:os';
-import { syncBuiltinESMExports } from 'node:module';
-os.homedir = () => process.env.WT_FIXTURE_OS_HOME ?? process.env.USERPROFILE;
-syncBuiltinESMExports();`)
-    nodeArgs.push('--import', pathToFileURL(preload).href)
   }
   delete env.WT_SESSION_CONFIG_DIR_SET
   if (session.sessionFlag !== undefined) env.WT_SESSION_CONFIG_DIR_SET = session.sessionFlag
   delete env.CLAUDE_CONFIG_DIR
   if (session.configSet !== false) env.CLAUDE_CONFIG_DIR = root
-  return { root, env, nodeArgs }
+  return { root, env, home }
 }
 
 async function run(keys: Array<string | null>, seed?: Seed, tokenEnv = '', session: Session = {}) {
-  const { root, env, nodeArgs } = fixture(session)
+  const { root, env, home } = fixture(session)
   const competingCache = session.differentOsHome ? readFileSync(join(env.HOME!, '.claude', '.quota-cache.json'), 'utf8') : undefined
-  const probe = join(root, 'probe.mjs')
-  const counter = join(root, 'counter')
   const sleep = join(root, 'sleep')
-  const barrier = join(root, 'barrier')
-  writeFileSync(probe, `import { readFileSync, writeFileSync } from 'node:fs';
-const file = ${JSON.stringify(counter)};
-let n = 0; try { n = Number(readFileSync(file, 'utf8')) } catch {}
-writeFileSync(file, String(n + 1));
-writeFileSync(${JSON.stringify(join(root, 'child-session-flag'))}, process.env.WT_SESSION_CONFIG_DIR_SET ?? 'missing');
-writeFileSync(${JSON.stringify(join(root, 'child-config-dir'))}, process.env.CLAUDE_CONFIG_DIR);
-if (${Boolean(session.switchDuringProbe)} && n === 0) writeFileSync(${JSON.stringify(join(root, '.claude.json'))}, JSON.stringify({ oauthAccount: { accountUuid: 'changed-account' } }));
-const key = ${JSON.stringify(keys)}[Math.min(n, ${keys.length - 1})];
-console.log(JSON.stringify({ configDir: process.env.CLAUDE_CONFIG_DIR, ...(key === null ? {} : { accountKey: key }), five_hour: { pct: n ? 10 : 40 }, seven_day: { pct: n ? 10 : 40 } }));`)
-  writeFileSync(sleep, '')
-  let sleepWatcher: ReturnType<typeof watch>
-  const ready = new Promise<void>((resolve) => {
-    sleepWatcher = watch(sleep, () => {
-      if (readFileSync(sleep, 'utf8').trim() === '') return
-      sleepWatcher.close()
-      resolve()
-    })
+  let count = 0, childFlag = '', childConfigDir = '', cycle = 0
+  let initialCaches: string[] = [], initialLogin: Record<string, unknown> = {}
+  const result = quotaCli('wt-quota-watch.mjs', {
+    home, args: ['--poll', '5', '--timeout', '3'],
+    env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: tokenEnv, WT_QUOTA_WATCH_TEST_SLEEP_LOG: sleep, WT_QUOTA_WATCH_TEST_MAX_CYCLES: '2' },
+    probe: (childEnv) => {
+      childFlag = childEnv.WT_SESSION_CONFIG_DIR_SET!; childConfigDir = childEnv.CLAUDE_CONFIG_DIR!
+      const n = count++, key = keys[Math.min(n, keys.length - 1)]
+      if (session.switchDuringProbe && n === 0) writeFileSync(join(root, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'changed-account' } }))
+      return { configDir: childConfigDir, ...(key === null ? {} : { accountKey: key }), five_hour: { pct: n ? 10 : 40 }, seven_day: { pct: n ? 10 : 40 } }
+    },
+    fs: { appendFileSync: (...args) => {
+      const value = writeSleep(...args)
+      if (cycle++ !== 0) return value
+      initialCaches = cacheFiles(root)
+      initialLogin = initialCaches.includes('.quota-cache.json') ? JSON.parse(readFileSync(join(root, '.quota-cache.json'), 'utf8')).data : {}
+      if (seed) seedCache(root, seed)
+      else for (const name of cacheFiles(root)) rmSync(join(root, name))
+      return value
+    } },
   })
-  const child = spawn(process.execPath, [...nodeArgs, WATCH, '--probe', probe, '--poll', '5', '--timeout', '3'], { env: { ...env, ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '', WT_SESSION_ROLE: '', CLAUDE_CODE_OAUTH_TOKEN: tokenEnv, WT_QUOTA_WATCH_ALLOW_DUPLICATE: '1', WT_QUOTA_WATCH_TEST_SLEEP_LOG: sleep, WT_QUOTA_WATCH_TEST_SLEEP_BARRIER: barrier, WT_QUOTA_WATCH_TEST_MAX_CYCLES: '2' } })
-  let stdout = ''
-  child.stdout.on('data', (chunk) => { stdout += chunk })
-  const done = new Promise<number | null>((resolve, reject) => { child.on('error', reject); child.on('close', resolve) })
-  try {
-    await Promise.race([ready, done.then(() => { throw new Error('watcher exited before its sleep barrier') })])
-    const initialCaches = readdirSync(root).filter((name) => /^\.quota-cache.*\.json$/.test(name))
-    const initialLogin = initialCaches.includes('.quota-cache.json') ? JSON.parse(readFileSync(join(root, '.quota-cache.json'), 'utf8')).data : undefined
-    if (seed) writeFileSync(join(root, seed.fileKey === 'login' ? '.quota-cache.json' : `.quota-cache.${seed.fileKey}.json`), JSON.stringify({ at: Date.now(), data: { configDir: root, accountKey: seed.key, accountFingerprint: createHash('sha256').update(seed.uuid ?? 'quota-fixture-account').digest('hex').slice(0, 8), five_hour: { pct: 99 }, seven_day: { pct: 99 } } }))
-    else for (const name of readdirSync(root).filter((name) => /^\.quota-cache.*\.json$/.test(name))) rmSync(join(root, name))
-    writeFileSync(barrier, '')
-    expect(await done).toBe(0)
-    return { stdout, initialCaches, initialLogin, root, childConfigDir: readFileSync(join(root, 'child-config-dir'), 'utf8'), competingCacheUntouched: competingCache === (session.differentOsHome ? readFileSync(join(env.HOME!, '.claude', '.quota-cache.json'), 'utf8') : undefined), childFlag: readFileSync(join(root, 'child-session-flag'), 'utf8'), count: Number(readFileSync(counter, 'utf8')), caches: readdirSync(root).filter((name) => /^\.quota-cache.*\.json$/.test(name)) }
-  } finally { sleepWatcher!.close(); child.kill('SIGKILL') }
+  expect(result.status).toBe(0)
+  return { stdout: result.stdout, initialCaches, initialLogin, root, childConfigDir, childFlag, count,
+    competingCacheUntouched: competingCache === (session.differentOsHome ? readFileSync(join(env.HOME!, '.claude', '.quota-cache.json'), 'utf8') : undefined), caches: cacheFiles(root) }
+}
+
+import { appendFileSync as writeSleep } from 'node:fs'
+const cacheFiles = (root: string) => readdirSync(root).filter((name) => /^\.quota-cache.*\.json$/.test(name))
+function seedCache(root: string, seed: Seed) {
+  writeFileSync(join(root, seed.fileKey === 'login' ? '.quota-cache.json' : `.quota-cache.${seed.fileKey}.json`), JSON.stringify({ at: Date.now(), data: {
+    configDir: root, accountKey: seed.key, accountFingerprint: createHash('sha256').update(seed.uuid ?? 'quota-fixture-account').digest('hex').slice(0, 8), five_hour: { pct: 99 }, seven_day: { pct: 99 },
+  } }))
 }
 
 describe('quota watcher account cache', () => {
