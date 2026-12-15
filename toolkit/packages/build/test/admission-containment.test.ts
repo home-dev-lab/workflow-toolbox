@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 // @ts-expect-error Runtime ESM module.
 import { admissionContainmentRefusal, finishAdmissionContainer, startAdmissionContainer } from '../../../../plugin/bin/lib/host/admission-containment.mjs'
 import { admissionOwner } from './helpers/admission-owner.js'
+import { basename, posix, win32 } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
@@ -14,11 +17,22 @@ it('starts an isolated Python owner with exact descriptors and environment', () 
   const env = { SENTINEL: 'λ' }, fork = vi.fn(() => 'owner')
   expect(startAdmissionContainer(env, { fork })).toBe('owner')
   const [file, args, options] = fork.mock.calls[0] as unknown as [string, string[], Record<string, unknown>]
-  expect(file.endsWith('/admission-process.mjs')).toBe(true)
+  expect(basename(file)).toBe('admission-process.mjs')
   expect(args).toEqual([process.execPath])
   expect(options).toMatchObject({ env, execPath: '/usr/bin/python3', serialization: 'advanced', detached: true,
     stdio: ['ignore', 'pipe', 'pipe', 'ipc', 'pipe'] })
   expect((options.execArgv as string[]).slice(0, 2)).toEqual(['-I', '-c'])
+})
+
+it.each([['posix', posix], ['win32', win32]] as const)('preserves the admission owner filename with native separators (%s)', (_name, paths) => {
+  const fork = vi.fn(() => 'owner')
+  const entry = fileURLToPath(new URL('../../../../plugin/bin/lib/host/admission-containment.mjs', import.meta.url))
+  const api = moduleSandbox({ 'node:child_process': { fork }, 'node:url': {
+    fileURLToPath: (url: URL) => paths.join(paths.sep === '\\' ? 'D:\\fixture' : '/fixture', url.pathname.split('/').at(-1)!),
+  } }, { process: { execPath: '/fixture/node' } }).load(entry)
+  ;(api.startAdmissionContainer as typeof startAdmissionContainer)({}, { fork })
+  const [file] = fork.mock.calls[0] as unknown as [string]
+  expect(paths.basename(file)).toBe('admission-process.mjs')
 })
 
 it('waits for owner exit rather than inherited stdout closure', async () => {

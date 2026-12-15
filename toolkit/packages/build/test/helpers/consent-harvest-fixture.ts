@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import path, { dirname, resolve } from 'node:path'
 import { moduleSandbox } from './module-sandbox.js'
 import { memoryFiles } from './memory-files.js'
 import { expect } from 'vitest'
@@ -19,7 +19,7 @@ function fixtureFiles() {
   return memory
 }
 
-export function consentHarvestFixture() {
+export function consentHarvestFixture(paths = path) {
   const memory = fixtureFiles(), { fs } = memory
   function run(entry: string, args: string[] = [], env: Record<string, string | undefined> = {}, cwd = '/fixture', input = '') {
     let stdout = '', stderr = '', status = 0
@@ -38,7 +38,7 @@ export function consentHarvestFixture() {
       if (result.status) throw Object.assign(new Error(result.stderr), { status: result.status })
       return result.stdout
     }
-    const sandbox = moduleSandbox({ 'node:fs': adapter, 'node:os': { homedir: () => '/fixture/fallback-home' },
+    const sandbox = moduleSandbox({ 'node:fs': adapter, 'node:path': paths, 'node:os': { homedir: () => '/fixture/fallback-home' },
       'node:child_process': { execFileSync: runner } }, { process, Date: FixtureDate, console: { log: (text: string) => { stdout += `${text}\n` } } },
     (file) => readFileSync(file, 'utf8').replace(/catch\s*\((\w+)\)\s*\{/g, 'catch ($1) { if ($1?.fixtureExit) throw $1;'))
     fs.mkdirSync(dirname(entry), { recursive: true })

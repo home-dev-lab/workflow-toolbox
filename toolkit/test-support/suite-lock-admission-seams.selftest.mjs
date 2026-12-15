@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { EventEmitter } from 'node:events'
-import { observeDirectory, startedWriter, waitForStarted } from './suite-lock-admission-events.mjs'
+import { observeDirectory, startedWriter } from './suite-lock-admission-events.mjs'
 
 const source = readFileSync(new URL('../../plugin/bin/lib/host/suite-lock-reservations.mjs', import.meta.url), 'utf8')
 const declaration = (name) => source.match(new RegExp(`function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?\\n\\}`))?.[0]
@@ -25,25 +25,26 @@ function runtime(extra = {}, code = functions) {
   return { ...api, calls, child }
 }
 
-test('started publication hides deliberately split content until atomic rename', async () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'started-publication-'))
-  const file = path.join(root, 'started')
+test('started publication hides deliberately split content until atomic rename', () => {
+  const root = '/fixture/publication', file = `${root}/started`, files = new Map()
   const payload = JSON.stringify({ complete: 'value' })
-  const publish = vm.runInNewContext(`${startedWriter};publishStarted`, { process, fs: {
+  const calls = []
+  const publish = vm.runInNewContext(`${startedWriter};publishStarted`, { process: { pid: 42 }, fs: {
     writeFileSync: (target, content) => {
-      writeFileSync(target, content.slice(0, 5))
-      assert.equal(existsSync(file), false, 'partial started JSON must remain unpublished')
-      writeFileSync(target, content)
-    }, renameSync,
+      calls.push(['write', target])
+      files.set(target, content.slice(0, 5))
+      assert.equal(files.has(file), false, 'partial started JSON must remain unpublished')
+      files.set(target, content)
+      assert.equal(files.has(file), false, 'complete content must remain unpublished until rename')
+    }, renameSync: (temporary, target) => {
+      calls.push(['rename', temporary, target])
+      files.set(target, files.get(temporary)); files.delete(temporary)
+    },
   } })
-  try {
-    const ready = waitForStarted(root, file)
-    let failure
-    try { publish(file, payload) } catch (error) { failure = error; writeFileSync(file, payload) }
-    await ready
-    if (failure) throw failure
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { complete: 'value' })
-  } finally { rmSync(root, { recursive: true, force: true }) }
+  publish(file, payload)
+  assert.deepEqual(calls, [['write', `${file}.42.tmp`], ['rename', `${file}.42.tmp`, file]])
+  assert.deepEqual(JSON.parse(files.get(file)), { complete: 'value' })
+  assert.equal(files.size, 1, 'rename must remove the temporary identity')
 })
 
 const baseStart = `function startWatchdog(root, state) {
