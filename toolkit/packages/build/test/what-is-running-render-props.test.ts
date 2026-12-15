@@ -1,4 +1,4 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { renderPropsSelftest } from './helpers/render-props-unit.js'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,19 +17,13 @@ let scratch = ''
 let drifted = ''
 
 function runSelftest(filter: string, env: Record<string, string>) {
-  return spawnSync(process.execPath, [SELFTEST], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    timeout: 60_000,
-    env: {
-      ...process.env,
+  return renderPropsSelftest(SELFTEST, filter, {
       HOME: join(scratch, 'home'),
       XDG_STATE_HOME: join(scratch, 'state'),
       CLAUDE_CONFIG_DIR: join(scratch, 'config'),
       CLAUDE_PLUGIN_DATA: join(scratch, 'plugin-data'),
       NPM_CONFIG_PREFIX: join(scratch, 'npm'),
       WT_WIR_HOST_DRIFT_STRICT: '', ...env, WT_WIR_SELFTEST_FILTER: filter, NODE_NO_WARNINGS: '1',
-    },
   })
 }
 
@@ -53,8 +47,8 @@ beforeAll(() => {
 afterAll(() => { rmSync(scratch, { recursive: true, force: true }) })
 
 describe('what-is-running render-props lock and host drift detector', () => {
-  it('the schema lock stays green when the installed host declarations drift', () => {
-    const result = runSelftest('[blank pane fix schema lock]', {
+  it('the schema lock stays green when the installed host declarations drift', async () => {
+    const result = await runSelftest('[blank pane fix schema lock]', {
       WT_HOST_CLAUDE_CONFIG_DIR: join(scratch, 'config'),
       WT_WIR_HOST_DECLARATIONS: drifted,
     })
@@ -63,8 +57,8 @@ describe('what-is-running render-props lock and host drift detector', () => {
     expect(result.stdout).not.toContain('WARN host drift')
   })
 
-  it('the drift detector warns, names the installed version and how to refresh, and passes', () => {
-    const result = runSelftest('[host drift detector]', { WT_WIR_HOST_DECLARATIONS: drifted, WT_WIR_HOST_VERSION: '9.9.9-test' })
+  it('the drift detector warns, names the installed version and how to refresh, and passes', async () => {
+    const result = await runSelftest('[host drift detector]', { WT_WIR_HOST_DECLARATIONS: drifted, WT_WIR_HOST_VERSION: '9.9.9-test' })
     expect(result.status, result.stdout + result.stderr).toBe(0)
     expect(result.stdout).toContain('WARN host drift')
     expect(result.stdout).toContain('installed Claude Code 9.9.9-test')
@@ -74,8 +68,8 @@ describe('what-is-running render-props lock and host drift detector', () => {
     expect(result.stdout).toContain('tests: 1/1')
   })
 
-  it('the drift detector fails on drift only in strict mode', () => {
-    const result = runSelftest('[host drift detector]', {
+  it('the drift detector fails on drift only in strict mode', async () => {
+    const result = await runSelftest('[host drift detector]', {
       WT_WIR_HOST_DECLARATIONS: drifted, WT_WIR_HOST_VERSION: '9.9.9-test', WT_WIR_HOST_DRIFT_STRICT: '1',
     })
     expect(result.status, result.stdout + result.stderr).toBe(1)
@@ -83,8 +77,8 @@ describe('what-is-running render-props lock and host drift detector', () => {
     expect(result.stdout).toContain('Box.props +overflowX')
   })
 
-  it('the drift detector turns unreadable declarations into a warning, not a failure', () => {
-    const result = runSelftest('[host drift detector]', { WT_WIR_HOST_DECLARATIONS: scratch, WT_WIR_HOST_VERSION: '9.9.9-test' })
+  it('the drift detector turns unreadable declarations into a warning, not a failure', async () => {
+    const result = await runSelftest('[host drift detector]', { WT_WIR_HOST_DECLARATIONS: scratch, WT_WIR_HOST_VERSION: '9.9.9-test' })
     expect(result.status, result.stdout + result.stderr).toBe(0)
     expect(result.stdout).toContain('WARN host drift')
     expect(result.stdout).toContain('no longer parse')
@@ -93,32 +87,23 @@ describe('what-is-running render-props lock and host drift detector', () => {
 })
 
 describe('what-is-running host version probe and installed declarations', () => {
-  it.skipIf(process.platform === 'win32')('the drift detector ends a version probe that ignores SIGTERM', () => {
-    const bin = join(scratch, 'bin')
-    mkdirSync(bin, { recursive: true })
-    writeFileSync(join(bin, 'claude'), "#!/bin/sh\ntrap '' TERM\nexec sleep 40\n", { mode: 0o755 })
-    const startedAt = Date.now()
-    const result = runSelftest('[host drift detector]', { WT_WIR_HOST_DECLARATIONS: drifted, WT_WIR_HOST_VERSION: '', PATH: `${bin}:${process.env.PATH}` })
+  it('the drift detector bounds the version probe with SIGKILL', async () => {
+    const result = await runSelftest('[host drift detector]', { WT_WIR_HOST_DECLARATIONS: drifted, WT_WIR_HOST_VERSION: '' })
     expect(result.status, result.stdout + result.stderr).toBe(0)
     expect(result.stdout).toContain('installed Claude Code unknown (claude --version ETIMEDOUT')
-    expect(Date.now() - startedAt).toBeLessThan(30_000)
-  }, 60_000)
+    expect(result.probes).toHaveLength(1)
+  })
 
-  it('the real host drift detector passes whatever the installed declarations say, and shows its warning', () => {
-    const result = runSelftest('[host drift detector]', {
-      HOME: process.env.HOME ?? '',
-      XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? '',
-      CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? '',
-      CLAUDE_PLUGIN_DATA: process.env.CLAUDE_PLUGIN_DATA ?? '',
-      NPM_CONFIG_PREFIX: process.env.NPM_CONFIG_PREFIX ?? '',
-    })
-    for (const line of result.stdout.split('\n')) if (line.startsWith('WARN host drift')) console.warn(line)
+  it('the default declarations path uses the isolated config and reports its drift', async () => {
+    const result = await runSelftest('[host drift detector]', { WT_WIR_HOST_VERSION: '9.9.9-test' })
     expect(result.status, result.stdout + result.stderr).toBe(0)
     expect(result.stdout).toContain('tests: 1/1')
-  }, 30_000)
+    expect(result.stdout).toContain('WARN host drift')
+    expect(result.stdout).toContain(drifted)
+  })
 
-  it('the drift detector is silent when the installed declarations match the committed copy', () => {
-    const result = runSelftest('[host drift detector]', { WT_WIR_HOST_DECLARATIONS: DECLARATIONS_FIXTURE, WT_WIR_HOST_VERSION: '9.9.9-test' })
+  it('the drift detector is silent when the installed declarations match the committed copy', async () => {
+    const result = await runSelftest('[host drift detector]', { WT_WIR_HOST_DECLARATIONS: DECLARATIONS_FIXTURE, WT_WIR_HOST_VERSION: '9.9.9-test' })
     expect(result.status, result.stdout + result.stderr).toBe(0)
     expect(result.stdout).not.toContain('WARN host drift')
     expect(result.stdout).toContain('tests: 1/1')

@@ -1,17 +1,16 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { journalFixture } from './fixtures/work-journal.js'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import * as api from '../../../../plugin/bin/lib/work-journal.mjs'
+import { privateJournal as journalFixture } from './helpers/private-journal.js'
+let current: ReturnType<typeof journalFixture>
+const api = new Proxy({} as ReturnType<typeof journalFixture>['api'], { get: (_target, key) => current.api[key] })
 
 type Row = { ts?: string; fileDay?: string; subject?: string; kind?: string; text?: string }
 const fixtures: ReturnType<typeof journalFixture>[] = []
 afterEach(() => { vi.restoreAllMocks(); for (const f of fixtures.splice(0)) f.cleanup() })
-// Local noon: day boundaries are computed in the runner's own time zone, so a UTC instant would
-// land on another calendar day east or west of UTC.
+// The isolated module clock defines calendar operations in UTC, independently of the host zone.
 function fixture(now = '2026-06-02T12:00:00') {
-  const f = journalFixture(); f.env.WT_WORK_JOURNAL_NOW = now; fixtures.push(f)
+  const f = journalFixture(); current = f; f.env.WT_WORK_JOURNAL_NOW = now; fixtures.push(f)
   return f
 }
 function context(f: ReturnType<typeof fixture>) { return api.resolveJournal({}, f.env) }
@@ -40,7 +39,7 @@ function wellFormed(text: string) { return (text as string & { isWellFormed(): b
 function windowRows(subjects = 5, text = 'Change') {
   const rows: Row[] = []
   for (let offset = 0; offset < 14; offset++) {
-    const day = api.dayOf(new Date(2026, 4, 20 + offset, 12))
+    const day = new Date(Date.UTC(2026, 4, 20 + offset, 12)).toISOString().slice(0, 10)
     for (let subject = 0; subject < subjects; subject++) rows.push(row(day, { subject: `topic-${subject}`, text }))
   }
   return rows
@@ -84,13 +83,13 @@ it('condensed: eight older worked days, chronological, top three counts and omit
   const f = fixture()
   const rows: Row[] = []
   for (let offset = 0; offset < 10; offset++) {
-    const day = api.dayOf(new Date(2026, 4, 24 + offset, 12))
+    const day = new Date(Date.UTC(2026, 4, 24 + offset, 12)).toISOString().slice(0, 10)
     for (const [subject, count] of [['alpha', 4], ['beta', 3], ['gamma', 2], ['delta', 1], ['epsilon', 1]] as const) {
       for (let i = 0; i < count; i++) rows.push(row(day, { subject }))
     }
   }
   const digest: string = api.digestJournal(seed(f, rows))
-  expect(condensed(digest)).toEqual(Array.from({ length: 8 }, (_, i) => `${api.dayOf(new Date(2026, 4, 24 + i, 12))} · 11 acts · alpha 4, beta 3, gamma 2 (+2 subjects)`))
+  expect(condensed(digest)).toEqual(['2026-05-24', '2026-05-25', '2026-05-26', '2026-05-27', '2026-05-28', '2026-05-29', '2026-05-30', '2026-05-31'].map(day => `${day} · 11 acts · alpha 4, beta 3, gamma 2 (+2 subjects)`))
   expect(detailed(digest)).toEqual(['2026-06-01', '2026-06-02'])
   expect(digest).toContain('full day: wt-work-journal.mjs show --date YYYY-MM-DD')
 })

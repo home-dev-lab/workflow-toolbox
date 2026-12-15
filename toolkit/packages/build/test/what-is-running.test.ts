@@ -1,22 +1,20 @@
-import { execFileSync, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { hooksSelftest } from './helpers/hooks-selftest-unit.js'
 import * as fs from 'node:fs'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-import { expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { canonical } from './helpers/what-is-running-path.js'
+import { execFileSync, laneHostDir, snapshotProcess, runSnapshotCli } from './helpers/snapshot-unit.js'
 
 // @ts-expect-error Function-hook modules ship as host-loaded JavaScript.
 import { COLLECTOR_TIMEOUT_MS, fileUrlPath, readSnapshot, register, RENDER_JOURNAL_MAX_BYTES, renderPane } from '../../../../plugin/hooks/hooks.js'
-// @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SELFTEST = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'hooks.selftest.mjs')
 const PHASE_COST_FIXTURE = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'phase-cost.json')
-const SNAPSHOT_CLI = join(REPO_ROOT, 'plugin', 'hooks', 'snapshot-cli')
 
 it('matches a short-name fixture expectation to the collector canonical worktree', () => {
   const short = 'C:\\Users\\EXAMPL~1\\suite\\worktrees\\lane'
@@ -38,14 +36,8 @@ it('matches a short-name fixture expectation to the collector canonical worktree
   expect(expected).toBe(long)
 })
 
-function runSelftest(filter?: string, timeout?: number) {
-  return spawnSync(process.execPath, [SELFTEST], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    timeout,
-    // The host drift detector only warns here; strict mode is for whoever refreshes the declarations copy.
-    env: { ...process.env, WT_WIR_HOST_DRIFT_STRICT: '', ...(filter ? { WT_WIR_SELFTEST_FILTER: filter } : {}), NODE_NO_WARNINGS: '1' },
-  })
+function runSelftest(filter?: string) {
+  return hooksSelftest(SELFTEST, filter)
 }
 
 function collector(root: string, extra: Record<string, unknown> = {}) {
@@ -67,12 +59,15 @@ function collector(root: string, extra: Record<string, unknown> = {}) {
   return paths
 }
 
-const processCapability = (env: NodeJS.ProcessEnv = process.env) => ({
-  run: async ([command, ...args]: string[]) => {
-    if (!command) throw new Error('collector command is empty')
-    return { exitCode: 0, stdout: execFileSync(command === 'node' ? process.execPath : command, args, { encoding: 'utf8', env }), stderr: '' }
-  },
+const processCapability = (env: NodeJS.ProcessEnv = {}) => snapshotProcess(env.PATH === '/missing')
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime('2026-09-12T12:30:00Z')
+  let elapsed = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => Date.parse('2026-09-12T12:30:00Z') + elapsed++)
 })
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 
 async function renderedTree(snapshot: unknown, beforeFirstResult = false) {
   type Hook = (...args: unknown[]) => unknown
@@ -241,22 +236,22 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
     expect(all.indexOf('CURRENT SDK RUN')).toBeLessThan(all.indexOf('OTHER PROJECT'))
   })
 
-  it('ships a documented command-line entry point that prints the collector snapshot', () => {
+  it('ships a documented command-line entry point that prints the collector snapshot', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-wir-cli-'))
     try {
       const paths = collector(root)
-      const help = spawnSync(process.execPath, [SNAPSHOT_CLI, '--help'], { encoding: 'utf8' })
+      const help = await runSnapshotCli(['--help'])
       expect(help.status, help.stderr).toBe(0)
       expect(help.stdout).toContain('--suite-root <path>')
       expect(help.stdout).toContain('--planka-base-url <url>')
-      const result = spawnSync(process.execPath, [SNAPSHOT_CLI,
+      const result = await runSnapshotCli([
         '--suite-root', paths.suiteRoot,
         '--config-dir', paths.configDir,
         '--liveness-dir', paths.livenessDir,
         '--proc-root', paths.procRoot,
         '--now', paths.now,
         '--planka-base-url', 'http://localhost:3000/',
-      ], { encoding: 'utf8' })
+      ])
       expect(result.status, result.stderr).toBe(0)
       expect(JSON.parse(result.stdout)).toMatchObject({ discovery: 'available', rows: [], sessions: [] })
     } finally { rmSync(root, { recursive: true, force: true }) }
@@ -334,7 +329,7 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       const lockDir = join(suiteLockRoot, 'lock.d')
       mkdirSync(lockDir, { recursive: true })
       writeFileSync(join(lockDir, 'holder.json'), JSON.stringify({
-        pid: process.pid,
+        pid: 42,
         argv: ['pnpm', 'test', '--', 'a-very-long-argument-that-makes-the-recorded-command-need-shortening-for-the-pane'],
         cwd: paths.suiteRoot,
         startedAt: new Date(Date.now() - 12 * 60_000).toISOString(),
@@ -343,7 +338,7 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       const snapshot = await readSnapshot({ process: processCapability() }, paths)
       expect(snapshot.suiteLock).toMatchObject({
         status: 'running',
-        pid: process.pid,
+        pid: 42,
         command: 'pnpm test -- a-very-long-argument-that-makes-the-recorded-command-nee...',
         worktree: paths.suiteRoot,
       })
@@ -390,17 +385,18 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
 
   it('omits a suite-lock holder belonging to another project', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-wir-suite-lock-other-'))
+    const outside = mkdtempSync(join(tmpdir(), 'wt-wir-other-project-'))
     try {
       const suiteLockRoot = join(root, 'suite-lock'), paths = collector(root, { suiteLockRoot })
       const lockDir = join(suiteLockRoot, 'lock.d')
       mkdirSync(lockDir, { recursive: true })
       writeFileSync(join(lockDir, 'holder.json'), JSON.stringify({
-        pid: process.pid, argv: ['pnpm', 'test'], cwd: join(tmpdir(), 'other-project'), startedAt: paths.now,
+        pid: 42, argv: ['pnpm', 'test'], cwd: outside, startedAt: paths.now,
       }))
       const snapshot = await readSnapshot({ process: processCapability() }, paths)
       expect(snapshot.suiteLock).toEqual({ status: 'other-project' })
       expect(await renderedText(snapshot)).not.toContain('Test suite ·')
-    } finally { rmSync(root, { recursive: true, force: true }) }
+    } finally { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }) }
   })
 
   it('renders one suite row with command, elapsed age, and the worktree name', async () => {
@@ -454,8 +450,9 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
 
   it('falls back to the bounded live usage file and attributes messages by lifecycle timestamp', async () => {
     const realRoot = mkdtempSync(join(tmpdir(), 'wt-wir-live-cost-'))
-    const root = `${realRoot}-alias`
-    symlinkSync(realRoot, root, 'dir')
+    const root = join(realRoot, 'alias'), target = join(realRoot, 'target')
+    mkdirSync(target)
+    symlinkSync(target, root, 'dir')
     try {
       const paths = collector(root)
       const cardId = '1866347363803596066'
@@ -1089,42 +1086,39 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
     expect(text).not.toContain('collector failed')
   })
 
-  it.skipIf(process.platform !== 'linux')('runs every assertion from the ported hardened selftest (requires /proc)', () => {
-    // This enumerates real /proc and launches many subprocesses. Under host load the
-    // synchronous selftest can exceed the ordinary 60 s bound; give this one workload a
-    // bounded 150 s child budget, and report its own timeout rather than a Vitest hang.
-    const result = runSelftest(undefined, 150_000)
+  it('runs every assertion from the ported hardened selftest with isolated host capabilities', async () => {
+    const result = await runSelftest()
     expect(result.error, result.stderr || result.stdout).toBeUndefined()
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: ')
   }, 180_000)
 
-  it('counts completed collections rather than scheduled ticks under deterministic collector delay', () => {
-    const result = runSelftest('polling is 2 seconds', 30_000)
+  it('counts completed collections rather than scheduled ticks under deterministic collector delay', async () => {
+    const result = await runSelftest('polling is 2 seconds')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 1/1')
   }, 40_000)
 
-  it.skipIf(process.platform === 'win32')('keeps a live SDK run listed and names its phase, that phase model and elapsed [synthetic Linux /proc]', () => {
-    const result = runSelftest('card 1874319379', 60_000)
+  it.skipIf(process.platform === 'win32')('keeps a live SDK run listed and names its phase, that phase model and elapsed [synthetic Linux /proc]', async () => {
+    const result = await runSelftest('card 1874319379')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 11/11')
   }, 90_000)
 
-  it('keeps pane-open state local to one session registration', () => {
-    const result = runSelftest('[per-session pane state] one registration')
+  it('keeps pane-open state local to one session registration', async () => {
+    const result = await runSelftest('[per-session pane state] one registration')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 1/1')
   })
 
-  it('redraws this session pane after the hooks module reloads without reopening it', () => {
-    const result = runSelftest('[hooks reload]')
+  it('redraws this session pane after the hooks module reloads without reopening it', async () => {
+    const result = await runSelftest('[hooks reload]')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 1/1')
   })
 
-  it('keeps a detail toggle open while a slow snapshot poll overlaps it', () => {
-    const result = runSelftest('[toggle race]')
+  it('keeps a detail toggle open while a slow snapshot poll overlaps it', async () => {
+    const result = await runSelftest('[toggle race]')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 1/1')
   })
@@ -1245,7 +1239,7 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
       writeFileSync(join(paths.procRoot, '500', 'status'), 'Name:\tcodex\nPPid:\t1\n')
       writeFileSync(join(paths.procRoot, '500', 'cmdline'), 'codex\0app-server\0')
       writeFileSync(join(paths.procRoot, '500', 'stat'), `500 (codex) S 1 ${Array(17).fill('0').join(' ')} 1880000\n`)
-      const snapshot = await readSnapshot({ process: processCapability({ ...process.env, PATH: '/missing' }) }, paths)
+      const snapshot = await readSnapshot({ process: processCapability({ PATH: '/missing' }) }, paths)
       expect(snapshot.helpers.items[0].age).toBe('unknown')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })

@@ -2,6 +2,14 @@ import { expect, it } from 'vitest'
 import { moduleSandbox } from './module-sandbox.js'
 import { fixturePaths } from '../../../../test-support/fixture-paths.mjs'
 
+it('executes an asynchronous hashbang entry and drains its own completion before returning', () => {
+  const calls: string[] = []
+  const sandbox = moduleSandbox({}, { record: (value: string) => calls.push(value) },
+    () => '#!/usr/bin/env node\nrecord("before"); await Promise.resolve(); record("after"); export const complete = true')
+  expect(sandbox.load(fixturePaths().file('async.mjs')).complete).toBe(true)
+  expect(calls).toEqual(['before', 'after'])
+})
+
 it('executes the real entry, keeps import metadata and caches one module instance', () => {
   const calls: string[] = []
   const sandbox = moduleSandbox({ 'node:fs': { writeFileSync: (file: string, text: string) => calls.push(`${file}:${text}`) } }, {},

@@ -1,9 +1,10 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { assertHarnessModel, resolveExecutorProfile as resolveExecutorProfileImpl, resolvePilotModels as resolvePilotModelsImpl } from '../../../../plugin/bin/lib/pilot-model-config.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -12,6 +13,10 @@ import { resolveRoleVariant } from '../../../../plugin/bin/lib/lane-model-allowl
 import { EXECUTOR_DEFAULTS } from '../../../../plugin/bin/lib/executor-defaults.mjs'
 
 const GPT_STANDARD = EXECUTOR_DEFAULTS['gpt-lane'].standard as Record<string, string>
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>()
+  return { ...os, homedir: () => '/fixture/home', default: { ...os, homedir: () => '/fixture/home' } }
+})
 const GPT_HARD = EXECUTOR_DEFAULTS['gpt-lane'].hard as Record<string, string>
 const noPluginOption = () => ({ present: false })
 const resolvePilotModels = (options: Record<string, unknown>) => resolvePilotModelsImpl({ ...options, readPluginOption: noPluginOption })
@@ -19,6 +24,7 @@ const resolveExecutorProfile = (options: Record<string, unknown>) => resolveExec
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(REPO_ROOT, 'plugin/bin/wt-pilot-models.mjs')
+const process = { execPath: '/runtime/node' }
 const roots: string[] = []
 
 afterEach(() => {
@@ -29,13 +35,33 @@ afterEach(() => {
 // profile sets WT_*_MODEL or ANTHROPIC_DEFAULT_*_MODEL would make these fixtures read the machine, not
 // the fixture (measured 2026-09-09: `source=env` on a host with WT_PILOT_MODEL=opus in its settings env).
 function scrubbedEnv(extra: Record<string, string>): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined) continue
-    if (/^WT_(?:(?:SDK_)?(?:PILOT|PILOT_HARD|ORCHESTRATOR)|EXECUTOR_(?:CRITIC|CODE|REVIEW|REFUTATION))_(?:MODEL|VARIANT)$/.test(key) || /^ANTHROPIC_DEFAULT_[A-Z0-9_]+_MODEL$/.test(key)) continue
-    env[key] = value
+  return { ...extra }
+}
+
+function spawnSync(program: string, argv: string[], options: { env?: Record<string, string>; cwd?: string; encoding: string }) {
+  expect(program).toBe(process.execPath)
+  expect(options.encoding).toBe('utf8')
+  const entry = argv[0]!
+  let stdout = '', stderr = '', status = 0
+  const env = options.env ?? { HOME: argv[argv.indexOf('--dir') + 1]! }
+  let finish!: () => void
+  const completed = new Promise<void>((resolve) => { finish = resolve })
+  const fakeProcess = { argv: [program, ...argv], env, get exitCode() { return status }, set exitCode(code: number) { status = code; finish() },
+    stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } } }
+  const modules = { 'node:fs': fs, 'node:os': { homedir: () => { throw new Error('unexpected HOME fallback') } },
+    'node:child_process': { spawn: () => { throw new Error('unexpected spawn') } }, ...executorEntryModules() }
+  moduleSandbox(entry, { process: fakeProcess, modules })
+  return { completed, get stdout() { return stdout }, get stderr() { return stderr }, get status() { return fakeProcess.exitCode } }
+}
+
+function executorEntryModules() {
+  return {
+    './lib/claude-executor-env.mjs': {}, './lib/host/opencode-session-store.mjs': {},
+    './lib/model-fallback-core.mjs': {}, './lib/host/model-fallback-files.mjs': {},
+    './lib/sdk-resolution.mjs': {}, './lib/sdk-role-profile.mjs': {},
+    './lib/host/lane-host-dir.mjs': { ensureLaneHostDir: () => {}, laneHostDir: (dir: string) => join(dir, '.lane'), laneWritablePath: () => false },
+    './host/lane-host-dir.mjs': { laneHostDir: (dir: string) => join(dir, '.lane'), laneWritablePath: () => false },
   }
-  return { ...env, ...extra }
 }
 
 describe('pilot model configuration: pilot defaults and precedence', () => {
@@ -208,11 +234,12 @@ describe('pilot model configuration: Claude effort ceiling', () => {
     }
   })
 
-  it('refuses --variant max at the Claude executor CLI before resolving an SDK', () => {
+  it('refuses --variant max at the Claude executor CLI before resolving an SDK', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-claude-max-')); roots.push(root)
     mkdirSync(join(root, '.lane'))
     const brief = join(root, 'brief.md'); writeFileSync(brief, `# Critic\nWrite the report to \`${join(root, '.lane', 'critic-report.test.md')}\`\n`)
     const result = spawnSync(process.execPath, [join(REPO_ROOT, 'plugin/bin/wt-claude-executor.mjs'), '--dir', root, '--brief', brief, '--model', 'opus', '--role', 'critic', '--variant', 'max'], { encoding: 'utf8' })
+    await result.completed
     expect(result.status).toBe(2)
     expect(result.stderr).toContain('model opus: max is never used on Claude; use xhigh')
   })

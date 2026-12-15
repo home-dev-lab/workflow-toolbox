@@ -1,31 +1,62 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { readFileSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-pipestatus-bash-only-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
-function run(command: string) {
-  const res = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({
-      hook_event_name: 'PreToolUse',
-      tool_name: 'Bash',
-      tool_input: { command },
-    }),
-    encoding: 'utf8',
-  })
+function run(command: unknown, fields = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'wt-pipestatus-'))
+  let stdout = '', stderr = ''
+  const process = { env: { CLAUDE_CONFIG_DIR: root, WT_GUARD_JOURNAL_DIR: root, WT_GUARD_JOURNAL_TEST_ORIGIN: '1' }, exitCode: 0,
+    cwd: () => root, stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } } }
+  const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, ...fields }
+  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => file === 0 ? JSON.stringify(input) : fs.readFileSync(file, encoding),
+    writeSync: (fd: number, text: string) => { if (fd === 1) stdout += text; else stderr += text; return Buffer.byteLength(text) } }
+  try {
+    moduleSandbox(HOOK, { process, modules: { 'node:fs': adapter, 'node:os': { homedir: () => root, tmpdir } } })
+    return result(stdout, stderr, process.exitCode)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+function result(stdout: string, stderr: string, status: number) {
   return {
     // This guard ships WARN-ONLY — it never emits a "deny" decision.
-    warned: res.stdout.includes('hookSpecificOutput'),
-    denied: res.stdout.includes('"deny"'),
-    stdout: res.stdout,
-    stderr: res.stderr,
-    status: res.status,
+    warned: stdout.includes('hookSpecificOutput'),
+    denied: stdout.includes('"deny"'),
+    stdout,
+    stderr,
+    status,
   }
 }
+
+it.each([
+  { hook_event_name: 'PostToolUse' }, { tool_name: 'Read' },
+  { tool_input: null }, { tool_input: {} }, { tool_input: { command: 7 } },
+])('ignores a matching token outside the accepted input shape %j', (fields) => {
+  expect(run('echo PIPESTATUS', fields).stdout).toBe('')
+})
+
+it.each(['', 'XPIPESTATUS', 'PIPESTATUSX', '_PIPESTATUS', 'PIPESTATUS_', 'pipestatus', 'éPIPESTATUSé'])('keeps token boundaries and case for %j', (command) => {
+  expect(run(command).warned).toBe(command === 'éPIPESTATUSé')
+})
+
+it('emits the complete warning envelope and event name', () => {
+  expect(JSON.parse(run('PIPESTATUS').stdout)).toEqual({ hookSpecificOutput: {
+    hookEventName: 'PreToolUse',
+    additionalContext: '⚠ [workflow-toolbox pipestatus guard] `PIPESTATUS` is BASH-ONLY — under zsh it does ' +
+      'not exist and expands EMPTY with no error (verified live: `true | false; echo ' +
+      '"${PIPESTATUS[0]}"` prints nothing, not `1`, while `$?` correctly reports `1`). If your ' +
+      'Bash tool runs under zsh, use `$pipestatus[1]` (lowercase, zsh) for a pipeline stage\'s ' +
+      'exit code, or better: redirect the gate to a file, then `echo $?`, then read the file — ' +
+      'shell-independent and never piped.',
+  } })
+})
 
 describe('wt-pipestatus-bash-only-guard-hook', () => {
   it('WARN: a bare PIPESTATUS reference in a pipeline gate is flagged', () => {

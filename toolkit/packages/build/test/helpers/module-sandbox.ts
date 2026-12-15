@@ -37,12 +37,24 @@ export function moduleSandbox(modules: Modules, globals: Record<string, unknown>
       return localRequire(specifier)
     }
     const code = compile(absolute, readSource)
-    runInNewContext(code, { ...globals, require: requireModule, module, exports: module.exports,
+    const asynchronous = hasTopLevelAwait(code)
+    runInNewContext(asynchronous ? `(async () => {${code.replace(/^#![^\n]*\n/, '')}\n})()` : code, { ...globals, require: requireModule, module, exports: module.exports,
       __filename: absolute, __dirname: dirname(absolute), Buffer, URL, TextDecoder, TextEncoder,
-      structuredClone, Error, TypeError, Map, Set }, { filename: absolute })
+      structuredClone, Error, TypeError, Map, Set }, { filename: absolute, ...(asynchronous ? { microtaskMode: 'afterEvaluate' as const } : {}) })
     return module.exports
   }
   return { load }
+}
+
+function hasTopLevelAwait(code: string) {
+  let asynchronous = false
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionLike(node)) return
+    if (ts.isAwaitExpression(node)) asynchronous = true
+    ts.forEachChild(node, visit)
+  }
+  visit(ts.createSourceFile('module.js', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS))
+  return asynchronous
 }
 
 // A file URL's `pathname` keeps the drive of a Windows path behind a slash ('/D:/a/x.mjs'), which `resolve` on Windows

@@ -69,7 +69,7 @@ describe('derived scheduling consumers', () => {
     const config = (await import('../../vitest.config.mts')).default
     const projects = config.test?.projects as Array<{ test: { name: string; include: string[]; exclude?: string[] } }>
     const found = scanSpawningTestFiles()
-    expect(projects.find(({ test }) => test.name === 'parallel')!.test.exclude).toEqual(found)
+    expect(projects.find(({ test }) => test.name === 'parallel')!.test.exclude).toEqual([...found, 'packages/build/test/what-is-running.test.ts'])
     expect(projects.find(({ test }) => test.name === 'process-spawning')!.test.include).toEqual(
       found.filter(file => !file.endsWith('.mjs') && file !== 'packages/build/test/what-is-running.test.ts'),
     )
