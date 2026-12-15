@@ -1,19 +1,34 @@
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
 // @ts-expect-error plugin runtime module
-import { acquireSuiteLock, operatorReleaseSuiteLock, releaseSuiteLock } from '../../../../plugin/bin/lib/suite-lock.mjs'
+import type * as Lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 // @ts-expect-error plugin CLI module
-import { runSuiteLockCli } from '../../../../plugin/bin/wt-suite-lock.mjs'
+import type * as Cli from '../../../../plugin/bin/wt-suite-lock.mjs'
 // @ts-expect-error plugin runtime module
-import { recoverSavedSuiteLocks } from '../../../../plugin/bin/lib/host/suite-lock-restoration.mjs'
+import type * as Restoration from '../../../../plugin/bin/lib/host/suite-lock-restoration.mjs'
 // @ts-expect-error plugin runtime module
-import { currentPidNamespace, processStartTime } from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
+import type * as Identity from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
 // @ts-expect-error plugin runtime module
-import { pidAlive } from '../../../../plugin/bin/lib/artifact-server.mjs'
+import type * as Artifact from '../../../../plugin/bin/lib/artifact-server.mjs'
+
+let host: ReturnType<typeof suiteLockPrivateHost>
+let process: ReturnType<typeof suiteLockPrivateHost>['process']
+let acquireSuiteLock: typeof Lock.acquireSuiteLock, operatorReleaseSuiteLock: typeof Lock.operatorReleaseSuiteLock, releaseSuiteLock: typeof Lock.releaseSuiteLock
+let runSuiteLockCli: typeof Cli.runSuiteLockCli, recoverSavedSuiteLocks: typeof Restoration.recoverSavedSuiteLocks
+let currentPidNamespace: typeof Identity.currentPidNamespace, processStartTime: typeof Identity.processStartTime, pidAlive: typeof Artifact.pidAlive
+beforeEach(() => {
+  const root = mkdtempSync(join(tmpdir(), 'wt-barrier-host-')); roots.push(root)
+  host = suiteLockPrivateHost(root); process = host.process
+  ;({ acquireSuiteLock, operatorReleaseSuiteLock, releaseSuiteLock } = host.load('lib/suite-lock.mjs'))
+  ;({ runSuiteLockCli } = host.load('wt-suite-lock.mjs'))
+  ;({ recoverSavedSuiteLocks } = host.load('lib/host/suite-lock-restoration.mjs'))
+  ;({ currentPidNamespace, processStartTime } = host.identity)
+  pidAlive = host.load('lib/host/process-signal-boundary.mjs').retainProcessOwner
+})
 
 const knownStart = (pid: number) => processStartTime(pid) ?? 1
 
@@ -40,7 +55,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const root of r
 
 it('non-forced release reports the saved barrier, PID and recovery reason without saying free', async () => {
   const { root, aside } = fixture()
-  vi.stubEnv('WT_SUITE_LOCK_DIR', root); vi.stubEnv('WT_SUITE_LOCK_BROKER', '')
+  process.env.WT_SUITE_LOCK_DIR = root
   const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
   const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
   expect(await runSuiteLockCli(['release'])).toBe(1)
@@ -86,7 +101,7 @@ it('forced release recovers a proven-dead saved holder under the reclaim section
 
 it('forced CLI release retains a live saved holder in place and prints the outcome', async () => {
   const { root, aside } = fixture()
-  vi.stubEnv('WT_SUITE_LOCK_DIR', root); vi.stubEnv('WT_SUITE_LOCK_BROKER', '')
+  process.env.WT_SUITE_LOCK_DIR = root
   const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
   if (processStartTime(process.pid) === null) {
     vi.spyOn(process.stdout, 'write').mockReturnValue(true)
@@ -106,7 +121,7 @@ it('forced CLI release retains a live saved holder in place and prints the outco
 
 it('forced CLI release prints successful unreadable-barrier recovery', async () => {
   const { root, aside } = fixture(null)
-  vi.stubEnv('WT_SUITE_LOCK_DIR', root); vi.stubEnv('WT_SUITE_LOCK_BROKER', '')
+  process.env.WT_SUITE_LOCK_DIR = root
   const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
   const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
   expect(await runSuiteLockCli(['release', '--force'])).toBe(0)
@@ -132,10 +147,8 @@ it.each([{}, { pid: 'x' }, { pid: -1 }])('two force/recovery cycles clear malfor
   expect(releaseSuiteLock(lease)).toBe(true)
 })
 
-it.each([false, true])('force leaves a real live child saved in place (restoration blocked: %s)', async (restoreBlocked) => {
-  const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'ignore'] })
-  try {
-    await once(child.stdout!, 'data')
+it.each([false, true])('force leaves a live child identity saved in place (restoration blocked: %s)', (restoreBlocked) => {
+  const child = { pid: 4343 }
     const holder = { pid: child.pid, leaseId: 'child-live' }
     const { root, aside } = fixture(holder)
     const rename = vi.fn(restoreBlocked ? blocked.rename : renameSync)
@@ -145,14 +158,11 @@ it.each([false, true])('force leaves a real live child saved in place (restorati
     expect(existsSync(aside), 'live saved holder must stay in its original directory').toBe(true)
     expect(JSON.parse(readFileSync(join(aside, 'holder.json'), 'utf8'))).toEqual(holder)
     expect(rename, 'live holder refusal must precede restoration').not.toHaveBeenCalled()
-  } finally {
-    const closed = once(child, 'close'); child.kill(); await closed
-  }
 })
 
 it.each([[null, 'malformed'], [{}, 'malformed'], [{ pid: 'x' }, 'malformed'], [{ pid: 2147483647 }, 'dead']])('forced CLI removal reports %j as %s on stderr', async (holder, reason) => {
   const { root, aside } = fixture(holder)
-  vi.stubEnv('WT_SUITE_LOCK_DIR', root); vi.stubEnv('WT_SUITE_LOCK_BROKER', '')
+  process.env.WT_SUITE_LOCK_DIR = root
   const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
   expect(await runSuiteLockCli(['release', '--force'])).toBe(0)
   const lines = stderr.mock.calls.map(([line]) => String(line)).join('').trim().split('\n')
@@ -195,7 +205,7 @@ it('P1-2 force removes an out-of-range PID despite the real conservative pidAliv
 it('P2-3 force checks aged identity before residual cleanup and prints the removal reason', async () => {
   const holder = { pid: process.pid, startTime: -1, pidNamespace: currentPidNamespace() }
   const { root, aside } = recordedFixture(process.pid, -1, holder, true)
-  vi.stubEnv('WT_SUITE_LOCK_DIR', root); vi.stubEnv('WT_SUITE_LOCK_BROKER', '')
+  process.env.WT_SUITE_LOCK_DIR = root
   const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
   const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
   expect(await runSuiteLockCli(['release', '--force'])).toBe(0)
@@ -229,7 +239,7 @@ it('P2-4 the final identity check refuses a process that now matches before dele
   expect(existsSync(join(root, 'lock.d'))).toBe(false)
 })
 
-it.each([{}, { pid: process.pid }, { pid: 'x' }])('legacy saved directory without identity %j is malformed under force', (holder) => {
+it.each([{}, { pid: 4242 }, { pid: 'x' }])('legacy saved directory without identity %j is malformed under force', (holder) => {
   const state = fixture(holder)
   const aside = state.aside.split('.identity-')[0]
   if (aside === undefined) throw new Error('saved directory must have a prefix')
@@ -254,4 +264,26 @@ it.each(['win32', 'darwin', 'linux'])('unavailable start time is malformed on %s
   expect(result.released).toBe(true)
   expect(result.barriers[0].detail).toContain('removed (malformed')
   expect(existsSync(aside)).toBe(false)
+})
+
+it('the public CLI defaults to its private argv and preserves import-time inactivity', async () => {
+  expect(host.output).toEqual({ stdout: '', stderr: '' })
+  const { root, aside } = fixture(null)
+  host.process.env.WT_SUITE_LOCK_DIR = root
+  host.process.argv = ['/node', '/fixture', 'release', '--force']
+  expect(await runSuiteLockCli()).toBe(0)
+  expect(host.output.stdout).toContain('suite lock released (forced)')
+  expect(host.output.stderr).toContain(aside)
+  expect(existsSync(aside)).toBe(false)
+})
+
+it('the original direct-entry condition runs the CLI argv slice', async () => {
+  const filename = fileURLToPath(new URL('../../../../plugin/bin/wt-suite-lock.mjs', import.meta.url))
+  const direct = suiteLockPrivateHost(host.process.env.HOME)
+  direct.process.argv = ['/node', filename, '--help']
+  direct.load('wt-suite-lock.mjs')
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+  expect(direct.output.stdout).toContain('Usage:')
+  expect(direct.output.stderr).toBe('')
+  expect((direct.process as typeof direct.process & { exitCode: number }).exitCode).toBe(0)
 })

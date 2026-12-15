@@ -1,26 +1,42 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
 // @ts-expect-error plugin runtime module
-import { acquireSuiteLock, operatorReleaseSuiteLock, releaseSuiteLock } from '../../../../plugin/bin/lib/suite-lock.mjs'
+import type * as Lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 // @ts-expect-error plugin runtime module
-import { putLockBack, savedSuiteLockInFlight, setLockAside } from '../../../../plugin/bin/lib/host/suite-lock-queue.mjs'
+import type * as Queue from '../../../../plugin/bin/lib/host/suite-lock-queue.mjs'
 // @ts-expect-error plugin runtime module
-import { recoverSavedSuiteLocks, restoreSavedSuiteLock } from '../../../../plugin/bin/lib/host/suite-lock-restoration.mjs'
+import type * as Restoration from '../../../../plugin/bin/lib/host/suite-lock-restoration.mjs'
 // @ts-expect-error plugin runtime module
-import { cleanSuiteRecoveryFiles } from '../../../../plugin/bin/lib/host/suite-lock-recovery.mjs'
+import type * as Recovery from '../../../../plugin/bin/lib/host/suite-lock-recovery.mjs'
 // @ts-expect-error plugin runtime module
-import { pollReservationLease } from '../../../../plugin/bin/lib/host/suite-lock-reservations.mjs'
+import type * as Reservations from '../../../../plugin/bin/lib/host/suite-lock-reservations.mjs'
+
+let host: ReturnType<typeof suiteLockPrivateHost>
+let acquireSuiteLock: typeof Lock.acquireSuiteLock, operatorReleaseSuiteLock: typeof Lock.operatorReleaseSuiteLock, releaseSuiteLock: typeof Lock.releaseSuiteLock
+let putLockBack: typeof Queue.putLockBack, savedSuiteLockInFlight: typeof Queue.savedSuiteLockInFlight, setLockAside: typeof Queue.setLockAside
+let recoverSavedSuiteLocks: typeof Restoration.recoverSavedSuiteLocks, restoreSavedSuiteLock: typeof Restoration.restoreSavedSuiteLock
+let cleanSuiteRecoveryFiles: typeof Recovery.cleanSuiteRecoveryFiles, pollReservationLease: typeof Reservations.pollReservationLease
+beforeEach(() => {
+  const root = mkdtempSync(join(tmpdir(), 'wt-restoration-host-')); roots.push(root)
+  host = suiteLockPrivateHost(root)
+  ;({ acquireSuiteLock, operatorReleaseSuiteLock, releaseSuiteLock } = host.load('lib/suite-lock.mjs'))
+  ;({ putLockBack, savedSuiteLockInFlight, setLockAside } = host.load('lib/host/suite-lock-queue.mjs'))
+  ;({ recoverSavedSuiteLocks, restoreSavedSuiteLock } = host.load('lib/host/suite-lock-restoration.mjs'))
+  ;({ cleanSuiteRecoveryFiles } = host.load('lib/host/suite-lock-recovery.mjs'))
+  ;({ pollReservationLease } = host.load('lib/host/suite-lock-reservations.mjs'))
+})
 
 const roots: string[] = []
 const denied = (code: string) => Object.assign(new Error(`restore refused: ${code}`), { code })
-const envFor = (root: string) => ({ ...process.env, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' })
+const envFor = (root: string) => ({ HOME: root, WT_SUITE_LOCK_PROJECT: 'fixture', WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' })
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'wt-restoration-')); roots.push(root)
   const lockDir = join(root, 'lock.d')
   mkdirSync(lockDir)
-  const holder = { pid: process.pid, leaseId: 'live-holder', startedAt: new Date().toISOString() }
+  const holder = { pid: 4242, leaseId: 'live-holder', startedAt: '2027-01-15T08:00:00.000Z' }
   writeFileSync(join(lockDir, 'holder.json'), JSON.stringify(holder))
   return { root, lockDir, holder }
 }
@@ -30,7 +46,7 @@ it('retries EBUSY while putting the saved directory back', () => {
   const { root, lockDir, holder } = fixture()
   const aside = join(root, 'saved.d'); renameSync(lockDir, aside)
   const rename = vi.fn(renameSync).mockImplementationOnce(() => { throw denied('EBUSY') })
-  vi.spyOn(Date, 'now').mockReturnValue(0)
+  vi.spyOn(host.globals.Date, 'now').mockReturnValue(0)
   expect(putLockBack(aside, lockDir, { rename, maxMs: 1 })).toBe(true)
   expect(rename).toHaveBeenCalledTimes(2)
   expect(JSON.parse(readFileSync(join(lockDir, 'holder.json'), 'utf8'))).toEqual(holder)
@@ -77,7 +93,7 @@ it('reports failed restoration through onWait', () => {
 
 it('reports thrown restoration failures on stderr when there is no onWait', () => {
   const state = fixture()
-  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+  const stderr = vi.spyOn(host.process.stderr, 'write').mockReturnValue(true)
   operatorReleaseSuiteLock({ root: state.root, force: true,
     beforeReclaimRemoval: () => writeFileSync(join(state.lockDir, 'holder.json'), JSON.stringify({ ...state.holder, leaseId: 'published-late' })),
     putBackOptions: { rename: () => { throw denied('EINVAL') }, maxMs: 0 },

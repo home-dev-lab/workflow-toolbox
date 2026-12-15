@@ -1,18 +1,29 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
 // @ts-expect-error plugin runtime module
-import { releaseSuiteLock } from '../../../../plugin/bin/lib/suite-lock.mjs'
+import type * as Lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 // @ts-expect-error plugin runtime module
-import * as broker from '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs'
+import type * as Broker from '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs'
+
+let host: ReturnType<typeof suiteLockPrivateHost>
+let releaseSuiteLock: typeof Lock.releaseSuiteLock
+let broker: typeof Broker
+beforeEach(() => {
+  const root = mkdtempSync(join(tmpdir(), 'wt-release-host-')); roots.push(root)
+  host = suiteLockPrivateHost(root)
+  ;({ releaseSuiteLock } = host.load('lib/suite-lock.mjs'))
+  broker = host.load('lib/host/lane-suite-lock-broker.mjs')
+})
 
 const roots: string[] = []
 const denied = () => Object.assign(new Error('release refused: EPERM'), { code: 'EPERM' })
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'wt-release-retry-')); roots.push(root)
   const lockDir = join(root, 'lock.d'); mkdirSync(lockDir)
-  const holder = { pid: process.pid, leaseId: 'release-holder', startedAt: new Date().toISOString() }
+  const holder = { pid: 4242, leaseId: 'release-holder', startedAt: '2027-01-15T08:00:00.000Z' }
   writeFileSync(join(lockDir, 'holder.json'), JSON.stringify(holder))
   return { root, lockDir, holder }
 }
@@ -22,9 +33,8 @@ it('normal release retries a full busy rename window and frees the lock', () => 
   const lease = fixture()
   const rename = vi.fn(renameSync)
   for (let i = 0; i < 4; i += 1) rename.mockImplementationOnce(() => { throw denied() })
-  vi.spyOn(performance, 'now').mockReturnValue(0)
   const notices: string[] = []
-  expect(releaseSuiteLock(lease, {}, { reclaimRename: rename, onWait: (line: string) => notices.push(line) })).toBe(true)
+  expect(releaseSuiteLock(lease, {}, { reclaimRename: rename, sectionNow: () => host.clock.monotonic, onWait: (line: string) => notices.push(line) })).toBe(true)
   expect(rename, 'normal release must retry after the busy result').toHaveBeenCalledTimes(5)
   expect(existsSync(lease.lockDir)).toBe(false)
   expect(notices.some((line) => /reclamation busy.*EPERM/.test(line))).toBe(true)
@@ -36,8 +46,8 @@ it('persistent busy release reaches a bounded deadline, reports failure, and ret
   const rename = vi.fn(() => { throw denied() })
   const notices: string[] = []
   let now = 0
-  vi.spyOn(performance, 'now').mockImplementation(() => { now += 25; return now })
-  expect(releaseSuiteLock(lease, {}, { reclaimRename: rename, releaseMaxMs: 50, onWait: (line: string) => notices.push(line) })).toBe(false)
+  const sectionNow = () => { now += 25; return now }
+  expect(releaseSuiteLock(lease, {}, { reclaimRename: rename, sectionNow, releaseMaxMs: 50, onWait: (line: string) => notices.push(line) })).toBe(false)
   expect(rename).toHaveBeenCalledTimes(8)
   expect(notices.some((line) => /release.*deadline.*holder retained/.test(line)), 'release deadline must be reported').toBe(true)
   expect(readFileSync(join(lease.lockDir, 'holder.json'), 'utf8')).toBe(before)
@@ -53,7 +63,7 @@ function connection() {
 
 it('broker retains an unsuccessful release callback and completes only after a successful retry', () => {
   const state = connection()
-  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+  const stderr = vi.spyOn(host.process.stderr, 'write').mockReturnValue(true)
   const release = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
   expect(broker.releaseConnection(state, release)).toBe(false)
   expect(state.released, 'busy release is not complete').toBe(false)
@@ -68,7 +78,7 @@ it('broker retains an unsuccessful release callback and completes only after a s
 
 it('broker keeps a throwing release pending and reports the error', () => {
   const state = connection()
-  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+  const stderr = vi.spyOn(host.process.stderr, 'write').mockReturnValue(true)
   expect(broker.releaseConnection(state, () => { throw denied() })).toBe(false)
   expect(state.released).toBe(false)
   expect(state.broker.releases.has(state.release)).toBe(true)

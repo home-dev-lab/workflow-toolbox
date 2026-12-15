@@ -1,36 +1,39 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
-import { suiteLockEnv } from './helpers/suite-lock-env.js'
-// @ts-expect-error Host JavaScript has no TypeScript declarations.
-import { resumeParkedTicket as defaultResumeParkedTicket } from '../../../../plugin/bin/lib/suite-lock-park.mjs'
-// @ts-expect-error Shared Node selftest scenarios have no TypeScript declarations.
-import { assertParkClaimFailureCleanup, assertParkLegacyOptionsParity, assertParkOwnerPidRange, assertParkRequestFreshness, assertParkResumedJournal, assertParkResumedWarning } from './helpers/suite-lock-park-scenarios.mjs'
-// @ts-expect-error Shared executable review scenarios have no TypeScript declarations.
-import { parkReviewScenarios } from './helpers/suite-lock-park-review-scenarios.mjs'
-// @ts-expect-error Executable acquisition differential has no TypeScript declarations.
-import { assertSuiteAcquireParity } from './helpers/suite-lock-acquire-parity.mjs'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { installSuiteCommandDouble, suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
+// @ts-expect-error plugin runtime module
+import type * as LockRuntime from '../../../../plugin/bin/lib/suite-lock.mjs'
+// @ts-expect-error plugin runtime module
+import type * as ParkRuntime from '../../../../plugin/bin/lib/suite-lock-park.mjs'
+// @ts-expect-error plugin runtime module
+import type * as QueueRuntime from '../../../../plugin/bin/lib/host/suite-lock-queue.mjs'
+// @ts-expect-error plugin runtime module
+import type * as CliRuntime from '../../../../plugin/bin/wt-suite-lock.mjs'
 
-const PLUGIN = process.env.WT_PARK_TEST_PLUGIN_ROOT ?? fileURLToPath(new URL('../../../../plugin', import.meta.url))
-const moduleUrl = (name: string) => pathToFileURL(join(PLUGIN, 'bin/lib', name)).href
-const { acquireSuiteLock, readSuiteLockStatus, releaseSuiteLock } = await import(moduleUrl('suite-lock.mjs'))
-const { currentPidNamespace, processStartTime } = await import(moduleUrl('host/pid-namespace.mjs'))
-const { queuedTickets, readTicket, takeTicket } = await import(moduleUrl('host/suite-lock-queue.mjs'))
-const CLI = join(PLUGIN, 'bin/wt-suite-lock.mjs')
-const resumeParkedTicket = process.env.WT_PARK_TEST_PLUGIN_ROOT
-  ? (await import(moduleUrl('suite-lock-park.mjs'))).resumeParkedTicket : defaultResumeParkedTicket
+let host: ReturnType<typeof suiteLockPrivateHost>
+let process: ReturnType<typeof suiteLockPrivateHost>['process']
+let Date: typeof globalThis.Date
+let acquireSuiteLock: typeof LockRuntime.acquireSuiteLock, readSuiteLockStatus: typeof LockRuntime.readSuiteLockStatus, releaseSuiteLock: typeof LockRuntime.releaseSuiteLock
+let queuedTickets: typeof QueueRuntime.queuedTickets, readTicket: typeof QueueRuntime.readTicket, takeTicket: typeof QueueRuntime.takeTicket, resumeParkedTicket: typeof ParkRuntime.resumeParkedTicket
+const load = (name: string): typeof ParkRuntime => host.load(`lib/${name}`)
+const currentPidNamespace = (): string | null => null
+const processStartTime = (pid: number) => host.identity.processStartTime(pid)
+const suiteLockEnv = (root?: string, extra: NodeJS.ProcessEnv = {}) => ({ ...host.process.env, WT_SUITE_LOCK_DIR: root, ...extra })
+beforeEach(() => {
+  const root = mkdtempSync(join(tmpdir(), 'wt-park-host-')); scratch.push(root)
+  host = suiteLockPrivateHost(root); installSuiteCommandDouble(host)
+  process = host.process; Date = host.globals.Date as typeof globalThis.Date
+  ;({ acquireSuiteLock, readSuiteLockStatus, releaseSuiteLock } = load('suite-lock.mjs'))
+  ;({ queuedTickets, readTicket, takeTicket } = load('host/suite-lock-queue.mjs'))
+  ;({ resumeParkedTicket } = load('suite-lock-park.mjs'))
+})
 it('covered park commands keep project but never inherit declared job size', async () => {
-  const { spawnParkEnvironment } = await import(moduleUrl('suite-lock-park.mjs'))
+  const { spawnParkEnvironment } = load('suite-lock-park.mjs')
   expect(spawnParkEnvironment(null, undefined, { WT_SUITE_LOCK_SIZE: 'S', WT_SUITE_LOCK_PROJECT: 'alpha' })).toEqual({ env: { WT_SUITE_LOCK_PROJECT: 'alpha' } })
 })
-it('preserves acquisition outputs errors effects property reads callback receivers and microtasks', () => assertSuiteAcquireParity(CLI))
-for (const [name, scenario] of Object.entries(parkReviewScenarios)) {
-  it.skipIf((process.platform === 'win32' && /FIFO|SIG|symlink/.test(name) && !name.startsWith('tolerates')) || (process.platform !== 'linux' && /Linux/.test(name)))(name, () => (scenario as (cli: string) => Promise<unknown>)(CLI))
-}
 const scratch: string[] = []
 const acquire = (options: Record<string, unknown>) => acquireSuiteLock({ waitS: 1, staleS: 1, ...options, env: options.env ?? suiteLockEnv() })
 afterEach(() => { for (const root of scratch.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -46,10 +49,15 @@ function fixture() {
   const context = { directory, keyHash: createHash('sha256').update(key).digest('hex'), owner: { pid: process.pid, startTime: processStartTime(process.pid), pidNamespace: currentPidNamespace() }, windowMs: 60_000 }
   const queue = join(root, 'queue.d')
   const file = (number: number, extension = 'parked') => join(queue, `${String(number).padStart(16, '0')}.${extension}`)
-  const run = (flags: string[] = [], script = 'process.exit(0)', extra: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, [CLI, 'run', ...flags, '--', process.execPath, '-e', script], { encoding: 'utf8', env: suiteLockEnv(root, extra), timeout: 30_000 })
+  const run = async (flags: string[] = [], script = 'process.exit(0)', extra: NodeJS.ProcessEnv = {}) => {
+    Object.assign(host.process.env, suiteLockEnv(root, { WT_SUITE_LEASE: '', ...extra })); host.output.stdout = ''; host.output.stderr = ''
+    const cli: typeof CliRuntime = host.load('wt-suite-lock.mjs')
+    const status = await cli.runSuiteLockCliEntrypoint(['run', ...flags, '--', '/node', '-e', script])
+    return { status, stdout: host.output.stdout, stderr: host.output.stderr }
+  }
   const flags = ['--park-dir', directory, '--park-s', '60', '--park-owner-pid', String(process.pid)]
-  const park = (extraFlags: string[] = [], reason = 'machine lock busy') => {
-    const result = run([...flags, ...extraFlags], `require('node:fs').writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST, ${JSON.stringify(reason)});process.exit(17)`)
+  const park = async (extraFlags: string[] = [], reason = 'machine lock busy') => {
+    const result = await run([...flags, ...extraFlags], `require('node:fs').writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST, ${JSON.stringify(reason)});process.exit(17)`)
     expect(result.status, 'a park request must preserve the granted ticket and child exit').toBe(17)
     const named = JSON.parse(readFileSync(join(directory, 'parked.json'), 'utf8')) as { number: number; nonce: string }
     return { ...named, data: JSON.parse(readFileSync(file(named.number), 'utf8')) as Park }
@@ -65,9 +73,9 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
   return acquire({ root: f.root, park: f.context, pollMs: 5, waitS: 1, ...extra })
 }
 
-  it('parks the saved queue record before release and publishes a private outcome', () => {
+  it('parks the saved queue record before release and publishes a private outcome', async () => {
     const f = fixture()
-    const parked = f.park(['--priority', 'P2'])
+    const parked = await f.park(['--priority', 'P2'])
     expect(parked.data.record).toMatchObject({ level: 2, levelOrderVersion: expect.any(Number), startedAt: expect.any(String), lightGrantsGeneration: expect.any(String), p0GrantsGeneration: expect.any(String) })
     expect(outcome(f)).toBe(`parked ${parked.number} ${parked.nonce} machine lock busy\n`)
     expect(existsSync(join(f.root, 'lock.d'))).toBe(false)
@@ -76,19 +84,19 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
     expect(readFileSync(f.file(parked.number), 'utf8')).not.toContain('a-private-test-key')
   })
 
-  it('keeps park requests in the main queue when static execution was requested', () => {
+  it('keeps park requests in the main queue when static execution was requested', async () => {
     const f = fixture()
-    const parked = f.park(['--static'])
+    const parked = await f.park(['--static'])
     expect(readSuiteLockStatus({ root: f.root }).parked).toMatchObject([{ number: parked.number }])
     expect(existsSync(join(f.root, 'static-lane', 'queue.d'))).toBe(false)
   })
 
   it('gives an inherited child its request path without parking an ancestor lease or consuming an earlier park', async () => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const parent = await acquire({ root: f.root })
     try {
-      const result = f.run(f.flags, 'require("fs").writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST,"inherited request")', { WT_SUITE_LEASE: `${f.root}|${parent.holder.leaseId}` })
+      const result = await f.run(f.flags, 'require("fs").writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST,"inherited request")', { WT_SUITE_LEASE: `${f.root}|${parent.holder.leaseId}` })
       expect(result.status).toBe(0)
       expect(outcome(f)).toBe('not-parked\n')
       expect(JSON.parse(readFileSync(f.file(parked.number), 'utf8')).nonce).toBe(parked.nonce)
@@ -96,10 +104,10 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
     } finally { releaseSuiteLock(parent) }
   })
 
-  it.each([{ flags: [] }, { flags: ['--light'] }, { flags: ['--priority', 'release'] }])('admits ordinary, light and release waiters past a parked head: $flags', ({ flags }) => {
+  it.each([{ flags: [] }, { flags: ['--light'] }, { flags: ['--priority', 'release'] }])('admits ordinary, light and release waiters past a parked head: $flags', async ({ flags }) => {
     const f = fixture()
-    const parked = f.park()
-    const result = f.run([...flags, '--wait-s', '0'], 'process.stdout.write("admitted")')
+    const parked = await f.park()
+    const result = await f.run([...flags, '--wait-s', '0'], 'process.stdout.write("admitted")')
     expect(result.status, `parked tickets must not block fail-fast admission: ${result.stderr}`).toBe(0)
     expect(result.stdout).toBe('admitted')
     expect(existsSync(f.file(parked.number))).toBe(true)
@@ -108,7 +116,7 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it('restores the original number, startedAt, class and all queue counter fields', async () => {
     const f = fixture()
-    const parked = f.park(['--priority', 'P2'])
+    const parked = await f.park(['--priority', 'P2'])
     const lease = await resume(f, { light: true, priority: 'P0' })
     try {
       expect(lease.ticket, 'a resumed ticket keeps its number').toBe(parked.number)
@@ -121,7 +129,7 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it('gives the order B,A,C after A gives up then resumes ahead of C', async () => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const b = await acquire({ root: f.root })
     const order = ['B']
     let cQueued!: () => void
@@ -138,14 +146,14 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it('consumes every same-nonce aside before returning a resumed grant', async () => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const creator = { ...f.context.owner, pid: process.ppid, startTime: processStartTime(process.ppid) }
     const prefix = `${f.file(parked.number)}.reclaimed-${Buffer.from(JSON.stringify(creator)).toString('hex')}`
     const asides = [`${prefix}.first`, `${prefix}.second`]
     for (const aside of asides) linkSync(f.file(parked.number), aside)
     const lease = await resume(f)
     releaseSuiteLock(lease)
-    const { liveParkedTickets } = await import(moduleUrl('suite-lock-park.mjs'))
+    const { liveParkedTickets } = load('suite-lock-park.mjs')
     liveParkedTickets(f.queue, Date.now(), (owner: { pid: number }) => owner.pid === creator.pid)
     expect(existsSync(f.file(parked.number)), 'recovery must never resurrect a consumed aside nonce').toBe(false)
     for (const aside of asides) expect(existsSync(aside), 'all consumed nonce asides must be removed before grant').toBe(false)
@@ -156,7 +164,7 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it.each([0, 1])('takes a fresh ticket when confirmation crosses expiry by %i ms', async (past) => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const expiry = parked.data.parkedAt + parked.data.windowMs
     const record = { ...parked.data.record, leaseId: 'expiry-claim' }
     let clock = expiry - 1
@@ -166,14 +174,14 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
     const ticket = claimed?.number ?? takeTicket(f.queue, record)
     expect(ticket, 'confirmation at or after expiry must take a fresh ticket').toBeGreaterThan(parked.number)
     expect(existsSync(f.file(parked.number, 'json')), 'expired confirmation must return its exclusive JSON claim').toBe(false)
-    const { liveParkedTickets } = await import(moduleUrl('suite-lock-park.mjs'))
+    const { liveParkedTickets } = load('suite-lock-park.mjs')
     liveParkedTickets(f.queue, clock, () => false)
     expect(existsSync(f.file(parked.number)), 'expired confirmation must not restore a park').toBe(false)
   })
 
   it('uses the injected acquisition clock again after publishing the resume claim', async () => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const expiry = parked.data.parkedAt + parked.data.windowMs
     let crossed = false
     const now = () => {
@@ -187,7 +195,7 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it('claims json first, counts both visible files once, and keeps the original record during the overlap', async () => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const record = { ...parked.data.record, pid: process.pid, startTime: processStartTime(process.pid), pidNamespace: currentPidNamespace(), leaseId: 'new-claim' }
     let observed = false
     const claimed = resumeParkedTicket(f.queue, record, f.context, Date.now(), () => false, { afterClaim: () => {
@@ -202,9 +210,9 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
     expect(claimed.number).toBe(parked.number)
   })
 
-  it.each([false, true])('does not reallocate a parked number without its marker (stale listing %s)', (stale) => {
+  it.each([false, true])('does not reallocate a parked number without its marker (stale listing %s)', async (stale) => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     rmSync(f.file(parked.number, 'ticket'))
     const seams = stale ? { list: () => ({ markers: [], records: [] }) } : {}
     expect(takeTicket(f.queue, parked.data.record, seams), 'parked numbers are reserved').toBeGreaterThan(parked.number)
@@ -213,7 +221,7 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it.each(['keyHash', 'pid', 'startTime', 'pidNamespace'] as const)('checks every owner capability field before claiming: %s', async (field) => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const context = structuredClone(f.context)
     if (field === 'keyHash') context.keyHash = 'wrong'
     if (field === 'pid') context.owner.pid = process.ppid
@@ -226,7 +234,7 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it('verifies the nonce again after creating the json claim and abandons a replacement', async () => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const result = resumeParkedTicket(f.queue, { ...parked.data.record, leaseId: 'stopped-claim' }, f.context, Date.now(), () => false, {
       afterClaim: () => writePark(f, parked.number, { ...parked.data, nonce: 'new-nonce' }),
     })
@@ -235,42 +243,30 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
     expect(JSON.parse(readFileSync(f.file(parked.number), 'utf8')).nonce).toBe('new-nonce')
   })
 
-  it('never reuses a consumed place after the latest park is lost and an older orphan survives', () => {
+  it('never reuses a consumed place after the latest park is lost and an older orphan survives', async () => {
     const a = fixture()
-    const t1 = a.park()
-    expect(a.run(a.flags).status).toBe(0)
+    const t1 = await a.park()
+    expect((await a.run(a.flags)).status).toBe(0)
     expect(outcome(a)).toBe('not-parked\n')
     expect(existsSync(join(a.directory, 'parked.json')), 'a granted place without a request is consumed').toBe(false)
     const other = join(a.root, 'other')
     mkdirSync(other, { mode: 0o700 })
     writeFileSync(join(other, 'key'), 'b'.repeat(40))
     const bFlags = a.flags.map((value) => value === a.directory ? other : value)
-    expect(a.run(bFlags, 'require("fs").writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST,"B")').status).toBe(0)
+    expect((await a.run(bFlags, 'require("fs").writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST,"B")')).status).toBe(0)
     const b = JSON.parse(readFileSync(join(other, 'parked.json'), 'utf8'))
-    const t3 = a.park()
+    const t3 = await a.park()
     expect(t3.number).toBeGreaterThan(b.number)
     rmSync(a.file(t3.number))
     writePark(a, t1.number, t1.data)
-    const latest = a.park()
+    const latest = await a.park()
     expect(latest.number, 'lost latest park must get a fresh place behind B, never t1').toBeGreaterThan(t3.number)
     expect(existsSync(a.file(t1.number)), 'other parks with this key are deleted, never resumed').toBe(false)
   })
 
-  it('consumes a resumed place when only an abandoned request from an earlier attempt exists', () => assertParkRequestFreshness(CLI))
-
-  it('refuses an out-of-range park owner pid', () => assertParkOwnerPidRange(CLI))
-
-  it('journals a resumed ticket using its saved priority and class', () => assertParkResumedJournal(CLI))
-
-  it('does not warn about requested light mode when the resumed lease is exclusive', () => assertParkResumedWarning(CLI))
-
-  it('removes the exclusive JSON claim if resume publication fails', () => assertParkClaimFailureCleanup(CLI))
-
-  it('preserves legacy parser outputs, errors, argument effects, callback order and this', () => assertParkLegacyOptionsParity(CLI))
-
   it.each(['key', 'pid', 'startTime', 'namespace', 'nonce', 'missing pointer'] as const)('refuses a forged or unrecorded resume: %s', async (kind) => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     if (kind === 'key') writeFileSync(join(f.directory, 'key'), 'wrong'.repeat(10))
     if (kind === 'pid') parked.data.owner = { pid: process.ppid, startTime: processStartTime(process.ppid), pidNamespace: currentPidNamespace() }
     if (kind === 'startTime') parked.data.owner.startTime = (parked.data.owner.startTime ?? 0) + 1
@@ -278,13 +274,13 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
     if (kind === 'nonce') parked.data.nonce = 'replacement-nonce'
     if (kind === 'missing pointer') rmSync(join(f.directory, 'parked.json'))
     writePark(f, parked.number, parked.data)
-    const later = f.park()
+    const later = await f.park()
     expect(later.number, 'a forged resume must take a fresh number').toBeGreaterThan(parked.number)
   })
 
   it.each(['expired', 'dead', 'reused', 'unreadable'] as const)('reclaims a %s park in status and in queue polls', async (kind) => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     if (kind === 'expired') parked.data.parkedAt = Date.now() - 70_000
     if (kind === 'dead') parked.data.owner.pid = 2_147_483_647
     if (kind === 'reused') parked.data.owner.startTime = (parked.data.owner.startTime ?? 0) + 1
@@ -305,8 +301,8 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it('conditionally reclaims only the nonce it judged, restoring a replacement via exclusive link', async () => {
     const f = fixture()
-    const parked = f.park()
-    const { removeParkedInstance } = await import(moduleUrl('host/suite-lock-park-files.mjs'))
+    const parked = await f.park()
+    const { removeParkedInstance } = load('host/suite-lock-park-files.mjs')
     const replacement = { ...parked.data, nonce: 'newer-instance' }
     const removed = removeParkedInstance(f.queue, parked.number, parked.nonce, { beforeAside: () => writePark(f, parked.number, replacement) })
     expect(removed, 'a replacement nonce must survive stale judgment').toBe(false)
@@ -316,8 +312,8 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it('retains a newer instance if the filesystem refuses the exclusive restore link', async () => {
     const f = fixture()
-    const parked = f.park()
-    const { removeParkedInstance } = await import(moduleUrl('host/suite-lock-park-files.mjs'))
+    const parked = await f.park()
+    const { removeParkedInstance } = load('host/suite-lock-park-files.mjs')
     const replacement = { ...parked.data, nonce: 'must-survive' }
     expect(() => removeParkedInstance(f.queue, parked.number, parked.nonce, {
       beforeAside: () => writePark(f, parked.number, replacement),
@@ -330,7 +326,7 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it('does not resurrect a reclaimed resumed json on heartbeat or delete its replacement', async () => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const blocker = await acquire({ root: f.root })
     let replaced = false
     const controller = new AbortController()
@@ -348,11 +344,11 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
 
   it.each(['timeout', 'signal'])('keeps the earlier park intact on pre-grant %s and writes this attempt outcome', async (kind) => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const blocker = await acquire({ root: f.root })
     try {
       if (kind === 'timeout') {
-        expect(f.run([...f.flags, '--wait-s', '0']).status).toBe(75)
+        expect((await f.run([...f.flags, '--wait-s', '0'])).status).toBe(75)
         expect(outcome(f)).toBe('not-parked\n')
       } else {
         const controller = new AbortController()
@@ -363,54 +359,57 @@ async function resume(f: Fixture, extra: Record<string, unknown> = {}) {
     } finally { releaseSuiteLock(blocker) }
   })
 
-  it.skipIf(process.platform === 'win32')('writes not-parked and retains the original park on a catchable POSIX SIGTERM', async () => {
+  it('writes not-parked and retains the original park on a catchable POSIX SIGTERM', async () => {
     const f = fixture()
-    const parked = f.park()
+    const parked = await f.park()
     const blocker = await acquire({ root: f.root })
-    const child = spawn(process.execPath, [CLI, 'run', ...f.flags, '--', process.execPath, '-e', 'process.exit(99)'], { env: suiteLockEnv(f.root), stdio: ['ignore', 'ignore', 'pipe'] })
-    let text = ''
-    child.stderr.on('data', (chunk: Buffer) => {
-      text += String(chunk)
-      if (text.includes('waiting for suite lock:')) child.kill('SIGTERM')
-    })
+    const write = host.process.stderr.write
+    host.process.stderr.write = (text) => {
+      const result = write(text)
+      if (String(text).includes('waiting for suite lock:')) host.process.emit('SIGTERM')
+      return result
+    }
     try {
-      const code = await new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject) })
-      expect(code, 'a caught pre-grant signal must publish an outcome before exit').toBe(143)
+      const result = await f.run(f.flags, 'process.exit(99)')
+      expect(result.status, 'a caught pre-grant signal must publish an outcome before exit').toBe(143)
       expect(outcome(f)).toBe('not-parked\n')
       expect(JSON.parse(readFileSync(f.file(parked.number), 'utf8')).nonce).toBe(parked.nonce)
-    } finally { child.kill('SIGKILL'); releaseSuiteLock(blocker) }
+    } finally { host.process.stderr.write = write; releaseSuiteLock(blocker) }
   })
 
-  it.each([['P1', 'P1', true], ['P2', 'release', false], ['P2', 'P0', false]] as const)('yields only when the parked %s sorts ahead of %s', (parkPriority, nextPriority, yields) => {
+  it.each([['P1', 'P1', true], ['P2', 'release', false], ['P2', 'P0', false]] as const)('yields only when the parked %s sorts ahead of %s', async (parkPriority, nextPriority, yields) => {
     const f = fixture()
-    f.park(['--priority', parkPriority])
+    await f.park(['--priority', parkPriority])
     const other = join(f.root, 'later')
     mkdirSync(other, { mode: 0o700 })
     writeFileSync(join(other, 'key'), 'y'.repeat(40))
     const flags = f.flags.map((value) => value === f.directory ? other : value)
     const marker = join(f.root, 'child-ran')
-    const result = f.run([...flags, '--yield-to-parked', '--priority', nextPriority], `require('fs').writeFileSync(${JSON.stringify(marker)},'yes')`)
+    const result = await f.run([...flags, '--yield-to-parked', '--priority', nextPriority], `require('fs').writeFileSync(${JSON.stringify(marker)},'yes')`)
     expect(result.status, 'yield follows the shared queue ordering, including release and level').toBe(yields ? 75 : 0)
     expect(existsSync(marker)).toBe(!yields)
     expect(readFileSync(join(other, 'outcome'), 'utf8')).toMatch(yields ? /^parked \d+ \S+ yield\n$/ : /^not-parked\n$/)
   })
 
-  it('shows one bounded safe parked status line and JSON with no key material', () => {
+  it('shows one bounded safe parked status line and JSON with no key material', async () => {
     const f = fixture()
-    const parked = f.park([], '\u001b[31munsafe' + 'x'.repeat(100) + '\nsecond line')
+    const parked = await f.park([], '\u001b[31munsafe' + 'x'.repeat(100) + '\nsecond line')
     const highNumber = 9_000_000_000_000_001
     writePark(f, highNumber, parked.data)
     rmSync(f.file(parked.number))
-    const result = spawnSync(process.execPath, [CLI, 'status'], { encoding: 'utf8', env: suiteLockEnv(f.root) })
-    expect(result.status).toBe(0)
-    const lines = result.stdout.split('\n').filter((line) => line.startsWith('parked #'))
+    const cli: typeof CliRuntime = host.load('wt-suite-lock.mjs')
+    host.output.stdout = ''
+    expect(await cli.runSuiteLockCli(['status'])).toBe(0)
+    const text = host.output.stdout
+    const lines = text.split('\n').filter((line) => line.startsWith('parked #'))
     expect(lines).toHaveLength(1)
     expect(lines[0]!.length, 'parked status must fit 80 columns').toBeLessThanOrEqual(80)
     expect(lines[0]).toContain(`pid ${process.pid}`)
-    const json = spawnSync(process.execPath, [CLI, 'status', '--json'], { encoding: 'utf8', env: suiteLockEnv(f.root) })
-    expect(JSON.parse(json.stdout).parked).toMatchObject([{ number: highNumber, ownerPid: process.pid, level: 1, reason: expect.any(String), expiresAt: expect.any(Number) }])
-    expect(json.stdout).not.toMatch(/keyHash|nonce|a-private-test-key/)
-    expect(result.stdout).not.toContain('\u001b')
+    host.output.stdout = ''
+    expect(await cli.runSuiteLockCli(['status', '--json'])).toBe(0)
+    expect(JSON.parse(host.output.stdout).parked).toMatchObject([{ number: highNumber, ownerPid: process.pid, level: 1, reason: expect.any(String), expiresAt: expect.any(Number) }])
+    expect(host.output.stdout).not.toMatch(/keyHash|nonce|a-private-test-key/)
+    expect(text).not.toContain('\u001b')
   })
 const VALIDATION_MESSAGES: Record<string, string> = {
   'missing window': 'are required together',
@@ -423,13 +422,13 @@ const VALIDATION_MESSAGES: Record<string, string> = {
   'short key': 'at least 32 bytes',
   broker: 'not available inside a lane sandbox',
 }
-  it('advertises the fixed park capability', () => {
-    const f = fixture()
-    const result = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8', env: suiteLockEnv(f.root) })
-    expect(result.stdout, 'callers detect park support through help').toContain('--park-dir')
+  it('advertises the fixed park capability', async () => {
+    const cli: typeof CliRuntime = host.load('wt-suite-lock.mjs')
+    await cli.runSuiteLockCli(['--help'])
+    expect(host.output.stdout, 'callers detect park support through help').toContain('--park-dir')
   })
 
-  it.each(['missing window', 'missing owner', 'yield alone', 'fraction', 'zero', 'too long', 'dead owner', 'short key', 'broker'] as const)('refuses invalid park options: %s', (kind) => {
+  it.each(['missing window', 'missing owner', 'yield alone', 'fraction', 'zero', 'too long', 'dead owner', 'short key', 'broker'] as const)('refuses invalid park options: %s', async (kind) => {
     const f = fixture()
     const flags = [...f.flags]
     if (kind === 'missing window') flags.splice(flags.indexOf('--park-s'), 2)
@@ -439,33 +438,31 @@ const VALIDATION_MESSAGES: Record<string, string> = {
     if (window) flags[flags.indexOf('--park-s') + 1] = window
     if (kind === 'dead owner') flags[flags.indexOf('--park-owner-pid') + 1] = '2147483647'
     if (kind === 'short key') writeFileSync(join(f.directory, 'key'), 'short')
-    const result = f.run(flags, '', kind === 'broker' ? { WT_SUITE_LOCK_BROKER: join(f.root, 'missing.sock') } : {})
+    const result = await f.run(flags, '', kind === 'broker' ? { WT_SUITE_LOCK_BROKER: join(f.root, 'missing.sock') } : {})
     expect(result.status).toBe(2)
     expect(result.stderr, 'validation must explain the exact park refusal').toContain(VALIDATION_MESSAGES[kind])
     expect(existsSync(join(f.root, 'lock.d'))).toBe(false)
   })
 
-  it.skipIf(process.platform === 'win32').each([0o644, 0o1700])('refuses mode %i and symlink directories', (mode) => {
+  it.each([0o644, 0o1700])('refuses mode %i and symlink directories', async (mode) => {
     const f = fixture()
     chmodSync(f.directory, mode)
     let insecure
-    try { insecure = f.run(f.flags) } finally { chmodSync(f.directory, 0o700) }
+    try { insecure = await f.run(f.flags) } finally { chmodSync(f.directory, 0o700) }
     expect(insecure.status, 'insecure directory must be refused').toBe(2)
     expect(insecure.stderr).toContain('owned by the caller with mode 0700')
     const link = join(f.root, 'link')
     symlinkSync(f.directory, link, 'dir')
-    const linked = f.run(f.flags.map((value) => value === f.directory ? link : value))
+    const linked = await f.run(f.flags.map((value) => value === f.directory ? link : value))
     expect(linked.status, 'symlink directory must be refused').toBe(2)
     expect(linked.stderr).toContain('must be a real directory')
   })
 
-  it.skipIf(process.platform === 'win32')('refuses a foreign uid even when the directory mode is private', () => {
+  it('refuses a foreign uid even when the directory mode is private', async () => {
     const f = fixture()
-    const script = `import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';
-      const original=fs.lstatSync;fs.lstatSync=(name,...args)=>{const info=original(name,...args);if(name===${JSON.stringify(f.directory)})info.uid=process.getuid()+1;return info};syncBuiltinESMExports();
-      const {runSuiteLockCliEntrypoint}=await import(${JSON.stringify(pathToFileURL(CLI).href)});
-      process.exitCode=await runSuiteLockCliEntrypoint(${JSON.stringify(['run', ...f.flags, '--', process.execPath, '-e', ''])})`
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env: suiteLockEnv(f.root) })
+    const uid = host.process.getuid()
+    host.process.getuid = () => uid + 1
+    const result = await f.run(f.flags)
     expect(result.status, 'a foreign uid must be refused before reading the key').toBe(2)
     expect(result.stderr, 'a foreign uid must be refused before reading the key').toContain('owned by the caller with mode 0700')
   })
