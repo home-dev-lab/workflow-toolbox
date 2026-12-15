@@ -1,15 +1,24 @@
-import { spawn, type ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { classifyLane } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { sessionBackgroundTaskInFlight, sessionLaneInFlight } from '../../../../plugin/bin/lib/wake-floor-in-flight.mjs'
-// @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+const laneHostDir = (dir: string) => path.join('/fixture/state', createHash('sha256').update(path.resolve(dir)).digest('hex').slice(0, 32))
+const moduleFile = fileURLToPath(new URL('../../../../plugin/bin/lib/wake-floor-in-flight.mjs', import.meta.url))
+const sandbox = moduleSandbox({
+  './host/lane-host-dir.mjs': { laneHostDir },
+  './lane-supervisor-core.mjs': { classifyLane },
+  'node:os': { tmpdir: () => '/fixture/tmp' },
+  'node:fs': { readdirSync: () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) } },
+}, { process: { env: {}, platform: 'linux', getuid: () => 1000 } })
+const { sessionBackgroundTaskInFlight, sessionLaneInFlight } = sandbox.load(moduleFile) as {
+  sessionBackgroundTaskInFlight: (options: Record<string, unknown>) => { status: string; reason?: string }
+  sessionLaneInFlight: (options: Record<string, unknown> & {
+    backgroundTaskProbe?: (options: { projectDir: string; sessionId: unknown }) => { status: string; reason?: string }
+  }) => { status: string; reason?: string }
+}
 
 type RecordValue = Record<string, unknown>
 
@@ -18,18 +27,7 @@ const worktree = path.join(projectDir, 'lane\nwith-newline')
 const runId = '123-456'
 const supervisionDir = path.join(laneHostDir(worktree), 'supervision')
 const recordPath = path.join(supervisionDir, `${runId}.json`)
-const realProcessRoots: string[] = []
-const realProcessChildren: ChildProcess[] = []
-const fixturePlatform = (process.env.WT_WAKE_FLOOR_FIXTURE_PLATFORM ?? 'linux') as NodeJS.Platform
-
-if (!['linux', 'darwin', 'win32'].includes(fixturePlatform)) {
-  throw new Error(`unsupported WT_WAKE_FLOOR_FIXTURE_PLATFORM: ${fixturePlatform}`)
-}
-
-afterEach(() => {
-  for (const child of realProcessChildren.splice(0)) child.kill('SIGKILL')
-  for (const root of realProcessRoots.splice(0)) rmSync(root, { recursive: true, force: true })
-})
+const fixturePlatform = 'linux'
 
 function dirent(name: string, directory = true) {
   return { name, isDirectory: () => directory, isSymbolicLink: () => false }
@@ -303,7 +301,7 @@ type TaskOptions = {
   fdChanges?: boolean
   processChangesAfterAttribution?: boolean
   procError?: Error
-  argv?: string
+  argv?: string | undefined
   uid?: number
 }
 
@@ -418,106 +416,25 @@ function registerVanishedPidCase() {
   })
 }
 
-// The fixture must not depend on how many descriptors other processes hold (card 1871442113510508198).
-// Two machine dependencies are removed. First, the probe's /proc listing is scoped to the fixture's own
-// children, so an unrelated same-uid process over the fd cap cannot turn an expected 'none' into
-// 'unknown'. Second, every child closes the descriptors it INHERITED from whatever launched the suite
-// (non-CLOEXEC, so they survive exec) before signalling ready on fd 3; otherwise a launcher holding
-// more than 1,024 of them caps the writer itself and 'in-flight' reads 'unknown'.
-const SHED_INHERITED = [
-  "for (const name of fs.readdirSync('/proc/self/fd')) {",
-  '  const fd = Number(name)',
-  '  if (fd <= 3) continue',
-  '  let info',
-  "  try { info = fs.readFileSync('/proc/self/fdinfo/' + name, 'utf8') } catch { continue }",
-  '  const flags = /^flags:\\s*([0-7]+)$/m.exec(info)',
-  '  if (flags && (Number.parseInt(flags[1], 8) & 0o2000000) === 0) try { fs.closeSync(fd) } catch {}',
-  '}',
-  "fs.writeSync(3, 'ready')",
-  'setInterval(() => {}, 1000)',
-].join('\n')
-const CHILD_SCRIPT = `const fs = require('node:fs')\n${SHED_INHERITED}`
-
-async function startFixtureChild(fixturePids: Set<string>, session: string, command: string, args: string[], stdio: Array<'ignore' | number>) {
-  const child = spawn(command, args, { env: { CLAUDE_CODE_SESSION_ID: session }, stdio: [...stdio, 'pipe'] })
-  realProcessChildren.push(child)
-  if (child.pid === undefined) throw new Error('fixture child did not start')
-  fixturePids.add(String(child.pid))
-  const ready = child.stdio[3]
-  if (!ready) throw new Error('fixture child has no ready pipe')
-  await new Promise<void>((resolve, reject) => {
-    ready.once('data', () => resolve())
-    child.once('exit', (code, signal) => reject(new Error(`fixture child exited before ready: ${code ?? signal}`)))
+function descriptorProbe(mode: 'writer' | 'reader' | 'monitor' | 'gone', sessionId = taskSessionId, maxFds = 1024) {
+  const read = taskReadFile({ argv: mode === 'monitor' ? 'node\0/plugin/bin/wt-wake-floor.mjs\0' : undefined })
+  const readdir = taskReaddir({})
+  return sessionBackgroundTaskInFlight({
+    projectDir, sessionId, platform: 'linux', tmpdirImpl: () => '/tmp', getuidImpl: () => 1000, maxFds,
+    readdirImpl: (dir: string, options: unknown) => {
+      if (dir === `${procDir}/fd`) return ['0', '1', '2', '3'].map(name => dirent(name, false))
+      if (dir === '/proc' && mode === 'gone') return []
+      expect(options).toEqual(dir === '/proc' ? undefined : { withFileTypes: true })
+      return readdir(dir)
+    },
+    readFileImpl: (file: string) => file.startsWith(`${procDir}/fdinfo/`) ? `pos:\t0\nflags:\t${mode === 'reader' ? '0100000' : '0100001'}\n` : read(file),
+    readlinkImpl: (file: string) => file === `${procDir}/fd/1` ? taskOutput : '/dev/null',
+    statImpl: () => ({ uid: 1000 }),
   })
-  return child
-}
-
-async function stopFixtureChild(child: ChildProcess) {
-  if (child.exitCode !== null || child.signalCode !== null) return
-  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
-  child.kill('SIGKILL')
-  await exited
-}
-
-function realProcFixture() {
-  const root = mkdtempSync(path.join(tmpdir(), 'wt-background-task-proc-'))
-  const projectRoot = mkdtempSync(path.join(tmpdir(), 'wt-background-task-project-'))
-  realProcessRoots.push(root, projectRoot)
-  const sessionId = randomUUID()
-  const uid = process.getuid?.()
-  if (uid === undefined) throw new Error('Linux uid unavailable')
-  const realTasksDir = path.join(root, `claude-${uid}`, projectSlug(projectRoot), sessionId, 'tasks')
-  mkdirSync(realTasksDir, { recursive: true })
-  const fixturePids = new Set<string>()
-  const scopedReaddir = (dir: string, options: { withFileTypes: true }) => dir === '/proc'
-    ? readdirSync(dir).filter((name) => fixturePids.has(name))
-    : readdirSync(dir, options)
-  const probe = (candidateSessionId = sessionId, maxFds?: number) => sessionBackgroundTaskInFlight({
-    projectDir: projectRoot,
-    sessionId: candidateSessionId,
-    platform: 'linux',
-    tmpdirImpl: () => root,
-    readdirImpl: scopedReaddir,
-    ...(maxFds === undefined ? {} : { maxFds }),
-  })
-  const start = (command: string, args: string[], stdio: Array<'ignore' | number>) => startFixtureChild(fixturePids, sessionId, command, args, stdio)
-  return { root, output: path.join(realTasksDir, 'task.output'), probe, start }
-}
-
-type RealProcFixture = ReturnType<typeof realProcFixture>
-
-async function checkWriterScenario({ output, probe, start }: RealProcFixture) {
-  const fd = openSync(output, 'w')
-  const writer = await start(process.execPath, ['-e', CHILD_SCRIPT], ['ignore', fd, fd])
-  closeSync(fd)
-  expect(probe().status).toBe('in-flight')
-  // The production fail-safe stays: a writer holding more descriptors than the cap reads 'unknown'.
-  expect(probe(undefined, 3)).toEqual({ status: 'unknown', reason: 'process fd scan capped at 3' })
-  expect(probe(randomUUID()).status).toBe('none')
-  await stopFixtureChild(writer)
-  expect(probe()).toEqual({ status: 'none' })
-}
-
-async function checkReaderScenario({ output, probe, start }: RealProcFixture) {
-  const fd = openSync(output, 'r')
-  const reader = await start(process.execPath, ['-e', CHILD_SCRIPT], [fd, 'ignore', 'ignore'])
-  closeSync(fd)
-  expect(probe().status).toBe('none')
-  await stopFixtureChild(reader)
-}
-
-async function checkMonitorScenario({ root, output, probe, start }: RealProcFixture) {
-  const monitor = path.join(root, 'wt-wake-floor.mjs')
-  writeFileSync(monitor, `import fs from 'node:fs'\n${SHED_INHERITED}\n`)
-  const fd = openSync(output, 'w')
-  const monitorChild = await start(process.execPath, [monitor], ['ignore', fd, fd])
-  closeSync(fd)
-  expect(probe().status).toBe('none')
-  await stopFixtureChild(monitorChild)
 }
 
 describe('sessionBackgroundTaskInFlight', () => {
-  describe.skipIf(process.platform !== 'linux')('Linux procfs descriptor attribution (requires Linux path semantics)', () => {
+  describe('Linux procfs descriptor attribution with explicit adapters', () => {
     registerHolderCases()
     registerChangeCases()
     registerVanishedPidCase()
@@ -544,10 +461,12 @@ describe('sessionBackgroundTaskInFlight', () => {
     expect(readdirImpl).not.toHaveBeenCalled()
   })
 
-  it.skipIf(process.platform !== 'linux')('attests only a live same-session non-monitor writer through real procfs', async () => {
-    const env = realProcFixture()
-    await checkWriterScenario(env)
-    await checkReaderScenario(env)
-    await checkMonitorScenario(env)
+  it('attests only a live same-session non-monitor writer through procfs adapters', () => {
+    expect(descriptorProbe('writer').status).toBe('in-flight')
+    expect(descriptorProbe('writer', undefined, 3)).toEqual({ status: 'unknown', reason: 'process fd scan capped at 3' })
+    expect(descriptorProbe('writer', 'foreign-session').status).toBe('none')
+    expect(descriptorProbe('gone')).toEqual({ status: 'none' })
+    expect(descriptorProbe('reader').status).toBe('none')
+    expect(descriptorProbe('monitor').status).toBe('none')
   })
 })

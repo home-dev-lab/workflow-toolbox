@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { packPaths } from './helpers/pack-contract.js'
+import { fileURLToPath } from 'node:url'
 
-const { packDir } = packPaths('vue')
+// Committed pack assets are inputs, resolved without the consumer's host configuration.
+const packDir = fileURLToPath(new URL('../../../../plugin/packs/vue', import.meta.url))
 
 describe('Vue pack', () => {
   it('ships the manifest, extension trigger, SDK-only agents, and probe fixtures', () => {
