@@ -1,12 +1,90 @@
-import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, it } from 'vitest'
-// @ts-expect-error ESM selftest cases also run directly with Node
-import { recoveryChecks } from './lifecycle-recovery.selftest.mjs'
+import { afterEach, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const selftest = fileURLToPath(new URL('./lifecycle-recovery.selftest.mjs', import.meta.url))
+const roots: string[] = []
+afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 
-it.each(Object.keys(recoveryChecks))('recovery regression %s', (name) => {
-  const output = execFileSync(process.execPath, [selftest, name], { encoding: 'utf8' })
-  expect(output).toContain(`${name} PASS`)
+function recoveryRuntime() {
+  const root = fs.mkdtempSync(join(tmpdir(), 'recovery-unit-'))
+  roots.push(root)
+  const process = { env: { HOME: root, WT_LANE_HOST_STATE: join(root, 'host'), WT_LANE_SANDBOX: 'off' },
+    pid: 42, execPath: '/fixture/node', platform: 'linux', getuid: () => fs.statSync(root).uid,
+    argv: ['node', 'test'], cwd: () => root, stderr: { on() {}, write() {} }, stdout: { write() {} },
+    kill(pid: number) { if (pid !== 42) throw Object.assign(new Error('gone'), { code: 'ESRCH' }) } }
+  const io = { ...fs, readFileSync: ((file: fs.PathOrFileDescriptor, options?: BufferEncoding) =>
+    file === '/proc/self/uid_map' ? '0 0 4294967295' : fs.readFileSync(file, options)) as typeof fs.readFileSync }
+  let instant = 1_797_120_000_000
+  class Clock extends Date {
+    constructor(value?: string | number) { super(value ?? instant); if (value === undefined) instant += 1000 }
+    static override now() { return instant++ }
+  }
+  const childProcess = { execFileSync: fakeGit, spawn: fakeSpawn }
+  const globals = { process, Date: Clock, console, structuredClone,
+    setTimeout: (callback: () => void, ms: number) => { instant += ms; queueMicrotask(callback) }, clearTimeout() {} }
+  const modules = { 'node:fs': io, 'node:assert/strict': { ...assert, deepEqual: equalAcrossRealms },
+    'node:child_process': childProcess, 'node:module': { createRequire, syncBuiltinESMExports() {} },
+    './sdk-resolution.mjs': { resolveAgentSdkRequire: () => sdkRequire },
+    'node:os': { homedir: () => root, tmpdir: () => root, userInfo: () => ({ homedir: root }) } }
+  function fakeSpawn(program: string, args: string[], options?: { env: Record<string, string>; stdio: [string, number, number] }) {
+    expect(program).toBe('/fixture/node')
+    const child = Object.assign(new EventEmitter(), { pid: 42003 })
+    queueMicrotask(() => {
+      if (args[0] === '-e') { expect(args).toEqual(['-e', '']); child.emit('exit', 0); return }
+      const context = { ...process, argv: [program, ...args], env: options!.env, exitCode: 0,
+        stdout: { write: (text: string) => fs.writeSync(options!.stdio[1], text) },
+        stderr: { write: (text: string) => fs.writeSync(options!.stdio[2], text) } }
+      try {
+        moduleSandbox(modules, { ...globals, process: context }, (file) => fs.readFileSync(file, 'utf8')).load(args[0]!)
+        child.emit('close', context.exitCode, null)
+      } catch (error) { child.emit('error', error) }
+    })
+    return child
+  }
+  const loaded = moduleSandbox(modules, globals, recoverySource).load(selftest)
+  return loaded.recoveryChecks as Record<string, () => Promise<void>>
+}
+
+function recoverySource(file: string) {
+  const source = fs.readFileSync(file, 'utf8')
+  return file === selftest ? source.slice(0, source.indexOf('\nif (process.argv[1]')) : source
+}
+
+function equalAcrossRealms(actual: unknown, expected: unknown) {
+  if (actual === null || expected === null || typeof actual !== 'object' || typeof expected !== 'object') {
+    assert.equal(actual, expected)
+    return
+  }
+  assert.equal(Object.prototype.toString.call(actual), Object.prototype.toString.call(expected))
+  assert.deepEqual(Reflect.ownKeys(actual), Reflect.ownKeys(expected))
+  for (const key of Reflect.ownKeys(expected)) {
+    equalAcrossRealms(Reflect.get(actual, key), Reflect.get(expected, key))
+  }
+}
+
+import { createRequire as nativeCreateRequire } from 'node:module'
+function createRequire(file: string | URL) { return nativeCreateRequire(file) }
+const sdkRequire = Object.assign(nativeCreateRequire(import.meta.url), { resolve: nativeCreateRequire(import.meta.url).resolve })
+
+function fakeGit(command: string, args: string[], options: { cwd: string }) {
+  expect(command).toBe('git')
+  expect(fs.statSync(options.cwd).isDirectory()).toBe(true)
+  if (args[0] === 'init') { fs.mkdirSync(join(options.cwd, '.git')); return '' }
+  if (args[0] === 'status' || args[0] === 'ls-files' || args[0] === 'check-ignore') return ''
+  if (args[1] === '--show-toplevel') return options.cwd
+  if (args[1] === '--git-common-dir') return join(options.cwd, '.git')
+  if (args[0] === 'rev-parse') return '0123456789abcdef0123456789abcdef01234567\n'
+  if (args[0] === 'show') throw Object.assign(new Error('missing committed fixture'), { status: 128 })
+  throw new Error(`unscripted git: ${JSON.stringify(args)} in ${dirname(options.cwd)}`)
+}
+
+const names = Object.keys(recoveryRuntime())
+it.each(names)('recovery regression %s', async (name) => {
+  await expect(recoveryRuntime()[name]!()).resolves.toBeUndefined()
 })

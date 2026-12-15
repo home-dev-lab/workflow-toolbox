@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import fs, { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, test } from 'node:test'
-import { appendLauncherEvent, takeLauncherEvent } from '../../../../plugin/bin/lib/host/launcher-events.mjs'
-import { waitForLauncher } from '../../../../plugin/bin/lib/launcher-wait.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.ts'
 import { deadlineCases, runDeadlineCase } from './helpers/lane-wait-deadline-cases.mjs'
 
 const roots = []
+const appendLauncherEvent = (id, event, f) => f.api.appendLauncherEvent(id, event, f)
+const takeLauncherEvent = (id, f) => f.api.takeLauncherEvent(id, { ...f, deliver() {} })
+const waitForLauncher = (id, f) => f.wait.waitForLauncher(id, f)
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 for (const scenario of deadlineCases) {
@@ -22,25 +23,40 @@ for (const scenario of deadlineCases) {
 }
 function fixture() {
   const root = mkdtempSync(path.join(tmpdir(), 'launcher-wait-')); roots.push(root)
-  return { root, stateRoot: path.join(root, 'host'), poll: 1, timeout: 10 }
+  const f = { root, stateRoot: path.join(root, 'host'), poll: 1, timeout: 10, opened: [], stdout: '', stderr: '', status: 0 }
+  return waiterRuntime(f)
 }
 
-function runWaiter(f, closed = false) {
+function waiterRuntime(f) {
+  const { root } = f
+  const process = { pid: 41, platform: 'linux', getuid: () => fs.statSync(root).uid, env: {},
+    argv: ['node', 'waiter', '--launcher-agent', 'first', '--poll', '0.01', '--timeout', '1'],
+    get exitCode() { return f.status }, set exitCode(value) { f.status = value },
+    stdout: { on() {}, write: text => { f.stdout += text } }, stderr: { on() {}, write: text => { f.stderr += text } } }
+  const io = { ...fs, openSync(file, flags, ...args) {
+    if (/\.(?:tmp|ready)$/.test(String(file))) f.opened.push({ file, flags, mode: args[0] })
+    return fs.openSync(file, flags, ...args)
+  }, writeSync(fd, ...args) {
+    if (fd === 1) { if (f.closed) throw new Error('fake EPIPE'); f.stdout += args[0]; return Buffer.byteLength(args[0]) }
+    return fs.writeSync(fd, ...args)
+  } }
+  const hostAdapter = { platform: 'linux', readProcessIdentity: () => ({ status: 'known', startIdentity: 'linux:11111111-2222-3333-4444-555555555555:41' }),
+    readProcessExecutionState: () => ({ status: 'alive' }) }
+  const sandbox = moduleSandbox({ 'node:fs': io, './adapter.mjs': { hostAdapter },
+    './lane-host-dir.mjs': { laneHostStateRoot: () => f.stateRoot } },
+  { process, Date: class extends Date { constructor(value = 1000) { super(value) } static now() { return 1000 } }, performance: { now: () => 0 } })
+  f.load = sandbox.load
+  f.api = sandbox.load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/launcher-events.mjs', import.meta.url)))
+  f.wait = sandbox.load(fileURLToPath(new URL('../../../../plugin/bin/lib/launcher-wait.mjs', import.meta.url)))
+  return f
+}
+
+async function runWaiter(f, closed = false) {
   const cli = fileURLToPath(new URL('../../../../plugin/bin/wt-lane-wait.mjs', import.meta.url))
-  const program = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'; import { pathToFileURL } from 'node:url';
-    const read = fs.readFileSync; fs.readFileSync = (file, ...args) => file === '/proc/self/uid_map'
-      ? '0 0 4294967295' : read(file, ...args);
-     const write = fs.writeFileSync; fs.writeFileSync = (file, ...args) => {
-       if (file === 1 && ${closed}) throw new Error('fake EPIPE'); return write(file, ...args);
-     }; const writeSync = fs.writeSync; fs.writeSync = (fd, ...args) => {
-       if (fd === 1 && ${closed}) throw new Error('fake EPIPE'); return writeSync(fd, ...args);
-     }; syncBuiltinESMExports(); process.argv = [process.execPath, ...process.argv.slice(1)];
-    await import(pathToFileURL(process.argv[1]).href);`
-  return spawnSync(process.execPath, ['--input-type=module', '-e', program, cli,
-    '--launcher-agent', 'first', '--poll', '0.01', '--timeout', '1'], {
-    env: { ...process.env, WT_LANE_HOST_STATE: f.stateRoot, HOME: f.root, USERPROFILE: f.root,
-      CLAUDE_CONFIG_DIR: path.join(f.root, 'config'), CLAUDE_PLUGIN_DATA: path.join(f.root, 'data') }, encoding: 'utf8', timeout: 5_000,
-  })
+  f.closed = closed
+  f.load(cli)
+  await Promise.resolve(); await Promise.resolve()
+  return f
 }
 
 test('waiter wakes for its first new event, ignoring other launcher events', async () => {
@@ -65,7 +81,7 @@ test('persistent acknowledgement does not reannounce an event on the next waiter
   await waitForLauncher('first', { ...f, write: (line) => lines.push(line) })
   assert.deepEqual(lines, ['first event', 'second event'])
   const done = path.join(f.root, 'wt-launcher-events/first/done')
-  if (process.platform !== 'win32') assert.equal(statSync(path.join(done, readdirSync(done)[0])).mode & 0o777, 0o600)
+  assert.equal(statSync(path.join(done, readdirSync(done)[0])).mode & 0o777, 0o600)
 })
 
 test('wait budget expires with 125 and no invented completion', async () => {
@@ -81,19 +97,19 @@ test('failed waiter output does not consume its pending event', async () => {
   assert.equal(takeLauncherEvent('first', f)?.line, 'pending event', 'failed delivery must leave the event pending')
 })
 
-test('launcher waiter CLI returns its pending event on stdout', () => {
+test('launcher waiter CLI returns its pending event on stdout', async () => {
   const f = fixture()
   appendLauncherEvent('first', { key: 'one', line: 'LANE exited: runId=fake launcher-agent=first' }, f)
-  const result = runWaiter(f)
+  const result = await runWaiter(f)
   assert.equal(result.status, 0, 'launcher waiter CLI must return on its first pending event')
   assert.equal(result.stdout, 'LANE exited: runId=fake launcher-agent=first\n')
   assert.equal(takeLauncherEvent('first', f), null)
 })
 
-test('CLI stdout failure leaves its event pending', () => {
+test('CLI stdout failure leaves its event pending', async () => {
   const f = fixture()
   appendLauncherEvent('first', { key: 'one', line: 'pending event' }, f)
-  const result = runWaiter(f, true)
+  const result = await runWaiter(f, true)
   assert.equal(result.status, 1, 'failed CLI stdout must report delivery unknown')
   assert.match(result.stderr, /launcher delivery unknown: fake EPIPE/)
   assert.equal(takeLauncherEvent('first', f)?.line, 'pending event', 'failed CLI stdout must not consume its event')
@@ -153,19 +169,12 @@ test('agent templates and skill agree on the bounded background launcher wake ch
 })
 
 test('event staging is unique, exclusive and nofollow where available', () => {
-  const f = fixture(), module = new URL('../../../../plugin/bin/lib/host/launcher-events.mjs', import.meta.url).href
-  const program = `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
-    const opened = [], open = fs.openSync; fs.openSync = (file, flags, ...args) => {
-      const writing = typeof flags === 'number' ? flags & fs.constants.O_WRONLY : String(flags).startsWith('w');
-      if (/\\.(?:tmp|ready)$/.test(String(file)) && writing) opened.push({file, flags, mode:args[0]});
-      return open(file, flags, ...args);
-    }; syncBuiltinESMExports(); const m = await import(${JSON.stringify(module)});
-    const delivered = [], opts = {stateRoot: ${JSON.stringify(f.stateRoot)}, deliver:event=>{delivered.push(event.line)}};
-    for (const key of ['one', 'two']) { m.appendLauncherEvent('first', {key, line:key}, opts); m.takeLauncherEvent('first', opts); }
-    console.log(JSON.stringify({opened, delivered, exclusive:fs.constants.O_EXCL, nofollow:fs.constants.O_NOFOLLOW ?? 0}));`
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', program], { encoding: 'utf8' })
-  assert.equal(result.status, 0, result.stderr)
-  const { opened, delivered, exclusive, nofollow } = JSON.parse(result.stdout)
+  const f = fixture(), delivered = []
+  for (const key of ['one', 'two']) {
+    appendLauncherEvent('first', { key, line: key }, f)
+    f.api.takeLauncherEvent('first', { ...f, deliver: event => delivered.push(event.line) })
+  }
+  const { opened } = f, exclusive = fs.constants.O_EXCL, nofollow = fs.constants.O_NOFOLLOW ?? 0
   assert.deepEqual(delivered, ['one', 'two'], 'fixture delivery must be captured separately from its JSON diagnostic')
   assert.equal(opened.length, 4, 'each publication must create both its retained staging file and its ready source')
   assert.equal(new Set(opened.map(({ file }) => file)).size, 4, 'all staging and ready names must be unique even in one process')
