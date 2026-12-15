@@ -1,14 +1,17 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { lifecycleSdkFixture } from './helpers/lifecycle-sdk-fixture.js'
+import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { composeRules, composeStandingPrompt, loadRules, RULE_RECIPIENTS, RULE_TRIGGERS, validateRulesManifest } from '../../../../plugin/bin/lib/rules-manifest.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
+import { createLifecycleServer as nativeLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { independentBrief } from '../../../../plugin/bin/lib/lifecycle-brief.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -17,6 +20,56 @@ import { PHASES, phaseTransitionTriggers } from '../../../../plugin/bin/lib/life
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_ROOT = join(ROOT, 'plugin')
 const roots: string[] = []
+function spawnSync(program: string, args: string[], options: { cwd: string }) {
+  expect([program, args]).toEqual(['git', ['init', '-q']])
+  expect(fs.statSync(options.cwd).isDirectory()).toBe(true)
+  return { status: 0 }
+}
+
+function lifecycleGit(program: string, args: string[], options: { cwd: string }) {
+  expect(program).toBe('git')
+  expect(roots).toContain(options.cwd)
+  if (JSON.stringify(args) === '["rev-parse","HEAD"]') return '0123456789abcdef0123456789abcdef01234567\n'
+  if (JSON.stringify(args) === '["check-ignore","--no-index",".claude/reports/archive"]') return ''
+  if (args.includes('ls-files')) return ''
+  if (args.includes('show')) throw Object.assign(new Error('fixture has no committed instructions'), { status: 128 })
+  throw new Error(`unexpected git: ${JSON.stringify(args)}`)
+}
+
+function lifecycleChild(program: string, args: string[], options: { env: NodeJS.ProcessEnv; stdio: [string, number, number] }) {
+  expect(program).toBe('/fixture/node')
+  const child = new EventEmitter()
+  queueMicrotask(() => {
+    const process = { argv: [program, ...args], env: options.env, pid: 42,
+      stdout: { write: (text: string) => fs.writeFileSync(options.stdio[1], text) } }
+    const hostModule = new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url).href
+    const laneHostDir = () => dirname(String(options.env.WT_LANE_SUPERVISION_DIR))
+    try { moduleSandbox({ 'node:fs': fs, [hostModule]: { laneHostDir } }, { process }).load(args[0]!); child.emit('close', 0, null) }
+    catch (error) { child.emit('error', error) }
+  })
+  return child
+}
+
+function createLifecycleServer(options: Parameters<typeof nativeLifecycleServer>[0]): ReturnType<typeof nativeLifecycleServer> {
+  const home = mkdtempSync(join(tmpdir(), 'wt-rules-home-')); roots.push(home)
+  let instant = 1_800_000_000_000
+  class Clock extends Date {
+    constructor(value: number | string = instant) { super(value) }
+    static override now() { return instant++ }
+  }
+  const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host'), WT_LANE_SANDBOX: 'off' },
+    pid: 42, execPath: '/fixture/node', platform: 'linux', getuid: () => fs.statSync(home).uid, cwd: () => home,
+    stdout: { write: () => {} }, stderr: { on: () => {}, write: () => {} } }
+  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, options: BufferEncoding) =>
+    file === '/proc/self/uid_map' ? '0 0 4294967295\n' : fs.readFileSync(file, options) }
+  const sandbox = moduleSandbox({ 'node:fs': adapter, 'node:child_process': { execFileSync: lifecycleGit, spawn: lifecycleChild },
+    'node:os': { homedir: () => home, tmpdir, userInfo: () => ({ homedir: home }) } },
+  { process, Date: Clock, console, setTimeout: (fn: () => void, ms: number) => { instant += ms; queueMicrotask(fn); return 1 }, clearTimeout: () => {} })
+  const create = sandbox.load(join(PLUGIN_ROOT, 'bin/lib/sdk-pilot-lifecycle-server.mjs')).createLifecycleServer as typeof nativeLifecycleServer
+  const require = createRequire(import.meta.url)
+  return create({ executorEnv: {}, testFramework: 'vitest', now: () => instant++, sdk: lifecycleSdkFixture,
+    sdkRequire: Object.assign(() => lifecycleSdkFixture, { resolve: require.resolve }), ...options })
+}
 const DISCOVERY_RECORD = 'test discovery\n\n## External-source ledger\n- Claim: fixture claim\n  Source: fixture source\n  Fetched content: fixture evidence\n  Verdict: confirmed\n\nGrounding route: proceed\n'
 // Paragraph multisets per role, re-pinned after sections moved into at-act companions. A pin taken
 // from the moved tree cannot prove that move lost nothing; that was checked separately against the

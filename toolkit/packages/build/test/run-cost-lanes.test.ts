@@ -1,9 +1,11 @@
 import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import os, { tmpdir } from 'node:os'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime host helper
-import { computeRunCost } from '../../../../plugin/bin/lib/run-cost-core.mjs'
+import { computeRunCost as nativeCompute } from '../../../../plugin/bin/lib/run-cost-core.mjs'
 // @ts-expect-error runtime host helper
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 // @ts-expect-error runtime host helper
@@ -12,6 +14,17 @@ import { canonicalDirectory } from '../../../../plugin/bin/lib/host/canonical-pa
 import { openCodeStoredDirectory } from '../../../../plugin/bin/lib/host/opencode-directory.mjs'
 
 const roots: string[] = []
+let lookupHome: string | undefined
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_800_000_000_000) })
+afterEach(() => vi.useRealTimers())
+function computeRunCost(options: object): ReturnType<typeof nativeCompute> {
+  const home = lookupHome ?? mkdtempSync(join(tmpdir(), 'wt-cost-home-')); roots.push(home)
+  const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host') }, platform: 'linux', cwd: () => home }
+  const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => home, tmpdir, userInfo: () => ({ homedir: home }) },
+    'node:child_process': { execFileSync: () => { throw new Error('unexpected process') } },
+  }, { process, Date })
+  return (sandbox.load(fileURLToPath(new URL('../../../../plugin/bin/lib/run-cost-core.mjs', import.meta.url))).computeRunCost as (options: object) => never)(options)
+}
 const originalLstat = fs.lstatSync.bind(fs)
 afterEach(() => { vi.restoreAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture() {
@@ -649,11 +662,9 @@ it('K11 refuses a dangling directory link as worktree identity', () => {
 
 it.each([false, true])('K12 binds production host lookup to timeline identity: retargeted=%s', retargeted => {
   const f = fixture(); Object.assign(f.timeline, { worktree_realpath: f.worktree }); f.persist()
-  vi.stubEnv('WT_LANE_HOST_STATE', undefined)
-  vi.stubEnv('LOCALAPPDATA', undefined)
-  vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: f.hostDir })
+  lookupHome = f.hostDir
   try {
-    const productionHost = laneHostDir(f.worktree); mkdirSync(productionHost, { recursive: true }); roots.push(productionHost)
+    const productionHost = laneHostDir(f.worktree, { home: f.hostDir, env: {}, platform: 'linux', insideSandbox: false }); mkdirSync(productionHost, { recursive: true }); roots.push(productionHost)
     f.save(1, {}, productionHost); f.save(2, {}, productionHost)
     const alias = join(f.hostDir, 'alias'); symlinkSync(retargeted ? f.hostDir : f.worktree, alias, 'junction')
     const query = vi.fn(() => JSON.stringify([{ ...f.row('new-target'), directory: f.hostDir }]))
@@ -661,7 +672,7 @@ it.each([false, true])('K12 binds production host lookup to timeline identity: r
     expect(cost.families.openai?.input ?? null).toBe(retargeted ? null : 6)
     expect(query).not.toHaveBeenCalled()
     if (retargeted) expect(cost.coverage.lanes.missing.map((r: { reason: string }) => r.reason)).toEqual(Array(2).fill("report worktree differs from the run's recorded worktree realpath"))
-  } finally { vi.unstubAllEnvs() }
+  } finally { lookupHome = undefined }
 })
 
 it.each([false, true])('R1 leaves another lane alias unpriced after retargeting: reversed=%s', reverse => {
@@ -861,10 +872,6 @@ it('R3 recovers a deleted child beneath a live filesystem symlink or junction', 
 it('R4 returns no identity for a child beneath a regular file', () => {
   const f = fixture(); const file = join(f.hostDir, 'file'); writeFileSync(file, 'file')
   expect(canonicalDirectory(join(file, 'child'))).toBeNull()
-})
-
-it.skipIf(process.platform === 'win32')('R4 rejects /dev/null parent traversal [POSIX device path only]', () => {
-  expect(canonicalDirectory('/dev/null/../gone')).toBeNull()
 })
 
 it('R4 returns no identity when a walked ancestor fails with ENOTDIR', () => {

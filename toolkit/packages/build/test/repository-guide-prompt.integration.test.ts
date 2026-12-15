@@ -1,3 +1,4 @@
+// Integration: verifies contributor-guide canonicalization and deduplication through real filesystem symlinks.
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'

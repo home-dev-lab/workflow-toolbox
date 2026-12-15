@@ -1,17 +1,39 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import fs from 'node:fs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
-import { resolveAgentModelPin } from '../../../../plugin/bin/lib/agent-model-pin.mjs'
+import { resolveAgentModelPin as nativeModelPin } from '../../../../plugin/bin/lib/agent-model-pin.mjs'
+
+const resolveAgentModelPin = (type: unknown, options: Parameters<typeof nativeModelPin>[1]) => nativeModelPin(type, { env: {}, ...options })
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-right-sized-spawn-guard-hook.mjs')
 const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 const roots: string[] = []
+function hookEnvironment(root: string, env: NodeJS.ProcessEnv) {
+  return { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'claude-config'),
+    XDG_STATE_HOME: join(root, 'state'), WT_GUARD_JOURNAL_DIR: join(root, 'journal'),
+    WT_GUARD_JOURNAL_NOW: '2026-09-25T12:00:00Z', ...env }
+}
+
+function invokeHook(root: string, tool_input: unknown, env: NodeJS.ProcessEnv) {
+  let stdout = ''
+  const process = { env: hookEnvironment(root, env), cwd: () => root, platform: 'linux',
+    stdout: { write: (text: string) => { stdout += text } }, stderr: { write: () => {} }, exitCode: 0 }
+  const input = JSON.stringify({ tool_name: 'Agent', session_id: 's-1', cwd: root, tool_input })
+  const sandbox = moduleSandbox({ 'node:fs': { ...fs, readFileSync: (file: string | number, options: BufferEncoding) =>
+    file === 0 ? input : fs.readFileSync(file, options), writeSync: (fd: number, text: string) => {
+    if (fd === 1) stdout += text
+    return Buffer.byteLength(text)
+  } }, 'node:os': { homedir: () => process.env.HOME, tmpdir },
+  }, { process, Date })
+  sandbox.load(HOOK)
+  return { status: process.exitCode, stdout }
+}
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
@@ -22,17 +44,10 @@ function runToolInput(tool_input: unknown, setup?: (root: string) => void, env: 
   roots.push(root)
   setup?.(root)
   const journal = join(root, 'journal')
-  const result = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({ tool_name: 'Agent', session_id: 's-1', cwd: root, tool_input }),
-    encoding: 'utf8',
-    env: sealedPluginCliEnv(root, {
-      CLAUDE_CODE_SUBAGENT_MODEL: undefined,
-      CLAUDE_CODE_SUBAGENT_MODEL_FORCE: undefined,
-      WT_GUARD_JOURNAL_DIR: journal,
-      WT_GUARD_JOURNAL_NOW: '2026-09-25T12:00:00Z',
-      ...env,
-    }),
-  })
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime('2026-09-25T12:00:00Z')
+  let result
+  try { result = invokeHook(root, tool_input, env) } finally { vi.useRealTimers() }
   const journalPath = join(journal, '2026-W39.ndjson')
   return { status: result.status, stdout: result.stdout, journal: existsSync(journalPath) ? readFileSync(journalPath, 'utf8') : '' }
 }
