@@ -1,9 +1,11 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+// @ts-expect-error The existing in-process loader supplies isolated process and clock doubles.
+import { pluginContext } from '../../../test-support/in-process-plugin.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-shipped-twin-check-hook.mjs')
@@ -20,23 +22,30 @@ function fixture(tag: string) {
   const stateDir = join(root, 'state')
   mkdirSync(projectDir, { recursive: true })
   mkdirSync(stateDir, { recursive: true })
+  mkdirSync(join(root, 'tmp'))
   return {
     root,
     projectDir,
     stateDir,
     env: {
-      ...process.env,
+      HOME: join(root, 'home'),
+      TMPDIR: join(root, 'tmp'),
+      CLAUDE_CONFIG_DIR: join(root, 'config'),
       WT_SHIPPED_TWIN_GUARD_DIR: stateDir,
     },
   }
 }
 
 function runHook(payload: unknown, env: NodeJS.ProcessEnv) {
-  const res = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify(payload),
-    encoding: 'utf8',
-    env,
+  const host = pluginContext({ entry: HOOK, input: JSON.stringify(payload), env, cwd: join(env.TMPDIR!, '..', 'project') })
+  const write = host.fs.writeSync
+  Object.assign(host.fs, fs, {
+    readFileSync: (file: fs.PathOrFileDescriptor, ...args: unknown[]) => file === 0
+      ? JSON.stringify(payload) : Reflect.apply(fs.readFileSync, fs, [file, ...args]),
+    writeSync: write,
   })
+  host.load(pathToFileURL(HOOK).href)
+  const res = { ...host.output, status: host.process.exitCode }
   const stdout = (res.stdout ?? '').trim()
   let context = ''
   try {
@@ -48,6 +57,48 @@ function runHook(payload: unknown, env: NodeJS.ProcessEnv) {
   }
   return { status: res.status, stdout, context }
 }
+
+function touch(project: string, file = '.claude/scripts/example.mjs', patch: Record<string, unknown> = {}) {
+  return { hook_event_name: 'PostToolUse', tool_name: 'Write', session_id: 'precision', cwd: project,
+    tool_input: { file_path: join(project, file) }, ...patch }
+}
+
+describe('shipped-twin input filters through the real entry', () => {
+  it.each([
+    { agent_id: 'worker' }, { hook_event_name: 'PreToolUse' }, { tool_name: 'Read' },
+    { tool_name: 'WriteSuffix' }, { tool_input: {} }, { tool_input: { file_path: 42 } },
+  ])('does not advise for %j', (patch) => {
+    const f = fixture('input')
+    expect(runHook(touch(f.projectDir, undefined, patch), f.env)).toEqual({ status: 0, stdout: '', context: '' })
+  })
+
+  it.each(['Write', 'Edit', '', undefined])('accepts the tool spelling %j', (tool_name) => {
+    const f = fixture('tool')
+    expect(runHook(touch(f.projectDir, undefined, { tool_name }), f.env).context).toContain('SHIPPED-TWIN CHECK')
+  })
+
+  it.each(['.claude/hooks/a.sh', '.claude/rules/a.md', '.CLAUDE/SCRIPTS/a.TS'])('advises for %s', (file) => {
+    const f = fixture('scope')
+    expect(runHook(touch(f.projectDir, file), f.env).context).toContain('SHIPPED-TWIN CHECK')
+  })
+})
+
+describe('shipped-twin scope boundaries', () => {
+  it.each(['.claude/scripts/a.txt', 'prefix.claude/scripts/a.mjs', '.claude/scripts-suffix/a.mjs',
+    'node_modules/.claude/scripts/a.mjs', 'memory/a.md', 'MEMORY.md', '.claude/rules/memory/a.md'])('excludes %s', (file) => {
+    const f = fixture('excluded')
+    expect(runHook(touch(f.projectDir, file), f.env).stdout).toBe('')
+  })
+
+  it.each([undefined, '', 'state'])('resolves the state override %j with || fallback', (override) => {
+    const f = fixture('default')
+    const env = { ...f.env, WT_SHIPPED_TWIN_GUARD_DIR: override === 'state' ? f.stateDir : override }
+    const payload = touch(f.projectDir)
+    expect(runHook(payload, env).context).toContain('SHIPPED-TWIN CHECK')
+    expect(fs.readdirSync(override ? f.stateDir : f.env.TMPDIR).some((name) => /^shipped-twin-seen-.*\.json$/.test(name))).toBe(true)
+    expect(runHook(payload, env).stdout).toBe('')
+  })
+})
 
 describe('wt-shipped-twin-check-hook.mjs', () => {
   it('emits the advisory on the first in-scope touch in a session directory', () => {
