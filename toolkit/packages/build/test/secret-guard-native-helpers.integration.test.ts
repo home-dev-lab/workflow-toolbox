@@ -1,3 +1,4 @@
+// integration: native range writes, inode identity, fsync and concurrent journal appends require real OS processes.
 import { spawn } from 'node:child_process'
 import { access, appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

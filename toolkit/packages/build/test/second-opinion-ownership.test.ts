@@ -1,8 +1,23 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createCodexBrokerOwnership } from '../../../../plugin/bin/lib/host/codex-broker-ownership.mjs'
+import * as fs from 'node:fs'
+import { join, resolve } from 'node:path'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { privateFiles } from './helpers/private-files.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+
+const storage = privateFiles('broker-ownership')
+let ticks = 100_000
+const clock = { now: () => ticks++ }
+const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { tmpdir: () => storage.root } }, {
+  process: { env: {}, platform: 'linux' }, Date: clock,
+  Atomics: { wait: (_array: unknown, _index: number, _value: number, milliseconds: number) => { ticks += milliseconds } },
+  Int32Array, SharedArrayBuffer, console,
+})
+const createCodexBrokerOwnership = sandbox.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/host/codex-broker-ownership.mjs')).createCodexBrokerOwnership as
+  (adapter: Record<string, unknown>, env: Record<string, string>, options?: Record<string, unknown>) => {
+    env: { CLAUDE_PLUGIN_DATA: string }; capture: (pid: number) => number | null; stop: () => string[]
+  }
+afterAll(() => storage.dispose())
 
 const roots: string[] = []
 afterEach(() => {

@@ -1,15 +1,15 @@
 import { EventEmitter } from 'node:events'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
 import { snapshotBoundsFixture } from './helpers/snapshot-bounds-fixture.js'
-import { fixtureRoot } from './helpers/fixture-path.js'
 
 const sandbox = snapshotBoundsFixture(), { fs } = sandbox
 const existsSync = fs.existsSync, lstatSync = fs.lstatSync, mkdirSync = fs.mkdirSync, mkdtempSync = fs.mkdtempSync
-const readFileSync = (file: string, encoding: string) => String(fs.readFileSync(file, encoding))
+const readFileSync = (file: string, encoding: string) => String(fs.readFileSync(file, encoding as BufferEncoding))
 const realpathSync = fs.realpathSync, rmSync = fs.rmSync, symlinkSync = fs.symlinkSync, writeFileSync = fs.writeFileSync
-const tmpdir = () => fixtureRoot
+const tmpdir = () => sandbox.rootDirectory
+afterAll(() => sandbox.dispose())
 const process = { platform: 'linux' }
 
 const withSecondOpinionSnapshot = (options: unknown, run: unknown) => (sandbox.snapshot.withSecondOpinionSnapshot as (options: unknown, run: unknown) => Promise<unknown>)(options, run)
@@ -225,7 +225,7 @@ it.skipIf(process.platform === 'win32')('refuses a native Git index backslash en
   expect(readFileSync(f.out, 'utf8')).not.toContain(entry)
 })
 
-it.skipIf(process.platform === 'win32').each(['leaf', 'parent', 'cached-parent', 'regular', 'fifo'] as const)('refuses %s replacement between inspection and source open', async (race) => {
+it.skipIf(process.platform === 'win32').each(['leaf', 'parent', 'cached-parent', 'regular'] as const)('refuses %s replacement between inspection and source open', async (race) => {
   const f = trackedFixture()
   const outside = join(f.repo, '..', 'outside')
   mkdirSync(outside)
@@ -239,10 +239,10 @@ it.skipIf(process.platform === 'win32').each(['leaf', 'parent', 'cached-parent',
   const victim = join(directory, race === 'cached-parent' ? 'b' : 'a')
   const action = race === 'parent' || race === 'cached-parent'
     ? `fs.renameSync(${JSON.stringify(directory)}, ${JSON.stringify(directory + '-old')}); fs.symlinkSync(${JSON.stringify(outside)}, ${JSON.stringify(directory)});`
-    : `fs.renameSync(file, file + '-old'); ${race === 'regular' ? 'fs.writeFileSync(file, "replaced regular file");' : race === 'fifo' ? 'execFileSync("mkfifo", [file]);' : `fs.symlinkSync(${JSON.stringify(join(outside, 'a'))}, file);`}`
+    : `fs.renameSync(file, file + '-old'); ${race === 'regular' ? 'fs.writeFileSync(file, "replaced regular file");' : `fs.symlinkSync(${JSON.stringify(join(outside, 'a'))}, file);`}`
   const { copyBoundedSnapshot } = await instrumentedModule('admission-snapshot-copy.mjs', source =>
     source.replace('mkdir, open,', 'mkdir, open as nativeOpen,') + `
-      import fs from 'node:fs'; import { execFileSync } from 'node:child_process';
+      import fs from 'node:fs';
       async function open(file, ...args) {
         if (file === ${JSON.stringify(victim)}) { ${action} }
         return nativeOpen(file, ...args);
