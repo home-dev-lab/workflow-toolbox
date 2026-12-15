@@ -1,8 +1,17 @@
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findJournalByTaskId, listRuns, resolveConfigDir, resolveDir } from '../src/source.js'
+
+vi.mock('node:os', async (original) => ({
+  ...await original<typeof import('node:os')>(), homedir: () => tmp,
+}))
+
+vi.mock('node:path', async (original) => {
+  const path = await original<typeof import('node:path')>()
+  return { ...path, resolve: (...parts: string[]) => path.resolve(tmp, ...parts) }
+})
 
 // resolveConfigDir is the single home of "which Claude config dir am I under?" —
 // CLAUDE_CONFIG_DIR ?? ~/.claude, absolutized and realpath'd so two spellings of
@@ -19,9 +28,11 @@ beforeEach(() => {
   // spuriously mismatch resolveDir's canonicalized return (CI-caught, first
   // cross-os matrix run 2026-07-08).
   tmp = realpathSync(mkdtempSync(join(tmpdir(), 'wt-configdir-')))
+  vi.stubGlobal('process', { ...process, env: {}, cwd: () => tmp })
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   rmSync(tmp, { recursive: true, force: true })
 })
 
@@ -29,12 +40,7 @@ afterEach(() => {
 // on a machine whose home (or ~/.claude) is a symlink, the raw join() would
 // spuriously mismatch the realpath'd return value.
 function defaultConfigDir(): string {
-  const raw = join(homedir(), '.claude')
-  try {
-    return realpathSync(raw)
-  } catch {
-    return raw
-  }
+  return join(tmp, '.claude')
 }
 
 describe('resolveConfigDir', () => {
@@ -114,6 +120,17 @@ describe('resolveDir', () => {
   })
 })
 
+it('uses the injected cwd and canonical target with independent expectations', () => {
+  expect(resolveConfigDir({ CLAUDE_CONFIG_DIR: 'rel/config' })).toBe(join(tmp, 'rel/config'))
+  expect(resolveDir('rel/config')).toBe(join(tmp, 'rel/config'))
+  const real = join(tmp, 'target')
+  const link = join(tmp, 'link')
+  mkdirSync(real)
+  symlinkSync(real, link)
+  expect(resolveDir(link)).toBe(real)
+  expect(resolveConfigDir({ CLAUDE_CONFIG_DIR: link })).toBe(real)
+})
+
 // The consumers' threading of the resolved dir: the explicit opts.configDir override
 // (findJournalByTaskId is the one resolver its sibling test files do NOT already cover)
 // and the default binding — resolveConfigDir(process.env) — reached with NO override,
@@ -127,19 +144,15 @@ describe('config-dir threading', () => {
 
   it('findJournalByTaskId honours an explicit opts.configDir', () => {
     plantJournal(tmp, { runId: 'wf_threading', status: 'completed', taskId: 'task-42' })
-    const r = findJournalByTaskId('task-42', { configDir: tmp, project: '-threading-proj' })
+    const r = findJournalByTaskId('task-42', { configDir: tmp, project: '-threading-proj', cwd: tmp })
     expect(r).not.toBeNull()
     expect(r!.runId).toBe('wf_threading')
   })
 
   it('resolvers fall back to CLAUDE_CONFIG_DIR from process.env when no configDir is given', () => {
     plantJournal(tmp, { runId: 'wf_threading', status: 'completed' })
-    vi.stubEnv('CLAUDE_CONFIG_DIR', tmp)
-    try {
-      const runs = listRuns({ project: '-threading-proj' })
-      expect(runs.map((r) => r.runId)).toEqual(['wf_threading'])
-    } finally {
-      vi.unstubAllEnvs()
-    }
+    vi.stubGlobal('process', { ...process, env: { CLAUDE_CONFIG_DIR: tmp }, cwd: () => tmp })
+    const runs = listRuns({ project: '-threading-proj' })
+    expect(runs.map((r) => r.runId)).toEqual(['wf_threading'])
   })
 })

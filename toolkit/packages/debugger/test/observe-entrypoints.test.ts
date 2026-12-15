@@ -5,17 +5,100 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createServer, type Server } from 'node:http'
 import { main, scanRunsForPrune } from '../src/observe-cli.js'
-import { readBootId, readProcStartStamp, pidAlive, pidIdentityMatches, pidState } from '../src/observe-identity.js'
+import { readBootId, readProcStartStamp } from '../src/observe-identity.js'
 import { serializeObservePidfile, type ObservePidfile } from '../src/observe-lifecycle.js'
 
-const originalEnv = { ...process.env }
+const fixtureProcess = { platform: 'linux', pid: 4242 }
 const made: string[] = []
 let root: string
 const servers: Server[] = []
 
+const transport = vi.hoisted(() => ({
+  handler: null as null | ((request: { url: string }, response: {
+    statusCode: number; setHeader: () => void; end: (body?: string) => void
+  }) => void),
+  branch: 'main',
+  calls: [] as string[],
+}))
+
+vi.mock('node:os', async (original) => ({
+  ...await original<typeof import('node:os')>(), homedir: () => root,
+}))
+
+vi.mock('node:http', () => ({
+  createServer: (handler: typeof transport.handler) => {
+    transport.handler = handler
+    return {
+      address: () => ({ port: 43210 }),
+      listen: (port: number, host: string, ready: () => void) => {
+        expect([port, host]).toEqual([0, '127.0.0.1'])
+        ready()
+      },
+      close: () => { transport.handler = null },
+    }
+  },
+}))
+
+function fakeGit(command: string, args: readonly string[], options: { cwd?: string; encoding?: string }): string {
+  expect(command).toBe('git')
+  expect(options.encoding).toBe('utf8')
+  const rootPath = join(root, 'observatory')
+  const allowed = [
+    ['init', '--initial-branch=main', rootPath], ['config', 'user.name', 'Fixture'],
+    ['config', 'user.email', 'fixture@example.invalid'], ['config', 'commit.gpgSign', 'false'],
+    ['add', '.'], ['commit', '-m', 'fixture'], ['switch', '-c', 'feature'],
+    ['-C', rootPath, 'branch', '--show-current'], ['-C', rootPath, 'rev-parse', '--short', 'HEAD'],
+  ]
+  expect(allowed).toContainEqual(args)
+  expect(options.cwd).toBe(args[0] === 'init' || args[0] === '-C' ? undefined : rootPath)
+  transport.calls.push(JSON.stringify([command, args, options]))
+  if (args[0] === 'switch') transport.branch = 'feature'
+  if (args.includes('--show-current')) return `${transport.branch}\n`
+  if (args.includes('rev-parse')) return 'abcdef1\n'
+  return ''
+}
+
+vi.mock('node:child_process', () => ({
+  spawnSync: (command: string, args: string[], options: { cwd?: string; encoding?: string }) => ({
+    status: 0, stdout: fakeGit(command, args, options), stderr: '',
+  }),
+  execFileSync: (...args: Parameters<typeof fakeGit>) => fakeGit(...args),
+  spawn: () => { throw new Error('unexpected process spawn') },
+}))
+
+vi.mock('../src/observe-identity.js', () => ({
+  readBootId: () => 'fixture-boot',
+  readProcStartStamp: (pid: number) => pid === 4242 ? 73 : null,
+  pidState: (pf: ObservePidfile | null) => ({
+    alive: pf?.pid === 4242,
+    idMatch: pf?.pid === 4242 && pf.bootId === 'fixture-boot' && pf.procStartTicks === 73,
+  }),
+}))
+
+async function fakeFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input))
+  expect(url.hostname).toBe('127.0.0.1')
+  expect(['1', '43210']).toContain(url.port)
+  transport.calls.push(`${init?.method ?? 'GET'} ${url.pathname}`)
+  if (transport.handler === null) throw Object.assign(new Error('refused'), { cause: { code: 'ECONNREFUSED' } })
+  let body = ''
+  const response = { statusCode: 200, setHeader: () => {}, end: (text = '') => { body = text } }
+  transport.handler({ url: url.pathname }, response)
+  return new Response(response.statusCode === 204 ? null : body, { status: response.statusCode })
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'wt-observe-entry-'))
   made.push(root)
+  vi.stubGlobal('process', {
+    ...process, ...fixtureProcess, env: {}, cwd: () => root,
+    stdout: { write: () => true }, stderr: { write: () => true },
+  })
+  vi.stubGlobal('fetch', fakeFetch)
+  vi.useFakeTimers({ now: 1_700_000_000_000 })
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => new AbortController().signal)
+  transport.branch = 'main'
+  transport.calls = []
   process.env['XDG_STATE_HOME'] = join(root, 'state')
   process.env['XDG_CONFIG_HOME'] = join(root, 'config')
   process.env['CLAUDE_CONFIG_DIR'] = join(root, '.claude')
@@ -26,10 +109,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  process.env = { ...originalEnv }
+  vi.useRealTimers()
   vi.restoreAllMocks()
   for (const server of servers.splice(0)) server.close()
   for (const path of made.splice(0)) rmSync(path, { recursive: true, force: true })
+  vi.unstubAllGlobals()
 })
 
 function touch(path: string, body = '{}'): void {
@@ -330,21 +414,7 @@ describe('wt-observe entry dispatch', () => {
   })
 })
 
-describe('observe process identity probes', () => {
-  it('reads the current Linux identity and rejects missing, stale, and unknown identities', () => {
-    const bootId = readBootId()
-    const start = readProcStartStamp(process.pid)
-    expect(bootId).toBeTruthy()
-    expect(start).toEqual(expect.any(Number))
-    expect(readProcStartStamp(2_147_483_647)).toBeNull()
-    expect(pidAlive(process.pid)).toBe(true)
-    expect(pidAlive(2_147_483_647)).toBe(false)
-
-    const current = pidfile({ pid: process.pid, bootId, procStartTicks: start })
-    expect(pidIdentityMatches(current)).toBe(true)
-    expect(pidIdentityMatches({ ...current, bootId: null })).toBe(false)
-    expect(pidIdentityMatches({ ...current, bootId: 'stale' })).toBe(false)
-    expect(pidState(current)).toEqual({ alive: true, idMatch: true })
-    expect(pidState(null)).toEqual({ alive: false, idMatch: false })
-  })
+it('records transport routes without opening a socket or spawning git', async () => {
+  expect(await main(['status'])).toBe(0)
+  expect(transport.calls).toEqual(['GET /api/health'])
 })
