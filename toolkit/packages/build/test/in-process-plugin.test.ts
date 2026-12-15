@@ -1,5 +1,8 @@
 import { afterEach, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
+import * as fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { files } from '../../../test-support/virtual-file-operations.mjs'
 // @ts-expect-error test-only module loader
 import { fixedDate, importPlugin, runPlugin } from '../../../test-support/in-process-plugin.mjs'
@@ -63,4 +66,27 @@ it('executes a required preload before the script and preserves thrown read fail
   files.writeFileSync(`${root}/entry.mjs`, `import fs from 'node:fs'; process.stdout.write(fs.readFileSync('${root}/data', 'utf8'))`)
   expect(() => runPlugin(`${root}/entry.mjs`, { env: { NODE_OPTIONS: `--require ${root}/preload.cjs` } })).toThrow('whole transcript read')
   expect(runPlugin(`${root}/entry.mjs`).stdout).toBe('distinct')
+})
+
+it('uses explicit real filesystem operations without changing stdin, output or file descriptors', () => {
+  const privateRoot = fs.mkdtempSync(join(tmpdir(), 'wt-loader-real-'))
+  try {
+    const file = fileURLToPath(new URL('../../../../plugin/bin/lib/private-loader-fixture.mjs', import.meta.url))
+    const data = join(privateRoot, 'data')
+    fs.writeFileSync(data, 'é')
+    files.mkdirSync(file.slice(0, file.lastIndexOf('/')), { recursive: true })
+    files.writeFileSync(file, `import fs from 'node:fs';
+      const target = fs.readFileSync(0, 'utf8');
+      fs.writeSync(1, fs.readFileSync(target, 'utf8'));
+      fs.writeSync(2, 'diagnostic');
+      const fd = fs.openSync(target, 'a'); fs.writeSync(fd, '!'); fs.closeSync(fd);`)
+    expect(runPlugin(file, { realFilesystem: true, fs, input: data })).toEqual({ status: 0, stdout: 'é', stderr: 'diagnostic' })
+    expect(fs.readFileSync(data, 'utf8')).toBe('é!')
+    expect(() => fs.writeFileSync(join(privateRoot, 'missing/data'), 'x')).toThrow('ENOENT')
+    files.rmSync(file)
+    files.writeFileSync(file, `import { dirname } from 'node:path'; process.stdout.write(dirname('/fixture/root'))`)
+    expect(runPlugin(file, { realFilesystem: true, fs }).stdout).toBe('/fixture')
+    expect(runPlugin(file, { realFilesystem: true, fs, path: { dirname: () => '/private-anchor' } }).stdout).toBe('/private-anchor')
+    files.rmSync(file)
+  } finally { fs.rmSync(privateRoot, { recursive: true, force: true }) }
 })

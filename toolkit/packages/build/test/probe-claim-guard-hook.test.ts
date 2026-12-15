@@ -1,21 +1,28 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+// @ts-expect-error shared JavaScript module loader has no declaration
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
+import * as fs from 'node:fs'
+import { tmpdir } from 'node:os'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-probe-claim-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+let root: string
+beforeEach(() => { root = fs.mkdtempSync(join(tmpdir(), 'wt-probe-claim-')) })
+afterEach(() => { fs.rmSync(root, { recursive: true, force: true }) })
 
 function run(message: unknown) {
-  const res = spawnSync(process.execPath, [HOOK], {
+  const res = runPlugin(HOOK, {
     input: JSON.stringify({
       hook_event_name: 'PreToolUse',
       tool_name: 'SendMessage',
       tool_input: { to: 'main', message },
     }),
-    encoding: 'utf8',
+    realFilesystem: true, fs, cwd: root,
+    env: { HOME: root, CLAUDE_CONFIG_DIR: root, WT_GUARD_JOURNAL_DIR: root, TMPDIR: root },
   })
   return {
     denied: res.stdout.includes('"deny"'),

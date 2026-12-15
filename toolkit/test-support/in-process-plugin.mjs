@@ -57,12 +57,16 @@ function builtin(name, context) {
     const bytes = Buffer.alloc(size); bytes.writeUInt32BE(++context.unique, Math.max(0, size - 4)); return bytes
   } }
   if (name === 'process') return context.process
-  if (name === 'path') return virtualPath(context.process.cwd, pluginRoot)
+  if (name === 'path') return contextPath(context)
   if (name === 'child_process') return { spawnSync: context.spawn, execFileSync: context.exec,
     spawn: () => { throw new Error('unexpected asynchronous child') }, execSync: context.exec }
   if (name === 'module') return { createRequire: () => context.load, syncBuiltinESMExports: () => {} }
   if (['net', 'http', 'https'].includes(name)) throw new Error(`unexpected network: ${name}`)
   return requireBuiltin(`node:${name}`)
+}
+
+function contextPath(context) {
+  return context.path || virtualPath(context.process.cwd, pluginRoot)
 }
 
 function execute(source, file, context, async = false) {
@@ -102,6 +106,7 @@ export function pluginContext(options = {}) {
     } }, exitCode: 0,
     exit: (status) => { throw Object.assign(new Error('virtual exit'), { virtualExit: status }) }, on: () => {}, once: () => {} }
   const context = { process, output, fs: Object.assign(Object.create(files), options.fs), cache: new Map(), unique: 0, timers: [] }
+  context.path = options.path
   installFiles(context, options)
   context.exec = (command, args, settings) => {
     if (command !== '/virtual/node') throw Object.assign(new Error('not found'), { status: 1 })
@@ -120,6 +125,7 @@ export function pluginContext(options = {}) {
 }
 
 function installFiles(context, options) {
+  if (options.realFilesystem) return installRealFiles(context, options)
   const read = context.fs.readFileSync
   const repository = (file) => typeof file === 'string' && file.startsWith(pluginRoot) && sourceExists(file)
   context.fs.readFileSync = (file, ...args) => {
@@ -134,6 +140,18 @@ function installFiles(context, options) {
     files.writeFileSync(file, data, settings)
     const at = vm.runInContext('Date.now()', context.realm) / 1000
     files.utimesSync(file, at, at)
+  }
+}
+
+// Private-directory fixtures retain the kernel's filesystem semantics; only stdin and output
+// descriptors belong to the simulated process rather than the test runner.
+function installRealFiles(context, options) {
+  context.fs = { ...options.fs }
+  const read = context.fs.readFileSync
+  context.fs.readFileSync = (file, ...args) => file === 0 ? options.input || '' : read(file, ...args)
+  context.fs.writeSync = (fd, text) => {
+    if (fd === 1 || fd === 2) return context.process[fd === 1 ? 'stdout' : 'stderr'].write(text)
+    return options.fs.writeSync(fd, text)
   }
 }
 

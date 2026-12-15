@@ -1,4 +1,6 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+// @ts-expect-error shared JavaScript module loader has no declaration
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
+import * as fs from 'node:fs'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +13,15 @@ const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
 let journalDir: string
 let dedupDir: string
+const process = { execPath: '/virtual/node', env: {} }
+
+function spawnSync(command: string, args: string[], options: { input: string; encoding: string; env: NodeJS.ProcessEnv }) {
+  expect(command).toBe('/virtual/node')
+  expect(args).toEqual([HOOK])
+  expect(options.encoding).toBe('utf8')
+  return runPlugin(HOOK, { ...options, realFilesystem: true, fs, cwd: journalDir,
+    env: { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir, TMPDIR: dedupDir, ...options.env } })
+}
 
 beforeEach(() => {
   journalDir = mkdtempSync(join(tmpdir(), 'wt-propagation-journal-'))
