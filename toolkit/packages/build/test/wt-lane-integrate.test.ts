@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 // @ts-expect-error ESM runtime module
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+// @ts-expect-error executable gh fixture
+import { dispatchable, projectGhJson } from './helpers/gh-json.mjs'
 const { integrateLane, parseIntegrateArgs } = await import(process.env.WT_INTEGRATION_MODULE
   ?? new URL('../../../../plugin/bin/lib/lane-integrate.mjs', import.meta.url).href)
 
@@ -28,9 +30,13 @@ afterEach(() => {
 function command(program: string, args: string[], options: Record<string, unknown> = {}) {
   return spawnSync(program, args, { encoding: 'utf8', env: HERMETIC, ...options })
 }
+function sealedCommand(program: string, args: string[], options: Record<string, unknown> = {}) {
+  if (program === 'gh') throw new Error(`gh sealed in tests: ${args.join(' ')}`)
+  return command(program, args, options)
+}
 function ciEvidence(args: string[]) {
-  if (args.includes('--json') && args.includes('url')) return { status: 0, stdout: 'https://example.test/actions/runs/42\n', stderr: '' }
-  if (args.includes('--json') && args.includes('jobs')) return { status: 0, stdout: '{"jobs":[{"name":"test","conclusion":"failure"}]}', stderr: '' }
+  if (args.includes('--json') && args.some((arg) => arg.split(',').includes('url'))) return { status: 0, stdout: JSON.stringify({ databaseId: Number(args[2]), url: 'https://example.test/actions/runs/42' }), stderr: '' }
+  if (args.includes('--json') && args.some((arg) => arg.split(',').includes('jobs'))) return { status: 0, stdout: JSON.stringify({ databaseId: Number(args[2]), jobs: [{ name: 'test', conclusion: 'failure' }] }), stderr: '' }
   if (args.includes('nameWithOwner')) return { status: 0, stdout: 'owner/repo\n', stderr: '' }
   if (args[0] === 'api') return { status: 0, stdout: '', stderr: '' }
   if (args.includes('--log')) return { status: 0, stdout: '', stderr: '' }
@@ -57,6 +63,8 @@ function fixture() {
   const toolkit = fileURLToPath(new URL('../../..', import.meta.url))
   copyQualityModule(join(toolkit, 'scripts/quality-changed.mjs'), join(repository, 'toolkit/scripts/quality-changed.mjs'))
   mkdirSync(join(repository, 'plugin'))
+  mkdirSync(join(repository, '.github/workflows'), { recursive: true })
+  writeFileSync(join(repository, '.github/workflows/cross-os.yml'), 'name: Cross OS\nrun-name: ${{ inputs.wt_dispatch_id }}\non:\n  workflow_dispatch:\n    inputs:\n      wt_dispatch_id:\n        type: string\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo test\n')
   writeFileSync(join(repository, 'plugin', 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n')
   git(repository, 'add', '.')
   git(repository, 'commit', '-qm', 'base')
@@ -93,9 +101,215 @@ function options(f: ReturnType<typeof fixture>, extra: Record<string, unknown> =
     stdout: (line: string) => f.stdout.push(line),
     stderr: (line: string) => f.stderr.push(line),
     readSuiteLock: () => ({ held: false, holder: null, ageMs: null }),
+    runner: sealedCommand,
     ...extra,
+    ...(extra.ciBranch ? { runner: checkedCiRunner((extra.runner ?? sealedCommand) as typeof command, f) } : {}),
   }
 }
+
+// Stands in for a PUBLIC GitHub repository behind the local bare remote. A row field the scenario sets wins.
+function checkedCiRunner(runner: typeof command, f: ReturnType<typeof fixture>) {
+  let token: string | undefined
+  return (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    if (program === 'git' && args.includes('get-url')) return { status: 0, stdout: 'https://github.com/owner/repo.git', stderr: '' }
+    if (program === 'gh' && args[0] === 'repo' && args.includes('visibility')) return projectGhJson(args, { status: 0, stdout: '{"visibility":"PUBLIC"}', stderr: '' })
+    if (fixtureHeadRequest(program, args)) return { status: 0, stdout: JSON.stringify({ sha: git(f.into, 'rev-parse', 'public/main') }), stderr: '' }
+    if (program === 'gh' && args[0] === 'workflow') token = fixtureDispatchToken(args, f)
+    const result = runner(program, args, runOptions)
+    if (program !== 'gh') return result
+    return projectGhJson(args, completeFixtureRows(args, result, f, token))
+  }
+}
+
+const fixtureHeadRequest = (program: string, args: string[]) => program === 'gh' && args.some((arg) => arg.endsWith('/commits/HEAD'))
+
+function fixtureDispatchToken(args: string[], f: ReturnType<typeof fixture>) {
+  if (!dispatchable(readFileSync(join(f.into, '.github/workflows', args[2]!), 'utf8'))) throw new Error('workflow is not dispatchable')
+  return args.find((arg) => arg.startsWith('wt_dispatch_id='))?.split('=')[1]
+}
+
+function completeFixtureRows(args: string[], result: ReturnType<typeof command>, f: ReturnType<typeof fixture>, token?: string) {
+  if (args[1] !== 'list' || result.status !== 0) return result
+  const value = JSON.parse(result.stdout)
+  if (!Array.isArray(value)) return result
+  const rows = value.map((row: Record<string, unknown>) => ({
+    headBranch: args[args.indexOf('--branch') + 1], headSha: git(f.into, 'rev-parse', 'HEAD'), workflowDatabaseId: 7,
+    conclusion: null, createdAt: '2026-01-01T00:00:00Z', url: `https://example.test/actions/runs/${row.databaseId}`, displayTitle: token ?? '', ...row }))
+  return { ...result, stdout: JSON.stringify(rows) }
+}
+
+it('integration gh double returns only requested fields and refuses unknown ones', () => {
+  const f = fixture()
+  const runner = checkedCiRunner(() => ({ status: 0, stdout: '[{"databaseId":23}]', stderr: '' }) as ReturnType<typeof command>, f)
+  const args = ['run', 'list', '--branch', 'ci/test', '--json', 'databaseId']
+  expect(JSON.parse(runner('gh', args, {}).stdout)).toEqual([{ databaseId: 23 }])
+  expect(runner('gh', [...args.slice(0, -1), 'madeUp'], {}).status).toBe(1)
+  expect(dispatchable(readFileSync(join(f.into, '.github/workflows/cross-os.yml'), 'utf8'))).toBe(true)
+})
+
+function publicRemote(f: ReturnType<typeof fixture>) {
+  const remote = join(f.root, 'public.git'); mkdirSync(remote); git(remote, 'init', '--bare', '-q')
+  git(f.repository, 'remote', 'add', 'public', remote); git(f.repository, 'push', '-q', 'public', 'fixture-root:main'); git(f.repository, 'fetch', '-q', 'public')
+  return remote
+}
+
+const paidSibling = 'on: push\njobs:\n  verify:\n    runs-on: ubuntu-24.04-4core\n'
+const refusals = [
+  ['private', 'cross-os.yml', 'PRIVATE'], ['private', null, 'PRIVATE'], ['unreadable', 'cross-os.yml', 'could not be read'],
+  ['paid', 'cross-os.yml', 'paid-large'], ['paid sibling', null, 'signatures.yml: job verify: runs-on ubuntu-24.04-4core'],
+] as const
+
+const paidDispatched = { status: 0, stdout: 'jobs:\n  test:\n    runs-on: paid-large\n', stderr: '' }
+const showsDispatched = (program: string, args: string[]) => program === 'git' && args.includes('show') && Boolean(args.at(-1)?.endsWith('cross-os.yml'))
+function refusalRunner(kind: (typeof refusals)[number][0], calls: string[][]) {
+  const visibility = { status: kind === 'unreadable' ? 1 : 0, stdout: JSON.stringify({ visibility: kind === 'private' ? 'PRIVATE' : 'PUBLIC' }), stderr: 'offline' }
+  return (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    calls.push([program, ...args])
+    if (program === 'git' && args.includes('get-url')) return { status: 0, stdout: 'https://github.com/owner/repo.git', stderr: '' }
+    if (kind === 'paid' && showsDispatched(program, args)) return paidDispatched
+    return program === 'gh' ? visibility : command(program, args, runOptions)
+  }
+}
+
+// A real reachable public remote: a refusal is the guard's, never a push that failed for want of a remote.
+it.each(refusals)('integration refuses %s CI (dispatch %s) before authorization, push or dispatch', async (kind, dispatch, reason) => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  if (kind === 'paid sibling') writeFileSync(join(f.lane, '.github/workflows/signatures.yml'), paidSibling)
+  const calls: string[][] = []; const authorizeFile = join(f.root, 'authorized.json'); const before = git(f.into, 'rev-parse', 'HEAD')
+  const runner = refusalRunner(kind, calls)
+  const code = await integrateLane({ ...options(f), ciBranch: 'ci/free', dispatch, authorizeFile, runner, sleep: () => {} })
+  expect(code).toBe(1)
+  expect(f.stderr.join('\n')).toContain(reason)
+  expect(calls.some((args) => args.includes('push') || args.includes('workflow'))).toBe(false)
+  expect(existsSync(authorizeFile)).toBe(false)
+  if (kind === 'private' || kind === 'unreadable') {
+    expect(f.stdout).toEqual(['step 1 preflight: EXIT=1'])
+    expect(git(f.into, 'rev-parse', 'HEAD')).toBe(before)
+  }
+})
+
+function supersedingRunner(calls: string[][], branch: string, headSha?: string) {
+  let dispatched = false
+  const ok = (stdout: unknown) => ({ status: 0, stdout: typeof stdout === 'string' ? stdout : JSON.stringify(stdout), stderr: '' })
+  const older = { databaseId: 11, status: 'in_progress', event: 'workflow_dispatch', workflowDatabaseId: 7 }
+  const newer = { databaseId: 23, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', ...(headSha ? { headSha } : {}) }
+  return (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    if (program === 'git' || program === 'pnpm') return command(program, args, runOptions)
+    calls.push([program, ...args])
+    if (args[0] === 'workflow') { dispatched = true; return ok('') }
+    if (args[1] === 'list') return ok(dispatched ? [older, newer] : [older])
+    if (args[1] === 'cancel') return ok('')
+    if (args[1] === 'view' && args[2] === '11') return ok({ ...older, headBranch: branch })
+    return ciEvidence(args)
+  }
+}
+
+it('cancels the superseded dispatch of the same CI branch, after the new dispatch, in the checked repository', async () => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  const calls: string[][] = []
+  const runner = supersedingRunner(calls, 'ci/supersede')
+  expect(await integrateLane(options(f, { ciBranch: 'ci/supersede', authorizeFile: join(f.root, 'authorized.json'), dispatch: 'cross-os.yml', wait: true, runner })), f.stderr.join('\n')).toBe(0)
+  expect(calls.filter((args) => args[2] === 'cancel')).toEqual([['gh', 'run', 'cancel', '11', '-R', 'github.com/owner/repo']])
+  expect(calls.findIndex((args) => args[2] === 'cancel')).toBeGreaterThan(calls.findIndex((args) => args[1] === 'workflow'))
+  expect(f.stdout).toContain('CANCELLED superseded run=11 branch=ci/supersede newer=23')
+  const unpinned = calls.filter((args) => args[1] !== 'api' && args[args.indexOf('-R') + 1] !== 'github.com/owner/repo')
+  expect(unpinned).toEqual([])
+})
+
+it('downloads diagnostics for the identified run in the checked repository', async () => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  const calls: string[][] = []
+  const baseRunner = supersedingRunner(calls, 'ci/diagnostics')
+  const runner = (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    if (program === 'gh' && (args[0] === 'api' || args[1] === 'download')) {
+      calls.push([program, ...args])
+      return { status: 0, stdout: args[0] === 'api' ? 'diagnostics\n' : '', stderr: '' }
+    }
+    return baseRunner(program, args, runOptions)
+  }
+  expect(await integrateLane(options(f, { ciBranch: 'ci/diagnostics', authorizeFile: join(f.root, 'authorized.json'), dispatch: 'cross-os.yml', wait: true, runner })), f.stderr.join('\n')).toBe(0)
+  expect(calls.filter((args) => args[1] === 'api')).toEqual([
+    ['gh', 'api', '--hostname', 'github.com', 'repos/owner/repo/actions/runs/23/artifacts', '--jq', '.artifacts[].name'],
+  ])
+  expect(calls.filter((args) => args[2] === 'download')).toEqual([
+    ['gh', 'run', 'download', '23', '-R', 'github.com/owner/repo', '-n', 'diagnostics', '-D', expect.any(String)],
+  ])
+  expect(f.stdout).toContain('diagnostics artifact: diagnostics')
+})
+
+it('refuses a dispatched run whose commit is not the CI branch head, and cancels nothing', async () => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  const calls: string[][] = []
+  const runner = supersedingRunner(calls, 'ci/foreign', 'f'.repeat(40))
+  expect(await integrateLane(options(f, { ciBranch: 'ci/foreign', authorizeFile: join(f.root, 'authorized.json'), dispatch: 'cross-os.yml', runner }))).toBe(1)
+  expect(f.stderr.join('\n')).toContain('dispatched workflow run branch or commit mismatch')
+  expect(calls.some((args) => args[2] === 'cancel')).toBe(false)
+})
+
+it('ignores a concurrent same-branch dispatch until this invocation title appears', async () => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  const calls: string[][] = []; const baseRunner = supersedingRunner(calls, 'ci/correlate')
+  let afterDispatch = false; let lists = 0
+  const runner = (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    const result = baseRunner(program, args, runOptions)
+    if (program === 'gh' && args[0] === 'workflow') afterDispatch = true
+    if (program !== 'gh' || args[1] !== 'list' || !afterDispatch) return result
+    const rows = JSON.parse(result.stdout)
+    const foreign = { ...rows.at(-1), databaseId: 22, displayTitle: 'another invocation' }
+    return { ...result, stdout: JSON.stringify(++lists === 1 ? [foreign] : [foreign, rows.at(-1)]) }
+  }
+  expect(await integrateLane(options(f, { ciBranch: 'ci/correlate', dispatch: 'cross-os.yml', runner, sleep: () => {} })), f.stderr.join('\n')).toBe(0)
+  expect(f.stdout.some((line) => line.startsWith('run id=23 '))).toBe(true)
+  expect(f.stdout.some((line) => line.startsWith('run id=22 '))).toBe(false)
+})
+
+it.each(['poll', 'url', 'jobs'])('rejects a mismatching identified run id in %s view', async (kind) => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  const calls: string[][] = []; const baseRunner = supersedingRunner(calls, 'ci/view-id')
+  const runner = (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    const result = baseRunner(program, args, runOptions)
+    if (program !== 'gh') return result
+    if (kind === 'poll' && args[1] === 'list') return { ...result, stdout: result.stdout.replaceAll('completed', 'queued') }
+    const fields = args[args.indexOf('--json') + 1]?.split(',') ?? []
+    const matches = kind === 'poll' ? fields.includes('status') : fields.includes(kind)
+    if (args[1] === 'view' && args[2] === '23' && matches) return { status: 0, stdout: JSON.stringify({ databaseId: 99, status: 'completed', conclusion: 'success', jobs: [], url: 'foreign' }), stderr: '' }
+    return result
+  }
+  expect(await integrateLane(options(f, { ciBranch: 'ci/view-id', dispatch: 'cross-os.yml', wait: true, runner, sleep: () => {} }))).toBe(1)
+  expect(f.stderr.join('\n')).toContain('run id mismatch: expected 23, received 99')
+})
+
+// Each case is wrapped: vitest spreads an array case into arguments, which would turn [{}] into {}.
+it.each([[{}], [[{}]], [[{ databaseId: 11 }]]])('integration refuses a malformed baseline %j without dispatch', async (value) => {
+  const f = fixture(); writeFileSync(join(f.lane, 'change.txt'), 'change\n'); publicRemote(f)
+  const calls: string[][] = []; const baseRunner = supersedingRunner(calls, 'ci/invalid-list')
+  const runner = (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    if (program === 'gh' && args[1] === 'list') return { status: 0, stdout: JSON.stringify(value), stderr: '' }
+    return baseRunner(program, args, runOptions)
+  }
+  expect(await integrateLane(options(f, { ciBranch: 'ci/invalid-list', dispatch: 'cross-os.yml', runner, sleep: () => {} }))).toBe(1)
+  expect(f.stderr.join('\n')).toContain('invalid gh run list identity')
+  expect(calls.some((args) => args[1] === 'workflow')).toBe(false)
+})
+
+it('integration refuses a paid default-branch workflow_run before authorization', async () => {
+  const f = fixture(); publicRemote(f)
+  const file = '.github/workflows/followup.yml'
+  writeFileSync(join(f.into, file), 'on:\n  workflow_run:\n    workflows: [Cross OS]\n    types: [completed]\njobs:\n  paid:\n    runs-on: paid-large\n')
+  git(f.into, 'add', file); git(f.into, 'commit', '-qm', 'downstream workflow')
+  git(f.into, 'push', '-q', 'public', 'HEAD:main'); git(f.into, 'fetch', '-q', 'public')
+  writeFileSync(join(f.lane, 'change.txt'), 'change\n')
+  const calls: string[][] = []; const authorizeFile = join(f.root, 'authorized.json')
+  const baseRunner = supersedingRunner(calls, 'ci/downstream')
+  const runner = (program: string, args: string[], runOptions: Record<string, unknown>) => {
+    // The pushed tree has no downstream file: only the remote default head defines it.
+    if (program === 'git' && args.includes('ls-tree') && !args.includes(git(f.into, 'rev-parse', 'public/main'))) return { status: 0, stdout: '.github/workflows/cross-os.yml\0', stderr: '' }
+    return baseRunner(program, args, runOptions)
+  }
+  expect(await integrateLane(options(f, { ciBranch: 'ci/downstream', dispatch: 'cross-os.yml', authorizeFile, runner }))).toBe(1)
+  expect(f.stderr.join('\n')).toContain('followup.yml: job paid: runs-on paid-large')
+  expect(existsSync(authorizeFile)).toBe(false)
+})
 
   it.skipIf(process.platform === 'win32')('accepts a symlink alias of the registered lane worktree; Windows covers 8.3 aliases through native realpath canonicalization', async () => {
     const f = fixture()
@@ -409,7 +623,7 @@ function options(f: ReturnType<typeof fixture>, extra: Record<string, unknown> =
       if (args[0] === 'run' && args[1] === 'list') return { status: 0, stdout: JSON.stringify(dispatched
         ? [{ databaseId: 41, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', createdAt: '2026-09-18T09:00:00Z' }, { databaseId: 42, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', createdAt: new Date().toISOString() }]
         : [{ databaseId: 41, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', createdAt: '2026-09-18T09:00:00Z' }]), stderr: '' }
-      if (args.includes('--json') && args.includes('url')) return { status: 0, stdout: `https://example.test/actions/runs/${args[2]}\n`, stderr: '' }
+       if (args.includes('--json') && args.some((arg) => arg.split(',').includes('url'))) return ciEvidence(args)
       return { status: 1, stdout: '', stderr: 'unexpected gh command' }
     }
 

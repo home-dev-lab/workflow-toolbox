@@ -14,8 +14,8 @@
   "readlinkSync": 3,
   "mkdirSync": 4,
   "symlinkSync": 1,
-  "mkdtempSync": 2,
-  "tmpdir": 2,
+  "mkdtempSync": 1,
+  "tmpdir": 1,
   "rmSync": 1,
   "cpSync": 1
 }

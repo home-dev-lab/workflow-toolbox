@@ -13,6 +13,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- GitHub dispatchers retain the push URL's full `github.com/owner/repo` target and reject conflicting `GH_HOST` values. Cost checks include default-branch `workflow_run` workflows. Dispatches carry a unique `wt_dispatch_id` input rendered as the run name, reject malformed run lists, and revalidate every JSON run-view identity before using it.
+- GitHub workflow dispatchers refuse to push when the repository the push URL reaches is unreadable or not public, or when any workflow file of the pushed commit uses a paid or unresolved runner label; the lane integration checks visibility before merging. A newer dispatch cancels only identified older active runs of the same workflow on the exact same branch, and a failed cancellation is reported without failing the new run.
 - The machine suite lock's holder publication no longer grants twice. An acquirer suspended
   between creating `holder.json` and writing it now writes through the descriptor that created the
   file, reads its holder back, and takes the lock only if it is still the published one. Otherwise,
