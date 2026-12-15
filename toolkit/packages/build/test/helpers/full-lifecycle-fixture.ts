@@ -60,7 +60,7 @@ function launcher(memory: ReturnType<typeof privateFiles>, process: Record<strin
 
 function relativeFiles(fs: ReturnType<typeof privateFiles>['fs'], cwd: string) {
   const at = (file: string | number) => typeof file === 'number' ? file : resolve(cwd, file)
-  return { ...fs, readFileSync: (file: string, encoding: unknown) => fs.readFileSync(at(file), encoding),
+  return { ...fs, readFileSync: (file: string, encoding: BufferEncoding) => fs.readFileSync(at(file), encoding),
     writeFileSync: (file: string, text: string) => fs.writeFileSync(at(file), text),
     appendFileSync: (file: string, text: string) => fs.appendFileSync(String(at(file)), text),
     mkdirSync: (file: string) => fs.mkdirSync(String(at(file))), chmodSync: (file: string, mode: number) => fs.chmodSync(String(at(file)), mode),

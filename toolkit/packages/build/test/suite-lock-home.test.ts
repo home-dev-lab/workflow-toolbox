@@ -35,7 +35,7 @@ function probe(options: Record<string, unknown> = {}, account?: unknown) {
   })
   const load = (url: string) => sandbox.load(fileURLToPath(url))
   const lock = load(LOCK)
-  let value: { root?: unknown; code?: string; message?: string; cause?: string }
+  let value: { root?: unknown; code?: string; message?: string; cause?: string | undefined }
   try { value = { root: (lock.suiteLeaseDomain as (options: object) => string)(options) } }
   catch (error) {
     const failure = error as Error & { code: string; cause?: Error }

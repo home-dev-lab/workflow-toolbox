@@ -51,7 +51,7 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 it('journals request grant release with one leaseId and the command exit', async () => {
   const root = scratch()
   const { acquireSuiteLock, releaseSuiteLock } = runtime(root)
-  const lease = await acquireSuiteLock({ root, argv: ['pnpm', 'test'], stamp: 1234567890000, now() { return this.stamp } })
+  const lease = await acquireSuiteLock({ root, argv: ['pnpm', 'test'], stamp: 1234567890000, now(this: { stamp: number }) { return this.stamp } })
   releaseSuiteLock(lease, { exit: 7 })
   const events = readFileSync(join(root, 'journal.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   expect(events.map((event) => event.event)).toEqual(['request', 'grant', 'release'])

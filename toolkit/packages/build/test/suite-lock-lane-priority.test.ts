@@ -13,8 +13,7 @@ const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const RESOLVER = join(ROOT, 'plugin/bin/lib/suite-lock-priority.mjs')
-const importRuntime = (file: string) => import(file)
-let load: typeof importRuntime
+let load = (file: string) => import(file)
 let warning: ReturnType<typeof vi.fn>
 let transport: ReturnType<typeof privateTransport>
 beforeEach(() => {

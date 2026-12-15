@@ -1,11 +1,14 @@
 import { join, win32 } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { snapshotBoundsFixture } from './helpers/snapshot-bounds-fixture.js'
-import { fixtureRoot } from './helpers/fixture-path.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
+const fixtures: ReturnType<typeof snapshotBoundsFixture>[] = []
+afterEach(() => { for (const sandbox of fixtures.splice(0)) sandbox.dispose() })
+
 function fixture(tracked = true) {
-  const sandbox = snapshotBoundsFixture(), { fs } = sandbox
+  const sandbox = snapshotBoundsFixture(), { fs, rootDirectory: fixtureRoot } = sandbox
+  fixtures.push(sandbox)
   const root = fs.mkdtempSync(join(fixtureRoot, 'snapshot-inputs-'))
   const repo = join(root, 'repo'), request = join(root, 'request.md')
   fs.mkdirSync(repo)
@@ -112,7 +115,8 @@ function windowsRequestFixture(originalRepo = 'C:\\review\\repo', requestRepo = 
     realpathSync: Object.assign((file: string) => file, { native: (file: string) => links[canonical(file)] ?? canonical(file) }),
   }
   const sandbox = moduleSandbox({ 'node:path': win32, 'node:fs': filesystem }, { process: { platform: 'win32' } })
-  const { snapshotRequestPathRefusal } = sandbox.load(join(snapshotBoundsFixture().root, 'second-opinion-request-paths.mjs')) as {
+  const bounds = snapshotBoundsFixture(); fixtures.push(bounds)
+  const { snapshotRequestPathRefusal } = sandbox.load(join(bounds.root, 'second-opinion-request-paths.mjs')) as {
     snapshotRequestPathRefusal: (snapshot: unknown, text: string) => string | null;
   }
   const snapshot = { originalRepo, rewrite: (file: string) => file.replace(originalRepo, 'C:\\snapshot') }
