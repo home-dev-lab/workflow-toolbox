@@ -138,6 +138,9 @@ function queueDependencies(config, t, options, steps, lease) {
     assertCurrentSuiteLockClient() {},
     // Replacement closure is separately exercised with real immutable publication slots.
     finishQueuedReplacement() {},
+    // An unconfirmed holder publication is abandoned at exit; these cases never leave one pending
+    // (pollQueue is stubbed), and the abandonment is locked by suite-lock-exclusion.test.ts.
+    abandonPendingPublication() {},
     mkdirSync(...args) { t.call('mkdir', ...args); if (config.errorAt === 'mkdir') throw t.error('mkdir') },
     ensureLightCounter(root) { t.call('counter', root); return counter },
     p0QueueFields(...args) { t.call('p0', ...args); return fields },

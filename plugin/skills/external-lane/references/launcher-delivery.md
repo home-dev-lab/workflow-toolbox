@@ -9,12 +9,18 @@ state-directory ACL). Live delegate events stay out of main's watcher output.
 For an unconsumed event, if liveness says `complete:true`, main receives
 `orphaned-launcher=<id>` immediately; consumed events are never echoed to main.
 An absent liveness file gets a 120-second grace from its first observed absence.
+After that grace, main receives the event marked `launcher state unknown`, never
+`orphaned-launcher=<id>`: absence is not evidence that the launcher ended.
 The main watcher revisits pending lane exits even if their lane record disappears.
-Even with live liveness, an event unconsumed for 57 minutes (one 55-minute waiter plus
-the 120-second grace) falls back to main. Keep re-arming the waiter on expiry.
+With liveness reporting `complete:false`, events remain pending for the launcher
+regardless of their age. A quiet transcript or expired waiter does not prove death.
+Keep re-arming the waiter on expiry; only an explicit `complete:true` declaration
+authorizes the orphan suffix. Routing reads this declaration from the launcher's
+liveness JSON; it does not infer death from transcript age or inspect a process table.
 An orphan delivered to main is acknowledged separately from the historical notice
 archive, so archive eviction cannot hide a pending event or replay a handled one.
-An unreadable liveness file triggers a named routing diagnostic and main fallback.
+An unreadable or invalid liveness file triggers a named routing diagnostic and main
+fallback marked `launcher state unknown`, without the orphan suffix.
 A failed publication reports `launcher-publish-failed` and is retried from the lane record;
 readers and sweeps also finish complete reserved sources after that record ages out.
 

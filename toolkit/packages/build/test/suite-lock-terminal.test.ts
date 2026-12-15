@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 // @ts-expect-error executable JavaScript fixtures
 import { terminalEvents } from './suite-lock-terminal-review-cases.mjs'
@@ -192,14 +192,24 @@ it('reaps a killed waiter with the stored canonical base', async () => {
 
 it('keeps the first abort cause when the static deadline expires later', async () => {
   const { staticWaitDeadline } = await runtime('suite-lock-static-deadline')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   const controller = new AbortController()
   const reason = Object.assign(new Error('signal'), { code: 'ABORT_ERR', signal: 'SIGTERM' })
   const deadline = staticWaitDeadline({ staticDomain: true, waitS: 0.01, signal: controller.signal })
-  controller.abort(reason)
-  await new Promise((resolve) => setTimeout(resolve, 30))
-  expect(deadline.options.signal.reason).toBe(reason)
-  expect(deadline.failure(reason)).toBe(reason)
-  deadline.close()
+  try {
+    controller.abort(reason)
+    vi.advanceTimersByTime(9)
+    expect(deadline.options.signal.reason).toBe(reason)
+    vi.advanceTimersByTime(1)
+    expect(deadline.options.signal.reason).toBe(reason)
+    vi.advanceTimersByTime(20)
+    expect(deadline.options.signal.reason).toBe(reason)
+    expect(deadline.failure(reason)).toBe(reason)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    deadline.close()
+    vi.useRealTimers()
+  }
 })
 
 it('does not abort a published lease from its leftover ticket', async () => {
@@ -349,13 +359,21 @@ it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/setpriv'))('reco
   }
 })
 
-it('records age-only Windows reclaim with explicit age proof', async () => {
+// Past --stale-s a Windows holder is reclaimed only when the (injected) process table shows its PID now names a
+// process created after the holder published; a live holder whose process predates it stays, whatever its age.
+it('records a Windows reclaim with process-identity proof, never on age alone', async () => {
   const root = scratch()
   const lease = await acquireSuiteLock({ root })
   // Filesystem timestamps can be ahead of integer-millisecond Date.now().
   const now = statSync(lease.lockDir).mtimeMs + 1000
-  operatorReleaseSuiteLock({ root, platform: 'win32', staleS: 1, now: () => now })
-  expect(ends(root, lease.holder.leaseId)).toEqual([expect.objectContaining({ event: 'release', cause: 'reclaimed', proof: 'age' })])
+  const published = Date.parse(lease.holder.startedAt)
+  const table = (startTime: number) => ({ readProcessSnapshot: () => ({ supported: true, processes: [{ pid: lease.holder.pid, startTime }] }) })
+  const release = (at: number, startTime: number) => operatorReleaseSuiteLock({ root, platform: 'win32', staleS: 1, now: () => at, hostAdapter: table(startTime) })
+  expect(release(now, published - 1000)).toMatchObject({ released: false, reason: 'live' })
+  expect(ends(root, lease.holder.leaseId)).toEqual([])
+  // The verdict above is cached for a minute per holder; read the table again once that has passed.
+  release(now + 60_000, published + 60_000)
+  expect(ends(root, lease.holder.leaseId)).toEqual([expect.objectContaining({ event: 'release', cause: 'reclaimed', proof: 'process-identity' })])
 })
 
 it.each(['linux', 'darwin', 'win32'])('does not treat negative fractional age as stale proof on %s', async (platform) => {

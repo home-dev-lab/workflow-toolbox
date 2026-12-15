@@ -4,10 +4,11 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, rea
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { sealedSecondOpinionSdk } from './helpers/sealed-second-opinion-provider.js'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { admittingImportPolicy, admissionTestPlatform, containmentLoader, platformRefusal, policyCause, refusingImportPolicy } from './helpers/admission-platform.js'
+import { fileEvent } from './helpers/file-event.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const CLI = process.env.WT_SECOND_OPINION_TEST_CLI ?? join(ROOT, 'plugin/bin/wt-second-opinion.mjs')
@@ -64,6 +65,35 @@ it('publishes a named Git refusal before policy or model launch', () => {
   writeFileSync(join(f.repo, '.git'), 'gitdir: missing-worktree')
   expectRefusal(f, f.module, 'SNAPSHOT_GIT_FAILED:', 5000, false)
   expect(readFileSync(f.out, 'utf8')).not.toContain('SNAPSHOT_FALLBACK:')
+})
+
+it.each(['empty', 'missing'] as const)('publishes a terminal %s snapshot refusal before policy or model launch', mode => {
+  const f = fixture('throw new Error("policy must not run")')
+  const selection = mode === 'empty' ? [] : [['request.md']]
+  if (mode === 'missing') {
+    writeFileSync(join(f.repo, 'untracked.md'), 'omitted input')
+    writeFileSync(f.request, `Review ${join(f.repo, 'untracked.md')}`)
+  }
+  const loader = readFileSync(f.loader, 'utf8').replace('export async function load', 'async function originalLoad')
+  writeFileSync(f.loader, loader + `
+    export async function load(url, context, next) {
+      if (url.endsWith('/host/admission-snapshot-git.mjs')) return {
+        format: 'module', shortCircuit: true,
+        source: ${JSON.stringify(`export async function trackedSnapshotPaths() { return ${JSON.stringify(selection)} }`)}
+      };
+      return originalLoad(url, context, next);
+    }`)
+  expectRefusal(f, f.module, mode === 'empty' ? 'SNAPSHOT_EMPTY:' : 'SNAPSHOT_REQUEST_PATH:', 5000, false)
+})
+
+it('documents Git tracked-only snapshots and the non-Git fallback in help', () => {
+  const f = fixture()
+  const result = launch(f, undefined, false, false, ['--help'])
+  expect(result.status).toBe(0)
+  expect(result.stdout).toContain('--repo must be a Git work tree for tracked-only admission snapshots')
+  expect(result.stdout).toContain('In Git work trees, only tracked files travel')
+  expect(result.stdout).toContain('Only non-Git directories use a named bounded filesystem fallback')
+  expect(result.stdout).toContain('copying regular files, directories and internal symlinks while excluding .git at every level')
 })
 
 function restoreFixtureScratch(file: string) {
@@ -141,8 +171,10 @@ async function interruptAfterPolicyEntry(f: ReturnType<typeof fixture>) {
   const closed = once(child, 'close')
   try {
     // Interrupt only after the policy actually observes publication, not after a
-    // startup-speed sample. The deadline only detects a missing policy entry.
-    await vi.waitUntil(() => existsSync(join(f.root, 'pending-seen')), { timeout: 10_000 })
+    // startup-speed sample. The child's close event detects a missing policy entry.
+    const entered = fileEvent(f.root, () => existsSync(join(f.root, 'pending-seen')))
+    try { await Promise.race([entered.promise, closed.then(() => { throw new Error('policy exited before entry') })]) }
+    finally { entered.close() }
     expect(readFileSync(join(f.root, 'pending-seen'), 'utf8')).toContain('PENDING: WT_SECOND_OPINION_ADMISSION')
   } finally {
     child.kill('SIGKILL')

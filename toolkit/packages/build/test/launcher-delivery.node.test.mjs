@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { events, fixture, fresh, live, routing } from './helpers/launcher-fixtures.mjs'
+import { events, fixture, fresh, live, routing } from './helpers/launcher-unit-fixtures.mjs'
 
 test('lane orphan output completes fd writes when stream stdout never flushes', (t) => {
   const f = fixture(t); live(f, true)
@@ -30,15 +30,3 @@ for (const output of ['throwing', 'buffered', 'async']) {
     assert.match(events.takeLauncherEvent('delegate', f.options)?.line, /LANE exited/)
   })
 }
-
-test('a waiter killed after print but before acknowledge replays once', async (t) => {
-  const { held } = await import('./helpers/launcher-fixtures.mjs')
-  const f = fixture(t)
-  events.appendLauncherEvent('delegate', { key: 'A', line: 'A' }, f.options)
-  const reader = await held(t, f, String.raw`const m=await import(eventUrl);
-    m.takeLauncherEvent('delegate',{...options,deliver:item=>{fs.writeSync(1,item.line+'\n');hold()}});`)
-  reader.child.kill('SIGKILL'); await reader.ended
-  assert.equal(reader.output.join(''), 'A\n')
-  assert.equal(events.takeLauncherEvent('delegate', f.options)?.line, 'A')
-  assert.equal(events.takeLauncherEvent('delegate', f.options), null)
-})

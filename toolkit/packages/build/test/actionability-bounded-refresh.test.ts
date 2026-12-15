@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
+// @ts-expect-error runtime module
+import { collectCompleteCards } from '../../../../plugin/bin/lib/actionability-board-collect.mjs'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BIN = join(ROOT, 'plugin/bin')
@@ -102,7 +104,10 @@ function failure(p: Project, extra: Record<string, unknown> = {}) {
     lastOutcome: 'unavailable', lastReason: 'refresh-timeout', ...extra }))
 }
 function stop(p: Project, cwd = p.cwd) {
-  const result = spawnSync(process.execPath, [GATE], { env: p.env, encoding: 'utf8', timeout: 2000,
+  const now = Date.now()
+  const clock = `data:text/javascript,Date.now=()=>${now}`
+  const args = (p.env as NodeJS.ProcessEnv).NODE_OPTIONS ? [GATE] : ['--import', clock, GATE]
+  const result = spawnSync(process.execPath, args, { env: p.env, encoding: 'utf8',
     input: JSON.stringify({ hook_event_name: 'Stop', cwd, session_id: 'test', transcript_path: p.transcript }) })
   expect(result.status).toBe(0)
   return result.stdout ? JSON.parse(result.stdout) : {}
@@ -122,13 +127,6 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
   p.env = { ...p.env, WT_ACTIONABLE_REFRESH_BIN: path } as typeof p.env
   return path
 }
-function collect(p: Project, source: string) {
-  const result = run(`import { collectCompleteCards } from ${JSON.stringify(pathToFileURL(REFRESH).href)};
-    ${source}`, p)
-  expect(result.status, result.stderr).toBe(0)
-  return JSON.parse(result.stdout)
-}
-
   it('bounded actionability producer: writes a snapshot from a ten MiB spilled board payload', () => {
     const p = project()
     const path = join(p.root, 'board-spill.json')
@@ -220,14 +218,22 @@ function collect(p: Project, source: string) {
 
   it('bounded actionability producer: kills a parser ignoring SIGTERM within the remaining deadline and never publishes', () => {
     const p = project()
-    const at = snapshot(p)
+    const at = snapshot(p, 99000)
     const dir = join(p.cwd, '.claude/scripts/lib')
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'depends-on-parser.mjs'), `process.on('SIGTERM', () => {}); setTimeout(() => {
-      process.stdout.write('{"ids":[],"unparseable":[]}') }, 800)`)
-    const started = Date.now()
-    expect(produce(p, { deadlineAt: started + 200 }).status).toBe(0)
-    expect(Date.now() - started).toBeLessThan(700)
+    const parser = join(dir, 'depends-on-parser.mjs')
+    writeFileSync(parser, 'process.on("SIGTERM", () => {})')
+    const before = `import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module';
+      Date.now = () => 100000; const calls = [];
+      cp.execFileSync = (command, args, options) => {
+        calls.push({ command, args, timeout: options.timeout, killSignal: options.killSignal, input: options.input });
+        if (options.killSignal === 'SIGKILL') throw Object.assign(new Error('parser killed'), { code: 'ETIMEDOUT', signal: 'SIGKILL' });
+        return '{"ids":[],"unparseable":[]}' };
+      syncBuiltinESMExports(); process.on('exit', () => process.stdout.write(JSON.stringify(calls)))`
+    const result = produce(p, { acquisitionStartedAt: 100000, deadlineAt: 100200 }, before)
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual([{ command: process.execPath, args: [parser],
+      timeout: 200, killSignal: 'SIGKILL', input: 'Depends-on: none' }])
     expect(json(`${p.prefix}.json`).at).toBe(at)
     expect(json(`${p.prefix}.project-state.json`).lastReason).toBe('refresh-timeout')
   })
@@ -240,8 +246,9 @@ function collect(p: Project, source: string) {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'depends-on-parser.mjs'), `import { writeFileSync } from 'node:fs';
       writeFileSync(${JSON.stringify(marker)}, 'yes'); process.stdout.write(${JSON.stringify(reply === 'valid' ? '{"ids":[],"unparseable":[]}' : 'not json')})`)
-    expect(produce(p, { deadlineAt: Date.now() + 1000 }, `import { existsSync } from 'node:fs';
-      const originalNow = Date.now; Date.now = () => originalNow() + (existsSync(${JSON.stringify(marker)}) ? 2000 : 0)`).status).toBe(0)
+    const now = Date.now()
+    expect(produce(p, { deadlineAt: now + 1000 }, `import { existsSync } from 'node:fs';
+      Date.now = () => ${now} + (existsSync(${JSON.stringify(marker)}) ? 2000 : 0)`).status).toBe(0)
     expect(existsSync(marker)).toBe(true)
     expect(json(`${p.prefix}.json`).at).toBe(at)
     expect(json(`${p.prefix}.project-state.json`).lastReason).toBe('refresh-timeout')
@@ -261,61 +268,70 @@ function collect(p: Project, source: string) {
 
 // Stable board acquisition.
   for (const shape of ['empty', 'duplicate', 'missing', 'over-count']) {
-    it(`retries an unstable ${shape} scan from offset zero`, () => {
-      const p = project()
-      expect(collect(p, `let scans = 0; const shape = ${JSON.stringify(shape)};
-        const result = await collectCompleteCards(async (offset, limit) => { scans++;
+    it(`retries an unstable ${shape} scan from offset zero`, async () => {
+      let scans = 0
+      const result = await collectCompleteCards(async (offset: number, limit: number) => {
+          expect([offset, limit]).toEqual([0, 5000]); scans++
           if (scans === 1) { const cards = shape === 'empty' ? [] : shape === 'missing' ? [{}] : [{ id: '1' }, { id: '1' }];
             return { offset, total: shape === 'over-count' || shape === 'missing' ? 1 : 2, cards } }
-          return { offset, total: 1, cards: [{ id: '1' }] } });
-        process.stdout.write(JSON.stringify({ count: result.length, scans }))`)).toEqual({ count: 1, scans: 2 })
+          return { offset, total: 1, cards: [{ id: '1' }] }
+      })
+      expect({ count: result.length, scans }).toEqual({ count: 1, scans: 2 })
     })
   }
-  it('reads a board of this size in one 5000-card page', () => {
-    const p = project()
-    expect(collect(p, `const calls = []; const cards = Array.from({ length: 2481 }, (_, i) => ({ id: String(i) }));
-      const result = await collectCompleteCards(async (offset, limit) => { calls.push([offset, limit]);
-        return { offset, total: cards.length, cards: cards.slice(offset, offset + limit) } });
-      process.stdout.write(JSON.stringify({ count: result.length, calls }))`)).toEqual({ count: 2481, calls: [[0, 5000]] })
+  it('reads a board of this size in one 5000-card page', async () => {
+    const calls: number[][] = [], cards = Array.from({ length: 2481 }, (_, i) => ({ id: String(i) }))
+    const result = await collectCompleteCards(async (offset: number, limit: number) => {
+      calls.push([offset, limit])
+      return { offset, total: cards.length, cards: cards.slice(offset, offset + limit) }
+    })
+    expect({ count: result.length, calls }).toEqual({ count: 2481, calls: [[0, 5000]] })
   })
 
-  it('restarts a moving total and accepts two agreeing complete scans', () => {
-    const p = project()
-    expect(collect(p, `let scans = 0; const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i) }));
-      const result = await collectCompleteCards(async (offset, limit) => { if (offset === 0) scans++;
-        return { offset, total: scans === 1 && offset > 0 ? 5002 : 5001, cards: cards.slice(offset, offset + limit) } });
-      process.stdout.write(JSON.stringify({ count: result.length, scans }))`)).toEqual({ count: 5001, scans: 3 })
+  it('restarts a moving total and accepts two agreeing complete scans', async () => {
+    let scans = 0
+    const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i) })), calls: number[][] = []
+    const result = await collectCompleteCards(async (offset: number, limit: number) => {
+      calls.push([offset, limit]); if (offset === 0) scans++
+      return { offset, total: scans === 1 && offset > 0 ? 5002 : 5001, cards: cards.slice(offset, offset + limit) }
+    })
+    expect({ count: result.length, scans }).toEqual({ count: 5001, scans: 3 })
+    expect(calls).toEqual([[0, 5000], [5000, 5000], [0, 5000], [5000, 5000], [0, 5000], [5000, 5000]])
   })
 
-  it('a same-total list move requires a third agreeing scan', () => {
-    const p = project()
-    expect(collect(p, `let scans = 0; const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i), listId: 'next' }));
-      const result = await collectCompleteCards(async (offset, limit) => { if (offset === 0) scans++;
-        if (scans === 1 && offset > 0) cards[0].listId = 'done';
-        const page = cards.slice(offset, offset + limit).map(card => ({ ...card }));
-        return { offset, total: cards.length, cards: page } });
-      process.stdout.write(JSON.stringify({ listId: result[0].listId, scans }))`)).toEqual({ listId: 'done', scans: 3 })
+  it('a same-total list move requires a third agreeing scan', async () => {
+    let scans = 0
+    const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i), listId: 'next' }))
+    const result = await collectCompleteCards(async (offset: number, limit: number) => {
+      expect(limit).toBe(5000); if (offset === 0) scans++
+      if (scans === 1 && offset > 0) cards[0]!.listId = 'done'
+      return { offset, total: cards.length, cards: cards.slice(offset, offset + limit).map(card => ({ ...card })) }
+    })
+    expect({ listId: result[0].listId, scans }).toEqual({ listId: 'done', scans: 3 })
   })
 
-  it('a board that keeps changing fails plainly after three scans', () => {
-    const p = project()
-    expect(collect(p, `let scans = 0; const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i) }));
-      try { await collectCompleteCards(async (offset, limit) => { if (offset === 0) scans++;
-        return { offset, total: cards.length, cards: cards.slice(offset, offset + limit).map(card => ({ ...card, updatedAt: scans })) } }) }
-      catch (error) { process.stdout.write(JSON.stringify({ scans, message: error.message })) }`)).toMatchObject({ scans: 3,
-        message: expect.stringContaining('board kept changing over 3 scans') })
+  it('a board that keeps changing fails plainly after three scans', async () => {
+    let scans = 0
+    const cards = Array.from({ length: 5001 }, (_, i) => ({ id: String(i) }))
+    const result = collectCompleteCards(async (offset: number, limit: number) => {
+      expect(limit).toBe(5000); if (offset === 0) scans++
+      return { offset, total: cards.length, cards: cards.slice(offset, offset + limit).map(card => ({ ...card, updatedAt: scans })) }
+    })
+    await expect(result).rejects.toThrow('board kept changing over 3 scans')
+    expect(scans).toBe(3)
   })
 
   for (const field of ['updatedAt', 'description']) {
-    it(`detects a changed ${field} across complete scans`, () => {
-      const p = project()
-      expect(collect(p, `let scans = 0; const field = ${JSON.stringify(field)};
-        const source = Array.from({ length: 5001 }, (_, i) => ({ id: String(i), listId: 'next', updatedAt: 'old', description: 'old' }));
-        const result = await collectCompleteCards(async (offset, limit) => { if (!offset) scans++;
+    it(`detects a changed ${field} across complete scans`, async () => {
+      let scans = 0
+      const source = Array.from({ length: 5001 }, (_, i) => ({ id: String(i), listId: 'next', updatedAt: 'old', description: 'old' }))
+      const result = await collectCompleteCards(async (offset: number, limit: number) => {
+          expect(limit).toBe(5000); if (!offset) scans++
           const cards = source.slice(offset, offset + limit).map(card => ({ ...card }));
-          if (scans > 1 && !offset) cards[0][field] = 'new-value';
-          return { offset, total: source.length, cards } });
-        process.stdout.write(JSON.stringify({ value: result[0][field], scans }))`)).toEqual({ value: 'new-value', scans: 3 })
+          if (scans > 1 && !offset) cards[0]![field as 'updatedAt' | 'description'] = 'new-value'
+          return { offset, total: source.length, cards }
+      })
+      expect({ value: result[0][field], scans }).toEqual({ value: 'new-value', scans: 3 })
     })
   }
 // Unrefreshable readings and detached refresh.

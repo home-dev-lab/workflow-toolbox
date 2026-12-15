@@ -1,48 +1,46 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import http from 'node:http'
-import { once } from 'node:events'
-import { createEndpointRelay } from '../../../../plugin/bin/lib/host/lane-egress-proxy.mjs'
+import { Duplex } from 'node:stream'
+import { endpointRelayFixture, modelResponse } from './helpers/endpoint-relay-fixture.mjs'
 import { createAll429Stop, createModelObservation } from '../../../../plugin/bin/lib/host/lane-all-429.mjs'
 import { responseObserver } from '../../../../plugin/bin/lib/host/lane-http-observer.mjs'
 
 async function fixture(statuses, run, observe = () => {}) {
   const events = []
-  const relay = http.createServer((request, response) => {
-    request.resume()
-    response.writeHead(statuses.shift() ?? 429)
-    response.write('first')
-    response.write('second')
-    response.end('third')
-  })
-  relay.listen(0, '127.0.0.1')
-  await once(relay, 'listening')
-  const bridge = createEndpointRelay({ host: '127.0.0.1', port: relay.address().port,
+  const bridge = endpointRelayFixture({
     observe: (event) => { if (event?.phase === 'complete') events.push(event.status); observe(event) } })
-  bridge.listen(0, '127.0.0.1')
-  await once(bridge, 'listening')
-  try { await run(bridge.address().port, events) }
-  finally { bridge.closeAllConnections?.(); bridge.close(); relay.closeAllConnections(); relay.close() }
+  const call = () => relayCall(bridge, statuses.shift() ?? 429)
+  try { await run(call, events) }
+  finally { bridge.close() }
 }
 
-function call(port) {
-  return new Promise((resolve, reject) => {
-    const request = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/v1/chat/completions',
-      headers: { Authorization: 'Bearer sk-test-FAKE' } }, (response) => {
-      const chunks = []
-      response.on('data', (chunk) => chunks.push(chunk))
+async function relayCall(bridge, status) {
+  const socket = bridge.open()
+  const wire = new Duplex({ read() {}, write(bytes, _encoding, done) { socket.send(bytes); done() } })
+  const write = socket.client.write
+  socket.client.write = (bytes) => { wire.push(bytes); return write(bytes) }
+  const result = new Promise((resolve, reject) => {
+    const request = http.request({ host: 'relay.invalid', port: 1234, method: 'POST', path: '/v1/chat/completions',
+      headers: { Authorization: 'Bearer sk-test-FAKE', 'Content-Length': '2' }, createConnection: () => wire }, (response) => {
+      const chunks = []; response.on('data', (chunk) => chunks.push(chunk))
       response.on('end', () => resolve(Buffer.concat(chunks).toString()))
     })
-    request.on('error', reject)
-    request.end('{}')
+    request.on('error', reject); request.end('{}')
   })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(socket.sent(), 'POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer sk-test-FAKE\r\nContent-Length: 2\r\nHost: relay.invalid:1234\r\nConnection: close\r\n\r\n{}')
+  const response = modelResponse(status)
+  for (const bytes of [response.slice(0, -12), response.slice(-12)]) await socket.receive(bytes)
+  assert.equal(socket.text(), response, 'response bytes must reach the client unchanged')
+  return result
 }
 
 test('bridge observes each completed refusal without recording credentials', async () => {
   const stops = []
   const verdict = createAll429Stop({ relay: 'http://127.0.0.1/v1', stop: (...args) => stops.push(args) })
-  await fixture([429, 429, 429], async (port, events) => {
-    for (let index = 0; index < 3; index += 1) await call(port)
+  await fixture([429, 429, 429], async (call, events) => {
+    for (let index = 0; index < 3; index += 1) await call()
     assert.deepEqual(events, [429, 429, 429])
     assert.ok(!JSON.stringify(events).includes('sk-test-FAKE'))
     assert.equal(stops.length, 1)
@@ -52,8 +50,8 @@ test('bridge observes each completed refusal without recording credentials', asy
 })
 
 test('streamed success reaches the child byte-identical and is observed', async () => {
-  await fixture([429, 200, 429, 429], async (port, events) => {
-    for (let index = 0; index < 4; index += 1) assert.equal(await call(port), 'firstsecondthird')
+  await fixture([429, 200, 429, 429], async (call, events) => {
+    for (let index = 0; index < 4; index += 1) assert.equal(await call(), 'firstsecondthird')
     assert.deepEqual(events, [429, 200, 429, 429])
   })
 })

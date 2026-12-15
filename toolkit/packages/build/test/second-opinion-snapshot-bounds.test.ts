@@ -1,16 +1,19 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { pathToFileURL } from 'node:url'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { afterEach, expect, it, vi } from 'vitest'
+import { snapshotBoundsFixture } from './helpers/snapshot-bounds-fixture.js'
+import { fixtureRoot } from './helpers/fixture-path.js'
 
-const plugin = process.env.WT_SNAPSHOT_BOUNDS_PLUGIN ?? resolve(import.meta.dirname, '../../../../plugin')
-const { withSecondOpinionSnapshot } = await import(pathToFileURL(join(plugin, 'bin/lib/host/second-opinion-snapshot.mjs')).href)
-const { snapshotBudget } = await import(pathToFileURL(join(plugin, 'bin/lib/host/admission-snapshot-budget.mjs')).href)
+const sandbox = snapshotBoundsFixture(), { fs } = sandbox
+const existsSync = fs.existsSync, lstatSync = fs.lstatSync, mkdirSync = fs.mkdirSync, mkdtempSync = fs.mkdtempSync
+const readFileSync = (file: string, encoding: string) => String(fs.readFileSync(file, encoding))
+const realpathSync = fs.realpathSync, rmSync = fs.rmSync, symlinkSync = fs.symlinkSync, writeFileSync = fs.writeFileSync
+const tmpdir = () => fixtureRoot
+const process = { platform: 'linux' }
+
+const withSecondOpinionSnapshot = (options: unknown, run: unknown) => (sandbox.snapshot.withSecondOpinionSnapshot as (options: unknown, run: unknown) => Promise<unknown>)(options, run)
+const snapshotBudget = (options: unknown) => (sandbox.budget.snapshotBudget as (options: unknown) => { dispose: () => void; limits: { maxMs: number } })(options)
 const roots: string[] = []
 
 afterEach(() => {
@@ -29,10 +32,11 @@ function fixture() {
 }
 
 function git(repo: string, ...args: string[]) {
-  const env = sealedPluginCliEnv(repo)
-  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key]
-  const result = spawnSync('git', ['-C', repo, ...args], { env, encoding: 'utf8', timeout: 5000 }) // hang guard only
-  expect(result.status, result.stderr).toBe(0)
+  if (JSON.stringify(args) === '["init","--quiet"]') { sandbox.tracked.set(repo, []); mkdirSync(join(repo, '.git')); return }
+  expect(args.slice(0, 2)).toEqual(['add', '--'])
+  const names = args.slice(2).flatMap(name => fs.statSync(join(repo, name)).isDirectory()
+    ? (fs.readdirSync(join(repo, name)) as string[]).map(child => `${name}/${child}`) : [name])
+  sandbox.tracked.get(repo)!.push(...names)
 }
 
 function trackedFixture() {
@@ -65,6 +69,7 @@ it('normalizes git paths for a repository subdirectory including spaces and newl
   const name = process.platform === 'win32' ? 'unicode-λ.txt' : 'line\nbreak-λ.txt'
   writeFileSync(join(repo, name), 'nested content')
   git(f.repo, 'add', '--', 'sub directory')
+  writeFileSync(f.request, 'Review this repository.')
   await withSecondOpinionSnapshot({ ...f, repo, repoSpelling: repo }, async (options: { repo: string }) => {
     expect(readFileSync(join(options.repo, name), 'utf8')).toBe('nested content')
     expect(existsSync(join(options.repo, 'source.txt'))).toBe(false)
@@ -129,6 +134,7 @@ it('applies the byte bound to git-tracked input too', async () => {
 it('omits working-tree deletions and excludes .git at every fallback depth', async () => {
   const f = trackedFixture()
   rmSync(join(f.repo, 'source.txt'))
+  writeFileSync(f.request, 'Review this repository.')
   await withSecondOpinionSnapshot(f, async ({ repo }: { repo: string }) => {
     expect(existsSync(join(repo, 'source.txt'))).toBe(false)
   })
@@ -188,10 +194,13 @@ it('refuses a failed Git discovery with an existing gitfile marker', async () =>
 
 // Exercise private validation and deterministic syscall races without production test hooks.
 async function instrumentedModule(name: string, transform: (source: string) => string) {
-  const sourceFile = join(plugin, 'bin/lib/host', name)
-  const source = transform(readFileSync(sourceFile, 'utf8')).replace(/from '(\.\/[^']+)'/g,
-    (_match, relative: string) => `from '${new URL(relative, pathToFileURL(sourceFile)).href}'`)
-  return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+  return sandbox.instrument(name, transform) as {
+    normalizeTrackedPath: (...args: unknown[]) => unknown;
+    decodeTrackedPaths: (...args: unknown[]) => unknown;
+    copyBoundedSnapshot: (...args: unknown[]) => Promise<unknown>;
+    setSpawn: (...args: unknown[]) => void;
+    gitCommand: (...args: unknown[]) => Promise<unknown>;
+  }
 }
 
 it.each(['safe\\..\\..\\secret', 'safe\\..\\.git\\config', 'a\0b', 'a//b', 'a/./b', 'a/../b', 'a/.GiT/config', '/absolute', 'C:/absolute'])('rejects hostile index spelling %j without disclosing it', async (entry) => {
@@ -316,6 +325,7 @@ it.each(['deadline', 'abort', 'listing-limit'] as const)('settles Git %s without
     child.emit('exit', 0) // The direct child exited; a descendant still holds both pipes open.
     if (failure === 'abort') controller.abort('test')
     if (failure === 'listing-limit') child.stdout.emit('data', Buffer.alloc(8388609))
+    if (failure === 'deadline') for (const expire of sandbox.timers.values()) expire()
     await vi.advanceTimersByTimeAsync(failure === 'deadline' ? budget.limits.maxMs : 0)
     const reason = { deadline: 'SNAPSHOT_TIME_LIMIT:', abort: 'SNAPSHOT_ABORTED:', 'listing-limit': 'SNAPSHOT_GIT_LIST_LIMIT:' }[failure]
     expect(result).toContain(reason)

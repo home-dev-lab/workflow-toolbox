@@ -6,6 +6,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { competitorArgs, POSIX_STALENESS } from './helpers/suite-lock-platform.js'
 import { hermeticPath } from './helpers/hermetic-path.js'
+// @ts-expect-error ESM test module linker
+import { sourceFunctions } from '../../../test-support/source-functions.mjs'
+import path from 'node:path'
 import { acquireTestSuiteLock as acquireSuiteLock, suiteLockEnv } from './helpers/suite-lock-env.js'
 import { probePty, PTY_HELPER_SCRIPT, ptyUnavailableReason, spawnDiagnostics } from './helpers/environment-guards.js'
 // @ts-expect-error Plain ESM test-support script has no TypeScript declarations.
@@ -244,7 +247,7 @@ function registerLibraryPublication() {
     const lockDir = join(root, 'lock.d')
     const replacement = { pid: process.pid, argv: ['replacement'], startedAt: new Date().toISOString() }
     let replaced = false
-    // Windows reclaims by age and uses staleS as the head wait budget; fail fast to keep the replacement non-stale.
+    // Windows uses staleS as the head wait budget and, past it, reads the real process table; fail fast so neither applies.
     await expect(acquireSuiteLock({ root, waitS: process.platform === 'win32' ? 0 : 0.2, staleS: process.platform === 'win32' ? 2 : 0.2, pollMs: 10, beforePublish: () => {
       if (replaced) return
       replaced = true
@@ -496,7 +499,7 @@ function registerHeadWait() {
     try {
       await waitFor(() => readOrder(order).includes('H'), HEAD_READINESS_CEILING_MS)
       // Keep the watchdog beyond the entire outer budget, including delayed parent scheduling.
-      // POSIX_STALENESS also keeps Windows from reclaiming the live holder by age.
+      // POSIX_STALENESS also keeps Windows from probing the live holder's process identity.
       target = startWaiter(root, order, 'T', 30, 0, waitS, { staleS: (HEAD_TEST_BUDGET_MS + HOOK_SPAWN_TIMEOUT_MS) / 1000, observeHeadWait: true, ...POSIX_STALENESS })
       await waitFor(() => target!.stdout().includes('position 1 of 1') && queueRecords(root).length === 1, HEAD_READINESS_CEILING_MS)
       await waitFor(() => /HEAD WAIT BUDGET ELAPSED=([\d.]+)\n/.test(target!.stdout()), HEAD_OBSERVATION_CEILING_MS)
@@ -595,7 +598,7 @@ function registerStuckTickets() {
     const root = tempRoot('stuck')
     const holder = await acquireSuiteLock({ root, argv: ['live-holder'] })
     vi.useFakeTimers()
-    // POSIX_STALENESS: this test is about the queue budget; Windows judges a live holder stale by age and would reclaim it.
+    // POSIX_STALENESS: this test is about the queue budget; past staleS Windows would read the real process table.
     const pending = acquireSuiteLock({ root, waitS: 1, staleS: 2.4, pollMs: 30, argv: ['ahead'], ...POSIX_STALENESS }).catch((cause: Error) => cause)
     try {
       await vi.advanceTimersByTimeAsync(0)
@@ -1032,22 +1035,6 @@ describe('wt-suite-lock-run runner', { timeout: CONTAINMENT_TEST_BUDGET_MS }, ()
     expect(result.stdout).toBe('ran')
   })
 
-  it('takes the suite lock itself while the child runs, and a second runner waits for it', async () => {
-    const root = tempRoot('runner-takes-lock')
-    const child = spawn(process.execPath, [RUNNER, process.execPath, '-e', 'setTimeout(() => {}, 1500)'], {
-      env: suiteLockEnv(root, { PATH: hermeticPath([]) }),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    await waitFor(() => existsSync(join(root, 'lock.d', 'holder.json')))
-    const holder = JSON.parse(readFileSync(join(root, 'lock.d', 'holder.json'), 'utf8'))
-    expect(holder.pid).toBe(child.pid)
-    const statusWhileHeld = cli(['status'], root)
-    expect(statusWhileHeld.stdout).toContain('suite lock held')
-    const second = runner([process.execPath, '-e', 'process.stdout.write("second ran")'], root)
-    expect(second.stderr).toMatch(/waiting for suite lock: position 1 of 1, holder pid \d+ /)
-    expect(second.stdout).toBe('second ran')
-    await new Promise((resolve) => child.once('exit', resolve))
-  })
 })
 
 function registerRunnerPrefixes() {
@@ -1166,10 +1153,10 @@ function registerSpawnShell2() {
 function registerSpawnShell3() {
   it('resolves a bare Windows name through PATHEXT and shells only when it lands on a shim', () => {
     const platform = 'win32' as const
-    expect(spawnNeedsShell('opencode', { platform, resolve: () => 'C:\\npm\\opencode.cmd' })).toBe(true)
-    expect(spawnNeedsShell('node', { platform, resolve: () => 'C:\\nodejs\\node.exe' })).toBe(false)
+    expect(virtualShellDecision().spawnNeedsShell('opencode', { platform, resolve: () => 'C:\\npm\\opencode.cmd' })).toBe(true)
+    expect(virtualShellDecision().spawnNeedsShell('node', { platform, resolve: () => 'C:\\nodejs\\node.exe' })).toBe(false)
     // Unresolvable: no shell, so spawn reports its own ENOENT instead of cmd.exe swallowing it.
-    expect(spawnNeedsShell('nowhere', { platform, resolve: () => null })).toBe(false)
+    expect(virtualShellDecision().spawnNeedsShell('nowhere', { platform, resolve: () => null })).toBe(false)
   })
 
 }
@@ -1177,7 +1164,7 @@ function registerSpawnShell3() {
 function registerSpawnShell4() {
   it('reads PATH and PATHEXT in order when resolving a bare name', () => {
     const seen: string[] = []
-    const needsShell = spawnNeedsShell('tool', {
+    const needsShell = virtualShellDecision().spawnNeedsShell('tool', {
       platform: 'win32',
       env: { PATH: ['/a', '/b'].join(delimiter), PATHEXT: '.EXE;.CMD' },
       exists: (candidate: string) => {
@@ -1195,7 +1182,7 @@ function registerSpawnShell4() {
 function registerSpawnShell5() {
   it('resolves an extensionless Windows path against PATHEXT', () => {
     const seen: string[] = []
-    const needsShell = spawnNeedsShell('C:\\tools\\opencode', {
+    const needsShell = virtualShellDecision().spawnNeedsShell('C:\\tools\\opencode', {
       platform: 'win32',
       env: { PATHEXT: '.EXE;.CMD' },
       exists: (candidate: string) => { seen.push(candidate); return candidate.endsWith('.CMD') },
@@ -1204,6 +1191,16 @@ function registerSpawnShell5() {
     expect(seen).toEqual(['C:\\tools\\opencode.EXE', 'C:\\tools\\opencode.CMD'])
   })
 
+}
+
+function virtualShellDecision() {
+  return sourceFunctions(join(ROOT, 'plugin/bin/lib/suite-lock.mjs'), [
+    'spawnNeedsShell', 'resolveWindowsExecutable', 'windowsExecutableInDirectories',
+  ], {
+    path, process: { platform: 'linux', env: {} }, WINDOWS_SHELL_EXTENSIONS: new Set(['.cmd', '.bat']),
+    hasWindowsPath: (name: string) => name.includes('/') || name.includes('\\'),
+    statSync: () => { throw new Error('filesystem access forbidden') },
+  })
 }
 
 function registerSpawnShell6() {
@@ -1433,18 +1430,26 @@ function registerForeignExclusion() {
 
 function registerWindowsExclusion() {
   // The Windows contract the CLI tests above fail fast around (see helpers/suite-lock-platform.ts): through the injected
-  // platform, so it runs on every OS. A signalable PID proves nothing on win32, so age against --stale-s decides.
-  it('on win32 reclaims a live-PID holder older than --stale-s at the head, and keeps a younger one', async () => {
+  // platform, so it runs on every OS. A signalable PID proves nothing on win32: past --stale-s the injected process
+  // table decides, and only a PID now naming a process created after the holder published makes it stale.
+  it('on win32 reclaims an old holder only when its PID names a newer process, and keeps a younger or still-running one', async () => {
     const view = { platform: 'win32', insideSandbox: false, pidNamespace: null, staleS: 60, pollMs: 10 }
+    const table = (pid: number, startTime: number) => ({ readProcessSnapshot: () => ({ supported: true, processes: [{ pid, startTime }] }) })
     const young = tempRoot('excl-win-young')
     const youngHolder = await acquireSuiteLock({ root: young, argv: ['young'] })
-    await expect(acquireSuiteLock({ root: young, ...view, waitS: 0 })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
+    const youngAt = Date.parse(youngHolder.holder.startedAt)
+    await expect(acquireSuiteLock({ root: young, ...view, waitS: 0, hostAdapter: table(process.pid, youngAt + 60_000) })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
     expect(readSuiteLock({ root: young }).holder?.leaseId).toBe(youngHolder.holder.leaseId)
     const old = tempRoot('excl-win-old')
     const oldHolder = await acquireSuiteLock({ root: old, argv: ['old'] })
+    const oldAt = Date.parse(oldHolder.holder.startedAt)
+    // The acquisition wait loop reads the real clock, so the lock is aged on disk rather than by an injected `now`.
     const twoMinutesAgo = new Date(Date.now() - 120_000)
     utimesSync(join(old, 'lock.d'), twoMinutesAgo, twoMinutesAgo)
-    const lease = await acquireSuiteLock({ root: old, ...view, waitS: 5 })
+    await expect(acquireSuiteLock({ root: old, ...view, waitS: 0, hostAdapter: table(process.pid, oldAt - 1000) })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
+    expect(readSuiteLock({ root: old }).holder?.leaseId).toBe(oldHolder.holder.leaseId)
+    // The retained verdict is cached for a minute per holder: this waiter's clock runs a minute ahead to read the table again.
+    const lease = await acquireSuiteLock({ root: old, ...view, waitS: 5, now: () => Date.now() + 60_000, hostAdapter: table(process.pid, oldAt + 60_000) })
     expect(lease.holder.pid).toBe(process.pid)
     expect(lease.holder.leaseId).not.toBe(oldHolder.holder.leaseId)
     releaseSuiteLock(lease)

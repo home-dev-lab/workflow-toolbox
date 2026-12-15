@@ -25,6 +25,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { inspectHelpRequest, isHelpRequested } from '../../../../plugin/bin/lib/cli-help.mjs'
 import { allOperatorCliFiles, BIN_DIR, JUSTIFIED_EXCLUSIONS } from './helpers/operator-cli-population.js'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { signatureCli } from './helpers/signature-cli-fixture.js'
 
 const SPELLINGS = ['--help', '-h'] as const
 const roots: string[] = []
@@ -365,24 +366,12 @@ describe('a guard given a flag VALUE spelled --help / -h does not take the help 
     },
   )
 
-  it('wt-check-commit-signatures --range --help exits non-zero in a real git repository (the card lock: exit 0 is "pass")', () => {
-    const repo = tempRoot('repo')
-    // An empty file, not os.devNull: Git for Windows exits 128 on GIT_CONFIG_GLOBAL set to the \\.\nul device.
-    const emptyConfig = join(tempRoot('cfg'), 'empty.gitconfig')
-    writeFileSync(emptyConfig, '')
-    const git = (...a: string[]) =>
-      spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...a], {
-        encoding: 'utf8',
-        env: { ...process.env, HOME: repo, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1' },
-      })
-    expect(git('init', '-q').status).toBe(0)
-    expect(git('commit', '-q', '--allow-empty', '-m', 'one').status).toBe(0)
+  it('wt-check-commit-signatures refuses option-looking ranges before git is reached', () => {
     for (const spelling of [...SPELLINGS, '--all', '--']) {
-      const r = runCli('wt-check-commit-signatures.mjs', ['--repo', repo, '--range', spelling], { cwd: repo })
-      expect(r.timedOut).toBe(false)
-      expect(r.status, `stdout: ${r.stdout} stderr: ${r.stderr}`).toBe(2)
-      expect(r.stderr).toContain('--range must not start with "-"')
-      expect(r.stdout).not.toContain(usageOf('wt-check-commit-signatures.mjs'))
+      const r = signatureCli(['--repo', '/fixture', '--range', spelling])
+      expect(r.status).toBe(2)
+      expect(r.stderr).toBe('--range must not start with "-"; expected a git revision range\n')
+      expect(r.stdout).toBe('')
     }
   })
 })

@@ -1,8 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { createAgentSpecialEntry as execFileSync } from './helpers/agent-memory-fs.js'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
 import { resolveAgentDefinition } from '../../../../plugin/bin/lib/agent-definitions.mjs'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
@@ -11,6 +10,26 @@ import { createBudget } from '../../../../plugin/bin/lib/bounded-walk.mjs'
 import { resolveAgentTypeTools } from '../../../../plugin/bin/lib/agent-type-tools.mjs'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
 import { parseFrontmatter } from '../../../../plugin/bin/lib/frontmatter.mjs'
+
+vi.mock('node:fs', async () => {
+  const { agentMemoryFs } = await import('./helpers/agent-memory-fs.js')
+  return { default: agentMemoryFs, ...agentMemoryFs }
+})
+vi.mock('../../../../plugin/bin/lib/agent-definitions.mjs', async (original) => {
+  const actual = await original<{ resolveAgentDefinition: (type: string, options: object) => unknown }>()
+  return { ...actual, resolveAgentDefinition: (type: string, options: object) => actual.resolveAgentDefinition(type, {
+    env: process.env, configDir: process.env.CLAUDE_CONFIG_DIR || '/fixture/config', ...options,
+  }) }
+})
+const os = { tmpdir: () => path.resolve('/fixture') }
+const process = { platform: 'linux', env: {} as NodeJS.ProcessEnv }
+// Committed repository inputs are read once; all filesystem mutations and resolver reads use memory.
+const committed = await vi.importActual<typeof import('node:fs')>('node:fs')
+const shipped = path.resolve(import.meta.dirname, '../../../../plugin/agents')
+fs.mkdirSync(shipped, { recursive: true })
+for (const file of committed.readdirSync(shipped).filter((name) => name.endsWith('.md'))) {
+  fs.writeFileSync(path.join(shipped, file), committed.readFileSync(path.join(shipped, file), 'utf8'))
+}
 
 function withWalkFixture(run: (root: string, opts: object, unrelated: string) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-agent-walk-'))

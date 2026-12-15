@@ -9,6 +9,9 @@ import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { hermeticPath } from './helpers/hermetic-path.js'
 import { prepareFakeLane } from './helpers/owned-lane-process.js'
 import { laneSandboxContext, noteInsideLaneSandbox } from '../../../test-support/lane-sandbox-context.js'
+// @ts-expect-error ESM fixture evaluates committed functions with explicit dependencies.
+import { sourceFunctions } from '../../../test-support/source-functions.mjs'
+import path from 'node:path'
 // @ts-expect-error ESM runtime module
 import { LaneSandboxRefusal, trustedSystemExecutable } from '../../../../plugin/bin/lib/host/lane-sandbox.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -1043,7 +1046,8 @@ function registerPointerIdentityCases() {
   it('captures the provider identity when a Darwin process becomes readable on the third call', () => {
     let calls = 0
     const expected = { pid: 42, argv: ['/usr/local/bin/node lane.mjs'], startTime: 123, groupId: 42, cwd: '/lane' }
-    const result = inspectStartedProcess(() => {
+    const capture = virtualProcessCapture()
+    const result = capture.inspectStartedProcess(() => {
       calls += 1
       return calls < 3 ? null : expected
     }, 42, { platform: 'darwin', timeoutMs: DARWIN_PROVIDER_MISS_TTL_MS * 3 + PROCESS_CAPTURE_SCHEDULING_MARGIN_MS })
@@ -1059,37 +1063,57 @@ function registerDarwinCaptureCases() {
       if (program === 'ps') return { status: 0, stdout: `  42 ${start}   42 S ${commands.shift() ?? '/usr/local/bin/node lane.mjs --worker'}\n` }
       return { status: 0, stdout: 'p42\nfcwd\nn/private/var/folders/lane\n' }
     }) as typeof spawnSync
-    const inspect = (pid: number, options: { platform: NodeJS.Platform }) => inspectProcess(pid, { ...options, spawnSync: execFile })
+    const capture = virtualProcessCapture()
+    const inspect = (pid: number, options: { captureCwd?: boolean }) => capture.inspectDarwinProcess(pid, execFile, options.captureCwd !== false)
 
-    const first = inspect(42, { platform: 'darwin' })
+    const first = inspect(42, {})
     expect(first?.argv).toEqual(['(bash)'])
     // Each transcript transition now costs one 100 ms table TTL on darwin; the bound is about the
     // sequence, not about 250 ms (run 23: 250 ms was marginal on the macOS runner).
-    expect(inspectStartedProcess(inspect, 42, { platform: 'darwin', timeoutMs: 2_000 }).identity?.argv)
+    expect(capture.inspectStartedProcess(inspect, 42, { platform: 'darwin', timeoutMs: 2_000 }).identity?.argv)
       .toEqual(['/usr/local/bin/node lane.mjs --worker'])
   })
-  it('captures Darwin cwd once when lsof takes two seconds', () => {
+  it('captures Darwin cwd once when lsof takes two seconds', darwinCwdCaptureCase, 3_500)
+  it('records a source-specific unavailable state instead of a synthetic identity', () => {
+    expect(virtualProcessCapture().inspectStartedProcess(() => null, 42, { platform: 'darwin', timeoutMs: PROCESS_CAPTURE_RETRY_MS * 2 })).toEqual({ identity: null, unavailable: 'unavailable (ps)' })
+    expect(classifyLane({ runId: '42-1', state: 'running', workerPid: 42, workerArgv: null, workerStartTime: null, workerIdentity: 'unavailable (ps)', childPid: null, childArgv: null }, { platform: 'darwin' }))
+      .toMatchObject({ status: 'unknown', reason: 'worker identity unavailable (ps)' })
+  })
+}
+
+function darwinCwdCaptureCase() {
+    const capture = virtualProcessCapture()
     let lsofCalls = 0
     const execFile = ((program: string) => {
       if (program === 'lsof') {
         lsofCalls += 1
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000)
+        capture.advance(2_000)
         return { status: 0, stdout: 'p42\nfcwd\nn/private/var/folders/lane\n' }
       }
       return { status: 0, stdout: '  42 Wed Sep 16 12:34:56 2026   42 S /usr/local/bin/node lane.mjs --worker\n' }
     }) as typeof spawnSync
-    const inspect = (pid: number, options: { platform: NodeJS.Platform, captureCwd?: boolean }) => inspectProcess(pid, { ...options, spawnSync: execFile })
-    const started = Date.now()
+    const inspect = (pid: number, options: { captureCwd?: boolean }) => capture.inspectDarwinProcess(pid, execFile, options.captureCwd !== false)
+    const started = capture.now()
 
-    expect(inspectStartedProcess(inspect, 42, { platform: 'darwin', timeoutMs: 5_000 }).identity?.cwd).toBe('/private/var/folders/lane')
-    expect(Date.now() - started).toBeLessThan(3_000)
+    expect(capture.inspectStartedProcess(inspect, 42, { platform: 'darwin', timeoutMs: 5_000 }).identity?.cwd).toBe('/private/var/folders/lane')
+    expect(capture.now() - started).toBeLessThan(3_000)
     expect(lsofCalls).toBe(1)
-  }, 3_500)
-  it('records a source-specific unavailable state instead of a synthetic identity', () => {
-    expect(inspectStartedProcess(() => null, 42, { platform: 'darwin', timeoutMs: PROCESS_CAPTURE_RETRY_MS * 2 })).toEqual({ identity: null, unavailable: 'unavailable (ps)' })
-    expect(classifyLane({ runId: '42-1', state: 'running', workerPid: 42, workerArgv: null, workerStartTime: null, workerIdentity: 'unavailable (ps)', childPid: null, childArgv: null }, { platform: 'darwin' }))
-      .toMatchObject({ status: 'unknown', reason: 'worker identity unavailable (ps)' })
+}
+
+function virtualProcessCapture() {
+  let time = 0
+  const clock = { now: () => time, parse: Date.parse }
+  const functions = sourceFunctions(LAUNCHER, ['inspectStartedProcess'], {
+    path, process: { platform: 'darwin' }, Date: clock, Int32Array, SharedArrayBuffer,
+    Atomics: { wait: (_array: unknown, _index: number, _value: number, ms: number) => { time += ms } },
   })
+  const provider = sourceFunctions(join(ROOT, 'plugin/bin/lib/lane-supervisor-core.mjs'), [
+    'runEvidence', 'darwinProcessTable', 'darwinCwd', 'processStartSeconds', 'inspectDarwinProcess',
+  ], {
+    Date: clock, process: { env: {} }, DARWIN_PROCESS_TABLE_TTL_MS: 500,
+    darwinProcessTableCache: new WeakMap(), darwinCwdCache: new WeakMap(),
+  })
+  return { ...functions, ...provider, now: () => time, advance: (ms: number) => { time += ms } }
 }
 function registerStaleLockCases() {
   it('recovers and journals a stale launch lock whose recorded owner is gone', () => {
@@ -2283,24 +2307,39 @@ describe('wt-lane --lock-priority reaches the processes the launcher starts', ()
     waitFor(join(f.dir, '.lane', 'run.log'))
     expect(readFileSync(join(f.dir, 'lock-priority-env'), 'utf8')).toBe(expected)
   }, LAUNCH_THEN_EXIT_TEST_TIMEOUT_MS)
-  it.skipIf(process.platform !== 'linux')('a launched worker runs with the declared level, else P2 [reads /proc/<pid>/environ]', () => {
-    for (const [extra, expected] of [[['--lock-priority', 'p0'], 'WT_SUITE_LOCK_PRIORITY=P0'], [[], 'WT_SUITE_LOCK_PRIORITY=P2']] as const) {
-      const f = fixture('echo $$ > "$PWD/opencode.pid"; sleep 30')
-      expect(f.env.WT_SUITE_LOCK_PRIORITY, 'the fixture env declares no ambient level').toBeUndefined()
-      expect(run(f, ['--timeout', '60', ...extra]).status).toBe(0)
-      const status = currentStateFile(f.dir); waitForContent(status, /"state": "running"/)
-      const state = JSON.parse(readFileSync(status, 'utf8'))
-      try {
-        const declared = readFileSync(`/proc/${state.workerPid}/environ`, 'utf8').split('\0').find((entry) => entry.startsWith('WT_SUITE_LOCK_PRIORITY='))
-        expect(readFileSync(`/proc/${state.workerPid}/environ`, 'utf8').split('\0')).toContain('pnpm_config_verify_deps_before_run=false')
-        expect(declared, `worker env for ${JSON.stringify(extra)}`).toBe(expected)
-      } finally {
-        const worker = { pid: state.workerPid, argv: state.workerArgv, startTime: state.workerStartTime }
-        killIdentity(worker, 'SIGTERM'); waitForIdentityExit(worker)
-      }
-    }
+  it('a worker environment carries the declared level, else P2, and disables dependency verification', () => {
+    expect(workerEnvironmentReceipt('P0')).toEqual({ WT_SUITE_LOCK_CONTEXT: 'lane', WT_SUITE_LOCK_PRIORITY: 'P0', pnpm_config_verify_deps_before_run: 'false' })
+    expect(workerEnvironmentReceipt(null)).toEqual({ WT_SUITE_LOCK_CONTEXT: 'lane', WT_SUITE_LOCK_PRIORITY: 'P2', pnpm_config_verify_deps_before_run: 'false' })
   }, 60_000)
 })
+
+function workerEnvironmentReceipt(priority: string | null) {
+  let environment: NodeJS.ProcessEnv | undefined
+  const child = { pid: 42, spawnargs: ['/node', '--worker'] }
+  const stdio = ['ignore', 'ignore', 'pipe']
+  const functions = sourceFunctions(LAUNCHER, ['spawnDetachedLaneWorker'], {
+    process: { execPath: '/node', platform: 'linux', env: {} }, Date: { now: () => 1234 }, laneWorkerEnv,
+    spawnWithLaneLogStderr: (file: string, run: (streams: string[]) => unknown) => {
+      expect(file).toBe('/log')
+      return run(stdio)
+    },
+    spawn: (command: string, args: string[], options: { detached: boolean, stdio: string[], env: NodeJS.ProcessEnv }) => {
+      expect([command, args, options.detached, options.stdio]).toEqual(['/node', ['--worker'], true, stdio])
+      environment = options.env
+      return child
+    },
+    writeLaneStage: () => undefined,
+    publishDetachedLaneWorker: () => 0,
+  })
+  const inspectStartedProcess = (inspect: unknown, pid: number, options: unknown) => {
+    expect([inspect, pid, options]).toEqual(['inspect', 42, { expectedCommand: '/node', expectedArgv: child.spawnargs, spawnedAt: 1234 }])
+    return { identity: { pid: 42 } }
+  }
+  expect(functions.spawnDetachedLaneWorker({ log: '/log', lockPriority: priority }, {
+    inspectProcess: 'inspect', inspectStartedProcess,
+  }, {}, '42-1', '/brief', ['--worker'])).toBe(0)
+  return environment
+}
 
 const SPAWNED = 'echo spawned > "$PWD/spawned"'
 const LOCK = 'lockfileVersion: 9.0\nimporters: {}\n'

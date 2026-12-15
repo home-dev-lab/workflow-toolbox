@@ -15,6 +15,7 @@ import { artifactUrl, assignArtifactMounts, atomicWriteJson, checkArtifactUrl, c
 // @ts-expect-error runtime .mjs helper shipped by the plugin has no TypeScript declaration
 import { inspectProcess, sameIdentity } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import { wslCheckFixture } from './helpers/wsl-check-fixture.js'
+import { artifactPageRequest, registerArtifactPage, resetArtifactPages } from './helpers/artifact-page.js'
 
 // Six sequential fixture phases, with teardown after the last containment failure.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + 5000
@@ -530,6 +531,7 @@ async function stopTestProcesses() {
 
 afterEach(async () => {
   await stopTestProcesses()
+  resetArtifactPages()
   for (const dir of temporaryDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true, ...(process.platform === 'win32' ? WINDOWS_TEMP_REMOVE_RETRIES : {}) })
   }
@@ -661,6 +663,8 @@ function armStateWatch(stateHome: string, deadline: number, inspect: () => boole
 // or closing server and the next request on it reads `ECONNRESET` (the suspected cause of the bare `read ECONNRESET`
 // failures on hosted Windows runners; not reproduced locally).
 function rawRequest(port: number, pathname: string, host?: string, connectHost = '127.0.0.1', method = 'GET'): Promise<{ status: number, body: string, headers: Record<string, string | string[] | undefined> }> {
+  const page = artifactPageRequest(port, pathname)
+  if (page) return page
   return new Promise((resolvePromise, reject) => {
     const headers = host === undefined ? {} : { Host: host }
     const req = httpRequest({ host: connectHost, port, path: pathname, method, headers, setHost: host !== undefined, agent: false }, (response) => {
@@ -944,21 +948,14 @@ describe('health probe budget', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
 })
 
 function registerInvalidHealthPort() {
-  it('rejects an invalid port at once and leaves no timer that throws or holds the process', () => {
-    const script = `
-      const active = new Set(); const schedule = globalThis.setTimeout; const cancel = globalThis.clearTimeout;
-      globalThis.setTimeout = (...args) => { const timer = schedule(...args); active.add(timer); return timer };
-      globalThis.clearTimeout = timer => { active.delete(timer); return cancel(timer) };
-      const m = await import('./plugin/bin/lib/artifact-server.mjs');
-      try { await m.probeArtifactServer(-1, 5000); console.log('RESOLVED') }
-      catch (error) { console.log('REJECTED', error.code) }
-      console.log('ACTIVE TIMERS', active.size);
-      for (const timer of active) cancel(timer);
-    `
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: REPO_ROOT, encoding: 'utf8', timeout: HOOK_SPAWN_TIMEOUT_MS })
-    expect(run.stdout.trim()).toBe('REJECTED ERR_SOCKET_BAD_PORT\nACTIVE TIMERS 0')
-    expect(run.stderr, 'a timer fired after the rejection').not.toMatch(/ReferenceError|before initialization/)
-    expect(run.status).toBe(0)
+  it('rejects an invalid port at once and leaves no timer that throws or holds the process', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await expect(probeArtifactServer(-1, 5000, 'fixture-user')).rejects.toMatchObject({ code: 'ERR_SOCKET_BAD_PORT' })
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.runAllTimersAsync()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
   }, CONTAINMENT_TEST_BUDGET_MS)
 }
 
@@ -1269,20 +1266,9 @@ describe('review test infrastructure', () => {
 })
 
 async function artifactPage(source: string, file = 'document.md') {
-  const project = temporaryDir('page-title-project')
   const root = temporaryDir('page-title-root')
-  const stateHome = temporaryDir('page-title-state')
   writeFileSync(join(root, file), source)
-  const reservation = await reservePort()
-  const port = reservation.port
-  await closeServer(reservation.server)
-  spawnEnsure(project, baseEnv(stateHome, {
-    WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_ROOTS: `artifacts=${root}`,
-  }))
-  await waitForState(stateHome, (state) => state.roots.some((entry) => entry.name === 'artifacts'))
-  const response = await rawRequest(port, `/artifacts/${file}`, `localhost:${port}`)
-  expect(response.status).toBe(200)
-  return { title: response.body.match(/<title>(.*?)<\/title>/)?.[1], port, root }
+  return registerArtifactPage(root, file)
 }
 
 describe('artifact page titles', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {

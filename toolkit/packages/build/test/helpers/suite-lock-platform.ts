@@ -1,9 +1,10 @@
 // Platform seam for the suite-lock tests that assert a POSIX-only contract.
 //
 // Root cause (plugin/bin/lib/suite-lock.mjs, holderIsStale and the head budget in acquireSuiteLock): on Windows a holder
-// whose PID is signalable is judged stale by AGE (the lock.d mtime) against the waiter's own --stale-s, and a head
+// whose PID is signalable is judged by AGE (the lock.d mtime) against the waiter's own --stale-s, and a head
 // waiter's budget is max(--wait-s, --stale-s). A live holder is always at least as old as the waiter's elapsed wait,
-// so a Windows head waiter with a non-zero wait reaches the age bound and reclaims the live holder instead of exiting 75.
+// so a Windows head waiter with a non-zero wait reaches the age bound, where it reads the real process table to decide
+// whether the PID was reused (and a waiter from an older release reclaims the live holder by age alone).
 // The tests below are about the queue budget, the lease chain and the reclaim critical section, not about Windows
 // staleness, so they pin the POSIX rule (library calls) or fail fast (spawned CLI, which has no platform option).
 

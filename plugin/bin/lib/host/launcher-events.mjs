@@ -1,6 +1,5 @@
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import os from 'node:os'
-import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { laneHostStateRoot } from './lane-host-dir.mjs'
 import { completeLauncherWrite, writeLauncherLine } from './launcher-event-io.mjs'
@@ -138,12 +137,10 @@ export function launcherLiveness(id, options = {}) {
   } catch (error) { if (error.code === 'ENOENT') { return 'missing' } throw error }
 }
 
-export function launcherRecoveryReason(id, event, options, grace, unconsumedGrace) {
+export function launcherRecoveryReason(id, _event, options, grace) {
   const paths = eventPaths(id, options), live = launcherLiveness(id, options)
   const missing = eventGraceElapsed(path.join(paths.box, 'missing-since'), live === 'missing', grace, options)
-  const key = createHash('sha256').update(event.key).digest('hex')
-  const pending = eventGraceElapsed(path.join(paths.box, `${key}.pending-since`), true, unconsumedGrace, options)
   if (live === 'complete') return 'complete'
-  if (live === 'missing' && missing > grace) return 'missing'
-  return live === 'present' && pending > unconsumedGrace ? 'not-consuming' : null
+  // Silence and absent signals cannot establish that a launcher has ended.
+  return live === 'missing' && missing > grace ? 'liveness-unknown' : null
 }

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
-import { test } from 'node:test'
-import { events, fixture, fresh, held, moduleUrl } from './helpers/launcher-fixtures.mjs'
+import { test, fs, process, events, fixture, fresh, held, moduleUrl } from './helpers/launcher-cases.mjs'
+const readFileSync = (...args) => fs.readFileSync(...args)
+const readdirSync = (...args) => fs.readdirSync(...args)
 
 // Each case runs twice: on this host's own journal handle, and with the Windows handle injected
 // (no O_APPEND, launcher-journal.mjs journalOpenFlags). Without O_APPEND an unpositioned write lands at

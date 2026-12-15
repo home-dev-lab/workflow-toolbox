@@ -2,7 +2,7 @@
   "child_process import": 1,
   "fs import": 1,
   "spawnSync": 5,
+  "writeFileSync": 1,
   "accessSync": 1,
-  "mkdirSync": 1,
-  "writeFileSync": 2
+  "mkdirSync": 1
 }

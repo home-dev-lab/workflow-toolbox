@@ -1,8 +1,13 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+// @ts-expect-error test-only isolated module adapter
+import { fixedDate, importPlugin, sandboxEnv } from '../../../test-support/in-process-plugin.mjs'
+import { files } from '../../../test-support/virtual-file-operations.mjs'
+const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } = files
+const tmpdir = () => '/virtual/tmp'
+const Date = fixedDate()
+const process = { env: sandboxEnv, platform: 'linux', getuid: () => 1000 }
+import { resolve } from 'node:path'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+const { join } = virtualPath()
 import { afterEach, describe, expect, it } from 'vitest'
 
 const MODULE = resolve(__dirname, '../../../../plugin/bin/lib/lane-exit-notices.mjs')
@@ -32,11 +37,10 @@ function record(f: Fixture, runId = '10-20', extra: Record<string, unknown> = {}
 }
 const seed = (f: Fixture, entries: unknown[] = []) => writeFileSync(f.file, JSON.stringify({ version: 1, entries }))
 function watch(f: Fixture, extra: Record<string, string | undefined> = {}) {
-  const program = `const { createLaneExitNotices } = await import(process.argv[1]); createLaneExitNotices(JSON.parse(process.argv[2]))()`
-  const settings = { stateRoot: f.stateRoot }
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', program, pathToFileURL(MODULE).href, JSON.stringify(settings)], {
-    env: { ...f.env, ...extra }, encoding: 'utf8', timeout: 30_000,
-  })
+  const result = { status: 0, stdout: '', stderr: '' }
+  const { createLaneExitNotices } = importPlugin(MODULE, { env: { ...f.env, ...extra } })
+  createLaneExitNotices({ stateRoot: f.stateRoot, stdout: (line: string) => { result.stdout += `${line}\n` },
+    stderr: (line: string) => { result.stderr += `${line}\n` } })()
   expect(result.status, result.stderr).toBe(0)
   return result
 }
@@ -44,8 +48,7 @@ const exits = (stdout: string) => stdout.split('\n').filter((line) => line.start
 const entries = (f: Fixture) => JSON.parse(readFileSync(f.file, 'utf8')).entries as Array<{ runId: string, at: number }>
 type ScannerModule = { createLaneExitNotices: (options: Record<string, unknown>) => () => void }
 async function moduleUnderTest(): Promise<ScannerModule> {
-  expect(existsSync(MODULE), 'completion scanner module exists').toBe(true)
-  return await import(pathToFileURL(MODULE).href) as ScannerModule
+  return importPlugin(MODULE) as ScannerModule
 }
 
 describe('session lane completion notices', () => {
@@ -306,16 +309,16 @@ describe('completion record filesystem race locks', () => {
     'isolates %s failures with %s and reports each path once', (operation, code) => {
       const f = fixture(); seed(f); const { dir } = record(f, '10-20', { ownerSessionId: 'foreign' })
       record(f, '30-40', {}, 'supervision-pilot'); const file = join(dir, '10-20.json')
-      const program = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
-        const original = fs[process.argv[3]];
-        fs[process.argv[3]] = (...args) => {
-          if (args[0] === process.argv[2]) throw Object.assign(new Error('injected record failure'), { code: process.argv[4] });
-          return original(...args);
-        }; syncBuiltinESMExports();
-        const { createLaneExitNotices } = await import(process.argv[1]);
-        const sweep = createLaneExitNotices({ stateRoot: process.env.WT_LANE_HOST_STATE }); sweep(); sweep();`
-      const result = spawnSync(process.execPath, ['--input-type=module', '-e', program,
-        pathToFileURL(MODULE).href, file, operation, code], { env: f.env, encoding: 'utf8', timeout: 30_000 })
+      const original = files[operation as 'readFileSync'] as (target: string, ...args: unknown[]) => unknown
+      const adapter = { [operation]: (target: string, ...args: unknown[]) => {
+        if (target === file) throw Object.assign(new Error('injected record failure'), { code })
+        return original(target, ...args)
+      } }
+      const { createLaneExitNotices } = importPlugin(MODULE, { env: f.env, fs: adapter })
+      const result = { status: 0, stdout: '', stderr: '' }
+      const sweep = createLaneExitNotices({ stateRoot: f.stateRoot,
+        stdout: (line: string) => { result.stdout += `${line}\n` }, stderr: (line: string) => { result.stderr += `${line}\n` } })
+      sweep(); sweep()
       expect(result.status, result.stderr).toBe(0)
       expect(exits(result.stdout), 'a failed record cannot abort another directory').toHaveLength(1)
       expect(result.stderr.trim().split('\n'), 'one diagnostic per failed record path').toHaveLength(1)

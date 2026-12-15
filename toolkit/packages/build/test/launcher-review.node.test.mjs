@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
-import { test } from 'node:test'
-import { events, fixture, fresh, held, moduleUrl, repo, scanner } from './helpers/launcher-fixtures.mjs'
+import { paths as path } from './helpers/launcher-cases.mjs'
+import { test, fs, process, events, fixture, fresh, held, moduleUrl, repo, scanner } from './helpers/launcher-cases.mjs'
+const readFileSync = (...args) => fs.readFileSync(...args)
+const readdirSync = (...args) => fs.readdirSync(...args)
+const utimesSync = (...args) => fs.utimesSync(...args)
+const writeFileSync = (...args) => fs.writeFileSync(...args)
 
 test('R1: an unreadable retained link refuses publication until the next sweep', (t) => {
   const f = fixture(t)

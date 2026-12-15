@@ -1,10 +1,6 @@
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
+import { lifecycleSandbox } from './helpers/lifecycle-sandbox.js'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
 
 // A phase session is a fresh SDK query: it gets its own MCP server instance over the one lifecycle state.
 const DISCOVERY_RECORD = 'test discovery\n\n## External-source ledger\n- Claim: fixture claim\n  Source: fixture source\n  Fetched content: fixture evidence\n  Verdict: confirmed\n\nGrounding route: proceed\n'
@@ -12,15 +8,14 @@ const PLAN = '## ADR\nDecision: x\nRejected: y\n## Tasks\n- T1 task. DoD: green\
 type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>
 type Server = { instance: { _registeredTools: Record<string, { handler: Handler }> }, sessionServer: (session: number) => Server, state: () => { phase: string }, ledger: () => Record<string, unknown>, timeline: () => Record<string, unknown>, acceptedTransitions: () => Array<{ from: string, next: string, result: string }> }
 
-const roots: string[] = []
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+let fixture = lifecycleSandbox()
+afterEach(() => { fixture = lifecycleSandbox() })
+const readFileSync = (path: string, encoding: string) => String(fixture.fs.readFileSync(path, encoding))
+const realpathSync = { native: (path: string) => fixture.fs.realpathSync.native(path) }
 
 function lifecycle() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-session-server-'))); roots.push(root)
-  const archiveRoot = realpathSync(mkdtempSync(join(tmpdir(), 'wt-session-archive-'))); roots.push(archiveRoot)
-  writeFileSync(join(archiveRoot, '.gitignore'), '.claude/reports/\n'); spawnSync('git', ['init', '-q'], { cwd: archiveRoot })
-  mkdirSync(join(root, '.lane')); writeFileSync(join(root, '.gitignore'), '.lane/\n.claude/reports/\n'); spawnSync('git', ['init', '-q'], { cwd: root })
-  const server = createLifecycleServer({ worktree: root, archiveRoot, route: 'FULL', reasons: ['test'], models: { lane: 'test', review: 'test' }, cardId: '1', sessionTag: 'test', rules: [] }) as unknown as Server
+  const { root, archiveRoot } = fixture
+  const server = fixture.createLifecycleServer({ worktree: root, archiveRoot, route: 'FULL', reasons: ['test'], models: { lane: 'test', review: 'test' }, cardId: '1', sessionTag: 'test', rules: [] }) as unknown as Server
   const tools = (s: Server) => s.instance._registeredTools
   const text = async (result: Promise<{ content: Array<{ text: string }> }>) => (await result).content[0]!.text
   return { server, tools, text, root }

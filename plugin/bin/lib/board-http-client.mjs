@@ -280,7 +280,8 @@ function createBoardRpc(url, request) {
       if (json.error) throw new Error(json.error.message ?? 'JSON-RPC error')
       return json.result
     } catch (error) {
-      throw error instanceof BoardUnavailable ? error : new BoardUnavailable(error instanceof Error ? error.message : String(error))
+      if (error instanceof BoardUnavailable) throw error
+      throw new BoardUnavailable(error instanceof Error ? error.message : String(error))
     }
   }
   return { send, rpc }
@@ -295,6 +296,8 @@ function boardClientMethods(boardId, call, lists) {
       return result
     },
     async getCard(id) { return call('get_card', { cardId: String(id) }) },
+    async getComments(id, { limit, offset }) { return call('get_comments', { cardId: String(id), limit, offset }) },
+    async getBoard() { return call('get_board', { boardId, cardsSummary: true }) },
     async addLabelToCard(id, labelId) { return call('add_label_to_card', { cardId: String(id), labelId: String(labelId) }) },
     async moveCard(id, listName) {
       const target = (await lists()).find((item) => item.name === listName)

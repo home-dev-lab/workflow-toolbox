@@ -303,7 +303,7 @@ const STATIC_ANCHORS = {
     'stop building a third from the same material',
     'CI claim = the JOB that exercise behaviour.',
   ],
-  'wt-delegation-ladder': ['Name the expiry in the fence', 'where whatever satisfies it gets recorded'],
+  'wt-delegation-ladder': ['Fence expiry, re-reading and lifting: `wt-delegation-addressing-at-act.md`'],
   'wt-task-tracking': ['or with a dependency not Done, is never proposed or started', 'where the tracker has no native dependency links'],
 }
 
@@ -420,7 +420,7 @@ function checkAtActBody(name: string) {
 
 const CORE_CLAUSES = [
   ['wt-concurrent-sessions-worktree', 'before the\nfirst edit'],
-  ['wt-delegation-ladder', 'A fence justified by a live condition carries its expiry'],
+  ['wt-delegation-ladder', 'When this policy meets a contradicting instruction, fix the SCOPE'],
   ['wt-proportionate-verification', '2. Method diversity'],
   ['wt-sdlc', 'Never claim a check passed unless it ran'],
   ['wt-task-tracking', 'Tracker unreachable? Buffer task state'],
@@ -429,6 +429,7 @@ const CORE_CLAUSES = [
 
 function checkCoreClauses() {
   const readRule = (name: string, atAct = false) => readRuleFile(`${name}${atAct ? '-at-act' : ''}.md`)
+  expect(Buffer.byteLength(readRule('wt-delegation-ladder'), 'utf8'), 'delegation decision-time byte budget').toBeLessThanOrEqual(4200)
   for (const [name, clause] of CORE_CLAUSES) {
     expect(readRule(name), `${name} CORE`).toContain(clause)
     if ((ACT_RULES as readonly string[]).includes(name)) expect(readRule(name, true), `${name} ACT`).not.toContain(clause)
@@ -442,6 +443,7 @@ const UNCONDITIONAL_DUTIES = {
   // Card 1874342400453773073 review: the counting trigger opens a step-back that may keep a route still narrowing the problem.
   'wt-delegation-ladder': ['two failed attempts', 'one repeated diagnosis', '~15–20 min', 'IMPLEMENTATION', 'REVIEW separately', 'the current route included while its attempts still narrow the problem'],
   'wt-delegation-routing-at-act': ['two failed attempts at same', 'the current route included while its attempts still narrow the problem', 'never to the owner'],
+  'wt-delegation-addressing-at-act': ['So name the EXPIRY IN the fence', 'quote the SOURCE that decides it', 'where whatever SATISFIES it gets recorded', 'For a fence you did not write:', 'generalise the lift in the same act', 'SURVIVES the lift'],
   'wt-task-tracking': ['Periodically sweep the whole Blocked list', 'without waiting for a closure', 'no `Depends-on:` line'],
   'wt-memory-hygiene': ['every disk fact is reachable AND every index/hub reference resolves', 'deliberate', 'operative principle and the invariant', 'no narrative, incident stories'],
   'wt-answer-first-reporting': ["nothing hands control back", "watcher's emission to an idle session", 'watcher IS the engine'],

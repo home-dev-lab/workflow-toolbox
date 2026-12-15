@@ -1,0 +1,30 @@
+function createEndpointRelay({ host, port, connect = net.connect, connections = new Set(), observe, basePath = '/v1', minimum } = {}) {
+  const verdict = observe ? createRelayVerdict(observe, minimum) : null
+  return net.createServer({ allowHalfOpen: true }, (client) => {
+    const upstream = connect({ host, port, allowHalfOpen: true })
+    const observer = observe ? relayObserver(client, verdict.observe, basePath) : null
+    upstream.on('data', (bytes) => observer?.data(bytes))
+    upstream.on('end', () => observer?.end())
+    upstream.on('close', () => observer?.end())
+    upstream.on('error', () => observer?.fail())
+    client.on('error', () => observer?.fail())
+    const destroyBoth = () => { client.destroy(); upstream.destroy() }
+    for (const socket of [client, upstream]) {
+      connections.add(socket)
+      socket.on('error', destroyBoth)
+      socket.on('close', () => connections.delete(socket))
+    }
+    forwardClient(client, upstream, observer, verdict)
+    upstream.pipe(client)
+  })
+}
+function forwardClient(client, upstream, observer, verdict) {
+  client.on('data', (bytes) => {
+    if (verdict?.stopped || !bytes.length) return
+    observer?.admit(bytes)
+    if (!upstream.write(bytes, (error) => { if (error) observer?.fail(); else observer?.flushed() })) client.pause()
+  })
+  upstream.on('drain', () => client.resume())
+  client.on('end', () => upstream.end())
+}
+return createEndpointRelay

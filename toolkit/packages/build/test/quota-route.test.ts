@@ -1,29 +1,54 @@
-import { createServer } from 'node:http'
-import { HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-// @ts-expect-error runtime helper under plugin/bin/lib/
-import { fetchProxyUsage, normalizeLegacyUsage, normalizeProxyUsage, resolveRoute, windowLabel } from '../../../../plugin/bin/lib/quota-route.mjs'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { isolatedModule } from './helpers/isolated-module.js'
+
+type ProxyResult = { windows: Array<{ name: string }> }
+type QuotaModule = {
+  fetchProxyUsage: (options: Record<string, unknown>) => Promise<ProxyResult>,
+  normalizeLegacyUsage: (input: unknown) => { windows: unknown[] },
+  normalizeProxyUsage: (input: unknown) => { windows: unknown[] },
+  resolveRoute: (env: Record<string, string>) => { route: string, reason?: string },
+  windowLabel: (window: { name: string, minutes: number }) => string,
+}
+const timers = new Map<number, { callback: () => void, ms: number }>()
+let timerId = 0
+const { fetchProxyUsage, normalizeLegacyUsage, normalizeProxyUsage, resolveRoute, windowLabel } = await isolatedModule(
+  new URL('../../../../plugin/bin/lib/quota-route.mjs', import.meta.url), {}, {
+    URL, AbortController,
+    setTimeout: (callback: () => void, ms: number) => { timers.set(++timerId, { callback, ms }); return timerId },
+    clearTimeout: (id: number) => timers.delete(id),
+  }) as QuotaModule
 
 let status = 200
 let body: unknown = {}
-let base = ''
-let server: ReturnType<typeof createServer>
-const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
-// Six malformed responses and one valid response are awaited sequentially.
-const PROXY_TEST_BUDGET_MS = CONTAINMENT_CEILING_MS * 7 + 5000
+const base = 'http://quota.test'
+const requests: Array<{ url: string, options: RequestInit }> = []
+const CONTAINMENT_CEILING_MS = 30_000
 
-beforeAll(async () => {
-  server = createServer((request, response) => {
-    expect(request.url).toBe('/v1/internal/selected-usage')
-    expect(request.headers.authorization).toBe('Bearer gateway')
-    response.writeHead(status, { 'content-type': 'application/json' })
-    response.end(JSON.stringify(body))
-  })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const address = server.address()
-  base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+beforeEach(() => {
+  requests.length = 0
+  expect(timers.size).toBe(0)
 })
-afterAll(() => server.close())
+afterEach(() => {
+  for (const request of requests) {
+    expect(request.url).toBe(`${base}/v1/internal/selected-usage`)
+    expect(request.options).toEqual({
+      method: 'POST',
+      headers: { authorization: 'Bearer gateway', 'content-type': 'application/json' },
+      body: '{"session_id":"session","model":"gpt"}',
+      signal: expect.any(AbortSignal),
+    })
+  }
+  expect(timers.size).toBe(0)
+})
+
+async function fetchFixture(url: string, options: RequestInit) {
+  requests.push({ url, options })
+  return { status, json: async () => JSON.parse(JSON.stringify(body)) }
+}
+
+function usage(fetchImpl = fetchFixture, timeoutMs = CONTAINMENT_CEILING_MS) {
+  return fetchProxyUsage({ base, token: 'gateway', sessionId: 'session', model: 'gpt', fetchImpl, timeoutMs })
+}
 
 describe('quota route resolution', () => {
   it('recognizes only direct Anthropic and explicitly configured proxy routes', () => {
@@ -40,7 +65,7 @@ function registerProxyWindowCases() {
   it('normalizes returned windows without inventing Claude windows', async () => {
     status = 200
     body = { family: 'codex', state: 'ok', windows: [{ name: 'primary', used_percent: 80, window_minutes: 10080, resets_at: null }] }
-    const result = await fetchProxyUsage({ base, token: 'gateway', sessionId: 'session', model: 'gpt', timeoutMs: CONTAINMENT_CEILING_MS })
+    const result = await usage()
     expect(normalizeProxyUsage(result).windows).toMatchObject([{ key: 'primary', label: '7d', pct: 80, minutes: 10080 }])
     expect(normalizeProxyUsage(result).windows).toHaveLength(1)
   })
@@ -48,9 +73,9 @@ function registerProxyWindowCases() {
   it('accepts zero or multiple returned windows exactly as supplied', async () => {
     status = 200
     body = { family: 'codex', state: 'ok', windows: [] }
-    await expect(fetchProxyUsage({ base, token: 'gateway', sessionId: 'session', model: 'gpt', timeoutMs: CONTAINMENT_CEILING_MS })).resolves.toMatchObject({ ok: true, windows: [] })
+    await expect(usage()).resolves.toMatchObject({ ok: true, windows: [] })
     body = { family: 'codex', state: 'ok', windows: [{ name: 'hourly', used_percent: 1, window_minutes: 60 }, { name: 'daily', used_percent: 2, window_minutes: 1440 }] }
-    await expect(fetchProxyUsage({ base, token: 'gateway', sessionId: 'session', model: 'gpt', timeoutMs: CONTAINMENT_CEILING_MS })).resolves.toMatchObject({ windows: [{ name: 'hourly' }, { name: 'daily' }] })
+    await expect(usage()).resolves.toMatchObject({ windows: [{ name: 'hourly' }, { name: 'daily' }] })
   })
 
   it('never renders a malformed used_percent as a figure (null, empty, numeric string, out of range)', async () => {
@@ -58,10 +83,10 @@ function registerProxyWindowCases() {
     status = 200
     for (const bad of [null, '', '15', -1, 101, undefined]) {
       body = { family: 'codex', state: 'ok', windows: [{ name: 'primary', used_percent: bad, window_minutes: 10080 }] }
-      await expect(fetchProxyUsage({ base, token: 'gateway', sessionId: 'session', model: 'gpt', timeoutMs: CONTAINMENT_CEILING_MS })).resolves.toMatchObject({ ok: false, reason: expect.stringMatching(/malformed used_percent/) })
+      await expect(usage()).resolves.toMatchObject({ ok: false, reason: expect.stringMatching(/malformed used_percent/) })
     }
     body = { family: 'codex', state: 'ok', windows: [{ name: 'primary', used_percent: null, window_minutes: 300 }, { name: 'secondary', used_percent: 42, window_minutes: 10080 }] }
-    await expect(fetchProxyUsage({ base, token: 'gateway', sessionId: 'session', model: 'gpt', timeoutMs: CONTAINMENT_CEILING_MS })).resolves.toMatchObject({ ok: true, windows: [{ name: 'secondary', pct: 42 }] })
+    await expect(usage()).resolves.toMatchObject({ ok: true, windows: [{ name: 'secondary', pct: 42 }] })
   })
 
 }
@@ -75,21 +100,27 @@ function registerProxyFailureCases() {
   ])('fails closed for proxy result %s', async (nextStatus, nextBody, reason) => {
     status = nextStatus
     body = nextBody
-    await expect(fetchProxyUsage({ base, token: 'gateway', sessionId: 'session', model: 'gpt', timeoutMs: CONTAINMENT_CEILING_MS })).resolves.toMatchObject({ ok: false, reason: expect.stringMatching(reason) })
+    await expect(usage()).resolves.toMatchObject({ ok: false, reason: expect.stringMatching(reason) })
   })
 
   it('fails closed when the proxy is unreachable or times out', async () => {
-    await expect(fetchProxyUsage({ base: 'http://127.0.0.1:1', token: 'gateway', sessionId: 'session', model: 'gpt', timeoutMs: CONTAINMENT_CEILING_MS })).resolves.toMatchObject({ ok: false, reason: expect.stringMatching(/unreachable/) })
-    vi.useFakeTimers()
-    try {
-      const result = fetchProxyUsage({ base, token: 'gateway', sessionId: 'session', model: 'gpt', fetchImpl: (_url: string, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))), timeoutMs: 10 })
-      await vi.advanceTimersByTimeAsync(10)
-      await expect(result).resolves.toMatchObject({ ok: false, reason: /no answer in 10 ms/ })
-    } finally { vi.useRealTimers() }
+    await expect(usage(async (url, options) => {
+      requests.push({ url, options })
+      throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })
+    })).resolves.toEqual({ ok: false, family: null, reason: `${base} unreachable (ECONNREFUSED)` })
+    const result = usage((url, options) => {
+      requests.push({ url, options })
+      return new Promise((_resolve, reject) => options.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))))
+    }, 10)
+    expect(requests.at(-1)?.options.signal?.aborted).toBe(false)
+    expect([...timers.values()].map((timer) => timer.ms)).toEqual([10])
+    for (const timer of timers.values()) timer.callback()
+    await expect(result).resolves.toEqual({ ok: false, family: null, reason: `${base} no answer in 10 ms` })
+    expect(requests.at(-1)?.options.signal?.aborted).toBe(true)
   })
 }
 
-describe('CLI Proxy selected usage', { timeout: PROXY_TEST_BUDGET_MS }, () => {
+describe('CLI Proxy selected usage', () => {
   registerProxyWindowCases()
   registerProxyFailureCases()
 })

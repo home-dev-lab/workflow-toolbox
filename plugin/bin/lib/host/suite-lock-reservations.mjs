@@ -51,7 +51,7 @@ export function reservationStateVisible(root) {
 // Windows environment names are case-insensitive.
 export function commandEnvironment(reservation, source = process.env, platform = process.platform) {
   const env = { ...source }
-  const managed = new Set(['WT_SUITE_LOCK_JOB_CLASS', ...(reservation ? ['WT_SUITE_LEASE_MODE', 'WT_SUITE_LEASE_RESERVATION',
+  const managed = new Set(['WT_LAUNCHER_AGENT', 'WT_SUITE_LOCK_JOB_CLASS', ...(reservation ? ['WT_SUITE_LEASE_MODE', 'WT_SUITE_LEASE_RESERVATION',
     'WT_SUITE_LEASE_RESERVATION_CORES', 'WT_SUITE_LEASE_RESERVATION_MEM_MIB'] : [])])
   for (const name of Object.keys(env)) {
     if (managed.has(platform === 'win32' ? name.toUpperCase() : name)) delete env[name]
@@ -130,21 +130,33 @@ function createFence(root, state, withdrawDuringReclaim = false) {
   }
 }
 
-function startWatchdog(root, state) {
+function startWatchdog(root, state, options = {}) {
+  const now = options.now?.()
   if (state.watchdog && !watchdogProvesGone(state.watchdog)
-    && Date.now() - (state.watchdog.heartbeat || state.watchdog.startedAt || state.createdAt) <= 15_000) return
+    && (now ?? Date.now()) - (state.watchdog.heartbeat || state.watchdog.startedAt || state.createdAt) <= 15_000) return
+  const child = options.launchWatchdog ? options.launchWatchdog(root, state.generation) : launchWatchdog(root, state)
+  state.watchdog = { pid: child.pid, startTime: processStartTime(child.pid), pidNamespace: currentPidNamespace(), heartbeat: 0, startedAt: watchdogTimestamp(now) }
+}
+
+function watchdogTimestamp(now) {
+  return now ?? Date.now()
+}
+
+function launchWatchdog(root, state) {
   const log = openSync(path.join(root, 'watchdog.log'), 'a', 0o600)
+  const env = { ...process.env, WT_SUITE_LEASE: '' }
+  delete env.WT_LAUNCHER_AGENT
   let child
   try {
     child = spawn(process.execPath, [fileURLToPath(new URL('./suite-lock-watchdog.mjs', import.meta.url)), root, state.generation],
-      { detached: true, stdio: ['ignore', log, log], env: { ...process.env, WT_SUITE_LEASE: '' } })
+      { detached: true, stdio: ['ignore', log, log], env })
   } finally { closeSync(log) }
   child.on('error', (error) => process.stderr.write(`wt-suite-lock: watchdog unavailable (${error.code}); reservation admission closed\n`))
   child.unref()
-  state.watchdog = { pid: child.pid, startTime: processStartTime(child.pid), pidNamespace: currentPidNamespace(), heartbeat: 0, startedAt: Date.now() }
+  return child
 }
 
-function prepareState(root) {
+function prepareState(root, options) {
   let state = readReservationState(root)
   const holders = compatibilityHolders(root)
   if (!holders) return null
@@ -152,7 +164,7 @@ function prepareState(root) {
   if (needsReservationEpoch(state, holders)) {
     state = { version: RESERVATION_PROTOCOL, generation: randomUUID(), holders: [], bypasses: state?.bypasses ?? {}, createdAt: Date.now() }
   }
-  startWatchdog(root, state)
+  startWatchdog(root, state, options)
   publish(root, state)
   return state
 }
@@ -257,7 +269,7 @@ function grantReservation(root, state, candidate, holder, options) {
 export function pollReservationLease(waiting, holder, options) {
   const { root, ticket, record } = waiting
   const result = reservationSection(root, () => {
-    const state = prepareState(root)
+    const state = prepareState(root, options)
     if (!state) return null
     const machine = admissionMachine(state, options)
     const queue = safeReservationQueue(reservedQueue(root, options, machine, waiting), machine)
@@ -282,7 +294,7 @@ export function pollReservationLease(waiting, holder, options) {
 
 function admissionMachine(state, options) {
   const machine = machineReading(state, options)
-  return !machine.unknown && reservationSensorsFresh(state, machine) ? machine : fallbackMachine(machine)
+  return !machine.unknown && reservationSensorsFresh(state, machine, options.now?.() ?? Date.now()) ? machine : fallbackMachine(machine)
 }
 
 function machineReading(state, options) {

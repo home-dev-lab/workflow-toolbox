@@ -108,9 +108,12 @@ function repoFixture(cards = [{ id: '1', listName: 'Next', description: 'Route: 
   async function routingHttp(mode = 'returned') {
     const calls: Array<{ name: string, arguments: Record<string, string> }> = []
     const persisted = new Map<string, string>()
-    const server = createServer((request, response) => {
-      let wire = ''; request.on('data', (part) => { wire += part }); request.on('end', () => {
-        const body = JSON.parse(wire)
+    const fetch = async (address: string, request: { method: string, headers: Record<string, string>, body: string }) => {
+        expect(address).toBe('http://routing.test/mcp')
+        expect(request.method).toBe('POST')
+        expect(request.headers).toEqual({ 'content-type': 'application/json', accept: 'application/json, text/event-stream' })
+        const body = JSON.parse(request.body)
+        expect(body.jsonrpc).toBe('2.0')
         let result: unknown = {}
         if (body.method === 'tools/call') {
           const call = body.params; calls.push(call)
@@ -123,12 +126,9 @@ function repoFixture(cards = [{ id: '1', listName: 'Next', description: 'Route: 
           } else if (call.name === 'get_card') value = { card: { id: call.arguments.cardId, description: persisted.get(call.arguments.cardId) } }
           result = { ...(mode === 'readback-error' && call.name === 'get_card' ? { isError: true } : {}), content: [{ type: 'text', text: JSON.stringify(value) }] }
         }
-        response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }))
-      })
-    })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-    return { calls, persisted, client: createBoardClient({ boardId: 'board', url }), close: () => new Promise<void>((resolve) => server.close(() => resolve())) }
+        return { ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ jsonrpc: '2.0', id: body.id, result }) }
+    }
+    return { calls, persisted, client: createBoardClient({ boardId: 'board', url: 'http://routing.test/mcp', fetch }), close: async () => {} }
   }
 
   it.each(['returned', 'readback'])('routed dependency crosses serialized HTTP and %s parsing without origin mutation', async (mode) => {

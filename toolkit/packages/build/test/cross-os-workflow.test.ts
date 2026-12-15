@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { historySkipReason } from './helpers/environment-guards.js'
 // @ts-expect-error JS script module
 import * as shardChecker from '../../../scripts/check-posix-shards.mjs'
@@ -19,58 +19,56 @@ const WORKFLOW = join(root, '.github/workflows/cross-os.yml')
 const DESCRIPTOR = 'toolkit/test-support/base-version-client.json'
 const baseClients = JSON.parse(readFileSync(join(root, DESCRIPTOR), 'utf8')) as { clients: Record<string, string> }
 const historyRoots: string[] = []
-function historyGit(root: string, args: string[]): string {
-  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'unused-global-config') }
-  const result = spawnSync('git', ['-c', 'user.name=Workflow Test', '-c', 'user.email=workflow-test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root, env, encoding: 'utf8' })
-  expect(result.status, result.stderr).toBe(0)
-  return result.stdout.trim()
-}
-function historyFixture(count: number): { root: string; commits: string[] } {
-  const root = mkdtempSync(join(tmpdir(), 'workflow-history-'))
-  historyRoots.push(root)
-  historyGit(root, ['init', '--quiet'])
-  const commits: string[] = []
-  for (let index = 0; index < count; index++) {
-    historyGit(root, ['commit', '--quiet', '--allow-empty', '-m', `fixture ${index}`])
-    commits.push(historyGit(root, ['rev-parse', 'HEAD']))
-  }
-  return { root, commits }
-}
 afterEach(() => {
   for (const root of historyRoots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
 describe('omitted descriptor history evidence', () => {
   it.each([1, 2])('allows missing clients in a local %i-commit parentless history', (count) => {
-    const { root } = historyFixture(count)
-    expect(historySkipReason(root, '')).toContain(`history-free repository: HEAD ancestry has ${count} commit(s)`)
+    const { root, start } = historyProbe(count)
+    expect(historySkipReason(root, '', start)).toContain(`history-free repository: HEAD ancestry has ${count} commit(s)`)
+    expect(start).toHaveBeenCalledTimes(2)
   })
 
   it('does not excuse missing clients in a four-commit repository', () => {
-    const { root } = historyFixture(4)
-    expect(historySkipReason(root, '')).toBeNull()
+    const { root, start } = historyProbe(4)
+    expect(historySkipReason(root, '', start)).toBeNull()
+    expect(start).toHaveBeenCalledTimes(2)
   })
 
   it.each(['1', 'true', 'yes', 'false'])('never skips missing history when CI is nonempty (%s)', (ci) => {
-    const { root } = historyFixture(2)
-    expect(historySkipReason(root, ci)).toBeNull()
+    const { root, start } = historyProbe(2)
+    expect(historySkipReason(root, ci, start)).toBeNull()
+    expect(start).not.toHaveBeenCalled()
   })
 
   it('keeps the local shallow-clone exemption but refuses it under CI', () => {
-    const source = historyFixture(4).root
-    const clone = mkdtempSync(join(tmpdir(), 'workflow-shallow-'))
-    historyRoots.push(clone)
-    historyGit(source, ['clone', '--quiet', '--depth=1', pathToFileURL(source).href, clone])
-    expect(historySkipReason(clone, '')).toContain('local shallow clone')
-    expect(historySkipReason(clone, 'true')).toBeNull()
+    const { root, start } = historyProbe(4, true)
+    expect(historySkipReason(root, '', start)).toContain('local shallow clone')
+    expect(historySkipReason(root, 'true', start)).toBeNull()
+    expect(start).toHaveBeenCalledTimes(1)
   })
 
   it('does not grant an exemption when git cannot establish HEAD ancestry', () => {
-    const empty = mkdtempSync(join(tmpdir(), 'workflow-no-history-'))
-    historyRoots.push(empty)
-    expect(historySkipReason(empty, '')).toBeNull()
+    const { root, start } = historyProbe(0)
+    expect(historySkipReason(root, '', start)).toBeNull()
+    expect(start).toHaveBeenCalledTimes(2)
   })
 })
+
+function historyProbe(count: number, shallow = false) {
+  const root = '/synthetic/history'
+  const commits = Array.from({ length: count }, (_, index) => String(index + 1).repeat(40))
+  const history = commits.slice(-3).reverse().map((sha, index, listed) => index === listed.length - 1 && count <= 2 ? sha : `${sha} ${'a'.repeat(40)}`).join('\n')
+  let call = 0
+  const start = vi.fn((program: string, args: string[], options: object) => {
+    expect(program).toBe('git')
+    expect(options).toEqual({ cwd: root, encoding: 'utf8' })
+    expect(args).toEqual(call++ === 0 ? ['rev-parse', '--is-shallow-repository'] : ['rev-list', '--parents', '--max-count=3', 'HEAD'])
+    return { status: count ? 0 : 128, signal: null, stdout: call === 1 ? `${shallow}\n` : `${history}\n`, stderr: count ? '' : 'missing HEAD' }
+  })
+  return { root, start }
+}
 
 type Entry = { os: string; shard?: number; timeout?: number }
 type Step = { id?: string; name?: string; if?: string; run?: string; shell?: string; uses?: string; with?: Record<string, string>; env?: Record<string, string>; 'timeout-minutes'?: number | string; 'continue-on-error'?: boolean | string }

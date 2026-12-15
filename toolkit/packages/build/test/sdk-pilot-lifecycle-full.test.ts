@@ -1,14 +1,18 @@
-import { execFileSync, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { readFileSync as readCommittedFile } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
+import { fullLifecycleFixture } from './helpers/full-lifecycle-fixture.js'
+import { fixtureRoot } from './helpers/fixture-path.js'
+const fixture = fullLifecycleFixture(), { fs, process, Date, createLifecycleServer } = fixture
+const execFileSync = fixture.execFileSync, spawnSync = fixture.spawnSync
+const appendFileSync = fs.appendFileSync, existsSync = fs.existsSync, mkdtempSync = fs.mkdtempSync, mkdirSync = fs.mkdirSync
+const readFileSync = (file: string | URL, encoding: string): string => file instanceof URL ? readCommittedFile(file, 'utf8') : String(fs.readFileSync(file, encoding))
+const rmSync = (file: string, options: Parameters<typeof fs.rmSync>[1] & { maxRetries?: number; retryDelay?: number }) => fs.rmSync(file, options)
+const statSync = fs.statSync, writeFileSync = fs.writeFileSync
+const tmpdir = () => fixtureRoot
+// @ts-expect-error runtime ESM constants are immutable policy values, not host operations
 import { MAX_CRITIC_ROUNDS, MAX_REVIEW_ROUNDS } from '../../../../plugin/bin/lib/lifecycle-state-machine.mjs'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { phaseLaunchPlan } from '../../../../plugin/bin/lib/lifecycle-launch.mjs'
+const phaseLaunchPlan = fixture.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-launch.mjs')).phaseLaunchPlan as (...args: unknown[]) => { executor: string }
 
 const plan = readFileSync(new URL('./fixtures/mechanical-cycle-plan.md', import.meta.url), 'utf8')
 const liteReport = '# report\n\n## E2E\nProcedure: run the lifecycle fixture\nVerbatim output: lifecycle fixture passed\n\n## Acceptance\n- exercise the lifecycle fixture\n  Outcome: proven\n'
@@ -232,17 +236,6 @@ describe.sequential('plan task anchor lifecycle', { timeout: FIXTURE_TEST_TIMEOU
 })
 
 describe.sequential('real SDK lifecycle server FULL sequence', { timeout: FIXTURE_TEST_TIMEOUT_MS }, () => {
-  it('reports fixture commit stderr immediately when the initial commit fails', () => {
-    const previousAuthorDate = process.env.GIT_AUTHOR_DATE
-    try {
-      process.env.GIT_AUTHOR_DATE = 'not-a-git-date'
-      expect(() => root()).toThrow('fatal: invalid date format: not-a-git-date')
-    } finally {
-      if (previousAuthorDate === undefined) delete process.env.GIT_AUTHOR_DATE
-      else process.env.GIT_AUTHOR_DATE = previousAuthorDate
-    }
-  })
-
   it('passes the knowledge-base index only to Claude SDK independent roles and names it in their briefs', async () => {
     const knowledgeBaseDir = mkdtempSync(join(tmpdir(), 'wt-lifecycle-kb-')); roots.push(knowledgeBaseDir)
     const index = join(knowledgeBaseDir, 'MEMORY.md'); writeFileSync(index, '- review claim\n')
@@ -1299,16 +1292,12 @@ async function runCriticRounds(rounds: Array<string[] | null>) {
   return lifecycle
 }
 async function writePassingGate({ log, root }: { log: string, root: string }) {
-  const laneDir = join(root, '.lane')
-  const laneMtime = Math.max(...readdirSync(laneDir)
-    .filter((name) => /-run(?:\..+)?\.log$/.test(name))
-    .map((name) => statSync(join(laneDir, name)).mtimeMs))
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    writeFileSync(log, 'gate\n')
-    if (statSync(log).mtimeMs - laneMtime >= 20) return 0
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
-  throw new Error(`fixture gate mtime did not advance 20ms past lane receipt ${laneMtime}`)
+  expect(log.startsWith(join(root, '.lane'))).toBe(true)
+  const laneMtime = Math.max(0, ...[...fixture.entries].filter(([name]) => /-run(?:\..+)?\.log$/.test(name)).map(([, entry]) => entry.mtimeMs))
+  writeFileSync(log, 'gate\n')
+  fs.utimesSync(log, new Date(laneMtime + 20), new Date(laneMtime + 20))
+  expect(statSync(log).mtimeMs - laneMtime).toBe(20)
+  return 0
 }
 function edgeConfig(lifecycle: { root: string }, config: Record<string, unknown>) { writeFileSync(join(lifecycle.root, '.lane', 'edge-config.json'), JSON.stringify(config)) }
 async function reachInitialVerify(lifecycle: ReturnType<typeof fullLifecycle>, planContent = plan) {

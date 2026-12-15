@@ -261,13 +261,19 @@ test('native-aggregate: provisional mutex ownership never pauses through a publi
   broker = createSuiteLockBroker({ runId: '1-1', env: { WT_SUITE_LOCK_DIR: h.lock, WT_SUITE_LOCK_STATIC_LANE: '0' } })
   const socket = join(h.root, 'broker.sock'), lockDir = join(h.lock, 'lock.d')
   broker.listen(socket); await once(broker, 'listening')
-  const write = fs.writeFileSync, remove = fs.rmSync
-  let provisional = false
-  t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-    if (file === join(lockDir, 'holder.json')) { provisional = true; throw Object.assign(new Error('fixture publication denied'), { code: 'EPERM' }) }
-    return write(file, ...args)
+  const holderFile = join(lockDir, 'holder.json'), open = fs.openSync, write = fs.writeFileSync
+  let provisional = false, holderFd
+  // The holder is created exclusively, then written through its descriptor: fail that write. The failed
+  // publication only empties its own file, so the lock directory stays behind for the half-created bound.
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = open(file, ...args)
+    if (file === holderFile) holderFd = fd
+    return fd
   })
-  t.mock.method(fs, 'rmSync', (file, ...args) => { if (file === lockDir) throw Object.assign(new Error('fixture cleanup denied'), { code: 'EPERM' }); return remove(file, ...args) })
+  t.mock.method(fs, 'writeFileSync', (target, ...args) => {
+    if (holderFd !== undefined && target === holderFd) { provisional = true; throw Object.assign(new Error('fixture publication denied'), { code: 'EPERM' }) }
+    return write(target, ...args)
+  })
   syncBuiltinESMExports()
   h.evidence(() => broker.queueState('1-1'))
   client = net.createConnection(socket)
@@ -278,6 +284,7 @@ test('native-aggregate: provisional mutex ownership never pauses through a publi
   assert.equal(h.terminal.length, 0)
   await h.tick(450)
   assert.equal(provisional, true, 'the real acquisition must have taken its private provisional mutex')
+  assert.equal(fs.existsSync(holderFile) ? fs.readFileSync(holderFile, 'utf8') : null, '', 'the failed publication leaves its emptied holder, never removed by path')
   assert.equal(h.terminal[0]?.[0], 126, 'a provisional owner must not masquerade as a queued request')
 })
 

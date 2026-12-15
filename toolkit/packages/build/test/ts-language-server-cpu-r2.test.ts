@@ -187,19 +187,17 @@ it('keeps the event loop responsive and kills a helper that ignores SIGTERM', as
 function launchFixture(spinning: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'wt-tsls-cpu-launch-'))
   cpSync(join(plugin, 'bin'), join(root, 'plugin/bin'), { recursive: true })
-  const budgetFile = join(root, 'plugin/bin/lib/host/ts-cpu-budget.mjs')
-  const budget = readFileSync(budgetFile, 'utf8')
-  writeFileSync(budgetFile, budget.replace('TS_CPU_BUDGET_PCT = 100', 'TS_CPU_BUDGET_PCT = 1').replace('TS_CPU_WINDOW_MS = 120_000', 'TS_CPU_WINDOW_MS = 200').replace('TS_CPU_SAMPLE_MS = 5000', 'TS_CPU_SAMPLE_MS = 50'))
+  installCpuSamples(root, spinning)
   const lib = join(root, 'bin/node_modules/typescript-language-server/lib')
   mkdirSync(lib, { recursive: true })
   const ts = join(root, 'node_modules/typescript')
   mkdirSync(join(ts, 'lib'), { recursive: true })
   writeFileSync(join(ts, 'package.json'), JSON.stringify({ name: 'typescript', version: '6.0.0' }))
   const script = join(ts, 'lib/tsserver.js')
-  writeFileSync(script, spinning ? 'while (true) {}' : 'setTimeout(() => process.send({ idle: true }), 650); setInterval(() => {}, 1000)')
+  writeFileSync(script, 'process.on("message", () => process.send({ idle: true }))')
   const cli = join(lib, 'cli.mjs')
   const reply = frame({ id: 1, result: { capabilities: {} } }).toString()
-  writeFileSync(cli, `import { spawn } from 'node:child_process'; const child = spawn(process.execPath, [${JSON.stringify(script)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }); child.on('message', () => process.stderr.write('IDLE_OBSERVED\\n')); process.stderr.write('BACKEND_PID=' + process.pid + '\\nSERVER_PID=' + child.pid + '\\n'); process.stdout.write(${JSON.stringify(reply)}); process.stdin.resume(); process.stdin.on('end', () => process.exit(0));`)
+  writeFileSync(cli, `import { spawn } from 'node:child_process'; const child = spawn(process.execPath, [${JSON.stringify(script)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }); child.on('message', () => process.stderr.write('IDLE_OBSERVED\\n')); process.stderr.write('BACKEND_PID=' + process.pid + '\\nSERVER_PID=' + child.pid + '\\n'); process.stdout.write(${JSON.stringify(reply)}); let input = ''; process.stdin.on('data', chunk => { input += chunk; if (input.includes('fixture/probe')) { input = ''; child.send('probe') } }); process.stdin.on('end', () => process.exit(0));`)
   symlinkSync(cli, join(root, 'bin/typescript-language-server'))
   const child = spawn(process.execPath, [join(root, 'plugin/bin/wt-tsls.mjs')], { cwd: root, detached: true, env: { ...fixtureEnvironment(root), PATH: join(root, 'bin') } })
   let stderr = ''
@@ -209,34 +207,59 @@ function launchFixture(spinning: boolean) {
   return { root, child, stderr: () => stderr }
 }
 
-function state(pid: number) {
-  try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1)!.split(' ')[0] }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'gone'; throw error }
+// The injected samples need this exact entry point; without it the fixture would run on real CPU time.
+const CPU_SAMPLE_ANCHOR = 'export function monitorTsserverCpu(child, stderr, options = {}) {'
+function installCpuSamples(root: string, spinning: boolean) {
+  const file = join(root, 'plugin/bin/lib/host/ts-cpu-watchdog.mjs')
+  const seam = `let at = 0; const parent = { identity: 'fixture-backend' };
+    options = { ...options, now: () => at,
+      readIdentity: () => ({ status: 'measured', process: parent }),
+      readFamily: () => { at += 5000; if (at === 130000) stderr.write('SAMPLE_WINDOW_OBSERVED\\n'); return { status: 'measured', parent,
+        servers: [{ pid: child.pid, identity: 'fixture-server', cpuMs: at * ${spinning ? 1.5 : 0} }] } } };
+    const setInterval = (check) => { const timer = { stopped: false, unref() {} };
+      const tick = async () => { if (timer.stopped) return; await check(); setImmediate(tick) };
+      setImmediate(tick); return timer };
+    const clearInterval = timer => { if (timer) timer.stopped = true };`
+  const source = readFileSync(file, 'utf8')
+  if (!source.includes(CPU_SAMPLE_ANCHOR)) throw new Error(`installCpuSamples: anchor not found in ${file}: ${CPU_SAMPLE_ANCHOR}`)
+  writeFileSync(file, source.replace(CPU_SAMPLE_ANCHOR, `${CPU_SAMPLE_ANCHOR}\n${seam}`))
 }
 
-it.skipIf(process.platform !== 'linux').each([true, false])('real wt-tsls launch warns on a synchronous spin and preserves idle (spin=%s)', async spinning => {
+function diagnostic(run: ReturnType<typeof launchFixture>, text: RegExp) {
+  if (text.test(run.stderr())) return Promise.resolve()
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => { run.child.stderr.off('data', receive); run.child.off('close', ended) }
+    const receive = () => { if (text.test(run.stderr())) { cleanup(); resolve() } }
+    const ended = () => { cleanup(); reject(new Error(`backend closed before ${text}: ${run.stderr()}`)) }
+    run.child.stderr.on('data', receive); run.child.once('close', ended)
+  })
+}
+
+it.skipIf(process.platform !== 'linux').each([true, false])('real wt-tsls launch warns on injected spin samples and preserves idle (spin=%s)', async spinning => {
   const run = launchFixture(spinning)
-  const closed = once(run.child, 'close', { signal: AbortSignal.timeout(40_000) })
+  const closed = once(run.child, 'close')
   let pid = 0, backend = 0
   try {
-    await vi.waitFor(() => expect(run.stderr()).toMatch(/SERVER_PID=\d+/), { timeout: 15_000 })
+    await diagnostic(run, /SERVER_PID=\d+/)
     pid = Number(/SERVER_PID=(\d+)/.exec(run.stderr())![1])
     backend = Number(/BACKEND_PID=(\d+)/.exec(run.stderr())![1])
     if (spinning) {
-      await vi.waitFor(() => expect(run.stderr()).toContain('CPU budget exceeded:'), { timeout: 15_000, interval: 50 })
+      await diagnostic(run, /SAMPLE_WINDOW_OBSERVED/)
+      expect(run.stderr()).toContain('CPU budget exceeded:')
       expect(run.stderr()).toContain('stop is disabled in this version; sampling continues')
       expect(run.child.exitCode).toBeNull(); expect(run.child.signalCode).toBeNull()
-      expect(['S', 'R']).toContain(state(pid))
       expect(run.stderr().match(/CPU budget exceeded:/g)).toHaveLength(1)
       console.log('real wt-tsls synchronous spin: CPU breach warned; backend and offender alive; stop disabled')
     } else {
-      await vi.waitFor(() => expect(run.stderr()).toContain('IDLE_OBSERVED'), { timeout: 15_000 })
+      await diagnostic(run, /SAMPLE_WINDOW_OBSERVED/)
       expect(run.child.exitCode).toBeNull(); expect(run.child.signalCode).toBeNull()
-      expect(['S', 'R']).toContain(state(pid))
       expect(run.stderr()).not.toContain('CPU budget exceeded:')
-      console.log('real wt-tsls idle: alive past 200ms window; no CPU breach warning; no watchdog stop')
+      console.log('real wt-tsls idle: injected full budget window; no CPU breach warning; no watchdog stop')
     }
-    const ended = once(run.child.stdout, 'end', { signal: AbortSignal.timeout(15_000) })
+    // The server itself acknowledges liveness after the verdict, rather than a one-shot state sample.
+    run.child.stdin.write(frame({ method: 'fixture/probe', params: {} }))
+    await diagnostic(run, /IDLE_OBSERVED/)
+    const ended = once(run.child.stdout, 'end')
     run.child.stdin.end()
     expect(await closed).toEqual([0, null])
     await ended

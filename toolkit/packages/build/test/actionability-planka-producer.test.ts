@@ -1,8 +1,16 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+// @ts-expect-error test-only isolated module adapter
+import { copyRepository, fixedDate, importPlugin, runVirtualCommand as spawnSync, sandboxEnv } from '../../../test-support/in-process-plugin.mjs'
+import { files } from '../../../test-support/virtual-file-operations.mjs'
+const { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } = files
+const cpSync = (from: string, to: string, options: unknown) => { expect(options).toEqual({ recursive: true }); copyRepository(from, to) }
+const tmpdir = () => '/virtual/tmp'
+const Date = fixedDate()
+const process = { env: sandboxEnv, execPath: '/virtual/node', platform: 'linux' }
+import { readFileSync as readRepositoryFile } from 'node:fs'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+import { join as nativeJoin } from 'node:path'
+const { dirname } = virtualPath()
+const join = (...parts: string[]) => parts[0] === REPO_ROOT ? nativeJoin(...parts) : virtualPath().join(...parts)
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -13,6 +21,11 @@ const GATE_HOOK = join(REPO_ROOT, 'plugin/bin/wt-actionable-gate-hook.mjs')
 const CORE = join(REPO_ROOT, 'plugin/bin/lib/actionability-planka-producer-core.mjs')
 const REFRESH_CLI = join(REPO_ROOT, 'plugin/bin/wt-actionable-snapshot-refresh.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+
+function readFileSync(file: string, encoding: 'utf8'): string {
+  return file.startsWith(join(REPO_ROOT, 'plugin')) ? readRepositoryFile(file, encoding) : files.readFileSync(file, encoding)
+}
+const createRequire = (url: string) => { expect(url).toBe(pathToFileURL(PRODUCER_HOOK).href); return (file: string) => importPlugin(file) }
 
 const roots: string[] = []
 afterEach(() => {

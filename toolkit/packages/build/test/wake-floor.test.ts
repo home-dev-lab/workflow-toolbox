@@ -1,22 +1,34 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync as readCommittedFile } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { inspectProcess } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
-// @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { wakeFloorFixture } from './helpers/wake-floor-fixture.js'
+import { fixtureKey, fixtureRoot } from './helpers/fixture-path.js'
+const fixture = wakeFloorFixture(), { fs, Clock: Date } = fixture
+const process = { platform: 'linux', pid: 42, execPath: 'node' }
+const mkdirSync = fs.mkdirSync, mkdtempSync = fs.mkdtempSync, rmSync = fs.rmSync, writeFileSync = fs.writeFileSync
+const readdirSync = fs.readdirSync
+const readFileSync = (file: string, encoding: string) => fixtureKey(file).startsWith('/fixture/') ? String(fs.readFileSync(file, encoding)) : readCommittedFile(file, 'utf8')
+const tmpdir = () => fixtureRoot
+const sealedPluginCliEnv = (_root: string, env: NodeJS.ProcessEnv = {}) => ({ PATH: '/fixture/bin', ...env })
+const children: { kill: () => void }[] = []
+const laneHostDir = (worktree: string) => join('/fixture/home/.local/state/wt-lane-host', createHash('sha256').update(resolve(worktree)).digest('hex').slice(0, 32))
+function spawnSync(command: string, args: string[], options?: unknown) {
+  if (command === 'git') {
+    if (args[0] === 'init') fixture.worktrees.set(fixtureKey(args[1]!), [resolve(args[1]!)])
+    else if (args[2] === 'worktree') fixture.worktrees.get(fixtureKey(args[1]!))!.push(resolve(args.at(-1)!))
+    return { status: 0, stdout: '', stderr: '' }
+  }
+  expect(command).toBe('node')
+  return fixture.run(args[0]!, args.slice(1), (options as { env?: NodeJS.ProcessEnv })?.env ?? {})
+}
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const FLOOR = join(REPO_ROOT, 'plugin/bin/wt-wake-floor.mjs')
 const MONITORS_JSON = join(REPO_ROOT, 'plugin/monitors/monitors.json')
 const roots: string[] = []
 const hostDirs: string[] = []
-const children: ChildProcessWithoutNullStreams[] = []
 const FLOOR_LINE = 'FLOOR: 0.001 minutes elapsed on my interval. I measure only that — not whether you are idle, and not whether work remains. Check the queue yourself.'
 
 afterEach(() => {
@@ -61,16 +73,10 @@ function envFor(stateHome: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.Pr
 }
 
 function sleeper() {
-  const childRoot = mkdtempSync(join(tmpdir(), 'wt-wake-floor-child-'))
-  roots.push(childRoot)
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: sealedPluginCliEnv(childRoot) })
-  children.push(child)
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const identity = inspectProcess(child.pid)
-    if (identity) return identity
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
-  }
-  throw new Error('sleeper identity unavailable')
+  const pid = 100 + fixture.identities.size
+  const identity = { pid, argv: ['node', 'fixture-worker'], startTime: pid }
+  fixture.identities.set(pid, identity)
+  return identity
 }
 
 function writeLaneRecord(worktree: string, overrides: Record<string, unknown> = {}) {
@@ -109,56 +115,15 @@ function runOnce(projectDir: string, env: NodeJS.ProcessEnv) {
 }
 
 function observe(projectDir: string, env: NodeJS.ProcessEnv, milliseconds: number): Promise<string[]> {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [FLOOR, '--project', projectDir], { env })
-    children.push(child)
-    let stdout = ''
-    let stderr = ''
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk) => { stdout += chunk })
-    child.stderr.on('data', (chunk) => { stderr += chunk })
-    child.on('error', reject)
-    setTimeout(() => {
-      child.kill()
-      if (stderr) reject(new Error(stderr))
-      else resolvePromise(stdout.split('\n').filter(Boolean))
-    }, milliseconds)
-  })
+  const result = fixture.run(FLOOR, ['--project', projectDir], env, Math.floor(milliseconds / 60))
+  expect(result.stderr).toBe('')
+  return Promise.resolve(result.stdout.split('\n').filter(Boolean))
 }
 
 function collectEmissions(projectDir: string, env: NodeJS.ProcessEnv, count: number): Promise<string[]> {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [FLOOR, '--project', projectDir], { env })
-    children.push(child)
-    const lines: string[] = []
-    let stdout = ''
-    const timeout = setTimeout(() => {
-      child.kill()
-      reject(new Error(`timed out waiting for ${count} emissions; received ${lines.length}`))
-    }, 5_000)
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk
-      const complete = stdout.split('\n')
-      stdout = complete.pop() ?? ''
-      lines.push(...complete.filter(Boolean))
-      if (lines.length >= count) {
-        clearTimeout(timeout)
-        child.kill()
-        resolvePromise(lines)
-      }
-    })
-    child.stderr.on('data', (chunk) => {
-      clearTimeout(timeout)
-      reject(new Error(String(chunk)))
-    })
-    child.on('error', (error) => {
-      clearTimeout(timeout)
-      reject(error)
-    })
-  })
+  const result = fixture.run(FLOOR, ['--project', projectDir], env, count)
+  expect(result.stderr).toBe('')
+  return Promise.resolve(result.stdout.split('\n').filter(Boolean))
 }
 
 describe('wt-wake-floor', () => {

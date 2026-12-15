@@ -6,6 +6,24 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { admittingImportPolicy, admissionTestPlatform, containmentLoader, platformRefusal, policyCause, refusingImportPolicy } from './helpers/admission-platform.js'
+import { admissionWorkerUnit } from './helpers/admission-worker-unit.mjs'
+
+it.each([
+  { verdict: null, expected: null },
+  { verdict: 'policy refuses', expected: 'policy refuses' },
+  { code: 7, expected: 'WT_FIXTURE_ADMISSION: admission worker exited with code 7' },
+  { expected: 'WT_FIXTURE_ADMISSION: admission worker exited without a verdict' },
+  { verdict: null, error: 'late failure', expected: 'WT_FIXTURE_ADMISSION: admission worker failed: late failure' },
+  { timeout: true, expected: 'WT_FIXTURE_ADMISSION: timed out after 100 ms' },
+])('worker verdict waits for clean exit: $expected', async ({ expected, ...options }) => {
+  const result = await admissionWorkerUnit(options)
+  expect(result.value).toBe(expected)
+  expect(result.calls[0]).toEqual(['worker', {
+    workerData: { repo: '/fixture/repo', request: '/fixture/request', env: { FIXTURE: 'env' }, moduleVariable: 'WT_FIXTURE_ADMISSION', admission: { path: '/fixture/policy.mjs' } },
+    env: { FIXTURE: 'env' }, execArgv: ['--unhandled-rejections=strict'], stdout: true, stderr: true,
+  }])
+  expect(result.calls.slice(1)).toEqual([['stdout'], ['stderr'], ['timer', 100], ['clear', 1], ['terminate']])
+})
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const PLUGIN = process.env.WT_ADMISSION_SNAPSHOT_TEST_PLUGIN ?? join(ROOT, 'plugin')

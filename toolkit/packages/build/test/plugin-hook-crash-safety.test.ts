@@ -1,10 +1,12 @@
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sealRuleNarrative, sealRuleNarrativeFile } from '../../../test-support/rule-narrative-stub.js'
+import { producerCompletion } from './helpers/producer-completion.js'
+import { fileEvent } from './helpers/file-event.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const fileSeal = sealRuleNarrativeFile()
@@ -661,24 +663,25 @@ function assertHealthyDeny(): void {
   }
 }
 
-function assertFailOpenTrace(hookPaths: string[]): void {
-  for (const hookPath of hookPaths.filter(sourceUsesFailOpenTrace)) {
-    const sandbox = makeSandbox(`fail-open-${basename(hookPath, '.mjs')}`)
-    sandbox.env.WT_FAIL_OPEN_TRACE_SELF_TEST = basename(hookPath)
+async function assertFailOpenTrace(hookPath: string): Promise<void> {
+  const sandbox = makeSandbox(`fail-open-${basename(hookPath, '.mjs')}`)
+  sandbox.env.WT_FAIL_OPEN_TRACE_SELF_TEST = basename(hookPath)
 
-    try {
-      const result = runHook(hookPath, syntheticPayloadFor(hookPath, sandbox), sandbox)
+  try {
+    const result = await producerCompletion(process.execPath, [hookPath], {
+      cwd: sandbox.projectDir, env: sandbox.env,
+      input: JSON.stringify(syntheticPayloadFor(hookPath, sandbox)),
+    })
 
-      expect(result.error, `${basename(hookPath)} should still spawn under forced fail-open self-test`).toBeUndefined()
-      expect(result.status, `${basename(hookPath)} exited via signal under forced fail-open self-test`).not.toBeNull()
-      expect(result.status, `${basename(hookPath)} should fail open under forced fail-open self-test`).toBe(0)
-      expect(result.stderr, `${basename(hookPath)} should trace its forced fail-open path`).toContain(
-        `${basename(hookPath)}: FAILED OPEN - forced fail-open self-test for ${basename(hookPath)}`,
-      )
-      expect(hasUncaughtExceptionStack(result.stderr)).toBe(false)
-    } finally {
-      cleanupSandbox(sandbox)
-    }
+    expect(result.error, `${basename(hookPath)} should still spawn under forced fail-open self-test`).toBeUndefined()
+    expect(result.status, `${basename(hookPath)} exited via signal under forced fail-open self-test`).not.toBeNull()
+    expect(result.status, `${basename(hookPath)} should fail open under forced fail-open self-test`).toBe(0)
+    expect(result.stderr, `${basename(hookPath)} should trace its forced fail-open path`).toContain(
+      `${basename(hookPath)}: FAILED OPEN - forced fail-open self-test for ${basename(hookPath)}`,
+    )
+    expect(hasUncaughtExceptionStack(result.stderr)).toBe(false)
+  } finally {
+    cleanupSandbox(sandbox)
   }
 }
 
@@ -687,8 +690,13 @@ async function assertSweepWorkerExited(file: string): Promise<void> {
   const marker = join(sandbox.root, 'worker-exited')
   const release = join(sandbox.root, 'worker-release')
   const preload = `if (process.argv[1]?.endsWith('worker.mjs')) {
-    const { existsSync, writeFileSync } = await import('node:fs')
-    while (!existsSync(process.env.WT_SWEEP_WORKER_RELEASE)) await new Promise(resolve => setTimeout(resolve, 20))
+    const { existsSync, writeFileSync, watch } = await import('node:fs')
+    const { dirname } = await import('node:path')
+    await new Promise(resolve => {
+      const inspect = () => { if (existsSync(process.env.WT_SWEEP_WORKER_RELEASE)) { watcher.close(); resolve() } }
+      const watcher = watch(dirname(process.env.WT_SWEEP_WORKER_RELEASE), inspect)
+      inspect()
+    })
     process.on('exit', () => writeFileSync(process.env.WT_SWEEP_WORKER_EXIT, 'exited'))
   }`
   sandbox.env.WT_SWEEP_WORKER_EXIT = marker
@@ -703,7 +711,8 @@ async function assertSweepWorkerExited(file: string): Promise<void> {
   } finally {
     // A red run also lets the observed worker finish, rather than deleting under it.
     writeFileSync(release, 'released')
-    await vi.waitUntil(() => existsSync(marker), { timeout: 15_000 })
+    const completion = fileEvent(sandbox.root, () => existsSync(marker))
+    try { await completion.promise } finally { completion.close() }
     cleanupSandbox(sandbox)
   }
 }
@@ -750,6 +759,19 @@ describe('plugin hook crash safety', () => {
   })
 
   it('healthy deny stays green: a hook may exit non-zero to block without being classified as a crash', assertHealthyDeny)
+})
 
-  it('a fail-open hook whose own wiring breaks leaves one trace instead of looking healthy-quiet', () => assertFailOpenTrace(hookPaths))
+// The fail-open family as shipped when each hook got its own test; it may grow, never shrink.
+const FAIL_OPEN_BASE_COUNT = 58
+describe('fail-open hook traces', () => {
+  const failOpenHooks = discoverHookPaths().filter(sourceUsesFailOpenTrace)
+
+  it('the fail-open family is non-empty and no smaller than when it was split per hook', () => {
+    expect(failOpenHooks.length).toBeGreaterThanOrEqual(FAIL_OPEN_BASE_COUNT)
+  })
+
+  it.each(failOpenHooks.map(hookPath => [basename(hookPath), hookPath]))(
+    'a fail-open hook whose own wiring breaks leaves one trace instead of looking healthy-quiet (%s)',
+    (_name, hookPath) => assertFailOpenTrace(hookPath),
+  )
 })

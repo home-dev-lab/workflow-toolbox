@@ -3,7 +3,7 @@ import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, re
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 // @ts-expect-error ESM runtime module
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 // @ts-expect-error executable gh fixture
@@ -19,6 +19,9 @@ const HERMETIC = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NO
 // and at least 20.3 s, where the timeout cut it); on Linux and macOS they take 1-3 s. They share one budget:
 // 90 s is about 2.6x the slowest Windows run of either (34.7 s), and at most 4.4x the 20.3 s lower bound.
 const GIT_HEAVY_TEST_MS = 90_000
+// Every case crosses Git's index/worktree boundary; the deadline is a hang bound,
+// never an elapsed-time oracle. Use the same bound for all certification cases.
+vi.setConfig({ testTimeout: 180_000 })
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
@@ -542,7 +545,7 @@ it('integration refuses a paid default-branch workflow_run before authorization'
   it('refuses a suite lock held inside the integration tree, but not one elsewhere, unless forced', async () => {
     const inside = fixture(); writeFileSync(join(inside.lane, 'change.txt'), 'change\n')
     const insideHead = git(inside.into, 'rev-parse', 'HEAD')
-    const heldInside = () => ({ held: true, holder: { pid: 4242, cwd: join(inside.into, 'toolkit'), startedAt: new Date(Date.now() - 65_000).toISOString() }, ageMs: 65_000 })
+    const heldInside = () => ({ held: true, holder: { pid: 4242, cwd: join(inside.into, 'toolkit') }, ageMs: 65_000 })
     mkdirSync(join(inside.into, 'toolkit'), { recursive: true })
     expect(await integrateLane(options(inside, { readSuiteLock: heldInside }))).toBe(1)
     expect(inside.stdout.at(-1)).toBe('step 3 merge: EXIT=1')

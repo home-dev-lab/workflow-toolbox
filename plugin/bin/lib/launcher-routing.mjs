@@ -4,10 +4,41 @@ import { eventReason } from './host/launcher-maildir.mjs'
 export { launcherId } from './host/launcher-events.mjs'
 
 const LAUNCHER_MISSING_GRACE_MS = 120_000
-const LAUNCHER_UNCONSUMED_GRACE_MS = 3_420_000
 const singleLine = (value) => String(value).replace(/[\r\n\u2028\u2029]/g, ' ')
 export const launcherEnvIdentity = (env = process.env) => env.WT_LAUNCHER_AGENT ?? null
 export const launcherRestartFlag = (record, quote) => record.launcherAgentId ? ` --launcher-agent ${quote(record.launcherAgentId)}` : ''
+
+function completionEvent({ emitter, exit, cwd, result, nonce, cmd }, env, id) {
+  const command = cmd === undefined ? '' : ` cmd=${singleLine(cmd).slice(0, 80)}`
+  const owner = env.CLAUDE_CODE_SESSION_ID ? '' : ' owner-session=none'
+  return { key: `${emitter}:${cwd}:${nonce}`, ownerSessionId: env.CLAUDE_CODE_SESSION_ID,
+    line: singleLine(`GATE finished emitter=${emitter} exit=${exit} cwd=${cwd} result=${result ?? 'none'} launcher-agent=${id}${command}${owner}`) }
+}
+
+function retryCompletion(id, event, options) {
+  let reason
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const stored = appendLauncherEvent(id, event, { ...options, reportReason: () => {} })
+    if (stored.ok !== false) return { status: 'published' }
+    reason = stored.reason
+    if (attempt < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+  }
+  return { status: 'failed', reason }
+}
+
+export function publishLauncherCompletion(completion, env = process.env, options = {}) {
+  let reason
+  try {
+    const id = env.WT_LAUNCHER_AGENT
+    if (!id || env.WT_SUITE_LOCK_CONTEXT === 'lane') return { status: 'skipped' }
+    const event = completionEvent(completion, env, id)
+    const outcome = retryCompletion(id, event, options)
+    if (outcome.status === 'published') return outcome
+    reason = outcome.reason
+  } catch (error) { reason = singleLine(error instanceof Error ? error.message : error) }
+  try { options.reportReason?.(reason) } catch { /* routing never changes the caller's outcome */ }
+  return { status: 'failed', reason }
+}
 
 // Supervision remains on main's notice channel; only lane completions are routed.
 export function sessionLauncherNotice(record, readSessionId, notice) {
@@ -31,9 +62,10 @@ export function routeLauncherEvent(record, event, options = {}) {
 export function storedLauncherRoute(event, options = {}) {
   const id = event.launcherAgentId
   let reason
-  try { reason = launcherRecoveryReason(id, event, options, LAUNCHER_MISSING_GRACE_MS, LAUNCHER_UNCONSUMED_GRACE_MS) }
+  try { reason = launcherRecoveryReason(id, event, options, LAUNCHER_MISSING_GRACE_MS) }
   catch (error) { reason = 'liveness-unknown'; eventReason(options, 'launcher-routing-failed', error) }
-  const line = reason ? `${event.line} orphaned-launcher=${id}` : event.line
+  const suffix = reason === 'complete' ? ` orphaned-launcher=${id}` : reason ? ' launcher state unknown' : ''
+  const line = `${event.line}${suffix}`
   return { main: Boolean(reason), line, deliver: (write) => {
     const delivered = takeLauncherEvent(id, { ...options, name: event.name, deliver: () => completeLauncherWrite(write, line) })
     return Boolean(delivered)

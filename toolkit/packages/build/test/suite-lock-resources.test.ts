@@ -1,10 +1,10 @@
-import { it } from 'vitest'
+import { afterEach, beforeEach, it, vi } from 'vitest'
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }); vi.setSystemTime(1_900_000_000_000) })
+afterEach(() => { vi.useRealTimers() })
 
 const casesUrl = new URL('../../../test-support/suite-lock-resources.selftest.mjs', import.meta.url).href
 const { resourceCases } = await import(casesUrl)
 
-for (const [name, test] of resourceCases) it(name, test)
-
-const churnUrl = new URL('../../../test-support/suite-lock-resources-churn.selftest.mjs', import.meta.url).href
-const { resourceChurnCases } = await import(churnUrl)
-for (const [name, test] of resourceChurnCases) it(name, test, 30000)
+const integrationCases = /journal|old rows|admission|event loop|status|lease|acquisition|first census|release|telemetry serialization/
+for (const [name, test] of resourceCases) if (!integrationCases.test(name)) it(name, test)

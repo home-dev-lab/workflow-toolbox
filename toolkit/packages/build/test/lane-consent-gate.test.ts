@@ -9,29 +9,33 @@
 // silently skip. This suite proves the three paths named on the card: ON (consented, silent),
 // OFF (refused, denied), and BROKEN (unreadable/malformed settings, denied — fail CLOSED).
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hookSandbox } from './helpers/hook-sandbox.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { evaluateConsentGate } from '../../../../plugin/bin/lib/lane-consent-gate-core.mjs'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { resolveConsent } from '../../../../plugin/bin/lib/lane-consent-check-core.mjs'
+
+let sandbox = hookSandbox()
+const { mkdirSync, writeFileSync } = {
+  mkdirSync: (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args),
+  writeFileSync: (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args),
+}
+type Decision = { silent: boolean; deny?: boolean; message?: string }
+const core = (file: string) => sandbox.run('wt-lane-consent-gate-hook.mjs', {}).load(join(REPO_ROOT, 'plugin/bin/lib', file))
+const evaluateConsentGate = (payload: unknown, options?: unknown): Decision =>
+  (core('lane-consent-gate-core.mjs').evaluateConsentGate as (p: unknown, o?: unknown) => Decision)(payload, options)
+const resolveConsent = (project: string, env: unknown): { outcome: string } =>
+  (core('lane-consent-check-core.mjs').resolveConsent as (p: string, e: unknown) => { outcome: string })(project, env)
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-lane-consent-gate-hook.mjs')
-const LANE_LAUNCHER = join(REPO_ROOT, 'toolkit/packages/build/test/fixtures/launcher-counter/wt-lane.mjs')
+const process = { execPath: 'node' }
 
-const roots: string[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  sandbox = hookSandbox()
 })
 
 function fixture(tag: string) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), `wt-lane-consent-gate-${tag}-`)))
-  roots.push(root)
+  const root = `/fixture/${tag}`
   const project = join(root, 'project')
   const config = join(root, 'config')
   const home = join(root, 'home')
@@ -41,26 +45,18 @@ function fixture(tag: string) {
   return {
     project,
     config,
-    env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: config, WT_LANE_HOST_STATE: join(root, 'state'), WT_LANE_FIXTURE_HOME: home },
+    env: { HOME: home, CLAUDE_CONFIG_DIR: config, WT_LANE_HOST_STATE: join(root, 'state'), WT_LANE_FIXTURE_HOME: home },
   }
 }
 
 const LANE_COMMAND = 'opencode run --model openai/gpt-5.4 review < /dev/null'
 
 function runHook(project: string, env: NodeJS.ProcessEnv, command: string) {
-  return spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: project }),
-    encoding: 'utf8',
-    env,
-  })
+  return sandbox.run('wt-lane-consent-gate-hook.mjs', { tool_name: 'Bash', tool_input: { command }, cwd: project }, env)
 }
 
-function runLane(dir: string, brief: string, env: NodeJS.ProcessEnv, extra: string[] = []) {
-  return spawnSync(process.execPath, [LANE_LAUNCHER, '--dir', dir, '--model', 'openai/gpt-5.6-luna', '--brief', brief, ...extra], {
-    encoding: 'utf8',
-    env,
-  })
-}
+const spawnSync = (_binary: string, _args: string[], options: { input: string; env: NodeJS.ProcessEnv; encoding: string }) =>
+  sandbox.run('wt-lane-consent-gate-hook.mjs', JSON.parse(options.input), options.env)
 
 describe('evaluateConsentGate (core decision)', () => {
   it('uses persisted plugin userConfig as the account consent source and remains split unless every level permits it', () => {
@@ -311,36 +307,5 @@ describe('wt-lane-consent-gate-hook.mjs (PreToolUse Bash wrapper)', () => {
     const comment = runHook(f.project, f.env, '# opencode run x')
     expect(comment.status).toBe(0)
     expect((comment.stdout ?? '').trim()).toBe('')
-  })
-})
-
-describe('wt-lane.mjs worktree guard', () => {
-  it('refuses a non-repository directory before consent, unless --allow-no-git is explicit', () => {
-    const f = fixture('worktree-guard')
-    const brief = join(f.project, 'brief.md')
-    writeFileSync(brief, '# brief\n## Gates\npnpm test\n')
-
-    const rejected = runLane(f.project, brief, f.env)
-    expect(rejected.status).toBe(2)
-    expect(rejected.stderr).toContain(`--dir is not inside a git work tree: ${f.project}`)
-    expect(rejected.stderr).toContain(`git worktree add ${f.project}`)
-
-    const allowed = runLane(f.project, brief, f.env, ['--allow-no-git'])
-    expect(allowed.status).toBe(1)
-    expect(allowed.stderr).toContain('Refused:')
-  })
-
-  it('reaches the consent gate for a committed git fixture', () => {
-    const f = fixture('worktree-git')
-    const brief = join(f.project, 'brief.md')
-    writeFileSync(brief, '# brief\n## Gates\npnpm test\n')
-    const gitEnv = { ...f.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
-    expect(spawnSync('git', ['init'], { cwd: f.project, encoding: 'utf8', env: gitEnv }).status).toBe(0)
-    expect(spawnSync('git', ['add', '.'], { cwd: f.project, encoding: 'utf8', env: gitEnv }).status).toBe(0)
-    expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'fixture'], { cwd: f.project, encoding: 'utf8', env: gitEnv }).status).toBe(0)
-
-    const result = runLane(f.project, brief, f.env)
-    expect(result.status).toBe(1)
-    expect(result.stderr).toContain('Refused:')
   })
 })

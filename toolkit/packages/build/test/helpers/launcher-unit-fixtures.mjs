@@ -1,0 +1,76 @@
+import { assert } from './unit-host.mjs'
+import path from 'node:path'
+import { virtualFixturePaths as fixturePaths } from '../../../../test-support/fixture-paths.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { unitHost } from './unit-host.mjs'
+export { assert } from './unit-host.mjs'
+
+export const repo = fileURLToPath(new URL('../../../../../', import.meta.url))
+export const moduleUrl = (file) => pathToFileURL(path.join(repo, 'plugin/bin', file)).href
+let active
+export const fs = new Proxy({}, { get: (_target, key) => active.fs[key] })
+export const process = new Proxy({}, { get: (_target, key) => (active?.process ?? { platform: 'linux', pid: 4242 })[key] })
+const moduleProxy = (file) => new Proxy({}, { get: (_target, key) => active.load(moduleUrl(file))[key] })
+export const events = moduleProxy('lib/host/launcher-events.mjs')
+export const routing = moduleProxy('lib/launcher-routing.mjs')
+export const notices = moduleProxy('lib/lane-exit-notices.mjs')
+export const journalModule = moduleProxy('lib/host/launcher-journal.mjs')
+
+function launcherHost(options) {
+  const host = unitHost(options)
+  const hostAdapter = { platform: 'linux', readProcessIdentity: () => ({ status: 'known', startIdentity: 'linux:11111111-2222-3333-4444-555555555555:100' }),
+    readProcessExecutionState: () => ({ status: 'alive' }), readProcessLiveness: () => ({ status: 'alive' }) }
+  host.cache.set(fileURLToPath(moduleUrl('lib/host/adapter.mjs')), { exports: { hostAdapter } })
+  host.cache.set(fileURLToPath(moduleUrl('lib/lane-supervisor-core.mjs')), {
+    exports: { classifyLane: () => { throw new Error('unexpected classification') }, writeJsonAtomic: () => { throw new Error('unexpected archive write') } },
+  })
+  return host
+}
+
+export function fixture(_t, startMs) {
+  active = launcherHost(startMs === undefined ? {} : { clock: { value: startMs } })
+  fs.mkdirSync('/tmp', { recursive: true })
+  const root = fs.mkdtempSync('/tmp/launcher-event-')
+  const stateRoot = fixturePaths.join(root, 'host'), livenessDir = fixturePaths.join(root, 'live')
+  fs.mkdirSync(stateRoot); fs.mkdirSync(livenessDir)
+  const options = { stateRoot, livenessDir, now: active.clock.value }
+  options.monotonicClock = () => options.now
+  const record = { owner: 'session', ownerSessionId: 'session', launcherAgentId: 'delegate',
+    runId: '10-20', worktree: root, state: 'exited', exitedAt: new Date(options.now).toISOString(), exit: 0 }
+  return { root, options, record, host: active, box: fixturePaths.join(root, 'wt-launcher-events', 'delegate') }
+}
+
+export function live(f, complete = false) {
+  fs.writeFileSync(path.join(f.options.livenessDir, 'delegate.json'), JSON.stringify({ agentId: 'delegate', complete }))
+}
+
+export function scanner(f, extra = {}) {
+  const lines = [], errors = []
+  const store = { load: () => ({ entries: new Map(), through: f.through ?? null, baseline: false }),
+    records: () => [{ record: f.record, modifiedAt: f.options.now }], resolveLaneReport: () => ({ status: 'none', searched: [], older: null }) }
+  const sweep = notices.createLaneExitNotices({ ...f.options, sessionId: 'session', clock: () => f.options.now,
+    store, stdout: (line) => { lines.push(line) }, stderr: (line) => { errors.push(line) }, write: () => {}, ...extra })
+  return { sweep, lines, errors }
+}
+
+export function fresh(f, body, expected = 0) {
+  const host = launcherHost({ fs: f.host.fs, clock: f.host.clock })
+  host.run(body.replaceAll('await import(', 'load('), { fs: host.fs, assert, load: host.load,
+    syncBuiltinESMExports: () => {}, options: f.options, record: f.record,
+    eventUrl: moduleUrl('lib/host/launcher-events.mjs'), routingUrl: moduleUrl('lib/launcher-routing.mjs') })
+  host.run('')
+  for (const callback of host.callbacks) callback()
+  assert.equal(host.process.exitCode, expected, `caller exit must remain ${expected}: ${host.stderr.join('')}`)
+  return { status: host.process.exitCode, stdout: Buffer.concat(host.stdout.map((value) => Buffer.from(value))).toString(), stderr: host.stderr.join('') }
+}
+
+export function gateFixture() {
+  const f = fixture()
+  f.stateRoot = f.options.stateRoot
+  f.id = 'synthetic'
+  f.env = { WT_LAUNCHER_AGENT: f.id, CLAUDE_CODE_SESSION_ID: 'fake_session' }
+  return f
+}
+
+export const pendingEvents = (f) => fs.readdirSync(path.join(f.root, 'wt-launcher-events', f.id, 'pending'))
+  .map((name) => JSON.parse(fs.readFileSync(path.join(f.root, 'wt-launcher-events', f.id, 'pending', name), 'utf8')))

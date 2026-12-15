@@ -1,9 +1,8 @@
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { gitHistoryAliasPlan } from './helpers/git-history-alias-fixture.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 interface Plan {
   kind: string
@@ -15,18 +14,34 @@ interface Plan {
   readable: string[]
   unreadable: (paths: string[][], options?: Record<string, unknown>) => Array<{ path: string }>
 }
-const source = process.env.WT_GIT_HISTORY_SANDBOX_MODULE ?? join(import.meta.dirname, '../../../../plugin/bin/lib/host/lane-sandbox.mjs')
-const { resolveLaneSandbox } = await import(pathToFileURL(source).href) as { resolveLaneSandbox: (options: Record<string, unknown>) => Plan }
+const scripted = vi.hoisted(() => ({ error: false }))
+vi.mock('node:child_process', () => ({ spawn: () => { throw new Error('unexpected child') }, spawnSync: (bin: string, args: string[], options: { env: Record<string, string>, encoding: string, timeout: number, maxBuffer: number }) => {
+  expect(bin.endsWith('/git')).toBe(true)
+  expect(args.slice(0, 1)).toEqual(['-C'])
+  expect(args.slice(2)).toEqual(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'])
+  expect(options).toMatchObject({ encoding: 'utf8', timeout: 10000, maxBuffer: 65536, env: { LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } })
+  expect(Object.keys(options.env).filter(key => key.startsWith('GIT_')).sort()).toEqual(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'])
+  if (scripted.error) return { error: new Error('synthetic git unavailable') }
+  const directory = args[1]!, pointer = join(directory, '.git')
+  if (!existsSync(pointer)) return { status: 128, stderr: 'fatal: not a git repository' }
+  const linked = statSync(pointer).isFile()
+  const gitdir = linked ? readFileSync(pointer, 'utf8').slice(8).trim() : pointer
+  const common = linked ? join(directory, '../repo/.git') : pointer
+  return { status: 0, stdout: `${gitdir}\n${common}\n`, stderr: '' }
+} }))
+vi.resetModules()
+// @ts-expect-error ESM runtime module
+const { resolveLaneSandbox } = await import('../../../../plugin/bin/lib/host/lane-sandbox.mjs')
 const roots: string[] = []
-afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
-// These plans use real host Git paths and Linux mount syntax. Native fallback coverage lives in
-// lane-sandbox.test.ts; a Windows Git path cannot be used as a synthetic Linux mount source.
-
-function git(cwd: string, ...args: string[]) {
-  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-C', cwd, ...args], { encoding: 'utf8' })
-  expect(result.status, result.stderr).toBe(0)
-  return result.stdout.trim()
+class PlanDate extends Date {
+  constructor(value: string | number = 1_700_000_000_000) { super(value) }
+  static now() { return 1_700_000_000_000 }
 }
+beforeEach(() => { vi.stubGlobal('Date', PlanDate) })
+afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { scripted.error = false; vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+// Git discovery is scripted; mount-plan fixtures use only this test's temporary tree.
+
 function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'review-tree-')))
   roots.push(root)
@@ -52,12 +67,12 @@ function plan(f: ReturnType<typeof fixture>, cwd = f.repo, extra = {}) {
     spawnFn: () => ({ kill: () => {}, once: () => {} }), ...extra })
 }
 function initialize(f: ReturnType<typeof fixture>) {
-  git(f.repo, 'init')
+  mkdirSync(join(f.repo, '.git/objects'), { recursive: true })
   const object = join(f.repo, '.git/objects/placeholder')
   writeFileSync(object, 'placeholder history')
   return object
 }
-function masked(p: Plan, target: string) {
+function masked(p: Pick<Plan, 'wrap'>, target: string) {
   const args = p.wrap('/bin/true', [])[1]
   return args.some((flag, i) => flag === '--tmpfs' && (target === args[i + 1] || target.startsWith(`${args[i + 1]}/`)) && args[i + 2] === '--remount-ro')
 }
@@ -74,9 +89,9 @@ it.skipIf(process.platform !== 'linux')('holds back a normal checkout git direct
 })
 it.skipIf(process.platform !== 'linux')('holds back both Git-resolved linked-worktree directories and its pointer file', () => {
   const f = fixture(); initialize(f)
-  git(f.repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '--allow-empty', '-m', 'fixture')
-  const worktree = join(f.root, 'linked'); git(f.repo, 'worktree', 'add', '--detach', worktree)
-  const gitdir = git(worktree, 'rev-parse', '--absolute-git-dir')
+  const worktree = join(f.root, 'linked'); mkdirSync(worktree)
+  const gitdir = join(f.repo, '.git/worktrees/linked'); mkdirSync(gitdir, { recursive: true })
+  writeFileSync(join(worktree, '.git'), `gitdir: ${gitdir}\n`)
   const p = plan(f, worktree)
   try {
     expect(p.withheldPaths).toEqual(expect.arrayContaining([gitdir, join(f.repo, '.git'), join(worktree, '.git')]))
@@ -99,42 +114,12 @@ it.skipIf(process.platform !== 'linux')('keeps a non-git repository plan unchang
 })
 it.skipIf(process.platform !== 'linux')('refuses when Git cannot resolve the history directories', () => {
   const f = fixture(); initialize(f)
-  vi.stubEnv('PATH', join(f.root, 'missing-bin'))
+  scripted.error = true
   expect(() => plan(f)).toThrow('cannot resolve repository git history')
 })
-const bwrapWorks = process.platform === 'linux' && spawnSync('bwrap', ['--ro-bind', '/', '/', '--unshare-all', '--', 'true'], { stdio: 'ignore' }).status === 0
-it.skipIf(!bwrapWorks)('a real bubblewrap child cannot read objects or an explicitly named history file', () => {
-  const f = fixture(); const object = initialize(f)
-  const p = plan(f)
+it('late caller binds through an alias cannot reopen history', () => {
+  const { plan: p, alias } = gitHistoryAliasPlan()
   try {
-    const [command, args] = p.wrap('/bin/cat', [object])
-    const result = spawnSync(command, args, { encoding: 'utf8' })
-    expect(result.status, result.stderr).not.toBe(0)
-    expect(result.stdout).not.toContain('placeholder history')
-    const [probe, probeArgs] = p.wrap('/bin/cat', [join(f.repo, '.git/config')])
-    expect(spawnSync(probe, probeArgs, { encoding: 'utf8' }).status).not.toBe(0)
-    expect(p.unreadable([[object]])).toEqual([{ path: object, reason: null }])
-    expect(p.unreadable([[object]], { exempt: [object] })).toEqual([{ path: object, reason: null }])
-  } finally { p.dispose() }
-})
-it.skipIf(!bwrapWorks)('a real linked-worktree probe cannot read either git directory or its pointer', () => {
-  const f = fixture(); const object = initialize(f)
-  git(f.repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '--allow-empty', '-m', 'fixture')
-  const linked = join(f.root, 'linked'); git(f.repo, 'worktree', 'add', '--detach', linked)
-  const gitdir = git(linked, 'rev-parse', '--absolute-git-dir')
-  const p = plan(f, linked, { paths: { readable: [f.repo] } })
-  try {
-    for (const file of [object, join(gitdir, 'HEAD'), join(linked, '.git')]) {
-      expect(p.unreadable([[file]])).toEqual([{ path: file, reason: null }])
-    }
-  } finally { p.dispose() }
-})
-it.skipIf(!bwrapWorks)('late caller binds through an alias cannot reopen history', () => {
-  const f = fixture(); initialize(f)
-  const alias = join(f.root, 'history-alias'); symlinkSync(join(f.repo, '.git'), alias, 'dir')
-  const p = plan(f, f.repo, { paths: { readable: [alias] } })
-  try {
-    expect(masked(p, join(alias, 'objects/placeholder'))).toBe(true)
-    expect(p.unreadable([[join(alias, 'objects/placeholder')]])).toEqual([{ path: join(alias, 'objects/placeholder'), reason: null }])
+    expect(masked(p, `${alias}/objects/placeholder`)).toBe(true)
   } finally { p.dispose() }
 })

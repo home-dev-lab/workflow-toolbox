@@ -22,19 +22,28 @@ export function claimSuiteSection(root, critical) {
 // Synchronous callers retry briefly. At the bound nothing is removed: the
 // caller gets false and can retry; a dead client's holder remains recoverable.
 export function retrySuiteSection(root, critical, options = {}) {
-  const deadline = performance.now() + (options.releaseMaxMs ?? 3000)
-  const pause = new Int32Array(new SharedArrayBuffer(4))
+  const result = retryWhileBusy(() => claimSuiteSection(root, critical), options)
+  if (result !== RECLAIM_BUSY) return result
+  const line = options.releaseMaxMs === undefined
+    ? 'wt-suite-lock: release section busy after 3 s; holder retained, retry release'
+    : 'wt-suite-lock: release section busy at deadline; holder retained, retry release'
+  if (options.onWait) options.onWait(line)
+  else process.stderr.write(`${line}\n`)
+  return false
+}
+
+// Repeats `attempt` while it answers RECLAIM_BUSY, for at most releaseMaxMs (3 s by default), and
+// returns RECLAIM_BUSY at the bound. `sectionNow` and `sectionPause` are seams for the clock and the
+// 20 ms pause between attempts.
+export function retryWhileBusy(attempt, options = {}) {
+  const now = options.sectionNow ?? (() => performance.now())
+  const pause = options.sectionPause ?? pauseBriefly
+  const deadline = now() + (options.releaseMaxMs ?? 3000)
   while (true) {
-    const result = claimSuiteSection(root, critical)
-    if (result !== RECLAIM_BUSY) return result
-    if (performance.now() >= deadline) {
-      const line = options.releaseMaxMs === undefined
-        ? 'wt-suite-lock: release section busy after 3 s; holder retained, retry release'
-        : 'wt-suite-lock: release section busy at deadline; holder retained, retry release'
-      if (options.onWait) options.onWait(line)
-      else process.stderr.write(`${line}\n`)
-      return false
-    }
-    Atomics.wait(pause, 0, 0, 20)
+    const result = attempt()
+    if (result !== RECLAIM_BUSY || now() >= deadline) return result
+    pause(20)
   }
 }
+
+const pauseBriefly = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }

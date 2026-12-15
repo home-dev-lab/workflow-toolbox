@@ -29,6 +29,65 @@ function omittedExportEntries(stale: string[], testName: string): string[] {
 // suite. The default 20 s cap timed out once under that load (certification c4, 2026-09-18).
 const WHOLE_TREE_SCAN_TIMEOUT_MS = 120_000
 
+describe('derived process-spawning inventory', () => {
+  it('derives the exported sorted inventory from the repository scanner, without committed entries', () => {
+    const source = readFileSync(resolve(root, 'scripts/spawning-test-files.mjs'), 'utf8')
+    expect(source).toMatch(/export const spawningTestFiles = scanSpawningTestFiles\(\)/)
+    expect(spawningTestFiles).toEqual(scanSpawningTestFiles())
+    expect(spawningTestFiles).toEqual([...new Set(spawningTestFiles)].sort())
+  }, WHOLE_TREE_SCAN_TIMEOUT_MS)
+
+  it('rejects a deliberately stale entry for a file that no longer spawns', () => {
+    const fixture = schedulingFixture()
+    try {
+      writeFileSync(resolve(fixture, 'scripts/test/plain.test.ts'), 'export {}')
+      expect(checkSpawningTestFiles(fixture, ['scripts/test/plain.test.ts'])).toEqual({
+        found: [], missing: [], stale: ['scripts/test/plain.test.ts'],
+      })
+    } finally { rmSync(fixture, { recursive: true, force: true }) }
+  })
+
+  it('rejects a spawning file missing from a supplied scheduling list', () => {
+    const fixture = schedulingFixture()
+    try {
+      writeFileSync(resolve(fixture, 'scripts/test/child.test.ts'), "import { spawn } from 'node:child_process'; spawn('node')")
+      expect(checkSpawningTestFiles(fixture, [])).toEqual({
+        found: ['scripts/test/child.test.ts'], missing: ['scripts/test/child.test.ts'], stale: [],
+      })
+    } finally { rmSync(fixture, { recursive: true, force: true }) }
+  })
+})
+
+function schedulingFixture(): string {
+  const fixture = mkdtempSync(resolve(tmpdir(), 'scheduling-inventory-'))
+  for (const dir of ['packages', 'examples/test', 'scripts/test']) mkdirSync(resolve(fixture, dir), { recursive: true })
+  return fixture
+}
+
+describe('derived scheduling consumers', () => {
+  it('keeps the existing project population and ordering from the sorted scanner output', async () => {
+    const config = (await import('../../vitest.config.mts')).default
+    const projects = config.test?.projects as Array<{ test: { name: string; include: string[]; exclude?: string[] } }>
+    const found = scanSpawningTestFiles()
+    expect(projects.find(({ test }) => test.name === 'parallel')!.test.exclude).toEqual(found)
+    expect(projects.find(({ test }) => test.name === 'process-spawning')!.test.include).toEqual(
+      found.filter(file => !file.endsWith('.mjs') && file !== 'packages/build/test/what-is-running.test.ts'),
+    )
+  }, WHOLE_TREE_SCAN_TIMEOUT_MS)
+
+  it('includes independent test additions together without editing a scheduling list', () => {
+    const fixture = schedulingFixture()
+    try {
+      const source = "import { spawn } from 'node:child_process'; spawn('node')"
+      writeFileSync(resolve(fixture, 'scripts/test/z.test.ts'), source)
+      writeFileSync(resolve(fixture, 'scripts/test/a.test.ts'), source)
+      expect(scanSpawningTestFiles(fixture)).toEqual(['scripts/test/a.test.ts', 'scripts/test/z.test.ts'])
+      const entries = scanSpawningTestFiles(fixture)
+      expect(checkSpawningTestFiles(fixture, entries)).toEqual({ found: entries, missing: [], stale: [] })
+    } finally { rmSync(fixture, { recursive: true, force: true }) }
+  })
+})
+
 describe('process-spawning test scheduling', () => {
   it('keeps audited hook and plugin-bin children on bounded imports, including generated fixture source', () => {
     expect(scanNativeHookTestImports()).toEqual([])
@@ -161,5 +220,16 @@ function scanBindingFixture(source: string): string[] {
 describe('process functions destructured from module bindings', () => {
   it.each(bindingCensusCases)('%s', (_name, source, found) => {
     expect(scanBindingFixture(source)).toEqual(found ? ['scripts/test/binding.test.ts'] : [])
+  })
+})
+
+describe('launcher unit and integration scheduling', () => {
+  it.each([
+    ["import { fixture } from './helpers/launcher-unit-fixtures.mjs'; fixture()", false],
+    ["import { test, fresh } from './helpers/launcher-cases.mjs'; fresh()", false],
+    ["import { integrationCases } from './helpers/launcher-cases.mjs'; await integrationCases()", true],
+    ["import { fixture } from './helpers/launcher-unit-fixtures.mjs'; import { spawn } from 'node:child_process'; spawn('node')", true],
+  ])('classifies explicit host entry %s', (source, spawning) => {
+    expect(scanBindingFixture(source)).toEqual(spawning ? ['scripts/test/binding.test.ts'] : [])
   })
 })

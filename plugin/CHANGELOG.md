@@ -5,10 +5,71 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Added
+
+- Gate and suite-lock wrappers route completion to `WT_LAUNCHER_AGENT` through the durable
+  launcher event channel, using the final wrapper exit code. Nested commands do not inherit
+  the recipient; attributed gates also write `.final-exit` beside the child `.exit` artifact.
+
 ### Fixed
 
 - GitHub dispatchers retain the push URL's full `github.com/owner/repo` target and reject conflicting `GH_HOST` values. Cost checks include default-branch `workflow_run` workflows. Dispatches carry a unique `wt_dispatch_id` input rendered as the run name, reject malformed run lists, and revalidate every JSON run-view identity before using it.
 - GitHub workflow dispatchers refuse to push when the repository the push URL reaches is unreadable or not public, or when any workflow file of the pushed commit uses a paid or unresolved runner label; the lane integration checks visibility before merging. A newer dispatch cancels only identified older active runs of the same workflow on the exact same branch, and a failed cancellation is reported without failing the new run.
+- The machine suite lock's holder publication no longer grants twice. An acquirer suspended
+  between creating `holder.json` and writing it now writes through the descriptor that created the
+  file, reads its holder back, and takes the lock only if it is still the published one. Otherwise,
+  or when closing the file failed, the publication stays pending: it is adopted while its `lock.d`
+  is the lock, or once a put-back makes it the lock again, and removed when the acquirer stops
+  waiting. That removal is retried while the
+  lock section is busy, a lock directory is still set aside, moving `lock.d` aside stays busy, or a
+  transient `EPERM`, `EACCES` or `EBUSY` occurs; new attempts start for up to three seconds, and one
+  attempt can run longer while a put-back waits. At that bound, or on any other error, a final line
+  says that the unconfirmed publication may remain. The holder is now serialised before its file is created.
+  On a write error the acquirer only empties and closes its own file through the descriptor that
+  created it; it never removes `holder.json` by name, because by the time it would, a waiter may
+  have reclaimed that `lock.d` and published its own holder there. It then removes `lock.d` only
+  while it is empty, which at worst costs another acquirer one attempt. The emptied file therefore
+  always stays, and the queue waits up to the one-minute bound for a half-created `lock.d`, after
+  which the head waiter reclaims it: a delay of up to a minute, never a second grant.
+  The fix covers acquirers' holder publication; the reservation fence and the static semaphore root
+  fence still write `holder.json` without the read-back.
+- On Windows, a live holder older than `--stale-s` is no longer reclaimed on age alone: the waiter
+  reads the process table and reclaims only when the holder's PID now names a process created more
+  than five seconds after the holder recorded itself (the tolerance absorbs clock differences).
+  `status` no longer reports such a holder as stale, and `release` without `--force` no longer
+  removes it. Waiters from older releases still reclaim by age on Windows.
+- Lane integration on Windows no longer fails to remove its own certification checkout when the temp
+  directory is reached through an 8.3 short path (the checkout path is now canonicalized before Git
+  registers it).
+
+## [0.205.0] - 2026-12-11
+
+### Added
+
+- wave-preparer agent: a read-only check of candidate cards before an orchestrator wave. It returns READY, FIX-FIRST or DROP per card, and marks each of its ten checks done, not done or impossible with evidence, so a READY that rests on an unrun check shows as 'READY (unverified: ...)'. wt-wave-facts.mjs gathers the deterministic facts it reads (board state, labels, Depends-on, definition of done, comment completeness, commit, path and symbol references, ownership, overlaps) from a board export or a live board, read-only.
+
+- `wt-lane` now stops a lane whose model relay refuses every request with HTTP 429, instead of
+  letting it retry until its timeout. After three complete refusals with no upload byte still
+  queued, the lane exits with code 123 and writes a receipt naming the refusals it saw. A 200
+  response, a reject sent before the request body was read, or an upload still in flight keeps
+  the lane running. The observed model helper no longer inherits `NODE_DEBUG`,
+  `NODE_DEBUG_NATIVE` or `NODE_OPTIONS` from its parent.
+
+### Changed
+
+- The always-loaded delegation ladder keeps decision-time directives and points to its at-act companions for envelope costs, routing examples and fence expiry/lifting procedures. Existing directive sentences move verbatim.
+- In a project-scoped view, the pane no longer shows the suite-lock holder line from another
+  project. A liveness record without a worktree is shown only when a lifecycle, lane or spawn
+  record ties it to the project.
+- The lane orphan watcher no longer burns CPU scanning historical host directories for every
+  worktree and supervision slot. Sweeps read host state without creating directories and reuse
+  unchanged record contents. Deleted registered worktrees no longer abort the remaining orphan
+  scan.
+
+### Fixed
+
+- The lane brief gate check accepts commands outside the known gate families when declared in a `sh`, `bash`, `shell`, `zsh` or `console` fence inside `## Gates`, and recognises Bun and `node scripts/` gates in ordinary command lines. Known gates retain their existing checks across the whole fence; split mixed known/custom commands into separate fences. Bun informational and dry-run commands do not qualify. A fenced `pnpm run build` is accepted as an explicit declaration; the same bare line remains refused.
+- Declared shell fences use the first info-string word case-insensitively, so `Bash` and `bash title=x` both declare Bash commands.
 - The lane waiter refuses an explicit `--pid` that no current supervision record carries while another lane pid is recorded (for example the launcher's own pid), and a gone pid while no lane is recorded, with exit 3 and one stderr line naming the recorded pids and a running one to pass. It checks again on every poll until a record carries the pid, so a waiter armed before the launch publishes its record is refused too. A wrong pid never reports another lane's exit. The recorded worker's pid keeps today's behaviour, orphaned and terminating lanes included.
 - The quota watch no longer re-fires a threshold when the reading oscillates by a point around it; a drop smaller than --min-drop (0 to 100, default 5) inside the same reset window is ignored, while its reset deadline is still recorded. Without an account identity (the proxy route) a passed-and-advanced reset deadline is never reported as a RESET.
 - Admission snapshots classify unresolved symlinks before inspecting or copying their targets, so Windows reports `unresolved snapshot symlink` instead of a generic stat error.
@@ -26,17 +87,6 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - `wt-second-opinion` builds its read-only repository snapshot from the files Git tracks, so ignored files such as `.env` are no longer copied when Git is available. The copy refuses sockets, FIFOs, devices and symlinks that point outside the snapshot, and stops at a size, file-count and time budget (256 MB, 10,000 files, 30 s by default).
 - The quota watch no longer reports a one-point dip of a window whose reset time has not changed as a `QUOTA DROP`, and such a dip no longer re-arms a threshold already crossed; a fall of two points or more, or a new reset time, is still reported.
 - `wt-second-opinion` on Windows no longer fails to build its repository snapshot with a Git configuration error: Git now reads an empty private config file instead of the null device, which Git for Windows cannot open.
-### Added
-
-- `wt-lane` now stops a lane whose model relay refuses every request with HTTP 429, instead of
-  letting it retry until its timeout. After three complete refusals with no upload byte still
-  queued, the lane exits with code 123 and writes a receipt naming the refusals it saw. A 200
-  response, a reject sent before the request body was read, or an upload still in flight keeps
-  the lane running. The observed model helper no longer inherits `NODE_DEBUG`,
-  `NODE_DEBUG_NATIVE` or `NODE_OPTIONS` from its parent.
-
-### Fixed
-
 - The What is running pane no longer misses live worktrees when the worktrees directory holds
   thousands of idle entries. The collector now finds live work first, from processes whose
   working directory is inside a worktree and from liveness, lane and suite-lock records. Only
@@ -55,15 +105,32 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   follows them, `key=value` pairs with secret names, credentials in URLs and authorization
   headers are all redacted.
 
-### Changed
+### Quality
 
-- In a project-scoped view, the pane no longer shows the suite-lock holder line from another
-  project. A liveness record without a worktree is shown only when a lifecycle, lane or spawn
-  record ties it to the project.
-- The lane orphan watcher no longer burns CPU scanning historical host directories for every
-  worktree and supervision slot. Sweeps read host state without creating directories and reuse
-  unchanged record contents. Deleted registered worktrees no longer abort the remaining orphan
-  scan.
+Measured on the release tree against the committed baseline (`pnpm quality:delta`). No judge total regressed against that baseline: typecheck, lint, `pnpm quality` and `pnpm quality:delta` exited 0. Against 0.204.0's figures:
+
+- ESLint warnings fell from 651 to 629.
+- Cyclomatic complexity fell from 112 to 82, and cognitive complexity from 101 to 99.
+- The longest function fell from 480 to 284 lines.
+- Knip issues rose from 182 to 189, still under the baseline.
+- Coverage moved up: lines 84.54 % -> 84.91 %, branches 76.51 % -> 76.81 %, functions 87.65 % -> 87.89 %, statements 82.7 % -> 82.99 %.
+
+| Judge | Total before -> after | Delta | Touched files before -> after | Resorbed files |
+|---|---:|---:|---:|---|
+| Cyclomatic complexity | 126 -> 82 | -44 | 114 -> - | - |
+| Cognitive complexity | 268 -> 99 | -169 | 151 -> - | - |
+| Biggest file (lines) | 2719 -> 2655 | -64 | 897 -> 2005 | - |
+| Longest function (lines) | 700 -> 284 | -416 | 477 -> - | - |
+| Max depth | 7 -> 7 | 0 | 6 -> 6 | - |
+| Max params | 7 -> 7 | 0 | 7 -> 7 | - |
+| ESLint warnings | 684 -> 629 | -55 | 33 -> 27 | plugin/hooks/hooks.js |
+| Duplication % | 2.432415513803064 -> 1.7558148850375197 | -0.68 | - -> - | - |
+| Knip issues | 196 -> 189 | -7 | 4 -> 3 | - |
+| Dependency cycles | 2 -> 2 | 0 | - -> - | - |
+| Coverage lines % | 78.61 -> 84.91 | +6.3 | - -> - | - |
+| Coverage branches % | 69.76 -> 76.81 | +7.05 | - -> - | - |
+| Coverage functions % | 80.86 -> 87.89 | +7.03 | - -> - | - |
+| Coverage statements % | 76.5 -> 82.99 | +6.49 | - -> - | - |
 
 ## [0.204.0] - 2026-11-30
 

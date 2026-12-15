@@ -475,6 +475,11 @@ export const PLUGIN_BIN_DOC_DECISIONS: readonly PluginBinDocDecision[] = [
     reason: 'README, privacy, and security docs describe this bundled public quota probe.',
   },
   {
+    script: 'plugin/bin/wt-wave-facts.mjs',
+    status: 'mapped',
+    reason: 'README and the wave-preparer agent document this read-only facts collector, its flags and the facts file the agent reads.',
+  },
+  {
     script: 'plugin/bin/wt-second-opinion.mjs',
     status: 'mapped',
     reason: 'The second-opinion skill documents route selection, detached invocation, output provenance, quota refusal, and the read-only ownership boundary.',
@@ -1093,6 +1098,11 @@ export const DOCS_PROVENANCE: readonly ProvenanceEntry[] = [
     // Bundled quota monitor/probe pair.
     sources: ['plugin/bin/wt-quota-probe.mjs', 'plugin/bin/wt-quota-watch.mjs', 'plugin/bin/lib/quota-route.mjs'],
     docs: ['README.md', 'PRIVACY.md', 'SECURITY.md'],
+  },
+  {
+    // Read-only facts collector the wave-preparer agent reads before an orchestrator wave.
+    sources: ['plugin/bin/wt-wave-facts.mjs', 'plugin/bin/lib/wave-facts.mjs', 'plugin/bin/lib/wave-facts-checks.mjs', 'plugin/bin/lib/wave-facts-cli.mjs', 'plugin/bin/lib/wave-facts-git.mjs', 'plugin/bin/lib/wave-facts-output.mjs', 'plugin/bin/lib/wave-facts-paths.mjs', 'plugin/bin/lib/wave-facts-source.mjs', 'plugin/bin/lib/host/wave-facts.mjs'],
+    docs: ['README.md', 'plugin/agents/wave-preparer.md'],
   },
   {
     // One-call read-only advisor and its automatic provider route.

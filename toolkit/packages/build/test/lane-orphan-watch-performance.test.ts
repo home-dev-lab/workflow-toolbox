@@ -1,18 +1,23 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { files } from '../../../test-support/virtual-file-operations.mjs'
+// @ts-expect-error test-only isolated module adapter
+import { fixedDate, importPlugin } from '../../../test-support/in-process-plugin.mjs'
+const { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } = files
+const tmpdir = () => '/virtual/tmp'
+const Date = fixedDate()
+const process = { platform: 'linux' }
+import { posix, win32 } from 'node:path'
+const { join } = posix
 import { afterEach, expect, it } from 'vitest'
-// @ts-expect-error runtime module
-import { createWatcherRecordReader } from '../../../../plugin/bin/lib/host/lane-watch-records.mjs'
-// @ts-expect-error runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
-// @ts-expect-error runtime module
-import { createLaneRecordCache } from '../../../../plugin/bin/lib/host/lane-record-cache.mjs'
-// @ts-expect-error runtime module
-import { createExitNoticeStore } from '../../../../plugin/bin/lib/host/lane-exit-store.mjs'
+import { isolatedModule } from './helpers/isolated-module.js'
+// @ts-expect-error test-only source adapter
+import { sourceFunctions } from '../../../test-support/source-functions.mjs'
+const { createWatcherRecordReader } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-watch-records.mjs', import.meta.url))
+const { laneHostDir } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url))
+const { createLaneRecordCache } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-record-cache.mjs', import.meta.url))
+const { createExitNoticeStore } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-exit-store.mjs', import.meta.url))
 
 const roots: string[] = []
-// File stamps come from the real clock; a reader one minute later treats them as settled.
+// Virtual file stamps and the reader share one fixed epoch.
 const later = () => Date.now() + 60_000
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture() {
@@ -155,4 +160,35 @@ it('refuses a state root inside a swept worktree or a marked lane worktree', () 
   const own = f.hostDir(f.worktree)
   const marker = (file: string) => (file === join(own, 'worktree') ? f.root : null)
   expect(() => createWatcherRecordReader({ hostDir: f.hostDir, marker }).read([f.worktree]), 'marked worktree').toThrow('inside a lane worktree')
+})
+
+async function windowsHostReader() {
+  const adapter = new URL('../../../test-support/in-process-plugin.mjs', import.meta.url)
+  const { virtualPath } = await import('../../../test-support/virtual-path.mjs')
+  const { builtin } = sourceFunctions(adapter, ['builtin'], { path: win32, virtualPath, pluginRoot: '' })
+  const path = builtin('path', { process: { cwd: () => '/virtual' } })
+  const reader = await isolatedModule(new URL('../../../../plugin/bin/lib/host/lane-watch-records.mjs', import.meta.url), {
+    'node:path': path, 'node:fs': files,
+    './lane-host-dir.mjs': { laneHostDir }, './lane-record-cache.mjs': { createLaneRecordCache },
+  }, { process: { platform: 'linux', getuid: () => 1000 } }) as { createWatcherRecordReader: typeof createWatcherRecordReader }
+  return { ...reader, path }
+}
+
+it('lists the exact virtual state root when the host path module is win32', async () => {
+  const f = fixture(), calls: string[] = []
+  const { createWatcherRecordReader: create, path } = await windowsHostReader()
+  const hostDir = (work: string) => path.join(path.resolve(f.stateRoot), posix.basename(f.hostDir(work)))
+  const reader = create({ hostDir, readdir: (dir: string, options: undefined) => {
+    calls.push(dir); return readdirSync(dir, options)
+  } })
+  reader.read([f.worktree])
+  expect(calls.filter(dir => dir === f.stateRoot), 'a Windows host must list the POSIX virtual root').toHaveLength(1)
+})
+
+it('recognizes virtual worktree markers when the host path module is win32', async () => {
+  const f = fixture(), own = f.hostDir(f.worktree)
+  const { createWatcherRecordReader: create } = await windowsHostReader()
+  const marker = (file: string) => file === join(own, 'worktree') ? f.root : null
+  expect(() => create({ hostDir: f.hostDir, marker }).read([f.worktree]), 'Windows host must preserve the virtual marker path')
+    .toThrow('inside a lane worktree')
 })
