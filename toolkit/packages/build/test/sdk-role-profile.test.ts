@@ -12,10 +12,19 @@ import type * as PilotModule from '../../../../plugin/bin/lib/pilot-runner-core.
 import type * as ExecutorModule from '../../../../plugin/bin/lib/claude-executor-core.mjs'
 
 const fixture = roleProfileFixture(), { process } = fixture
+// Array literals created by the isolated VM keep its realm's Array prototype.
+const Array = class extends globalThis.Array {
+  static [Symbol.hasInstance](value: unknown) { return globalThis.Array.isArray(value) }
+}
 const { resolveContextModeRoot, assertSdkRoleReceipt, composeSdkRoleQueryOptions, prepareSdkRole, skillIsUnlistedByInit } = fixture.load('sdk-role-profile.mjs') as typeof RoleModule
 const { lifecycleCanUseTool } = fixture.load('pilot-runner-core.mjs') as typeof PilotModule
 const { executorCanUseTool } = fixture.load('claude-executor-core.mjs') as typeof ExecutorModule
 afterAll(() => fixture.dispose())
+
+it('registers the import-time diagnostic error listener on the isolated stderr stream', () => {
+  expect(process.stderr.listenerCount('error')).toBe(1)
+  expect(process.stderr.emit('error', new Error('synthetic diagnostic failure'))).toBe(true)
+})
 
 const CONTEXT_PREFIX = 'mcp__plugin_context-mode_context-mode__'
 const CONTEXT_MODE_TOOLS = {

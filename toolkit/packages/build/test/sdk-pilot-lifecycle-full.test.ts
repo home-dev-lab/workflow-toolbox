@@ -38,6 +38,18 @@ afterEach(() => {
   delete process.env.WT_FULL_COUNTS
 })
 
+it('stamps gate receipts from the fixture clock despite fractional lane mtimes', async () => {
+  const worktree = root()
+  const lane = join(worktree, '.lane', 'tdd-run.log')
+  writeFileSync(lane, 'lane\n')
+  fs.utimesSync(lane, 1_797_120_000.123456, 1_797_120_000.123456)
+  const log = join(worktree, '.lane', 'typecheck.log')
+  const expected = Date.now() + 20
+  expect(await writePassingGate({ log, root: worktree })).toBe(0)
+  expect(readFileSync(log, 'utf8')).toBe('gate\n')
+  expect(statSync(log).mtimeMs).toBe(expected)
+})
+
   it.each([true, false])('SDK quality plan proof lock: follows the current quality declaration %s', async (declared) => {
     const lifecycle = fullLifecycle()
     if (declared) { mkdirSync(join(lifecycle.root, 'toolkit')); writeFileSync(join(lifecycle.root, 'toolkit', 'package.json'), JSON.stringify({ scripts: { quality: 'true' } })) }
@@ -1293,7 +1305,7 @@ async function runCriticRounds(rounds: Array<string[] | null>) {
 }
 async function writePassingGate({ log, root }: { log: string, root: string }) {
   expect(log.startsWith(join(root, '.lane'))).toBe(true)
-  const laneMtime = Math.max(0, ...[...fixture.entries].filter(([name]) => /-run(?:\..+)?\.log$/.test(name)).map(([, entry]) => entry.mtimeMs))
+  const laneMtime = Date.now() // The fixture clock, not a fractional kernel timestamp.
   writeFileSync(log, 'gate\n')
   fs.utimesSync(log, new Date(laneMtime + 20), new Date(laneMtime + 20))
   expect(statSync(log).mtimeMs - laneMtime).toBe(20)
