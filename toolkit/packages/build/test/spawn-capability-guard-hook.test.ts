@@ -15,7 +15,7 @@
 // read-only brief gets routed around, and a routed-around guard protects nothing — so "allows a
 // brief that merely NAMES a path to read" is a load-bearing assertion, not padding.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { spawnSync as realSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
+import { privatePluginCli } from './helpers/private-plugin-cli.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-spawn-capability-guard-hook.mjs')
@@ -31,6 +32,12 @@ const PLUGIN_AGENTS = join(REPO_ROOT, 'plugin/agents')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
 const roots: string[] = []
+function spawnSync(command: string, args: string[], options: { input: string; encoding: 'utf8'; timeout?: number }) {
+  if (args[0] !== HOOK) return realSpawnSync(command, args, options)
+  expect(command).toBe(process.execPath)
+  const cwd = projectWithAgent('unused', 'tools: Read')
+  return privatePluginCli(HOOK, { input: options.input, cwd })
+}
 afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
 })
@@ -48,12 +55,11 @@ function projectWithAgent(name: string, frontmatter: string, body = 'body'): str
 function run(payload: unknown, cwd: string, mode = 'enforce') {
   const journal = mkdtempSync(join(tmpdir(), 'wt-capability-journal-'))
   roots.push(journal)
-  const res = spawnSync(process.execPath, [HOOK], {
+  const res = privatePluginCli(HOOK, {
     input: JSON.stringify(payload),
-    encoding: 'utf8',
+    cwd,
     // Point the user-level resolution root at an empty dir so only the fixture can match.
     env: {
-      ...process.env,
       CLAUDE_CONFIG_DIR: join(cwd, '.nonexistent-config'),
       WT_GUARD_JOURNAL_DIR: journal,
       WT_GUARD_JOURNAL_TEST_ORIGIN: '1',

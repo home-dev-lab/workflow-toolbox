@@ -21,7 +21,7 @@ function renameRequire(context) {
 
 
 /** Execute the complete entry module, with explicit imports and a private process object. */
-export function inProcessCli(url, { args = [], modules, globals = {}, env = {}, platform = 'linux', source }) {
+export function inProcessCli(url, { args = [], modules, globals = {}, env = {}, platform = 'linux', source, cwd = '/fixture' }) {
   const filename = fileURLToPath(url)
   const input = (source ?? readFileSync(url, 'utf8'))
     .replaceAll('import.meta.url', JSON.stringify(String(url)))
@@ -32,7 +32,7 @@ export function inProcessCli(url, { args = [], modules, globals = {}, env = {}, 
   const process = {
     get exitCode() { return result.status }, set exitCode(value) { result.status = value },
     argv: ['node', filename, ...args], env, platform, pid: 41, ppid: 7, execPath: '/fixture/node',
-    cwd: () => '/fixture',
+    cwd: () => cwd,
     stdout: { write: value => { result.stdout += value } },
     stderr: { write: value => { result.stderr += value } },
     exit: status => { result.status = status; throw stopped },
