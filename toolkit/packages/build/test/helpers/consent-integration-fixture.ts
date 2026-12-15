@@ -45,8 +45,17 @@ async function launch(f: Launch) {
     './lib/host/entry-guard.mjs': { isInvokedDirectly: () => false } },
   { process, Date: Clock, setImmediate: (fn: () => void) => fn(), console }).load(entry)
   const status = await (api.main as (options: object) => Promise<number>)({ argv: [
-    '--dir', f.project, '--model', 'openai/gpt-5.6-luna', '--brief', f.brief, ...f.extra] })
+    '--dir', f.project, '--model', await defaultLaneModel(), '--brief', f.brief, ...f.extra] })
   return { stdout, stderr, status }
+}
+
+// The launch needs one allowed lane model; it comes from the single defaults module, never a literal here.
+async function defaultLaneModel() {
+  const defaults = new URL('../../../../../plugin/bin/lib/executor-defaults.mjs', import.meta.url)
+  const { DEFAULT_LANE_MODELS } = (await import(defaults.href)) as { DEFAULT_LANE_MODELS: readonly string[] }
+  const [model] = DEFAULT_LANE_MODELS
+  assert.ok(model, 'executor-defaults.mjs exports no default lane model')
+  return model
 }
 
 function launchModules(f: Launch) {

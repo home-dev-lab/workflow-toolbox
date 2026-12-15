@@ -8,6 +8,7 @@ import { announceUnsandboxedLane, LaneSandboxRefusal, resolveLaneSandbox } from 
 import { requestNamedPaths, requestDirectoryNote, requestPathRefusal, unreadEscape } from './host/second-opinion-request-paths.mjs'
 import { classifyProviderRefusal, createModelTracker, modelWarnings } from './model-fallback-core.mjs'
 import { quoteRemedyWord } from './remedy-quote.mjs'
+import { resolveWorkflowToolboxOption } from './plugin-options.mjs'
 
 const CODEX_OUTPUT_LIMIT_BYTES = 64 * 1024 * 1024
 // The Claude fallback always runs Opus at xhigh; the caller's --effort drives only the Astra route.
@@ -231,7 +232,7 @@ function superviseCodex(state, maxOutputBytes) {
 function runCodex({ companion, cwd, effort, request, namedPaths = [], env, signal, adapter, maxOutputBytes = CODEX_OUTPUT_LIMIT_BYTES, resolveSandbox = resolveLaneSandbox }) {
   if (signal?.aborted) return Promise.resolve({ status: 1, stdout: '', stderr: 'Codex companion launch aborted before spawn.\n', cleanup: [], interrupted: signal.reason })
   const ownership = adapter.createCodexBrokerOwnership(env)
-  const companionArgs = [companion, 'task', '--fresh', '--model', 'gpt-6-astra', '--effort', effort, request]
+  const companionArgs = [companion, 'task', '--fresh', '--model', resolveWorkflowToolboxOption('second_opinion_model', { env }).value, '--effort', effort, request]
   const state = codexLifecycle(ownership, signal)
   try {
     const refusal = launchCodex(state, { companion, companionArgs, cwd, namedPaths, env, adapter, resolveSandbox })
@@ -361,7 +362,7 @@ function opusStream(query, options, request, env) {
   return query({
     prompt: secondOpinionPrompt(options, request, 'opus'),
     options: {
-      model: 'opus',
+      model: resolveWorkflowToolboxOption('second_opinion_claude_model', { env }).value,
       effort: OPUS_EFFORT,
       cwd: options.repo,
       tools: ['Read', 'Glob', 'Grep'],
@@ -404,7 +405,7 @@ async function runOpusOpinion(options, dependencies, env, request) {
 
   let answer = ''
   let failed = false
-  const modelTracker = createModelTracker('opus', env)
+  const modelTracker = createModelTracker(resolveWorkflowToolboxOption('second_opinion_claude_model', { env }).value, env)
   try {
     const stream = opusStream(query, options, request, env)
     for await (const message of stream) {

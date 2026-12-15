@@ -5,6 +5,17 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Changed
+
+- Declare the configurable-model default migrations: verifier first attempt and retry move
+  from `openai/gpt-6-sol` to `openai/gpt-6.1-sol`; observer and envelope interception move
+  from retired `openai/gpt-5.4` to `openai/gpt-6-luna`; the directory-spelling probe moves
+  from retired `openai/gpt-5` to the envelope default, `openai/gpt-6-luna`.
+- Astra defaults move from `gpt-6-astra` to `gpt-6.3-astra` for second opinions, and from
+  `openai/gpt-6-astra` to `openai/gpt-6.3-astra` for executor review, refutation, and hard
+  critic roles. The default lane allow-list adds `openai/gpt-6.3-astra` while retaining
+  previously allowed explicit model selections. Implementation remains on `openai/gpt-6.1-sol`.
+
 ### Added
 
 - Gate and suite-lock wrappers route completion to `WT_LAUNCHER_AGENT` through the durable
@@ -13,6 +24,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- Envelope retries preserve an explicit `--fallback-model` when a repeated trailing flag
+  has no value; the configured fallback applies only when no value was supplied.
 - GitHub dispatchers retain the push URL's full `github.com/owner/repo` target and reject conflicting `GH_HOST` values. Cost checks include default-branch `workflow_run` workflows. Dispatches carry a unique `wt_dispatch_id` input rendered as the run name, reject malformed run lists, and revalidate every JSON run-view identity before using it.
 - GitHub workflow dispatchers refuse to push when the repository the push URL reaches is unreadable or not public, or when any workflow file of the pushed commit uses a paid or unresolved runner label; the lane integration checks visibility before merging. A newer dispatch cancels only identified older active runs of the same workflow on the exact same branch, and a failed cancellation is reported without failing the new run.
 - The machine suite lock's holder publication no longer grants twice. An acquirer suspended
