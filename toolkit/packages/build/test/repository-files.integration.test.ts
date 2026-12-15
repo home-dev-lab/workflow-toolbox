@@ -18,11 +18,28 @@ it('enumerates tracked plus untracked checkout bytes exactly like the Git surfac
     writeFileSync(join(root, 'untracked.txt'), 'fixture'); writeFileSync(join(root, 'temp.cache'), 'ignored')
     const expected = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0')
       .filter((name) => name && name !== 'gone.txt').sort()
-    expect(repositoryFiles(root)).toEqual(expected)
+    expect(repositoryFiles(root, true)).toEqual(expected)
     expect(repositoryFiles(root, false)).toEqual(['.gitignore', 'forced.cache', 'tracked.txt', 'unicode-é.txt'])
     git(['update-index', '--index-version=3'])
-    expect(repositoryFiles(root)).toEqual(expected)
+    expect(repositoryFiles(root, true)).toEqual(expected)
     git(['update-index', '--index-version=4'])
-    expect(repositoryFiles(root)).toEqual(expected)
+    expect(repositoryFiles(root, true)).toEqual(expected)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('scans only tracked surfaces by default, excluding untracked generated files', () => {
+  const root = mkdtempSync(join(tmpdir(), 'repository-files-'))
+  const env = { HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+  const git = (args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', env })
+  try {
+    git(['init', '-q'])
+    writeFileSync(join(root, '.gitignore'), '.claude-plugin/types/\n')
+    writeFileSync(join(root, 'tracked.txt'), 'fixture')
+    git(['add', '.'])
+    const generated = join(root, 'plugin/.claude-plugin/types/probe')
+    mkdirSync(generated, { recursive: true })
+    writeFileSync(join(generated, 'index.d.ts'), 'export interface Probe {}\n')
+    writeFileSync(join(root, 'untracked.txt'), 'fixture')
+    expect(repositoryFiles(root)).toEqual(['.gitignore', 'tracked.txt'])
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

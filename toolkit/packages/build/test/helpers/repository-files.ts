@@ -20,7 +20,7 @@ function pathPrefix(index: Buffer, offset: number) {
 }
 
 // Static surface guards inspect checkout bytes, without starting Git or reading global config.
-// Ignored build/state trees are outside the shipped surface; tracked files remain included.
+// Tracked surfaces are the default; callers can explicitly include untracked checkout bytes.
 function indexPaths(root: string) {
   const index = readFileSync(indexFile(root))
   if (index.toString('ascii', 0, 4) !== 'DIRC') throw new Error('invalid repository index')
@@ -76,7 +76,7 @@ function untrackedPaths(root: string, directory = '', inherited: string[] = []):
   })
 }
 
-export function repositoryFiles(root: string, includeUntracked = true) {
+export function repositoryFiles(root: string, includeUntracked = false) {
   const tracked = indexPaths(root)
   const files = includeUntracked ? [...new Set([...tracked, ...untrackedPaths(root)])] : tracked
   return files.filter((path) => existsSync(join(root, path))).sort()
