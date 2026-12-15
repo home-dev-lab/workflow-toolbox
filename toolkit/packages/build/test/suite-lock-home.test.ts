@@ -1,11 +1,11 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir, userInfo } from 'node:os'
-import { dirname, join, resolve, win32 } from 'node:path'
+import { tmpdir } from 'node:os'
+import path, { join, resolve, win32 } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
-
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { artifactStateDir } from '../../../../plugin/bin/lib/artifact-server.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const LOCK = new URL('../../../../plugin/bin/lib/suite-lock.mjs', import.meta.url).href
 const ARTIFACT = new URL('../../../../plugin/bin/lib/artifact-server.mjs', import.meta.url).href
@@ -20,86 +20,102 @@ function privateHome(): string {
   return root
 }
 
-function probe<T = string>(options: Record<string, unknown> = {}, setup = '', expression = `lock.suiteLeaseDomain(${JSON.stringify(options)})`) {
+function probe(options: Record<string, unknown> = {}, account?: unknown) {
   const home = privateHome()
-  const source = `import os from 'node:os'; import {syncBuiltinESMExports} from 'node:module';
-    ${setup}; syncBuiltinESMExports(); const lock = await import(${JSON.stringify(LOCK)});
-    try { console.log(JSON.stringify({root: ${expression}})) }
-    catch (error) { console.log(JSON.stringify({code: error.code, message: error.message, cause: error.cause?.message})) }`
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
-    encoding: 'utf8', timeout: 10_000,
-    env: { ...process.env, HOME: home, USERPROFILE: home, WT_SUITE_LOCK_DIR: '', XDG_STATE_HOME: '', LOCALAPPDATA: '', WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' },
+  const process = Object.assign(new EventEmitter(), { env: { HOME: home, USERPROFILE: home },
+    platform: 'linux', pid: 4242, argv: ['node', 'fixture'], cwd: () => home,
+    stderr: new EventEmitter(), stdout: new EventEmitter() })
+  const os = { tmpdir: () => home, homedir: () => home, userInfo: () => {
+    if (account instanceof Error) throw account
+    return { homedir: account === undefined ? join(home, 'account') : account }
+  } }
+  const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': os,
+    'node:path': { ...path, resolve: (...parts: string[]) => path.resolve(home, ...parts) } }, {
+    process, Date: class extends Date { static override now() { return 1_800_000_000_000 } },
   })
-  expect(result.status, result.stderr).toBe(0)
-  return { home, value: JSON.parse(result.stdout.trim()) as { root?: T; code?: string; message?: string; cause?: string } }
+  const load = (url: string) => sandbox.load(fileURLToPath(url))
+  const lock = load(LOCK)
+  let value: { root?: unknown; code?: string; message?: string; cause?: string }
+  try { value = { root: (lock.suiteLeaseDomain as (options: object) => string)(options) } }
+  catch (error) {
+    const failure = error as Error & { code: string; cause?: Error }
+    value = { code: failure.code, message: failure.message, cause: failure.cause?.message }
+  }
+  return { home, value, lock, load }
 }
 
+const expectedRoot = (home: string, platform: string) => platform === 'darwin'
+  ? join(home, 'Library', 'Application Support', 'wt-suite-lock')
+  : platform === 'win32' ? join(home, 'AppData', 'Local', 'wt-suite-lock') : join(home, '.local', 'state', 'wt-suite-lock')
+
 describe('suite lock OS home resolution', () => {
-  it('keeps the real user lock root when HOME and USERPROFILE are pinned to a temporary directory', () => {
-    const expected = join(dirname(artifactStateDir({}, userInfo().homedir)), 'wt-suite-lock')
-    const { home, value } = probe<string[]>({}, '', '[lock.suiteLeaseDomain(), lock.readSuiteLock().root, lock.readSuiteLockStatus().root]')
-    expect(value.root, 'HOME-pinned gates must use the real user suite lock for domain, read and status').toEqual([expected, expected, expected])
-    for (const root of value.root!) expect(root).not.toContain(home)
+  it('keeps the account lock root when HOME and USERPROFILE are pinned to another directory', () => {
+    const { home, value, lock } = probe()
+    const expected = join(home, 'account', '.local', 'state', 'wt-suite-lock')
+    expect(value.root).toBe(expected)
+    for (const name of ['readSuiteLock', 'readSuiteLockStatus']) {
+      expect((lock[name] as () => { root: string })().root, 'HOME-pinned gates must use the account root').toBe(expected)
+    }
   })
 
   it.each(['linux', 'darwin', 'win32'])('uses OS user information rather than caller home variables on %s', (platform) => {
     const realHome = privateHome()
-    const { value } = probe({ env: { HOME: '/caller-home', USERPROFILE: '/caller-profile' }, platform }, `os.userInfo = () => ({homedir: ${JSON.stringify(realHome)}})`)
-    expect(value.root).toBe(join(dirname(artifactStateDir({}, realHome, platform)), 'wt-suite-lock'))
+    const { value } = probe({ env: { HOME: '/caller-home', USERPROFILE: '/caller-profile' }, platform }, realHome)
+    expect(value.root).toBe(expectedRoot(realHome, platform))
   })
 
   it('names an unavailable OS home instead of falling back to a caller-controlled HOME', () => {
-    const { value } = probe({}, 'os.userInfo = () => { throw new Error("no account entry") }')
+    const { value } = probe({}, new Error('no account entry'))
     expect(value.code).toBe('WT_SUITE_LOCK_HOME_UNAVAILABLE')
     expect(value.message).toContain('WT_SUITE_LOCK_DIR=<shared-directory> wt-suite-lock run -- <command>')
     expect(value.cause).toBe('no account entry')
   })
 
   it.each(['', 'relative-home', null])('refuses an invalid OS home (%s) without a plausible fallback', (home) => {
-    expect(probe({}, `os.userInfo = () => ({homedir: ${JSON.stringify(home)}})`).value.code).toBe('WT_SUITE_LOCK_HOME_UNAVAILABLE')
+    expect(probe({}, home).value.code).toBe('WT_SUITE_LOCK_HOME_UNAVAILABLE')
   })
 })
 
 describe('suite lock OS home resolution — overrides', () => {
   it.each(['linux', 'darwin', 'win32'])('keeps WT_SUITE_LOCK_DIR first and does not require OS home on %s', (platform) => {
     const root = privateHome()
-    const { value } = probe({ env: { WT_SUITE_LOCK_DIR: root, XDG_STATE_HOME: '/other-state', LOCALAPPDATA: '/other-local' }, platform }, 'os.userInfo = () => { throw new Error("unavailable") }')
+    const { value } = probe({ env: { WT_SUITE_LOCK_DIR: root, XDG_STATE_HOME: '/other-state', LOCALAPPDATA: '/other-local' }, platform }, new Error('unavailable'))
     expect(value.root).toBe(resolve(root))
   })
 
   it.each(['linux', 'darwin', 'win32'])('preserves deliberate XDG_STATE_HOME without OS home on %s', (platform) => {
     const state = privateHome()
-    const { value } = probe({ env: { XDG_STATE_HOME: state, LOCALAPPDATA: '/other-local' }, platform }, 'os.userInfo = () => { throw new Error("unavailable") }')
+    const { value } = probe({ env: { XDG_STATE_HOME: state, LOCALAPPDATA: '/other-local' }, platform }, new Error('unavailable'))
     expect(value.root).toBe(join(state, 'wt-suite-lock'))
   })
 
   it('preserves LOCALAPPDATA on Windows without OS home', () => {
     const state = privateHome()
-    const { value } = probe({ env: { LOCALAPPDATA: state }, platform: 'win32' }, 'os.userInfo = () => { throw new Error("unavailable") }')
+    const { value } = probe({ env: { LOCALAPPDATA: state }, platform: 'win32' }, new Error('unavailable'))
     expect(value.root).toBe(join(state, 'wt-suite-lock'))
   })
 
   it.each(['linux', 'darwin', 'win32'])('ignores relative XDG_STATE_HOME on %s', (platform) => {
     const realHome = privateHome()
-    const { value } = probe({ env: { XDG_STATE_HOME: 'state' }, platform }, `os.userInfo = () => ({homedir: ${JSON.stringify(realHome)}})`)
-    expect(value.root, 'relative XDG state must fall back to the account default').toBe(join(dirname(artifactStateDir({}, realHome, platform)), 'wt-suite-lock'))
+    const { value } = probe({ env: { XDG_STATE_HOME: 'state' }, platform }, realHome)
+    expect(value.root, 'relative XDG state must fall back to the account default').toBe(expectedRoot(realHome, platform))
   })
 
   it('falls through relative XDG_STATE_HOME to absolute LOCALAPPDATA on Windows', () => {
     const state = privateHome()
-    const { value } = probe({ env: { XDG_STATE_HOME: 'state', LOCALAPPDATA: state }, platform: 'win32' }, 'os.userInfo = () => { throw new Error("unavailable") }')
+    const { value } = probe({ env: { XDG_STATE_HOME: 'state', LOCALAPPDATA: state }, platform: 'win32' }, new Error('unavailable'))
     expect(value.root).toBe(join(state, 'wt-suite-lock'))
   })
 })
 
 describe('suite lock OS home resolution — consumers', () => {
   it('keeps the artifact server following its existing HOME contract', () => {
-    const { home, value } = probe({}, '', `(await import(${JSON.stringify(ARTIFACT)})).artifactStateDir({})`)
-    expect(value.root).toBe(artifactStateDir({}, home))
+    const { home, load } = probe()
+    expect((load(ARTIFACT).artifactStateDir as (env: object) => string)({})).toBe(join(home, '.local', 'state', 'wt-artifact-server'))
   })
 
   it('resolves a broker domain without any OS home lookup', () => {
-    const { value } = probe({ env: { WT_SUITE_LOCK_BROKER: '/lane/lock/broker.sock' } }, 'os.userInfo = () => { throw new Error("unavailable") }')
+    const { value } = probe({ env: { WT_SUITE_LOCK_BROKER: '/lane/lock/broker.sock' } }, new Error('unavailable'))
     expect(value.root).toBe('broker:/lane/lock/broker.sock')
   })
 })
@@ -119,17 +135,12 @@ describe('suite lock Windows writable preflight', () => {
     [{ WT_SUITE_LOCK_DIR: 'D:\\lock', XDG_STATE_HOME: 'D:\\xdg' }, 'D:\\lock'],
   ])('agrees with the shared resolver under Windows path semantics: %j', (overrides, expected) => {
     const env = { HOME: accountHome, USERPROFILE: accountHome, ...overrides }
-    const expression = `await (async () => {
-      const {laneWritableForLaunch} = await import(${JSON.stringify(SANDBOX)});
-      const env = ${JSON.stringify(env)};
-      const writable = laneWritableForLaunch({cwd: 'C:\\\\work\\\\tree', env, optionEnv: {}, platform: 'win32', fs: {realpath: () => null, readText: () => null}});
-      return {actual: writable(${JSON.stringify(win32.join(expected, 'holder.json'))}), obsolete: writable('C:\\\\private\\\\AppData\\\\Local\\\\wt-suite-lock\\\\holder.json')};
-    })()`
-    const setup = `os.userInfo = () => ({homedir: ${JSON.stringify(accountHome)}})`
-    const { value } = probe<{ actual: boolean; obsolete: boolean }>({}, setup, expression)
-    expect(value.code, value.message).toBeUndefined()
-    expect(value.root, 'preflight must admit the real lock and reject the private lock').toEqual({ actual: true, obsolete: false })
-    const resolved = probe({}, setup, `(await import(${JSON.stringify(RESOLVER)})).suiteLockDir(${JSON.stringify(env)}, undefined, 'win32', (await import('node:path')).win32)`)
-    expect(resolved.value.root).toBe(expected)
+    const { load } = probe({}, accountHome)
+    const writable = (load(SANDBOX).laneWritableForLaunch as (options: object) => (file: string) => boolean)({
+      cwd: 'C:\\work\\tree', env, optionEnv: {}, platform: 'win32', fs: { realpath: () => null, readText: () => null },
+    })
+    expect({ actual: writable(win32.join(expected, 'holder.json')), obsolete: writable('C:\\private\\AppData\\Local\\wt-suite-lock\\holder.json') },
+      'preflight must admit the account lock and reject the private lock').toEqual({ actual: true, obsolete: false })
+    expect((load(RESOLVER).suiteLockDir as (...args: unknown[]) => string)(env, undefined, 'win32', win32)).toBe(expected)
   })
 })
