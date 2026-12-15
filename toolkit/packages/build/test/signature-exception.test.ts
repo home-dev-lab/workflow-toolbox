@@ -1,13 +1,23 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FixtureDate, privatePluginCli } from './helpers/private-plugin-cli.js'
 // @ts-expect-error plain ESM fixture also used by node end-to-end probes
 import { attestation, exceptionFixture, signingOwner } from './helpers/atrium-attestation-fixture.mjs'
 // @ts-expect-error plugin runtime module
-import { authorizationDestination, exceptionStatement, findOwnerException, pinOwnerKey, PIN_STATEMENT } from '../../../../plugin/bin/lib/signature-exception.mjs'
+import type * as Signature from '../../../../plugin/bin/lib/signature-exception.mjs'
 // @ts-expect-error plugin runtime module
 import { signatureCheckResult } from '../../../../plugin/bin/lib/signature-check-result.mjs'
+
+const { authorizationDestination, exceptionStatement, findOwnerException, pinOwnerKey } = privatePluginCli(
+  fileURLToPath(new URL('../../../../plugin/bin/lib/signature-exception.mjs', import.meta.url)),
+  { cwd: '/fixture' },
+).exports as typeof Signature
+const PIN_STATEMENT = 'workflow-toolbox: pin the signing key of this answer as the owner key for signature exceptions'
+beforeEach(() => { vi.stubGlobal('Date', FixtureDate) })
+afterEach(() => { vi.unstubAllGlobals() })
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -184,5 +194,25 @@ describe('signed owner signature exception pinning and destinations', () => {
     expect(authorizationDestination('ssh://git@example.invalid/Team/Repo')).not.toBe(target.destination)
     expect(authorizationDestination('.', f.root)).toBe(authorizationDestination(f.root))
     for (const url of ['x::abc', 'ssh://host/a?b', './absent']) expect(() => authorizationDestination(url, f.root)).toThrow('unmeasurable-destination')
+  })
+})
+
+describe('signature exception production defaults under explicit host inputs', () => {
+  it('uses the module clock when preview, consume and pin omit now', () => {
+    const f = fixture()
+    f.relay(f.answer)
+    expect(findOwnerException({ statement, config: f.config }).opened).toBeTruthy()
+    expect(findOwnerException({ statement, config: f.config, consume: true }).opened).toBeTruthy()
+    const claim = JSON.parse(readFileSync(join(f.config.exceptionStateDir, 'claims', `${f.answer.request_id}.json`), 'utf8'))
+    expect(claim.at).toBe('2026-08-02T12:00:00.000Z')
+    rmSync(f.config.ownerKeysFile)
+    const answer = attestation(PIN_STATEMENT, f.owner)
+    expect(pinOwnerKey({ config: f.config, answer }).pinned.pinnedAt).toBe('2026-08-02T12:00:00.000Z')
+  })
+
+  it('resolves an omitted base directory through the private process cwd', () => {
+    const f = fixture()
+    const module = privatePluginCli(fileURLToPath(new URL('../../../../plugin/bin/lib/signature-exception.mjs', import.meta.url)), { cwd: f.root }).exports as typeof Signature
+    expect(module.authorizationDestination('.')).toBe(f.root)
   })
 })

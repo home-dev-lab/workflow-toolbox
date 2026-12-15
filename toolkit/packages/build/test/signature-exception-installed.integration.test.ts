@@ -1,3 +1,4 @@
+// Integration: real Git installation, pre-push execution, remote rejection, and pinned dependency integrity are the purpose.
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'

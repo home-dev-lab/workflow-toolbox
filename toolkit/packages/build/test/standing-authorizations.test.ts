@@ -1,4 +1,4 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { privatePluginCli } from './helpers/private-plugin-cli.js'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,10 +23,10 @@ function root(tag: string) {
 }
 
 function runHook(cwd: string, message: string, journal: string) {
-  return spawnSync(process.execPath, [HOOK], {
+  return privatePluginCli(HOOK, {
     input: JSON.stringify({ hook_event_name: 'Stop', cwd, session_id: 'standing-auth-test', last_assistant_message: message }),
-    encoding: 'utf8',
-    env: { ...process.env, WT_GUARD_JOURNAL_DIR: journal },
+    cwd,
+    env: { WT_GUARD_JOURNAL_DIR: journal },
   })
 }
 
