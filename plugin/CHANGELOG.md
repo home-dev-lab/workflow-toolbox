@@ -60,6 +60,32 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   directory is reached through an 8.3 short path (the checkout path is now canonicalized before Git
   registers it).
 
+### Quality
+
+Against 0.205.0's figures:
+
+- ESLint warnings rose from 629 to 638.
+- Knip issues fell from 189 to 185.
+- Cyclomatic complexity (82), cognitive complexity (99) and the longest function (284 lines) are unchanged.
+- Coverage lines rose from 84.91 % to 85.09 %, branches from 76.81 % to 77.05 % and statements from 82.99 % to 83.36 %; functions fell from 87.89 % to 87.27 %.
+
+| Judge | Total before -> after | Delta | Touched files before -> after | Resorbed files |
+|---|---:|---:|---:|---|
+| Cyclomatic complexity | 126 -> 82 | -44 | 51 -> - | - |
+| Cognitive complexity | 268 -> 99 | -169 | - -> - | - |
+| Biggest file (lines) | 2719 -> 2655 | -64 | 567 -> 703 | - |
+| Longest function (lines) | 700 -> 284 | -416 | - -> - | - |
+| Max depth | 7 -> 7 | 0 | - -> - | - |
+| Max params | 7 -> 7 | 0 | 7 -> 7 | - |
+| ESLint warnings | 684 -> 638 | -46 | - -> - | - |
+| Duplication % | 2.432415513803064 -> 1.7466842884752043 | -0.69 | 80 -> - | - |
+| Knip issues | 196 -> 185 | -11 | 3 -> 4 | - |
+| Dependency cycles | 2 -> 2 | 0 | - -> - | - |
+| Coverage lines % | 78.61 -> 85.09 | +6.48 | - -> - | - |
+| Coverage branches % | 69.76 -> 77.05 | +7.29 | - -> - | - |
+| Coverage functions % | 80.86 -> 87.27 | +6.41 | - -> - | - |
+| Coverage statements % | 76.5 -> 83.36 | +6.86 | - -> - | - |
+
 ## [0.205.0] - 2026-12-11
 
 ### Added
