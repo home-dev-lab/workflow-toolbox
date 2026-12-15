@@ -1,9 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime module
-import { fixture, fingerprint, repository, sweepModule } from '../../../test-support/worktree-sweep-fixture.mjs'
+import { fingerprint, sweepModule } from '../../../test-support/worktree-sweep-fixture.mjs'
+// @ts-expect-error runtime module
+import { createProcfs } from '../../../../plugin/bin/lib/host/procfs.mjs'
+// @ts-expect-error runtime module
+import * as scanner from '../../../../plugin/bin/lib/worktree-sweep/scan.mjs'
 const url = sweepModule('bin/lib/worktree-sweep/trigger.mjs')
 const hooks = await import(/* @vite-ignore */ url).catch(() => null)
 const workerUrl = sweepModule('bin/lib/worktree-sweep/worker.mjs')
@@ -12,13 +16,35 @@ const stateUrl = sweepModule('bin/lib/worktree-sweep/state.mjs')
 const state = await import(/* @vite-ignore */ stateUrl).catch(() => null)
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
-function setup() { const f = fixture(execFileSync(process.platform === 'win32' ? 'where.exe' : 'which', ['git'], { encoding: 'utf8' }).trim().split(/\r?\n/)[0]); roots.push(f.root); return f }
+function setup() {
+  const root = mkdtempSync(join(tmpdir(), 'sweep-hooks-')); roots.push(root)
+  const project = join(root, 'project'); const procRoot = join(root, 'proc')
+  mkdirSync(join(project, '.claude', 'worktrees'), { recursive: true }); mkdirSync(join(procRoot, 'self'), { recursive: true })
+  const now = Date.UTC(2035, 0, 1)
+  const env = { HOME: root, XDG_STATE_HOME: join(root, 'state'), WT_SWEEP_PROC_ROOT: procRoot }
+  return { root, project, env, now, procfs: createProcfs({ root: procRoot, platform: 'linux' }) }
+}
+function repository(f: ReturnType<typeof setup>) {
+  mkdirSync(join(f.project, '.claude', 'worktrees', 'clean'))
+}
+
+// Keep the real public worker and native private-directory IO; replace only its scanner and clock.
+function reportWorker(project: string, stateDir: string, env: Record<string, string>) {
+  vi.useFakeTimers({ now: Date.UTC(2035, 0, 1), toFake: ['Date'] })
+  const scanProject = vi.spyOn(scanner, 'scanProject').mockImplementation(({ project: selected, env: received }: { project: string; env: Record<string, string> }) => {
+    expect(selected).toBe(project); expect(received).toBe(env)
+    return { mode: 'report', entries: [{ name: 'clean', verdict: 'KEEP' }] }
+  })
+  try { worker!.reportWorker(project, stateDir, env); return scanProject.mock.calls.length }
+  finally { scanProject.mockRestore(); vi.useRealTimers() }
+}
 
   it('ships report-mode triggers', () => { expect(hooks).not.toBeNull() })
   it('G24 old report spawns one detached report within a 50ms injected budget', () => {
     const f = setup(); const unref = vi.fn(); const spawn = vi.fn(() => ({ unref, once: vi.fn() }))
     const stat = vi.fn(() => ({ mtimeMs: f.now - 7 * 3600_000 }))
-    const clock = vi.fn(() => f.now)
+    let elapsed = 0
+    const clock = vi.fn(() => f.now + (elapsed += 10))
     const before = clock()
     const result = hooks!.tick({ project: f.project, env: f.env, now: clock(), stat, spawn, claim: () => true, stateDir: f.root })
     expect(result).toBe(true) // An async/await-child implementation returns a Promise here.
@@ -36,27 +62,27 @@ function setup() { const f = fixture(execFileSync(process.platform === 'win32' ?
   })
   it('G21 apply option is refused by the trigger too', () => {
     const f = setup(); const spawn = vi.fn()
-    expect(() => hooks!.tick({ project: f.project, env: { ...f.env, WT_WORKTREE_SWEEP_MODE: 'apply' }, spawn, stateDir: f.root })).toThrow('apply is not available')
+    expect(() => hooks!.tick({ project: f.project, env: { ...f.env, WT_WORKTREE_SWEEP_MODE: 'apply' }, now: f.now, spawn, stateDir: f.root })).toThrow('apply is not available')
     expect(spawn).not.toHaveBeenCalled()
   })
   it('refuses trigger state inside the project before spawning', () => {
     const f = setup(); const spawn = vi.fn()
-    expect(() => hooks!.tick({ project: f.project, env: f.env, spawn, stateDir: f.project })).toThrow('outside the project')
+    expect(() => hooks!.tick({ project: f.project, env: f.env, now: f.now, spawn, stateDir: f.project })).toThrow('outside the project')
     expect(spawn).not.toHaveBeenCalled()
   })
   it('G26 the complete background report worker preserves the project too', () => {
     const f = setup(); repository(f); const before = fingerprint(f.project)
-    worker!.reportWorker(f.project, f.root, f.env)
+    expect(worker).not.toBeNull()
+    expect(reportWorker(f.project, f.root, f.env)).toBe(1)
     expect(fingerprint(f.project)).toEqual(before)
     expect(state!.lockHeld(f.root)).toBe(false)
+    expect(existsSync(join(f.root, 'last.json')), 'worker must publish last.json').toBe(true)
     const report = JSON.parse(readFileSync(join(f.root, 'last.json'), 'utf8'))
-    expect(report).toMatchObject(process.platform === 'linux'
-      ? { mode: 'report', entries: [{ name: 'clean', verdict: 'KEEP' }] }
-      : { mode: 'report', reason: `mount boundary unavailable on ${process.platform}`, entries: [] })
+    expect(report).toEqual({ mode: 'report', entries: [{ name: 'clean', verdict: 'KEEP' }] })
   })
   it('the direct worker refuses apply before producing any report or claim', () => {
     const f = setup(); repository(f); const before = fingerprint(f.project)
-    expect(() => worker!.reportWorker(f.project, f.root, { ...f.env, WT_WORKTREE_SWEEP_MODE: 'apply' })).toThrow('apply is not available')
+    expect(() => reportWorker(f.project, f.root, { ...f.env, WT_WORKTREE_SWEEP_MODE: 'apply' })).toThrow('apply is not available')
     expect(existsSync(join(f.root, 'last.json'))).toBe(false)
     expect(state!.lockHeld(f.root)).toBe(false)
     expect(fingerprint(f.project)).toEqual(before)
