@@ -4,6 +4,7 @@ import path from 'node:path'
 import { resolveConsent } from './lane-consent-check-core.mjs'
 import { COMPONENT_MODEL_DEFAULTS, DEFAULT_LANE_MODELS, EXECUTOR_DEFAULTS, EXECUTOR_VARIANT_BASES, PILOT_MODEL_DEFAULTS } from './executor-defaults.mjs'
 import { ADMISSION_OPTIONS, resolveAdmissionModule } from './host/admission-options.mjs'
+import { resolveModelSetting } from './model-setting-value.mjs'
 
 const PLUGIN_CONFIG_PREFIX = 'workflow-toolbox@'
 
@@ -99,6 +100,16 @@ export function hasModelPluginValue(plugin) {
   return plugin.present && typeof plugin.value === 'string' && plugin.value.trim() !== ''
 }
 
+export function readWorkflowToolboxSettingsEnv(env) {
+  return readSettings(env)?.env ?? {}
+}
+
+function modelResolution(key, definition, option, env, explicit, settingsEnv) {
+  return resolveModelSetting({ explicit, plugin: option, env, key: definition.envKey,
+    settingsEnv: settingsEnv ?? readWorkflowToolboxSettingsEnv(env), fallback: definition.defaultValue,
+    legacyKey: key === 'opencode_verify_model' ? 'OPENCODE_MODEL' : undefined })
+}
+
 function envValue(definition, env) {
   if (!definition.envKey) return { present: false }
   const raw = env[definition.envKey]
@@ -108,11 +119,12 @@ function envValue(definition, env) {
   return { present: true, value: raw }
 }
 
-export function resolveWorkflowToolboxOption(key, { env = process.env } = {}) {
+export function resolveWorkflowToolboxOption(key, { env = process.env, explicit, settingsEnv } = {}) {
   const definition = DEFINITIONS[key]
   if (!definition) throw new Error(`unknown workflow-toolbox plugin option: ${key}`)
   if (ADMISSION_OPTIONS[definition.envKey]) return admissionResolution(definition, env)
   const option = readWorkflowToolboxPluginOption(key, { env })
+  if (key.endsWith('_model')) return modelResolution(key, definition, option, env, explicit, settingsEnv)
   if (option.present && (!key.endsWith('_model') || hasModelPluginValue(option))) return { value: option.value, source: 'plugin option' }
   const fallback = envValue(definition, env)
   if (fallback.present) return { value: fallback.value, source: 'env' }
@@ -174,6 +186,10 @@ function admissionResolution(definition, env) {
 }
 
 function describedOption(option, definition, env, settings) {
+  if (option.endsWith('_model')) {
+    const resolved = resolveWorkflowToolboxOption(option, { env, settingsEnv: settings?.env ?? {} })
+    return resolved.source === 'default' ? { ...resolved, value: EXECUTOR_DEFAULT_DESCRIPTIONS[option] ?? resolved.value } : resolved
+  }
   return ADMISSION_OPTIONS[definition.envKey]
     ? admissionResolution(definition, env)
     : describedResolution(option, definition, env, settings)

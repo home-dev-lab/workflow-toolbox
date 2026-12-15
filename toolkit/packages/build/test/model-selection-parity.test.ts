@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 // @ts-expect-error Standalone differential helper.
-import { compareComponentSettings, compareHistoricalEntryPoints, compareModelSelection, compareProfiles, COMPONENT_SELECTION_OPTIONS, PROFILE_SELECTION_OPTIONS } from '../../../test-support/model-selection-parity.mjs'
+import { assertDeclaredSelection, DECLARED_DEFAULT_CHANGES, compareComponentSettings, compareHistoricalEntryPoints, compareModelSelection, compareProfiles, COMPONENT_SELECTION_OPTIONS, PROFILE_SELECTION_OPTIONS } from '../../../test-support/model-selection-parity.mjs'
 // @ts-expect-error Standalone plugin defaults.
 import { DEFAULT_LANE_MODELS } from '../../../../plugin/bin/lib/executor-defaults.mjs'
 // @ts-expect-error Standalone committed-source evaluator.
@@ -21,19 +21,19 @@ it('compares independent historical parser outputs and variant evaluation order'
 
 it('executes historical and current entry points with defaults and explicit arguments', async () => {
   const root = mkdtempSync(join(tmpdir(), 'model-entry-parity-'))
-  try { expect(await compareHistoricalEntryPoints(root, { componentKeys: [], profileKeys: [] })).toEqual({ defaults: 8, settings: 0, explicit: 8, profiles: 22 }) }
+  try { expect(await compareHistoricalEntryPoints(root, { componentKeys: [], profileKeys: [] })).toEqual({ defaults: 9, settings: 0, explicit: 9, profiles: 48 }) }
   finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 it.each(Object.keys(COMPONENT_SELECTION_OPTIONS))('executes old and new component entry points with %s', async key => {
   const root = mkdtempSync(join(tmpdir(), 'component-selection-parity-'))
-  try { expect(await compareComponentSettings(root, [key])).toBe(16) }
+  try { expect(await compareComponentSettings(root, [key])).toBe(18) }
   finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 it.each(PROFILE_SELECTION_OPTIONS as readonly string[])('executes old and new pilot/executor profiles with %s', async key => {
   const root = mkdtempSync(join(tmpdir(), 'profile-selection-parity-'))
-  try { expect(await compareProfiles({ CLAUDE_CONFIG_DIR: root }, [key])).toBe(66) }
+  try { expect(await compareProfiles({ CLAUDE_CONFIG_DIR: root }, [key])).toBe(144) }
   finally { rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -62,6 +62,58 @@ it.each(['default', 'env', 'plugin'])('executes the directory probe with the env
       join, root, storeRows: () => ({}), pathReading: () => ({}), realpathSync: { native() {} }, directoryLogs: () => [],
     })
     const args = measure('/synthetic', 0).output
-    expect(args[args.indexOf('--model') + 1]).toBe(source === 'default' ? runtime.imports.resolveWorkflowToolboxOption('opencode_envelope_model').value : chosen)
+    if (source === 'default') expect(args[args.indexOf('--model') + 1]).toBe(DECLARED_DEFAULT_CHANGES.directoryProbe[1])
+    else expect(args[args.indexOf('--model') + 1]).toBe(chosen)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('closes the default migration list with exact old and new values per call site', () => {
+  expect(DECLARED_DEFAULT_CHANGES).toEqual({
+    verifier: ['openai/gpt-6-sol', 'openai/gpt-6.1-sol'],
+    verifierRetry: ['openai/gpt-6-sol', 'openai/gpt-6.1-sol'],
+    observer: ['openai/gpt-5.4', 'openai/gpt-6-luna'],
+    intercept: ['openai/gpt-5.4', 'openai/gpt-6-luna'],
+    directoryProbe: ['openai/gpt-5', 'openai/gpt-6-luna'],
+    secondOpinion: ['gpt-6-astra', 'gpt-6.3-astra'],
+    'true.true.critic': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+    'true.false.review': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+    'true.true.review': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+    'true.false.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+    'true.true.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+    'sdkWake.review': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+    'sdkWake.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+  })
+  for (const [site, [oldValue, newValue]] of Object.entries(DECLARED_DEFAULT_CHANGES) as [string, string[]][]) {
+    expect(() => assertDeclaredSelection(site, 'synthetic/wrong-old', newValue)).toThrow('must match its declaration')
+    expect(() => assertDeclaredSelection(site, oldValue, 'synthetic/wrong-new')).toThrow('must match its declaration')
+  }
+  expect(() => assertDeclaredSelection('envelope', 'synthetic/old', 'synthetic/new')).toThrow('undeclared default change')
+})
+
+it.each(['variants', 'variantOrigins', 'executors', 'modelSources'])('compares the executor profile %s instead of dropping it', async field => {
+  const root = mkdtempSync(join(tmpdir(), 'profile-contract-mutation-'))
+  try {
+    const runtime = await selectionRuntime(false, { CLAUDE_CONFIG_DIR: root })
+    // @ts-expect-error Standalone executable profile adapter.
+    const { profileModels } = await import('../../../test-support/model-entry-selections.mjs')
+    const old = profileModels(await selectionRuntime(true, runtime.env))
+    const current = profileModels({ ...runtime, profiles: { ...runtime.profiles, resolveExecutorProfile(options: object) {
+      return { ...runtime.profiles.resolveExecutorProfile(options), [field]: { critic: 'synthetic/mutation' } }
+    } } })
+    const site = `true.false.${field}`
+    expect(() => assertDeclaredSelection(site, old[site], current[site])).toThrow('undeclared default change')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('compares pilot effective remappings and complete variant metadata', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pilot-contract-mutation-'))
+  try {
+    // @ts-expect-error Standalone executable profile adapter.
+    const { profileModels } = await import('../../../test-support/model-entry-selections.mjs')
+    const env = { CLAUDE_CONFIG_DIR: root, ANTHROPIC_DEFAULT_OPUS_MODEL: 'synthetic/remapped' }
+    const old = profileModels(await selectionRuntime(true, env)), current = profileModels(await selectionRuntime(false, env))
+    expect(current['pilot.details']).toEqual(old['pilot.details'])
+    expect(current['pilot.details']).toMatchObject({ effective: 'synthetic/remapped', remappedBy: 'ANTHROPIC_DEFAULT_OPUS_MODEL (env)' })
+    expect(() => assertDeclaredSelection('pilot.details', old['pilot.details'], { ...current['pilot.details'], effective: 'synthetic/wrong' })).toThrow('undeclared default change')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

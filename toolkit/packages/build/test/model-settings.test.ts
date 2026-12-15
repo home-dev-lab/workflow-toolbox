@@ -55,7 +55,8 @@ function fixture() {
 }
 
 function configure(f: ReturnType<typeof fixture>, key: string, source: string) {
-  const expected = source === 'default' ? COMPONENT_MODEL_DEFAULTS[key] : 'openai/synthetic-choice'
+  const custom = key === 'second_opinion_claude_model' ? 'sonnet' : 'openai/synthetic-choice'
+  const expected = source === 'default' ? COMPONENT_MODEL_DEFAULTS[key] : custom
   if (source === 'env') f.env[`WT_${key.toUpperCase()}`] = expected
   if (source === 'plugin') writeFileSync(join(f.config, 'settings.json'), JSON.stringify({
     pluginConfigs: { 'workflow-toolbox@fixture': { options: { [key]: expected } } },
@@ -144,7 +145,7 @@ it.each(['default', 'env', 'plugin'])('passes configured Claude opinion model to
   const query = vi.fn(async function* () { yield { type: 'result', result: 'answer' } })
   const options = { repo: f.root, route: 'opus', requestText: 'check', requestRendered: true, out: join(f.root, 'opinion.log') }
   expect(await runSecondOpinion(options, { resolveSdkQuery: () => query }, f.env)).toBe(0)
-  expect(query).toHaveBeenCalledWith(expect.objectContaining({ options: expect.objectContaining({ model: expected }) }))
+  expect(query).toHaveBeenCalledWith(expect.objectContaining({ options: expect.objectContaining({ model: expected, effort: 'xhigh' }) }))
 })
 
 it.each(Object.entries(COMPONENT_SELECTION_OPTIONS))('locks the executed historical default for %s', async (key, site) => {
@@ -173,21 +174,21 @@ it('preserves an explicit fallback before a repeated trailing valueless fallback
     .toEqual(['synthetic/primary', 'openai/custom'])
 })
 
-it.each(['', '   ', 'unknown', ' openai/custom '])('documents component environment values without provider validation: %j', value => {
+it.each(['', '   ', ' openai/custom '])('normalizes component environment and plugin values: %j', value => {
   const f = fixture()
   f.env.WT_OBSERVER_MODEL = value
-  expect(resolveWorkflowToolboxOption('observer_model', { env: f.env }).value).toBe(value)
+  expect(resolveWorkflowToolboxOption('observer_model', { env: f.env }).value).toBe(value.trim() || COMPONENT_MODEL_DEFAULTS.observer_model)
   writeFileSync(join(f.config, 'settings.json'), JSON.stringify({ pluginConfigs: {
     'workflow-toolbox@fixture': { options: { observer_model: value } },
   } }))
-  expect(resolveWorkflowToolboxOption('observer_model', { env: f.env }).value).toBe(value)
+  expect(resolveWorkflowToolboxOption('observer_model', { env: f.env }).value).toBe(value.trim() || COMPONENT_MODEL_DEFAULTS.observer_model)
 })
 
-it('preserves the verifier legacy environment precedence and explicit CLI override', () => {
+it('uses plugin over legacy environment and honours an explicit CLI override', () => {
   const f = fixture(); configure(f, 'opencode_verify_model', 'plugin')
   f.env.OPENCODE_MODEL = 'synthetic/legacy'
   f.env.WT_OPENCODE_VERIFY_MODEL = 'synthetic/environment'
   const args = ['--dir', f.root, '--id', 'model', '--stdin']
-  expect(runCli(f, 'wt-opencode-verify.mjs', args, 'check')).toEqual(['synthetic/legacy'])
-  expect(runCli(f, 'wt-opencode-verify.mjs', [...args, '--model', 'synthetic/cli'], 'check')).toEqual(['synthetic/legacy', 'synthetic/cli'])
+  expect(runCli(f, 'wt-opencode-verify.mjs', args, 'check')).toEqual(['openai/synthetic-choice'])
+  expect(runCli(f, 'wt-opencode-verify.mjs', [...args, '--model', 'synthetic/cli'], 'check')).toEqual(['openai/synthetic-choice', 'synthetic/cli'])
 })

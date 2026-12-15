@@ -49,8 +49,9 @@ function usage() {
 }
 
 export function parseArgs(argv, env = process.env) {
-  const options = { dir: null, taskFile: null, stdin: false, id: null, model: env.OPENCODE_MODEL || resolveWorkflowToolboxOption('opencode_verify_model', { env }).value, fallbackModel: null, variant: null }
+  const options = { dir: null, taskFile: null, stdin: false, id: null, model: null, fallbackModel: null, variant: null }
   readVerifierArgs(argv, options)
+  options.model = resolveWorkflowToolboxOption('opencode_verify_model', { env, explicit: options.model }).value
   if (!options.dir || !options.id || (options.stdin === (options.taskFile !== null))) {
     throw new Error('usage: wt-opencode-verify.mjs --dir <workdir> --id <unique-id> [-m <model>] [--fallback-model <model>] [--variant <name>] (--task-file <path> | --stdin)')
   }
@@ -173,7 +174,7 @@ async function runVerifierTask(options, resolved, preflight, task) {
     requireUnchangedRequest(taskFile, sha256, 'WT_OPENCODE_VERIFY_ADMISSION', options.admission, options.signal)
     let result = await runOnce(spawnFn, binary, buildRunArgs({ ...options, taskFile }), timeoutSec, childEnv, options.dir, { extraNames: credentialNames, signal: options.signal })
     if (result.code !== 0 && rateLimited(result)) {
-      const model = options.fallbackModel || resolveWorkflowToolboxOption('opencode_verify_fallback_model', { env }).value
+      const model = resolveWorkflowToolboxOption('opencode_verify_fallback_model', { env, explicit: options.fallbackModel }).value
       const fallbackCredentialNames = providerCredentialNames(model)
       const fallbackEnv = opencodeChildEnv(snapshotEnvironment(options.snapshot, env), fallbackCredentialNames)
       requireUnchangedRequest(taskFile, sha256, 'WT_OPENCODE_VERIFY_ADMISSION', options.admission, options.signal)

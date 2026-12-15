@@ -50,7 +50,7 @@ function safeWorkdir(input, prompt) {
 
 function chosenModel(prompt) {
   const fromPrompt = directive(prompt, 'OPENCODE_MODEL')
-  return typeof fromPrompt === 'string' && fromPrompt.length > 0 ? fromPrompt : resolveWorkflowToolboxOption('envelope_intercept_model').value
+  return resolveWorkflowToolboxOption('envelope_intercept_model', { explicit: fromPrompt }).value
 }
 
 function chosenVariant(prompt) {

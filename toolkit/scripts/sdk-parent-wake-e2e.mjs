@@ -101,7 +101,10 @@ function dependencies(f, flags, sdk, resolution) {
   return {
     query: sdk.query, loadedCodePaths: resolvedAgentSdkCodePaths(resolution), rules: [],
     resolvePilotModels: () => ({ sdkPilot: { value: flags.pilotModel, effective: flags.pilotModel } }),
-    resolveExecutorProfile: () => resolveExecutorProfile({ worktree: f.dir, route: 'FULL', env: process.env, resolveConsentImpl: () => ({ outcome: 'true' }) }),
+    resolveExecutorProfile: () => {
+      const { executor, models } = resolveExecutorProfile({ worktree: f.dir, route: 'FULL', env: process.env, resolveConsentImpl: () => ({ outcome: 'true' }) })
+      return { executor, models }
+    },
     decisionStateRoot: join(f.root, 'decision-state'),
     board: createFixtureBoard(f.root),
     lifecycleOptions: { sdk, sdkRequire: resolution.require, laneLauncher: f.launcher, laneWaitMs: 30_000, dodDecisions: { waitMs: flags.waitMs, pollMs: 250 } },

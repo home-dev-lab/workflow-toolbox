@@ -134,8 +134,8 @@ describe('pilot model configuration: consent and model validation', () => {
     }
   })
 
-  it.each(['true', 'not_true', 'unknown'] as const)('refuses selected invalid and explicit blank values for %s consent', (outcome) => {
-    for (const value of ['claude-sonnet-5', 'gpt-6-sol', '']) {
+  it.each(['true', 'not_true', 'unknown'] as const)('refuses selected models outside executor families for %s consent', (outcome) => {
+    for (const value of ['claude-sonnet-5', 'gpt-6-sol']) {
       const selected = () => resolveExecutorProfile({ worktree: '/w', route: 'FULL', env: { WT_EXECUTOR_CODE_MODEL: value }, resolveConsentImpl: () => ({ outcome }) })
       for (const fragment of ['code', 'provider model', 'harness model alias', `model ${value} from env`]) expect(selected).toThrow(fragment)
     }

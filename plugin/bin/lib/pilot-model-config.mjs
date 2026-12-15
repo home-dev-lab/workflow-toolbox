@@ -1,6 +1,7 @@
 import { resolveConsent } from './lane-consent-check-core.mjs'
 import { resolveRoleVariant } from './lane-model-allowlist.mjs'
-import { hasModelPluginValue, readWorkflowToolboxPluginOption } from './plugin-options.mjs'
+import { readWorkflowToolboxPluginOption, readWorkflowToolboxSettingsEnv } from './plugin-options.mjs'
+import { resolveModelSetting } from './model-setting-value.mjs'
 import { EXECUTOR_DEFAULTS, executorFamilyForModel, PILOT_MODEL_DEFAULTS } from './executor-defaults.mjs'
 
 // Owner decision 2026-09-22: every harness and SDK pilot/orchestrator cell runs on Opus. The 0.3.280
@@ -58,15 +59,10 @@ export function assertHarnessAlias(value) {
 }
 
 function resolveModelInput(plugin, key, env, settingsEnv, fallback) {
-  if (hasModelPluginValue(plugin)) {
-    return { value: plugin.value, source: 'plugin option' }
-  }
-  if (Object.prototype.hasOwnProperty.call(env, key)) return { value: env[key], source: 'env' }
-  if (Object.prototype.hasOwnProperty.call(settingsEnv, key)) return { value: settingsEnv[key], source: 'settings' }
-  return { value: fallback, source: 'default' }
+  return resolveModelSetting({ plugin, key, env, settingsEnv, fallback })
 }
 
-export function resolvePilotModels({ env = {}, settingsEnv = {}, readPluginOption = readWorkflowToolboxPluginOption } = {}) {
+export function resolvePilotModels({ env = {}, settingsEnv = readWorkflowToolboxSettingsEnv(env), readPluginOption = readWorkflowToolboxPluginOption } = {}) {
   return Object.fromEntries(
     Object.entries(MODEL_KEYS).map(([role, [option, key]]) => {
       const plugin = readPluginOption(option, { env })
@@ -93,7 +89,7 @@ function resolveExecutorModel(role, selected, consent) {
   return family
 }
 
-export function resolveExecutorProfile({ worktree, route, hard = false, env = {}, settingsEnv = {}, resolveConsentImpl = resolveConsent, readPluginOption = readWorkflowToolboxPluginOption }) {
+export function resolveExecutorProfile({ worktree, route, hard = false, env = {}, settingsEnv = readWorkflowToolboxSettingsEnv(env), resolveConsentImpl = resolveConsent, readPluginOption = readWorkflowToolboxPluginOption }) {
   if (!['LITE', 'FULL'].includes(route)) throw new Error(`unknown executor route: ${String(route)}`)
   const consent = resolveConsentImpl(worktree, env).outcome
   const executor = consent === 'true' ? 'gpt-lane' : 'claude-sdk'

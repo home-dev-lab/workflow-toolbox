@@ -50,3 +50,17 @@ it.each(['docs/gpt-6-migration.md', 'gpt-6-migration.md', 'fixtures/gpt-5.4.json
     expect(lint(`const path = ${JSON.stringify(path)}`)).toEqual([])
   },
 )
+
+it.each([
+  "const n = 6; const model = 'openai/gpt-' + n + '-luna'",
+  'const family = "opus"; const version = 5; const model = `claude-${family}-${version}`',
+  "const model = 'claude-fable-next'",
+  '/claude-opus-[0-9]+/',
+])('rejects model-id shapes assembled from constant bindings: %s', source => {
+  expect(lint(source).some(message => message.ruleId === 'models/configured')).toBe(true)
+})
+
+it('permits historical prose without treating it as a model selection', () => {
+  expect(lint("const history = 'The deprecated model was gpt-5.4'")).toEqual([])
+  expect(lint("const history = 'The deprecated model was claude-opus-5'")).toEqual([])
+})

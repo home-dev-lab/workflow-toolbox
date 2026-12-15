@@ -7,6 +7,7 @@ import * as currentOptions from '../../plugin/bin/lib/plugin-options.mjs'
 import * as currentProfiles from '../../plugin/bin/lib/pilot-model-config.mjs'
 import { DEFAULT_MAX_TASKS } from '../../plugin/bin/lib/opencode-envelope-tasks.mjs'
 import * as currentDefaults from '../../plugin/bin/lib/executor-defaults.mjs'
+import { modelSettingValue } from '../../plugin/bin/lib/model-setting-value.mjs'
 
 const plugin = relative => new URL(`../../plugin/bin/${relative}`, import.meta.url)
 
@@ -26,7 +27,7 @@ export async function selectionRuntime(historical, env) {
   const profiles = historical ? await historicalModule('lib/pilot-model-config.mjs') : currentProfiles
   const source = relative => historical ? historicalSource(relative) : readFileSync(plugin(relative), 'utf8')
   const defaults = historical ? await historicalModule('lib/executor-defaults.mjs') : currentDefaults
-  const imports = { ...defaults, process: { env }, resolveWorkflowToolboxOption: key => options.resolveWorkflowToolboxOption(key, { env }) }
+  const imports = { ...defaults, modelSettingValue, process: { env }, resolveWorkflowToolboxOption: (key, overrides) => options.resolveWorkflowToolboxOption(key, { env, ...overrides }) }
   const functions = (relative, names, extra = {}) => sourceFunctions(plugin(relative), names, { ...imports, ...extra }, source(relative))
   return { source, imports, functions, profiles, env }
 }
@@ -37,6 +38,7 @@ async function verifierModels(runtime, argv) {
     ? binding(runtime.source(file), 'DEFAULT_MODEL', runtime.imports) : undefined
   const { parseArgs, runVerifierTask } = runtime.functions(file, ['parseArgs', 'readVerifierArgs', 'setVerifierArgument', 'runVerifierTask'].filter(name => runtime.source(file).includes(`function ${name}(`)), {
     DEFAULT_MODEL, fs: { writeFileSync() {} }, verifierTaskPath: () => 'task', snapshotEnvironment: (_snapshot, env) => env,
+    OpencodeAdmissionRefusal: class extends Error {},
     requestDigest() {}, freezeOpencodeSnapshot() {}, opencodeAdmission: async () => null, requireUnchangedRequest() {},
     buildRunArgs: options => options, providerCredentialNames: () => [], opencodeChildEnv: env => env,
     rateLimited: () => true, verifierResult: value => value, cleanupTaskCopy() {},
@@ -72,13 +74,13 @@ async function envelopeModels(runtime, argv) {
 function opinionModels(runtime) {
   let secondOpinion
   const { runCodex, opusStream } = runtime.functions('lib/second-opinion-core.mjs', ['runCodex', 'opusStream'], {
-    CODEX_OUTPUT_LIMIT_BYTES: 1, OPUS_EFFORT: 'xhigh', resolveLaneSandbox() {}, codexLifecycle: () => ({}),
+    CODEX_OUTPUT_LIMIT_BYTES: 1, OPUS_EFFORT: binding(runtime.source('lib/second-opinion-core.mjs'), 'OPUS_EFFORT', runtime.imports), resolveLaneSandbox() {}, codexLifecycle: () => ({}),
     launchCodex: (_state, { companionArgs }) => { secondOpinion = companionArgs[companionArgs.indexOf('--model') + 1]; return true },
     codexLaunchError: (_state, error) => { throw error }, secondOpinionPrompt: () => 'check',
   })
   runCodex({ env: runtime.env, adapter: { createCodexBrokerOwnership: () => ({}) } })
-  const claudeOpinion = opusStream(request => request.options.model, {}, 'check', runtime.env)
-  return { secondOpinion, claudeOpinion }
+  const claude = opusStream(request => request.options, {}, 'check', runtime.env)
+  return { secondOpinion, claudeOpinion: claude.model, claudeEffort: claude.effort }
 }
 
 function hookAndObserver(runtime, prompt) {
@@ -100,8 +102,12 @@ export function profileModels(runtime) {
       const profile = runtime.profiles.resolveExecutorProfile({ worktree: '/synthetic', route: 'FULL', hard,
         env: runtime.env, resolveConsentImpl: () => ({ outcome: consent }) })
       for (const [role, model] of Object.entries(profile.models)) result[`${consent}.${hard}.${role}`] = model
+      for (const field of ['executor', 'executors', 'modelSources', 'variants', 'variantOrigins']) result[`${consent}.${hard}.${field}`] = profile[field]
     }
   }
-  for (const [role, model] of Object.entries(runtime.profiles.resolvePilotModels({ env: runtime.env }))) result[role] = model.value
+  for (const [role, model] of Object.entries(runtime.profiles.resolvePilotModels({ env: runtime.env }))) {
+    result[role] = model.value
+    result[`${role}.details`] = Object.fromEntries(Object.entries(model).filter(([key]) => key !== 'value'))
+  }
   return result
 }

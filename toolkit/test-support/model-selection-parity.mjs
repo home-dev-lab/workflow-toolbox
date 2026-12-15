@@ -15,15 +15,19 @@ export const DECLARED_DEFAULT_CHANGES = Object.freeze({
   intercept: ['openai/gpt-5.4', 'openai/gpt-6-luna'],
   directoryProbe: ['openai/gpt-5', 'openai/gpt-6-luna'],
   secondOpinion: ['gpt-6-astra', 'gpt-6.3-astra'],
-  executorHardCritic: ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
-  executorReview: ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
-  executorRefutation: ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+  'true.true.critic': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+  'true.false.review': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+  'true.true.review': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+  'true.false.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+  'true.true.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+  'sdkWake.review': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+  'sdkWake.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
 })
 
 export function assertDeclaredSelection(site, oldValue, newValue) {
   const expected = DECLARED_DEFAULT_CHANGES[site]
   if (expected) assert.deepEqual([oldValue, newValue], expected, `${site}: default change must match its declaration`)
-  else assert.equal(newValue, oldValue, `${site}: undeclared default change`)
+  else assert.deepEqual(newValue, oldValue, `${site}: undeclared default change`)
 }
 
 function recorded(run) {
@@ -66,11 +70,11 @@ function compareArgs(current, configDir) {
   const prefix = ['--dir', '/synthetic', '--id', 'one', '--stdin']
   const cases = [[], prefix, ['--dir'], ['--unknown'], [...prefix, '--task-file', 'task'], [...prefix, '--model'],
     ...['--dir', '--task-file', '--id', '-m', '--model', '--fallback-model', '--variant'].flatMap(flag => [
-      [...prefix, flag, 'custom'], [...prefix, flag], [...prefix, flag, '', flag, 'second'],
+      [...prefix, flag, 'synthetic/custom'], [...prefix, flag], [...prefix, flag, '', flag, 'synthetic/second'],
     ])]
   let count = 0
   for (const argv of cases) {
-    for (const model of [undefined, '', 'legacy']) {
+    for (const model of [undefined, '', 'synthetic/legacy']) {
       const run = fn => recorded((_trace, watch) => fn(watch(argv, 'argv'), watch({ CLAUDE_CONFIG_DIR: configDir, OPENCODE_MODEL: model }, 'env')))
       const oldResult = run(before.parseArgs), newResult = run(current)
       if (oldResult.value && newResult.value && usesVerifierDefault(argv, model)) {
@@ -103,6 +107,7 @@ export const COMPONENT_SELECTION_OPTIONS = Object.freeze({
 })
 
 function compareSelections(oldModels, newModels, configured = {}) {
+  assert.deepEqual(Object.keys(newModels).sort(), Object.keys(oldModels).sort(), 'selection call sites must remain closed')
   for (const [site, oldModel] of Object.entries(oldModels)) {
     if (site in configured) assert.equal(newModels[site], configured[site], `${site}: configured selection must reach the entry point`)
     else assertDeclaredSelection(site, oldModel, newModels[site])
@@ -133,21 +138,14 @@ export async function compareComponentSettings(configDir, keys = Object.keys(COM
   return count
 }
 
-function executorDeclaration(site) {
-  const [consent, hard, role] = site.split('.')
-  if (consent !== 'true') return site
-  if (role === 'review') return 'executorReview'
-  if (role === 'refutation') return 'executorRefutation'
-  return hard === 'true' && role === 'critic' ? 'executorHardCritic' : site
-}
-
 export const PROFILE_SELECTION_OPTIONS = Object.freeze(['executor_critic_model', 'executor_code_model', 'executor_review_model', 'executor_refutation_model',
   'pilot_model', 'pilot_hard_model', 'orchestrator_model', 'sdk_pilot_model', 'sdk_pilot_hard_model', 'sdk_orchestrator_model'])
 
 export async function compareProfiles(env, keys = PROFILE_SELECTION_OPTIONS) {
   const before = await selectionRuntime(true, env), after = await selectionRuntime(false, env)
   const oldModels = profileModels(before), newModels = profileModels(after)
-  for (const site of Object.keys(oldModels)) assertDeclaredSelection(executorDeclaration(site), oldModels[site], newModels[site])
+  assert.deepEqual(Object.keys(newModels).sort(), Object.keys(oldModels).sort(), 'profile call sites must remain closed')
+  for (const site of Object.keys(oldModels)) assertDeclaredSelection(site, oldModels[site], newModels[site])
   let count = Object.keys(oldModels).length
   for (const key of keys) {
     for (const source of ['env', 'plugin']) {
@@ -155,7 +153,10 @@ export async function compareProfiles(env, keys = PROFILE_SELECTION_OPTIONS) {
       if (source === 'env') configured[`WT_${key.toUpperCase()}`] = 'sonnet'
       else writeFileSync(join(env.CLAUDE_CONFIG_DIR, 'settings.json'), JSON.stringify({ pluginConfigs: { 'workflow-toolbox@fixture': { options: { [key]: 'sonnet' } } } }))
       const old = profileModels(await selectionRuntime(true, configured)), current = profileModels(await selectionRuntime(false, configured))
-      for (const site of Object.keys(old)) assertDeclaredSelection(old[site] === 'sonnet' ? site : executorDeclaration(site), old[site], current[site])
+      for (const site of Object.keys(old)) {
+        if (old[site] === 'sonnet') assert.deepEqual(current[site], old[site])
+        else assertDeclaredSelection(site, old[site], current[site])
+      }
       count += Object.keys(old).length
       rmSync(join(env.CLAUDE_CONFIG_DIR, 'settings.json'), { force: true })
     }

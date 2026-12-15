@@ -30,8 +30,9 @@ import { canonicalOpencodeDirectory, cleanupEnvelopeRequests, renderEnvelopeRequ
 import { freezeOpencodeSnapshot, OpencodeAdmissionRefusal, opencodeSnapshot, requireOpencodeAdmission, requireUnchangedRequest, resolveOpencodeAdmission } from './lib/opencode-admission.mjs'
 import { absoluteSnapshotSpelling, snapshotEnvironment, watchSnapshotProcess } from './lib/host/admission-snapshot.mjs'
 import { resolveWorkflowToolboxOption } from './lib/plugin-options.mjs'
+import { modelSettingValue } from './lib/model-setting-value.mjs'
 
-const DEFAULT_MODEL = resolveWorkflowToolboxOption('opencode_envelope_model').value
+const DEFAULT_MODEL = null
 const DEFAULT_AGENT = 'plan'
 const DEFAULT_TIMEOUT_SEC = 570
 // How many CLI calls run AT ONCE. It bounds the BATCH, never the total: a source of 10 000 items
@@ -372,8 +373,8 @@ function runOnceAsync({ bin, taskfile, dir, model, variant, agentMode, timeoutSe
 async function runTask(task, opts, outDir, { taskfile, sha256 }) {
   try {
     const id = task.id
-    const model = task.model ?? opts.model
-    const fallbackModel = task.fallbackModel ?? opts.fallbackModel
+    const model = resolveWorkflowToolboxOption('opencode_envelope_model', { explicit: modelSettingValue(task.model) ?? opts.model }).value
+    const fallbackModel = resolveWorkflowToolboxOption('opencode_envelope_fallback_model', { explicit: modelSettingValue(task.fallbackModel) ?? opts.fallbackModel }).value
     const variant = task.variant ?? opts.variant
     const agentMode = task.agent ?? opts.agent
     const timeoutSec = task.timeoutSec ?? opts.timeoutSec
@@ -791,8 +792,8 @@ async function main() {
     return 0
   }
   const opts = parseArgs(argv)
-  const fallbackIndex = argv.indexOf('--fallback-model')
-  if (fallbackIndex === -1 || fallbackIndex === argv.length - 1) opts.fallbackModel = resolveWorkflowToolboxOption('opencode_envelope_fallback_model').value
+  opts.model = resolveWorkflowToolboxOption('opencode_envelope_model', { explicit: opts.model }).value
+  opts.fallbackModel = resolveWorkflowToolboxOption('opencode_envelope_fallback_model', { explicit: opts.fallbackModel }).value
   opts.admission = resolveOpencodeAdmission('WT_OPENCODE_ENVELOPE_ADMISSION', process.env)
   try { return await executeEnvelope(opts) } finally { opts.snapshot?.dispose() }
 }
