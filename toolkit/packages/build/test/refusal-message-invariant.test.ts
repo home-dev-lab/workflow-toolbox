@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
+// Source discovery intentionally reads committed plugin files; mutable fixtures own private tmp roots.
+
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_BIN = join(REPO_ROOT, 'plugin/bin')
 

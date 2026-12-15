@@ -15,17 +15,23 @@
 // keyed too broadly (on the config dir, say — the quota IS per account, so it is a tempting
 // key) would refuse a second PROJECT, leaving that project silently unwatched. That failure
 // looks exactly like success from inside the first project, which is why it is locked here.
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { quotaCli } from './helpers/private-quota-cli.js'
 
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const WATCH = join(REPO_ROOT, 'plugin/bin/wt-quota-watch.mjs')
 
 const roots: string[] = []
+const process = { execPath: '/fixture/node' }
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_800_000_000_000) })
+afterEach(() => vi.useRealTimers())
+// The one legacy fixture call requests an already-ended pid, not a real process.
+function spawnSync(binary: string, args: string[]) {
+  expect(binary).toBe(process.execPath)
+  expect(args).toEqual(['-e', 'process.exit(0)'])
+  return { pid: 99 }
+}
 function tmpDir(prefix: string): string {
   const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   roots.push(d)
@@ -59,15 +65,15 @@ function fakeProbe(): string {
 
 /** Run the watcher to completion in `cwd`, bounded to one cycle so it exits on its own. */
 function arm(configDir: string, cwd: string, probe: string, env: Record<string, string> = {}) {
-  return spawnSync(process.execPath, [WATCH, '--probe', probe, '--poll', '5', '--timeout', '3'], {
-    encoding: 'utf8',
-    timeout: 20_000,
-    cwd,
+  return quotaCli('wt-quota-watch.mjs', {
+    home: configDir, cwd, args: ['--probe', probe, '--poll', '5', '--timeout', '3'],
+    alive: (pid) => pid === 98,
+    probe: () => JSON.parse(quotaCli(probe, { home: configDir }).stdout),
     env: {
-      ...process.env,
       WT_SESSION_CONFIG_DIR_SET: '1',
       CLAUDE_CONFIG_DIR: configDir,
       WT_QUOTA_WATCH_TEST_MAX_CYCLES: '1',
+      WT_QUOTA_WATCH_TEST_SLEEP_LOG: join(configDir, 'sleeps'),
       ...env,
     },
   })
@@ -79,7 +85,7 @@ function arm(configDir: string, cwd: string, probe: string, env: Record<string, 
 function seedLiveEntry(configDir: string, cwd: string) {
   writeFileSync(
     join(configDir, '.quota-watch-instances.json'),
-    JSON.stringify([{ pid: process.pid, cwd, startedAt: new Date().toISOString() }], null, 2),
+    JSON.stringify([{ pid: 98, cwd, startedAt: new Date().toISOString() }], null, 2),
   )
 }
 
