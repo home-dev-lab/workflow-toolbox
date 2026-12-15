@@ -1,10 +1,10 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { HOOK_SPAWN_TIMEOUT_MS, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { historySkipReason } from './helpers/environment-guards.js'
 // @ts-expect-error JS script module
 import * as shardChecker from '../../../scripts/check-posix-shards.mjs'
@@ -558,15 +558,25 @@ describe('macOS suite command runs with the hosted Bash pipeline semantics', () 
 })
 
 const partitionScript = join(root, 'toolkit/scripts/check-posix-shards.mjs')
+// One checker process collects the plan with a whole Vitest context. It took 12 to 22 s per call on hosted Ubuntu
+// runners and 14 to 30 s on a loaded Linux host, where the child inherits the run's V8 coverage. The spawn ends when the
+// child exits, so this bound only catches a hang; the one test that runs the process gets the bound plus teardown.
+const PARTITION_CLI_HANG_BOUND_MS = HOOK_SPAWN_TIMEOUT_MS * 2
+const PARTITION_CLI_BUDGET_MS = PARTITION_CLI_HANG_BOUND_MS + 10_000
 type Plan = { full: string[]; shards: string[][] }
-let partitionPlan: Plan
+// A plan double for the report and blob checks: two files per Ubuntu shard. Those checks read only the plan's file
+// names, so they need no Vitest context; the real plan is collected once, by the real process, in the exact-once test.
+const partitionPlan: Plan = (() => {
+  const shards = linux.map((_, index) => ['a', 'b'].map((name) => `packages/build/test/shard-${index + 1}-${name}.test.ts`))
+  return { full: shards.flat().sort(), shards }
+})()
 function partitionCommand(...args: string[]) {
-  return spawnSync(process.execPath, [partitionScript, ...args], { cwd: join(root, 'toolkit'), encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })
+  return spawnSync(process.execPath, [partitionScript, ...args], { cwd: join(root, 'toolkit'), encoding: 'utf8', timeout: PARTITION_CLI_HANG_BOUND_MS, maxBuffer: 4 * 1024 * 1024 })
 }
-function partitionFixture() {
+function partitionFixture(plan: Plan = partitionPlan) {
   const directory = mkdtempSync(join(tmpdir(), 'posix-shard-reports-'))
   historyRoots.push(directory)
-  const shards = partitionPlan.shards.map((files) => [...files])
+  const shards = plan.shards.map((files) => [...files])
   writePartition(directory, shards)
   return { directory, shards }
 }
@@ -597,50 +607,58 @@ function writeBlobs(directory: string) {
   return blobs
 }
 
-beforeAll(() => {
-  const result = partitionCommand('--plan')
-  expect(result.status, result.stderr).toBe(0)
-  partitionPlan = JSON.parse(result.stdout) as Plan
-}, 40_000)
+// The checker's CLI path (`runCli`, whose return value is the process exit code) in this process, on a given plan.
+async function checkWithPlan(plan: Plan, args: string[]) {
+  const stdout: string[] = []
+  const stderr: string[] = []
+  const status = await shardChecker.runCli(args, {
+    plan: async () => structuredClone(plan), log: (line: string) => stdout.push(line), error: (line: string) => stderr.push(line),
+  }) as number
+  return { status, stdout: stdout.join('\n'), stderr: stderr.join('\n') }
+}
+const partitionCheck = (...args: string[]) => checkWithPlan(partitionPlan, args)
 
 describe('Ubuntu shard union checker uses real Vitest-selected files and exit codes', () => {
-  it('covers the real full file list exactly once, including every configured project', () => {
-    expect(partitionPlan.full.length).toBeGreaterThan(0)
-    expect(partitionPlan.shards).toHaveLength(linux.length)
-    expect(partitionPlan.shards.flat().sort()).toEqual(partitionPlan.full)
-    const { directory } = partitionFixture()
-    const result = partitionCommand(directory)
+  it('covers the real full file list exactly once, including every configured project', async () => {
+    const result = partitionCommand('--plan')
     expect(result.status, result.stderr).toBe(0)
-    expect(result.stdout).toContain('FULL_MINUS_UNION=[]\nUNION_MINUS_FULL=[]\nDUPLICATES=[]')
-  })
+    const plan = JSON.parse(result.stdout) as Plan
+    expect(plan.full.length).toBeGreaterThan(0)
+    expect(plan.shards).toHaveLength(linux.length)
+    expect(plan.shards.flat().sort()).toEqual(plan.full)
+    const { directory } = partitionFixture(plan)
+    const checked = await checkWithPlan(plan, [directory])
+    expect(checked.status, checked.stderr).toBe(0)
+    expect(checked.stdout).toContain('FULL_MINUS_UNION=[]\nUNION_MINUS_FULL=[]\nDUPLICATES=[]')
+  }, PARTITION_CLI_BUDGET_MS)
 
-  it.each(['missing', 'duplicated', 'extra'])('fails by exit code when the real report population has a %s file', (defect) => {
+  it.each(['missing', 'duplicated', 'extra'])('fails by exit code when the report population has a %s file', async (defect) => {
     const { directory, shards } = partitionFixture()
     if (defect === 'missing') shards[0]!.pop()
     if (defect === 'duplicated') shards[0]!.push(shards[1]![0]!)
     if (defect === 'extra') shards[0]!.push('packages/build/test/unselected-fixture.test.ts')
     writePartition(directory, shards)
-    const result = partitionCommand(directory)
+    const result = await partitionCheck(directory)
     expect(result.status, result.stderr).toBe(1)
     expect(result.stderr).toContain('Shard union mismatch:')
     expect(result.stderr).toMatch(new RegExp(`"${defect}":\\["`))
   })
 
-  it('refuses a union-preserving swap between two shards', () => {
+  it('refuses a union-preserving swap between two shards', async () => {
     const { directory, shards } = partitionFixture()
     ;[shards[0]![0], shards[1]![0]] = [shards[1]![0]!, shards[0]![0]!]
     writePartition(directory, shards)
-    const result = partitionCommand(directory)
+    const result = await partitionCheck(directory)
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('Shard 1 membership:')
   })
 })
 
 describe('Ubuntu shard union checker refuses incomplete artifact downloads', () => {
-  it('refuses an absent shard report rather than accepting the surviving reports', () => {
+  it('refuses an absent shard report rather than accepting the surviving reports', async () => {
     const { directory } = partitionFixture()
     rmSync(join(directory, 'ubuntu-shard-1.json'))
-    const result = partitionCommand(directory)
+    const result = await partitionCheck(directory)
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('Shard reports: expected')
     // A shard whose build failed skips its suite and uploads nothing: the message names that shard and sends the
@@ -648,49 +666,49 @@ describe('Ubuntu shard union checker refuses incomplete artifact downloads', () 
     expect(result.stderr).toContain("missing ubuntu-shard-1.json: that Ubuntu shard uploaded no report (its suite did not run or its upload failed); read that shard's job")
   })
 
-  it('names the cause when no Ubuntu shard uploaded any report', () => {
+  it('names the cause when no Ubuntu shard uploaded any report', async () => {
     const { directory } = partitionFixture()
     rmSync(directory, { recursive: true, force: true })
-    const result = partitionCommand(directory)
+    const result = await partitionCheck(directory)
     expect(result.status).toBe(1)
     expect(result.stderr).toContain("Shard reports: no Ubuntu shard uploaded a report (no suite ran, or every upload failed); read the Ubuntu shard jobs")
   })
 
-  it('requires exactly one coverage blob from every shard', () => {
+  it('requires exactly one coverage blob from every shard', async () => {
     const { directory } = partitionFixture()
     const blobs = writeBlobs(directory)
-    expect(partitionCommand(directory, blobs).status).toBe(0)
+    expect((await partitionCheck(directory, blobs)).status).toBe(0)
     rmSync(join(blobs, 'blob-1.json'))
-    const result = partitionCommand(directory, blobs)
+    const result = await partitionCheck(directory, blobs)
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('Coverage blobs: expected')
   })
 })
 
 describe('Ubuntu shard blobs must attest their own membership and coverage', () => {
-  it('rejects a correctly named shard 2 blob with an empty coverage payload', () => {
+  it('rejects a correctly named shard 2 blob with an empty coverage payload', async () => {
     const { directory } = partitionFixture()
     const blobs = writeBlobs(directory)
     writeFileSync(join(blobs, 'blob-2.json'), blobFixture(partitionPlan.shards[1]!, {}))
-    const result = partitionCommand(directory, blobs)
+    const result = await partitionCheck(directory, blobs)
     expect(result.status, result.stdout + result.stderr).toBe(1)
     expect(result.stderr).toContain('Shard 2 coverage payload is empty')
   })
 
-  it('rejects a correctly named shard 2 blob copied from shard 1', () => {
+  it('rejects a correctly named shard 2 blob copied from shard 1', async () => {
     const { directory } = partitionFixture()
     const blobs = writeBlobs(directory)
     writeFileSync(join(blobs, 'blob-2.json'), readFileSync(join(blobs, 'blob-1.json')))
-    const result = partitionCommand(directory, blobs)
+    const result = await partitionCheck(directory, blobs)
     expect(result.status, result.stdout + result.stderr).toBe(1)
     expect(result.stderr).toContain('Shard 2 blob membership:')
   })
 
-  it('rejects shard 2 coverage copied from shard 1 even with its own correct test membership', () => {
+  it('rejects shard 2 coverage copied from shard 1 even with its own correct test membership', async () => {
     const { directory } = partitionFixture()
     const blobs = writeBlobs(directory)
     writeFileSync(join(blobs, 'blob-2.json'), blobFixture(partitionPlan.shards[1]!, { 'source-0.mjs': { path: 'source-0.mjs', s: { 0: 1 } } }))
-    const result = partitionCommand(directory, blobs)
+    const result = await partitionCheck(directory, blobs)
     expect(result.status, result.stdout + result.stderr).toBe(1)
     expect(result.stderr).toContain('Shard 2 coverage payload duplicates shard 1')
   })

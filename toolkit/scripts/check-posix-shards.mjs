@@ -137,12 +137,12 @@ export function assertCoverageBlobs(directory, shards, base = toolkit) {
   }
 }
 
-function printProof(full, shards, proof) {
-  console.log(`FULL count=${full.length}\n${full.join('\n')}`)
-  shards.forEach((files, index) => console.log(`SHARD ${index + 1}/${shards.length} count=${files.length}\n${files.join('\n')}`))
-  console.log(`FULL_MINUS_UNION=${JSON.stringify(proof.missing)}`)
-  console.log(`UNION_MINUS_FULL=${JSON.stringify(proof.extra)}`)
-  console.log(`DUPLICATES=${JSON.stringify(proof.duplicated)}`)
+function printProof(full, shards, proof, log) {
+  log(`FULL count=${full.length}\n${full.join('\n')}`)
+  shards.forEach((files, index) => log(`SHARD ${index + 1}/${shards.length} count=${files.length}\n${files.join('\n')}`))
+  log(`FULL_MINUS_UNION=${JSON.stringify(proof.missing)}`)
+  log(`UNION_MINUS_FULL=${JSON.stringify(proof.extra)}`)
+  log(`DUPLICATES=${JSON.stringify(proof.duplicated)}`)
 }
 
 function validateArguments(args) {
@@ -151,21 +151,26 @@ function validateArguments(args) {
   }
 }
 
-export async function runCli(args) {
+const CLI_IO = { plan: () => collectPlan(), log: (line) => console.log(line), error: (line) => console.error(line) }
+
+// `plan`, `log` and `error` are seams: a caller that already holds the real plan checks reports and blobs without
+// starting another Vitest context (each CLI call took 12 to 22 s on hosted Ubuntu runners under coverage).
+export async function runCli(args, io = {}) {
+  const { plan: readPlan, log, error: report } = { ...CLI_IO, ...io }
   try {
     validateArguments(args)
-    const plan = await collectPlan()
+    const plan = await readPlan()
     const shards = args.length && args[0] !== '--plan' ? readReports(args[0], plan.shards.length) : plan.shards
     const proof = assertPartition(plan.full, shards)
     for (const [index, files] of shards.entries()) {
       requireNames(files, plan.shards[index], `Shard ${index + 1} membership`)
     }
     if (args[1]) assertCoverageBlobs(args[1], shards)
-    if (args[0] === '--plan') console.log(JSON.stringify(plan))
-    else printProof(plan.full, shards, proof)
+    if (args[0] === '--plan') log(JSON.stringify(plan))
+    else printProof(plan.full, shards, proof, log)
     return 0
   } catch (error) {
-    console.error(error.message)
+    report(error.message)
     return 1
   }
 }
