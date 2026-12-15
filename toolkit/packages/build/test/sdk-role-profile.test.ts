@@ -2,16 +2,29 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { prepareContextModeFixture } from './helpers/context-mode-fixture.js'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { roleProfileFixture } from './helpers/role-profile-fixture.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { resolveContextModeRoot, assertSdkRoleReceipt, composeSdkRoleQueryOptions, prepareSdkRole, skillIsUnlistedByInit } from '../../../../plugin/bin/lib/sdk-role-profile.mjs'
+import type * as RoleModule from '../../../../plugin/bin/lib/sdk-role-profile.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { lifecycleCanUseTool } from '../../../../plugin/bin/lib/pilot-runner-core.mjs'
+import type * as PilotModule from '../../../../plugin/bin/lib/pilot-runner-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { executorCanUseTool } from '../../../../plugin/bin/lib/claude-executor-core.mjs'
+import type * as ExecutorModule from '../../../../plugin/bin/lib/claude-executor-core.mjs'
 
-prepareContextModeFixture()
+const fixture = roleProfileFixture(), { process } = fixture
+// Array literals created by the isolated VM keep its realm's Array prototype.
+const Array = class extends globalThis.Array {
+  static [Symbol.hasInstance](value: unknown) { return globalThis.Array.isArray(value) }
+}
+const { resolveContextModeRoot, assertSdkRoleReceipt, composeSdkRoleQueryOptions, prepareSdkRole, skillIsUnlistedByInit } = fixture.load('sdk-role-profile.mjs') as typeof RoleModule
+const { lifecycleCanUseTool } = fixture.load('pilot-runner-core.mjs') as typeof PilotModule
+const { executorCanUseTool } = fixture.load('claude-executor-core.mjs') as typeof ExecutorModule
+afterAll(() => fixture.dispose())
+
+it('registers the import-time diagnostic error listener on the isolated stderr stream', () => {
+  expect(process.stderr.listenerCount('error')).toBe(1)
+  expect(process.stderr.emit('error', new Error('synthetic diagnostic failure'))).toBe(true)
+})
 
 const CONTEXT_PREFIX = 'mcp__plugin_context-mode_context-mode__'
 const CONTEXT_MODE_TOOLS = {
