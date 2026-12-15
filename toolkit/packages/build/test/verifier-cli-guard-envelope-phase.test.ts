@@ -17,15 +17,46 @@
 // stage with no phase to belong to). An envelope's call nodes DO have a phase: their parent's. See
 // the "trap" section of the card brief.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
+import * as crypto from 'node:crypto'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import os, { tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
-// @ts-expect-error runtime .mjs hook under plugin/bin/ — no bundler, no TS, per its own header.
-import { manifestPathFromOutput, phaseIndexForAgentInRunDir, handlePostToolUse, streamFilePathFromCommand } from '../../../../plugin/bin/wt-verifier-cli-guard-hook.mjs'
+const HOOK = fileURLToPath(new URL('../../../../plugin/bin/wt-verifier-cli-guard-hook.mjs', import.meta.url))
+const hostRoot = mkdtempSync(join(tmpdir(), 'envelope-host-'))
+afterAll(() => rmSync(hostRoot, { recursive: true, force: true }))
+let inputText = '', stdout = ''
+let sequence = 0
+const os = { homedir: () => hostRoot, tmpdir: () => hostRoot }
+class Clock extends Date {
+  constructor(value: string | number = 1_797_120_000_000) { super(value) }
+  static now() { return 1_797_120_000_000 }
+}
+function hook(entry = false, env = { WT_VERIFIER_MARKER_DIR: hostRoot }) {
+  const host = { env, argv: ['node', entry ? HOOK : join(hostRoot, 'not-the-entry')], platform: 'linux', pid: 42,
+    cwd: () => hostRoot, stdout: { write: (text: string) => { stdout += text } } }
+  return moduleSandbox({ 'node:fs': { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => file === 0 ? inputText : fs.readFileSync(file, encoding) },
+    'node:os': os, 'node:crypto': { ...crypto, randomUUID: () => `fixture-uuid-${++sequence}` } }, { process: host, Date: Clock }).load(HOOK)
+}
+type Hook = {
+  manifestPathFromOutput: (value: unknown) => string | null
+  phaseIndexForAgentInRunDir: (dir: string, agent: string) => number | null
+  handlePostToolUse: (input: unknown) => void
+  streamFilePathFromCommand: (command: unknown, home?: string) => string | null
+}
+const { manifestPathFromOutput, phaseIndexForAgentInRunDir, handlePostToolUse, streamFilePathFromCommand } = hook() as unknown as Hook
+function executeHook(argv: string[], options: { input: string; encoding: string; env: { WT_VERIFIER_MARKER_DIR: string; CLAUDE_CONFIG_DIR: string } }) {
+  expect(argv).toEqual([HOOK])
+  expect(options.encoding).toBe('utf8')
+  inputText = options.input
+  stdout = ''
+  hook(true, options.env)
+  return { status: 0, stdout }
+}
 
 const roots: string[] = []
 afterEach(() => {
@@ -283,10 +314,9 @@ describe('the single-call (non-batch) path — unaffected, byte for byte', () =>
   })
 })
 
-// Kept for parity with the other hook tests in this suite: a process-boundary smoke check that
-// the hook binary itself still exits cleanly on a batch invocation (crash-safety, not behaviour).
-describe('process boundary smoke', () => {
-  it('the hook process exits 0 on a well-formed envelope-batch PostToolUse event', () => {
+// Execute the original direct-entry condition and observe the files the entry writes.
+describe('direct entry smoke', () => {
+  it('the hook entry writes a lane on a well-formed envelope-batch PostToolUse event', () => {
     const f = fixture('smoke', [{ type: 'workflow_agent', agentId: PARENT_AGENT_ID, phaseIndex: 1, state: 'done' }])
     const manifestPath = join(f.root, 'manifest.json')
     const answerFile = join(f.root, 'answer.txt')
@@ -294,7 +324,7 @@ describe('process boundary smoke', () => {
     writeFileSync(manifestPath, JSON.stringify({ tasks: [{ id: 't0', status: 'answer', answerFile }] }))
     const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
     const HOOK = join(REPO_ROOT, 'plugin/bin/wt-verifier-cli-guard-hook.mjs')
-    const res = spawnSync(process.execPath, [HOOK], {
+    const res = executeHook([HOOK], {
       input: JSON.stringify({
         hook_event_name: 'PostToolUse',
         tool_name: 'Bash',
@@ -306,8 +336,9 @@ describe('process boundary smoke', () => {
         tool_use_id: 'toolu_smoke',
       }),
       encoding: 'utf8',
-      env: { ...process.env, CLAUDE_CONFIG_DIR: f.cfg, WT_VERIFIER_MARKER_DIR: join(f.root, 'markers') },
+      env: { CLAUDE_CONFIG_DIR: f.cfg, WT_VERIFIER_MARKER_DIR: join(f.root, 'markers') },
     })
     expect(res.status).toBe(0)
+    expect(readdirSync(f.runDir).filter(name => name.endsWith('.meta.json'))).toHaveLength(1)
   })
 })

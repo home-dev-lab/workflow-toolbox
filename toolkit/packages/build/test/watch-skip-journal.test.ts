@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, truncateSync, writeFileSync, writeSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-// @ts-expect-error TS7016 -- shipped JavaScript outside the TS project
-import { recordSkippedWake, skipJournalPath } from '../../../../plugin/bin/lib/watch-skip-journal.mjs'
-// @ts-expect-error TS7016 -- shipped JavaScript outside the TS project
-import { lineBoundary } from '../../../../plugin/bin/lib/host/watch-skip-journal.mjs'
+import * as fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+class Clock extends Date {
+  constructor(value: string | number = 1_797_120_000_000) { super(value) }
+  static now() { return 1_797_120_000_000 }
+}
+const journal = moduleSandbox({ 'node:fs': fs }, { Date: Clock, Object }).load(fileURLToPath(new URL('../../../../plugin/bin/lib/watch-skip-journal.mjs', import.meta.url)))
+const { recordSkippedWake, skipJournalPath } = journal as {
+  recordSkippedWake: (options: unknown) => boolean
+  skipJournalPath: (options: unknown) => string
+}
 
 const roots: string[] = []
 function fixture() {
@@ -75,16 +83,28 @@ describe('skipped-wake journal files', () => {
   })
 })
 
-describe('skipped-wake journal line boundary', () => {
-  // On NTFS a file extended without explicit sparse marking is allocated in full, so this fixture would write 3 GiB there.
-  it.skipIf(process.platform === 'win32')('decides the line boundary from the last byte only, without reading the whole file', () => {
+describe('line-boundary read contract', () => {
+  it('reads exactly one byte at the final offset and closes the real descriptor', () => {
     const f = fixture()
-    const size = 3 * 2 ** 30 // sparse; far larger than any string a whole-file UTF-8 read can return
-    writeFileSync(f.path, '')
-    truncateSync(f.path, size)
-    expect(lineBoundary(f.path)).toBe('\n')
-    const fd = openSync(f.path, 'r+')
-    try { writeSync(fd, '\n', size - 1) } finally { closeSync(fd) }
-    expect(lineBoundary(f.path)).toBe('')
+    writeFileSync(f.path, 'é-tail')
+    const calls: unknown[][] = []
+    const adapter = { ...fs,
+      readSync: (fd: number, buffer: Buffer, offset: number, length: number, position: number) => {
+        calls.push(['read', offset, length, position]); return fs.readSync(fd, buffer, offset, length, position)
+      },
+      closeSync: (fd: number) => { calls.push(['close']); fs.closeSync(fd) },
+    }
+    const module = moduleSandbox({ 'node:fs': adapter }, {}).load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/watch-skip-journal.mjs', import.meta.url))) as {
+      lineBoundary: (file: string) => string
+    }
+    expect(module.lineBoundary(f.path)).toBe('\n')
+    expect(calls).toEqual([['read', 0, 1, 6], ['close']])
+  })
+  it('uses the clock default when nowMs is omitted', () => {
+    const f = fixture()
+    expect(recordSkippedWake({ path: f.path, watcher: 'arc', reason: 'default-clock', line: 'exact' })).toBe(true)
+    expect(JSON.parse(readFileSync(f.path, 'utf8'))).toEqual({
+      at: '2026-12-13T00:00:00.000Z', watcher: 'arc', reason: 'default-clock', line: 'exact',
+    })
   })
 })

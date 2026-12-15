@@ -19,12 +19,29 @@
 // the command that writes this file, even though a test fixture routes no work anywhere. The
 // assembled form keeps the matcher under test exercised with the exact same string.
 
+import * as fs from 'node:fs'
+import * as crypto from 'node:crypto'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-// @ts-expect-error runtime .mjs hook under plugin/bin/ — no bundler, no TS, per its own header.
-import { handlePostToolUse } from '../../../../plugin/bin/wt-verifier-cli-guard-hook.mjs'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+
+const hostRoot = mkdtempSync(join(tmpdir(), 'lane-node-host-'))
+let sequence = 0
+afterAll(() => rmSync(hostRoot, { recursive: true, force: true }))
+class Clock extends Date {
+  constructor(value: string | number = 1_797_120_000_000) { super(value) }
+  static now() { return 1_797_120_000_000 }
+}
+const sandbox = moduleSandbox({ 'node:fs': fs, 'node:crypto': { ...crypto, randomUUID: () => `fixture-uuid-${++sequence}` },
+  'node:os': { homedir: () => hostRoot, tmpdir: () => hostRoot } }, {
+  Date: Clock, process: { env: { WT_VERIFIER_MARKER_DIR: hostRoot }, argv: ['node', join(hostRoot, 'not-the-entry')], cwd: () => hostRoot },
+})
+const { handlePostToolUse } = sandbox.load(fileURLToPath(new URL('../../../../plugin/bin/wt-verifier-cli-guard-hook.mjs', import.meta.url))) as {
+  handlePostToolUse: (input: unknown, writeMarker: (file: string) => void) => void
+}
 
 const roots: string[] = []
 afterEach(() => {
