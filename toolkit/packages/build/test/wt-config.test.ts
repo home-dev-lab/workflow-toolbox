@@ -1,15 +1,31 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+// Configuration and hook logic run in-process; only case-owned files reach the real filesystem.
+// @ts-expect-error runtime module
+import { pluginContext } from '../../../test-support/in-process-plugin.mjs'
+import * as fs from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(REPO_ROOT, 'plugin/bin/wt-config.mjs')
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-config-context-hook.mjs')
 const roots: string[] = []
+const process = { execPath: '/fixture/node' }
+
+function spawnSync(binary: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; encoding: string; input?: string }) {
+  expect(binary).toBe('/fixture/node')
+  expect(options.encoding).toBe('utf8')
+  const context = pluginContext({ ...options, entry: args[0], args: args.slice(1) })
+  Object.assign(context.fs, fs, { readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) =>
+    file === 0 ? options.input || '' : Reflect.apply(readFileSync, fs, [file, ...rest]) })
+  try { context.load(args[0]) } catch (error) {
+    if (!(error && typeof error === 'object' && 'virtualExit' in error)) throw error
+    context.process.exitCode = error.virtualExit
+  }
+  return { ...context.output, status: context.process.exitCode }
+}
 
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
@@ -25,8 +41,7 @@ function fixture() {
     'wt-what-is-running@inline': { options: { linkBase: 'http://localhost:8080' } },
   } }))
   writeFileSync(join(config, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'workflow-toolbox@market': [{}] } }))
-  const env = sealedPluginCliEnv(root)
-  for (const key of Object.keys(env)) if (/^WT_.*(?:MODEL|SKILLS|SERVER|PLANKA|LANE|BRANCH|REFRESH|PCT)/.test(key)) env[key] = undefined
+  const env: NodeJS.ProcessEnv = { HOME: root, CLAUDE_CONFIG_DIR: config, XDG_STATE_HOME: join(root, 'state') }
   return { root, config, project, env }
 }
 

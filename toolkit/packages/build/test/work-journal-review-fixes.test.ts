@@ -1,7 +1,11 @@
 import fs from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { journalFixture } from './fixtures/work-journal.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('node:os', async (original) => {
+  const os = await original<typeof import('node:os')>()
+  return { ...os, default: { ...os, hostname: () => 'fixture.invalid' }, hostname: () => 'fixture.invalid' }
+})
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/host/
 import * as io from '../../../../plugin/bin/lib/host/work-journal-io.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -10,7 +14,43 @@ import * as api from '../../../../plugin/bin/lib/work-journal.mjs'
 import { retireProgress } from '../../../../plugin/bin/lib/work-journal-commands.mjs'
 
 const fixtures: ReturnType<typeof journalFixture>[] = []
-afterEach(() => { vi.restoreAllMocks(); for (const f of fixtures.splice(0)) f.cleanup() })
+beforeEach(() => {
+  vi.useFakeTimers({ now: Date.UTC(2026, 5, 2, 12), toFake: ['Date', 'performance'] })
+  vi.spyOn(io, 'hostname').mockReturnValue('fixture.invalid')
+  vi.spyOn(io, 'insideRepository').mockImplementation((file: string) => {
+    expect(fixtures.some((f) => file.startsWith(`${f.root}/`))).toBe(true)
+    return false
+  })
+  vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    expect(signal).toBe(0)
+    if (pid === process.pid) return true
+    expect(pid).toBe(2147483647)
+    throw Object.assign(new Error('no such process'), { code: 'ESRCH' })
+  })
+  utcCalendar()
+})
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); for (const f of fixtures.splice(0)) f.cleanup() })
+function utcCalendar() {
+  for (const suffix of ['FullYear', 'Month', 'Date', 'Hours', 'Minutes', 'Seconds', 'Milliseconds'] as const) {
+    vi.spyOn(Date.prototype, `get${suffix}`).mockImplementation(function (this: Date) { return this[`getUTC${suffix}`]() })
+  }
+  vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0)
+  vi.spyOn(Date.prototype, 'setDate').mockImplementation(function (this: Date, day: number) { return this.setUTCDate(day) })
+}
+function journalFixture() {
+  const root = fs.mkdtempSync(join(tmpdir(), 'journal-review-'))
+  const project = join(root, 'project'); const config = join(root, 'config')
+  for (const dir of [project, config, join(root, 'home')]) fs.mkdirSync(dir, { recursive: true })
+  const env = { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: project,
+    XDG_STATE_HOME: join(root, 'state'), CLAUDE_PLUGIN_DATA: join(root, 'plugin-data'), CLAUDECODE: '1',
+    WT_WORK_JOURNAL_DIR: join(root, 'live'), WT_WORK_JOURNAL_ARCHIVE_DIR: join(root, 'archive'),
+    WT_WORK_JOURNAL_NOW: '2026-06-02T12:00:00Z' }
+  const board = () => {
+    fs.mkdirSync(join(project, '.claude'), { recursive: true })
+    fs.writeFileSync(join(project, '.claude', 'planka.json'), JSON.stringify({ boardId: 'board', baseUrl: 'https://boards.example.test' }))
+  }
+  return { root, project, env, board, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
+}
 function fixture() { const f = journalFixture(); fixtures.push(f); return f }
 function context(f: ReturnType<typeof fixture>) { return api.resolveJournal({}, f.env) }
 const value = (extra = {}) => ({ kind: 'commit', subject: 'feature', text: 'Change', link: `repo@${'a'.repeat(40)}`, ...extra })
