@@ -1,105 +1,105 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { posix, win32 } from 'node:path'
+
+const machine = vi.hoisted(() => ({ env: {} as NodeJS.ProcessEnv, platform: 'linux' as NodeJS.Platform }))
+const probe = vi.hoisted(() => vi.fn())
+const home = vi.hoisted(() => vi.fn(() => '/fixture/home'))
+vi.mock('node:child_process', () => ({ execFileSync: probe }))
+vi.mock('node:os', () => ({ homedir: home }))
+
+// Module-linking doubles preserve all production defaults, including the public wrappers.
 import { claudeBinCandidates, resolveClaudeBinary, resolveClaudeRuntime } from '../src/runtimes.js'
 
-// resolveClaudeRuntime probes candidates with `--version` and must surface BOTH the
-// path and the parsed version from that ONE probe (the observe-ui dev server reports
-// them in /api/health — S1 version observability). Hermetic via $CLAUDE_BIN pointing
-// at throwaway fixture scripts; the fall-through cases only assert the fixture is
-// NOT picked (what PATH then resolves is machine-dependent).
+afterEach(() => { vi.unstubAllGlobals(); probe.mockReset(); home.mockClear() })
 
-let dir: string
-const savedClaudeBin = process.env['CLAUDE_BIN']
-const isWin = process.platform === 'win32'
-
-// execFileSync (no shell) needs the file's REAL extension to find and run it — a
-// POSIX shebang script with no extension isn't natively spawnable on win32 at all
-// (unlike a bare PATH lookup, there is no PATHEXT-style resolution here). Fixtures
-// are written as .cmd batch files on win32, matching what the prod probe
-// (resolveClaudeRuntime → execFileSync(bin, ['--version'])) can actually execute
-// there; POSIX shell scripts are unchanged elsewhere.
-function fixtureBin(name: string, posixScript: string, cmdScript: string): string {
-  const p = join(dir, isWin ? `${name}.cmd` : name)
-  writeFileSync(p, isWin ? cmdScript : posixScript, 'utf8')
-  chmodSync(p, 0o755)
-  return p
+function setup(env: NodeJS.ProcessEnv = {}, platform: NodeJS.Platform = 'linux') {
+  machine.env = env
+  machine.platform = platform
+  vi.stubGlobal('process', machine)
+  probe.mockImplementation(() => '9.9.9 (Claude Code)\n')
 }
 
-beforeAll(() => {
-  dir = mkdtempSync(join(tmpdir(), 'runtimes-test-'))
-})
-afterAll(() => {
-  rmSync(dir, { recursive: true, force: true })
-})
-afterEach(() => {
-  if (savedClaudeBin === undefined) delete process.env['CLAUDE_BIN']
-  else process.env['CLAUDE_BIN'] = savedClaudeBin
-})
-
-describe('resolveClaudeRuntime', () => {
-  it('resolves $CLAUDE_BIN and parses its version from the SAME probe', () => {
-    const bin = fixtureBin('claude-ok',
-      '#!/bin/sh\necho "9.9.9 (Claude Code)"\n',
-      '@echo off\r\necho 9.9.9 (Claude Code)\r\n')
-    process.env['CLAUDE_BIN'] = bin
-    expect(resolveClaudeRuntime()).toEqual({ path: bin, version: '9.9.9' })
-    // the path-only wrapper agrees
-    expect(resolveClaudeBinary()).toBe(bin)
+describe('resolveClaudeRuntime — controlled machine boundary', () => {
+  it('resolves the explicit path and version from one probe, including the public path wrapper', () => {
+    setup({ CLAUDE_BIN: '/fixture/claude' })
+    expect(resolveClaudeRuntime()).toEqual({ path: '/fixture/claude', version: '9.9.9' })
+    expect(probe.mock.calls).toEqual([['/fixture/claude', ['--version'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    }]])
+    expect(home).toHaveBeenCalledOnce()
+    expect(resolveClaudeBinary()).toBe('/fixture/claude')
+    expect(probe).toHaveBeenCalledTimes(2)
   })
 
-  it('a binary that answers but prints no parseable version resolves with version null', () => {
-    const bin = fixtureBin('claude-noversion',
-      '#!/bin/sh\necho "hello"\n',
-      '@echo off\r\necho hello\r\n')
-    process.env['CLAUDE_BIN'] = bin
-    expect(resolveClaudeRuntime()).toEqual({ path: bin, version: null })
-  })
-
-  it('a failing $CLAUDE_BIN falls through to the next candidate (never returned)', () => {
-    const bin = fixtureBin('claude-broken',
-      '#!/bin/sh\nexit 1\n',
-      '@echo off\r\nexit /b 1\r\n')
-    process.env['CLAUDE_BIN'] = bin
-    expect(resolveClaudeRuntime()?.path).not.toBe(bin)
-  })
-
-  it('a RELATIVE $CLAUDE_BIN is refused (never returned — cwd-dependent exec surface)', () => {
-    process.env['CLAUDE_BIN'] = './claude'
-    expect(resolveClaudeRuntime()?.path).not.toBe('./claude')
-  })
-
-  it('path AND version come from ONE probe — the binary is spawned exactly once', () => {
-    const counter = join(dir, 'spawn-count')
-    writeFileSync(counter, '', 'utf8')
-    const bin = fixtureBin('claude-counting',
-      `#!/bin/sh\necho x >> ${counter}\necho "9.9.9 (Claude Code)"\n`,
-      `@echo off\r\necho x>>"${counter}"\r\necho 9.9.9 (Claude Code)\r\n`)
-    process.env['CLAUDE_BIN'] = bin
-    expect(resolveClaudeRuntime()).toEqual({ path: bin, version: '9.9.9' })
-    // one line = one spawn; cmd's `echo` always terminates with CRLF on win32.
-    expect(readFileSync(counter, 'utf8')).toBe(isWin ? 'x\r\n' : 'x\n')
+  it('keeps an answering binary with no parseable version', () => {
+    setup({ CLAUDE_BIN: '/fixture/claude' })
+    probe.mockReturnValue('hello\n')
+    expect(resolveClaudeRuntime()).toEqual({ path: '/fixture/claude', version: null })
   })
 })
 
-// Cross-OS I4 review fix: the isAbsolute acceptance rule, testable from any OS via the
-// injected platform (bare node:path would judge 'C:\...' under the TEST host's semantics).
+describe('resolveClaudeRuntime — candidate fallback', () => {
+  it('falls through a failed explicit candidate to PATH in order', () => {
+    setup({ CLAUDE_BIN: '/fixture/broken' })
+    probe.mockImplementationOnce(() => { throw Object.assign(new Error('failed'), { status: 7 }) })
+    expect(resolveClaudeRuntime()).toEqual({ path: 'claude', version: '9.9.9' })
+    expect(probe.mock.calls.map(([binary, args]) => [binary, args])).toEqual([
+      ['/fixture/broken', ['--version']], ['claude', ['--version']],
+    ])
+  })
+
+  it.each([undefined, ''])('uses PATH then the supplied home when CLAUDE_BIN is %s', (value) => {
+    setup(value === undefined ? {} : { CLAUDE_BIN: value })
+    probe.mockImplementationOnce(() => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) })
+    expect(resolveClaudeRuntime()).toEqual({ path: posix.join('/fixture/home', '.local/bin/claude'), version: '9.9.9' })
+    expect(probe.mock.calls.map(([binary]) => binary)).toEqual(['claude', posix.join('/fixture/home', '.local/bin/claude')])
+  })
+
+  it('refuses relative input and emits the original warning', () => {
+    setup({ CLAUDE_BIN: './claude' })
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(resolveClaudeRuntime()).toEqual({ path: 'claude', version: '9.9.9' })
+    expect(warning).toHaveBeenCalledWith('[runtimes] ignoring relative CLAUDE_BIN "./claude" — set an absolute path')
+    expect(probe.mock.calls[0]?.[0]).toBe('claude')
+    warning.mockRestore()
+  })
+})
+
+describe('resolveClaudeRuntime — platform and failure', () => {
+  it.each([
+    ['C:\\tools\\claude.CMD', { shell: true }], ['C:\\tools\\claude.bat', { shell: true }],
+    ['C:\\tools\\claude.exe', {}], ['C:\\tools\\claude.cmd.extra', {}],
+  ] as const)('uses shell only for Windows cmd/bat: %s', (binary, shell) => {
+    setup({ CLAUDE_BIN: binary }, 'win32')
+    expect(resolveClaudeRuntime()).toEqual({ path: binary, version: '9.9.9' })
+    expect(probe.mock.calls).toEqual([[binary, ['--version'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+      ...shell,
+    }]])
+  })
+
+  it('returns null when every probe fails, including the public wrapper', () => {
+    setup()
+    probe.mockImplementation(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }) })
+    expect(resolveClaudeRuntime()).toBeNull()
+    expect(resolveClaudeBinary()).toBeNull()
+    expect(probe.mock.calls.map(([binary]) => binary)).toEqual([
+      'claude', posix.join('/fixture/home', '.local/bin/claude'), 'claude', posix.join('/fixture/home', '.local/bin/claude'),
+    ])
+  })
+})
+
 describe('claudeBinCandidates', () => {
-  it("win32: an absolute 'C:\\...' CLAUDE_BIN is ACCEPTED as first candidate", () => {
-    const r = claudeBinCandidates('C:\\Users\\u\\claude.exe', 'win32', 'C:\\Users\\u')
-    expect(r.rejectedRelative).toBeNull()
-    expect(r.candidates[0]).toBe('C:\\Users\\u\\claude.exe')
+  it('accepts absolute Windows paths and rejects relative ones', () => {
+    expect(claudeBinCandidates('C:\\Users\\u\\claude.exe', 'win32', 'C:\\Users\\u')).toEqual({
+      rejectedRelative: null, candidates: ['C:\\Users\\u\\claude.exe', 'claude', posix.join('C:\\Users\\u', '.local/bin/claude')],
+    })
+    expect(claudeBinCandidates('bin\\claude.exe', 'win32', 'C:\\Users\\u').rejectedRelative).toBe('bin\\claude.exe')
+    expect(win32.isAbsolute('C:\\Users\\u\\claude.exe')).toBe(true)
   })
 
-  it('win32: a relative CLAUDE_BIN is rejected (reported, not silently dropped)', () => {
-    const r = claudeBinCandidates('bin\\claude.exe', 'win32', 'C:\\Users\\u')
-    expect(r.rejectedRelative).toBe('bin\\claude.exe')
-    expect(r.candidates[0]).toBe('claude')
-  })
-
-  it('linux: POSIX semantics unchanged — /abs accepted, relative rejected', () => {
-    expect(claudeBinCandidates('/opt/claude', 'linux', '/home/u').candidates[0]).toBe('/opt/claude')
+  it('keeps POSIX absolute and relative semantics', () => {
+    expect(claudeBinCandidates('/opt/claude', 'linux', '/home/u').candidates).toEqual(['/opt/claude', 'claude', posix.join('/home/u', '.local/bin/claude')])
     expect(claudeBinCandidates('./claude', 'linux', '/home/u').rejectedRelative).toBe('./claude')
   })
 })

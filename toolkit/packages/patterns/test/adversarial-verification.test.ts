@@ -30,6 +30,12 @@ const refutedVote: VerifierVote = { verdict: 'refuted', reason: 'bad' }
 const partialVote: VerifierVote = { verdict: 'partially-confirmed', reason: 'mixed' }
 const unverifiableVote: VerifierVote = { verdict: 'unverifiable', reason: 'unknown' }
 
+// Yield claim 0 through microtasks without consulting the wall clock.
+function setTimeout(callback: (value: undefined) => void, delay: number): void {
+  expect(delay).toBe(10)
+  queueMicrotask(() => queueMicrotask(() => callback(undefined)))
+}
+
 // ---------------------------------------------------------------------------
 // Config validation
 // ---------------------------------------------------------------------------

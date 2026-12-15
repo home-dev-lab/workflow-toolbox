@@ -93,12 +93,15 @@ it('procfs availability: a false existence lookup still lists a root whose stat 
 })
 
 it('procfs availability: a pid that exits during the listing reads as gone, not as an unavailable table', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wt-watcher-exited-pid-'))
   const readdir = vi.fn((_dir: string, options?: { withFileTypes?: boolean }) => {
     if (options?.withFileTypes) throw Object.assign(new Error("ENOENT: no such file or directory, lstat '/proc/77'"), { code: 'ENOENT' })
     return ['1', '77', 'self', 'uptime']
   })
   const procfs = createProcfs({ platform: 'linux', exists: () => true, readdir })
-  expect(detectOrphanWatchers({ platform: 'linux', selfPid: process.pid, procRoot: '/nonexistent-proc-root', procfs })).toMatchObject({ status: 'known' })
+  try {
+    expect(detectOrphanWatchers({ platform: 'linux', selfPid: 999, procRoot: root, procfs })).toMatchObject({ status: 'known' })
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 it.each(['EACCES', 'EPERM', 'EIO'])('procfs availability: preserves root lookup error %s and sends no signal', (code) => {

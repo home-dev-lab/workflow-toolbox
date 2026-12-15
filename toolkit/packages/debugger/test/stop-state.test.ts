@@ -4,43 +4,42 @@
 // a mid-session session-UUID change (auto-compaction) does NOT reset the dedup and replay every
 // still-listed finished run.
 //
-// The functions use the real $TMPDIR/wt-stop-hook dir (no injectable seam, matching the module's
-// held-out convention), so each test uses a UNIQUE cwd — the derived filename is therefore unique
-// and can never collide with a real hook's state — and cleans its file up afterwards.
+// Real filesystem semantics, with os.tmpdir supplied by the module-linking adapter.
 
-import { unlinkSync, mkdirSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir as systemTmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { afterEach, describe, it, expect } from 'vitest'
-import {
-  reportedRunsPath,
-  readReportedRuns,
-  writeReportedRuns,
-  givenUpTasksPath,
-  readGivenUpTasks,
-  writeGivenUpTasks,
-} from '../src/stop-state.js'
-import { projectSlug } from '../src/source.js'
+import { afterEach, beforeEach, describe, it, expect } from 'vitest'
+import { privateModule } from '../../../test-support/private-module.mjs'
+import type * as State from '../src/stop-state.js'
+
+let root: string
+const tmpdir = () => root
+function projectSlug(cwd: string): string {
+  expect(cwd).toBe('/home/me/projects/thing')
+  return '-home-me-projects-thing'
+}
+let reportedRunsPath: typeof State.reportedRunsPath
+let readReportedRuns: typeof State.readReportedRuns
+let writeReportedRuns: typeof State.writeReportedRuns
+let givenUpTasksPath: typeof State.givenUpTasksPath
+let readGivenUpTasks: typeof State.readGivenUpTasks
+let writeGivenUpTasks: typeof State.writeGivenUpTasks
+
+beforeEach(() => {
+  root = mkdtempSync(join(systemTmpdir(), 'wt-stop-state-'))
+  ;({ reportedRunsPath, readReportedRuns, writeReportedRuns, givenUpTasksPath,
+    readGivenUpTasks, writeGivenUpTasks } = privateModule(new URL('../src/stop-state.ts', import.meta.url), root, {}) as typeof State)
+})
 
 // Unique per-test cwds so the derived state file never collides with a real run's.
-const cwds: string[] = []
 function uniqueCwd(tag: string): string {
   const cwd = `/tmp/wt-stop-state-test/${tag}`
-  cwds.push(cwd)
   return cwd
 }
 
 afterEach(() => {
-  for (const cwd of cwds.splice(0)) {
-    // Both durable files may have been written for a given cwd; clean up each independently.
-    for (const p of [reportedRunsPath(cwd), givenUpTasksPath(cwd)]) {
-      try {
-        unlinkSync(p)
-      } catch {
-        // never written / already gone — fine
-      }
-    }
-  }
+  rmSync(root, { recursive: true, force: true })
 })
 
 describe('reportedRunsPath — keyed by PROJECT (cwd), not session', () => {

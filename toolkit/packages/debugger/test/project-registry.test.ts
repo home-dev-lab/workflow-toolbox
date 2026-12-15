@@ -148,3 +148,10 @@ describe('resolveProjectSlug', () => {
     expect(resolveProjectSlug('-home-u-dwt', [])).toBeNull()
   })
 })
+
+it('keeps an unrelated registry present when a sibling registry is missing', () => {
+  const present = join(tmp, 'present.json')
+  writeRegistry(present, { projects: { '/synthetic/project': {} } })
+  expect(readRegistryFile(join(tmp, 'missing.json'))).toEqual([])
+  expect(readRegistryFile(present)).toEqual(['/synthetic/project'])
+})

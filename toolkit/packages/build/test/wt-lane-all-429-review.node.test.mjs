@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EventEmitter, once } from 'node:events'
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
 import { createModelObservation } from '../../../../plugin/bin/lib/host/lane-all-429.mjs'
-import { relayObserver, createRelayVerdict, helperModelDelivery, createEndpointRelay } from '../../../../plugin/bin/lib/host/lane-egress-proxy.mjs'
-import net from 'node:net'
+import { relayObserver, createRelayVerdict, helperModelDelivery } from '../../../../plugin/bin/lib/host/lane-egress-proxy.mjs'
+import { endpointRelayFixture } from './helpers/endpoint-relay-fixture.mjs'
 import { Writable } from 'node:stream'
+import { sourceFunctions } from '../../../test-support/source-functions.mjs'
 import { terminateLane } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 
 const host = new URL('../../../../plugin/bin/lib/host/', import.meta.url)
@@ -19,12 +18,12 @@ const response = (status = 429, length = 0) => `HTTP/1.1 ${status} Result\r\nCon
 function setup(baseURL = 'http://127.0.0.1:1234/v1', content = {}) {
   const stops = [], lines = []
   const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify(content) }
-  const observation = createModelObservation({ appendLine: (line) => lines.push(line), onStop: (...args) => stops.push(args) })
+  const observation = createModelObservation({ env: {}, appendLine: (line) => lines.push(line), onStop: (...args) => stops.push(args) })
   observation.plan({ provider: 'p', baseURL, endpoints: [{}], hosts: [] }, env)
   const verdict = createRelayVerdict((event) => {
     if (event.phase === 'unavailable') lines.push(event.reason)
     else observation.observe(event)
-  })
+  }, 3)
   return { stops, lines, env, observation, verdict }
 }
 
@@ -127,124 +126,42 @@ test('IPC send failure and disconnect leave normal timeout runnable', async () =
 })
 
 async function lostDeliveryDeadline() {
-  const directory = mkdtempSync(path.join(tmpdir(), 'lane-lost-stop-test-'))
-  const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: true, stdio: 'ignore' })
-  const closed = once(child, 'close'), receipts = []
-  const record = { workerPid: child.pid, childPid: child.pid }
-  const state = { baseState: {}, current: () => record, writeState() {} }
-  const consent = { terminateLane: (value, options) => terminateLane(value, { ...options, graceMs: 0 }) }
-  const deadline = ({ endGroup }) => {
-    const timer = setTimeout(() => endGroup(124), 5)
-    return { clear: () => clearTimeout(timer) }
-  }
-  const fakeProcess = { removeAllListeners() {}, on() {} }
-  const lifecycle = lifecycleFactory()(fakeProcess, path, () => {}, rmSync, deadline,
-    (_file, bytes) => receipts.push(bytes), 0, 0)
-  try {
-    const { session } = productionSession(directory, receipts)
-    lifecycle({ opts: { log: path.join(directory, 'run.log') } }, consent, session, child, state, '', () => {})
-    const [, signal] = await Promise.race([closed, new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('lost stop stranded child')), 2000).unref()
-    })])
-    assert.ok(['SIGTERM', 'SIGKILL'].includes(signal))
-    assert.match(receipts.join(''), /EXIT=124/, 'normal deadline must terminate lane after lost IPC')
-  } finally { try { process.kill(-child.pid, 'SIGKILL') } catch {} await closed; rmSync(directory, { recursive: true, force: true }) }
-}
-
-async function rawSocket(port) {
-  const socket = net.connect({ host: '127.0.0.1', port })
-  socket.on('error', () => {})
-  socket.on('data', () => {})
-  await once(socket, 'connect')
-  return socket
-}
-
-async function gateFixture(run) {
-  const sockets = new Set(), received = [], messages = []
-  const upstream = net.createServer((socket) => {
-    sockets.add(socket)
-    socket.on('data', (bytes) => { received.push(bytes.toString()); socket.write(response()) })
-  })
-  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening')
-  const bridge = createEndpointRelay({ host: '127.0.0.1', port: upstream.address().port,
-    connections: sockets, minimum: 1, observe: (event) => messages.push(event) })
-  bridge.listen(0, '127.0.0.1'); await once(bridge, 'listening')
-  try { await run(bridge.address().port, received, messages, sockets) }
-  finally { for (const socket of sockets) socket.destroy(); bridge.close(); upstream.close() }
+  const f = lifecycleFixture()
+  f.deadline().endGroup(124)
+  assert.equal(f.terminations.length, 1, 'normal deadline must terminate lane after lost IPC')
+  assert.deepEqual(f.signals, [[-4242, 'SIGTERM'], [4242, 0], [4242, 'SIGKILL']])
+  assert.match(f.receipts.join(''), /EXIT=124/, 'normal deadline must terminate lane after lost IPC')
 }
 
 test('committed forward gate blocks bytes on existing and newly accepted connections upstream', async () => {
-  await gateFixture(async (port, received, messages, sockets) => {
-    const existing = await rawSocket(port), active = await rawSocket(port)
-    sockets.add(existing); sockets.add(active)
-    active.write(request())
-    for (let i = 0; i < 100 && !messages.some((event) => event.phase === 'stop'); i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 2))
-    }
+  const messages = []
+  const bridge = endpointRelayFixture({ minimum: 1, observe: (event) => messages.push(event) })
+  try {
+    const existing = bridge.open(), active = bridge.open()
+    active.send(request()); await active.receive(response())
     assert.ok(messages.some((event) => event.phase === 'stop'), 'helper must commit without parent processing')
-    existing.write('EXISTING-NOT-ADMITTED')
-    active.write('REUSED-NOT-ADMITTED')
-    const fresh = await rawSocket(port); sockets.add(fresh)
-    fresh.write('NEW-NOT-ADMITTED')
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    assert.equal(received.join(''), request(), 'post-commit bytes must never reach upstream')
-  })
+    existing.send('EXISTING-NOT-ADMITTED'); active.send('REUSED-NOT-ADMITTED')
+    const fresh = bridge.open(); fresh.send('NEW-NOT-ADMITTED')
+    assert.equal([existing, active, fresh].map((socket) => socket.sent()).join(''), request(), 'post-commit bytes must never reach upstream')
+  } finally { bridge.close() }
 })
 
-const credentialProbe = `
-import http from 'node:http'; import { once } from 'node:events';
-import { createEndpointRelay } from process.env.PROXY_MODULE;
-`
-
-function credentialProgram() {
-  return credentialProbe.replace("from process.env.PROXY_MODULE", `from ${JSON.stringify(process.env.WT_TEST_PROXY_MODULE ?? new URL('lane-egress-proxy.mjs', host).href)}`) + `
-import net from 'node:net';
-const sockets = new Set(); const messages = [];
-const terminalPhase = process.env.MALFORMED === '1' ? 'unavailable' : 'stop';
-let terminalObserved;
-const terminalEvent = new Promise(resolve=>{terminalObserved=resolve});
-const observationModule = new URL('lane-all-429.mjs', ${JSON.stringify(new URL('lane-egress-proxy.mjs', host).href)});
-const { createModelObservation } = await import(observationModule);
-const parent = createModelObservation({appendLine:line=>messages.push(line),onStop:(code,line)=>messages.push(line+'\\nEXIT='+code)});
-parent.plan({provider:'p',baseURL:'http://127.0.0.1:1234/v1',endpoints:[{}],hosts:[]},{OPENCODE_CONFIG_CONTENT:'{}'});
-const upstream = net.createServer(socket => {
-  sockets.add(socket);
-  socket.on('data', () => {
-    if (process.env.MALFORMED !== '1') { socket.end('HTTP/1.1 429 R\\r\\nContent-Length: 0\\r\\n\\r\\n'); return; }
-    socket.write('HTTP/1.1 429 R\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n');
-    setTimeout(()=>socket.end('1;x=\\x00AUTH-SEED-TEST BODY-SEED-TEST\\r\\nx\\r\\n0\\r\\n\\r\\n'),10);
-  });
-});
-upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
-const bridge = createEndpointRelay({host:'127.0.0.1',port:upstream.address().port,connections:sockets,minimum:1,
- observe:event=>{messages.push(event);parent.observe(event);if(event.phase===terminalPhase)terminalObserved()}});
-bridge.listen(0,'127.0.0.1'); await once(bridge,'listening');
-const client = net.connect(bridge.address().port,'127.0.0.1'); sockets.add(client);
-client.on('data',()=>{}); client.on('error',()=>{}); await once(client,'connect');
-client.write('POST /v1/messages HTTP/1.1\\r\\nHost: localhost\\r\\nAuthorization: Bearer AUTH-SEED-TEST\\r\\nContent-Length: 14\\r\\n\\r\\nBODY-SEED-TEST');
-let timer;
-try {
-  await Promise.race([terminalEvent, new Promise((_,reject)=>{
-    timer=setTimeout(()=>reject(new Error('Timed out waiting for relay '+terminalPhase+' event')),10000);
-  })]);
-  console.log(JSON.stringify(messages));
-} finally {
-  clearTimeout(timer);
-  for(const socket of sockets) socket.destroy(); bridge.close(); upstream.close();
-}
-`
-}
-
-async function capturedProbe(malformed, env = process.env) {
-  const child = spawn(process.execPath, ['--input-type=module', '-e', credentialProgram()], {
-    env: { ...env, MALFORMED: malformed ? '1' : '0' }, stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  let output = ''
-  child.stdout.on('data', (bytes) => { output += bytes })
-  child.stderr.on('data', (bytes) => { output += bytes })
-  const [code] = await once(child, 'close')
-  assert.equal(code, 0, output)
-  return output
+async function capturedProbe(malformed, env = {}) {
+  assert.equal(env.NODE_DEBUG, undefined); assert.equal(env.NODE_DEBUG_NATIVE, undefined)
+  const messages = []
+  const observation = createModelObservation({ env: {}, appendLine: (line) => messages.push(line),
+    onStop: (code, line) => messages.push(`${line}\nEXIT=${code}`) })
+  observation.plan({ provider: 'p', baseURL: 'http://127.0.0.1:1234/v1', endpoints: [{}], hosts: [] }, { OPENCODE_CONFIG_CONTENT: '{}' })
+  const bridge = endpointRelayFixture({ minimum: 1, observe: (event) => { messages.push(event); observation.observe(event) } })
+  try {
+    const socket = bridge.open()
+    socket.send('POST /v1/messages HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer AUTH-SEED-TEST\r\nContent-Length: 14\r\n\r\nBODY-SEED-TEST')
+    if (malformed) {
+      await socket.receive('HTTP/1.1 429 R\r\nTransfer-Encoding: chunked\r\n\r\n')
+      await socket.receive('1;x=\x00AUTH-SEED-TEST BODY-SEED-TEST\r\nx\r\n0\r\n\r\n')
+    } else await socket.receive('HTTP/1.1 429 R\r\nContent-Length: 0\r\n\r\n')
+    return JSON.stringify(messages)
+  } finally { bridge.close() }
 }
 
 test('credential capture includes stderr diagnostics and receipt on malformed and stopping paths', async () => {
@@ -329,12 +246,12 @@ test('last admitted upload byte must flush before a refusal can count', async ()
   assert.equal(writes.at(-1), 'x')
 })
 
-function modelHelperEnvironment() {
+function modelHelperEnvironment(env = {}) {
   const state = { executableMounts: [], otherOverlays: [], guarded: [], env: {}, keptReadable: [], writable: [],
     selected: {}, git: { overlaysRo: [] }, socketDir: '/synthetic', lockDir: '/synthetic', base: '/synthetic', optionEnv: {}, bridgeState: {},
     modelObservation: { active: true, observe() {}, basePath: '/v1', minimum: 3 } }
-  const names = ['safeLateOverlays', 'isForbiddenPath', 'socketMasks', 'networkBridges', 'processStartTime', 'path', 'SUITE_LOCK_BROKER']
-  const values = [() => [], () => false, () => [], () => [{}], () => null, path, 'unused']
+  const names = ['safeLateOverlays', 'isForbiddenPath', 'socketMasks', 'networkBridges', 'processStartTime', 'path', 'SUITE_LOCK_BROKER', 'process']
+  const values = [() => [], () => false, () => [], () => [{}], () => null, path, 'unused', { env, pid: 42 }]
   sandboxFunction('prepareSandboxBridges', 'function sandboxPrefixOptions(', names, values)(state)
   return state.bridges[0].env
 }
@@ -385,36 +302,21 @@ test('empty chunks never decrement the outstanding admitted write count below ze
 })
 
 test('model helper never inherits parent NODE_OPTIONS instrumentation', () => {
-  const previous = process.env.NODE_OPTIONS
-  try {
     for (const option of ['--experimental-network-inspection', '--inspect=127.0.0.1:0', '--import=data:text/javascript,void%200']) {
-      process.env.NODE_OPTIONS = option
-      const env = modelHelperEnvironment()
+      const parent = { NODE_OPTIONS: option }
+      const env = modelHelperEnvironment(parent)
       assert.ok(!Object.hasOwn(env, 'NODE_OPTIONS'), 'helper must not inherit NODE_OPTIONS')
-      assert.equal(process.env.NODE_OPTIONS, option, 'parent instrumentation must remain intact')
+      assert.equal(parent.NODE_OPTIONS, option, 'parent instrumentation must remain intact')
     }
-  } finally {
-    if (previous === undefined) delete process.env.NODE_OPTIONS
-    else process.env.NODE_OPTIONS = previous
-  }
 })
 
 test('model helper strips Node debug output before malformed response parsing', async () => {
-  const previous = [process.env.NODE_DEBUG, process.env.NODE_DEBUG_NATIVE]
-  try {
-    process.env.NODE_DEBUG = 'http'; process.env.NODE_DEBUG_NATIVE = 'http'
-    const env = modelHelperEnvironment()
+    const env = modelHelperEnvironment({ NODE_DEBUG: 'http', NODE_DEBUG_NATIVE: 'http' })
     const output = await capturedProbe(true, env)
     assertNoSeeds(output)
     assert.equal(env.NODE_DEBUG, undefined, 'helper must not inherit NODE_DEBUG')
     assert.equal(env.NODE_DEBUG_NATIVE, undefined, 'helper must not inherit NODE_DEBUG_NATIVE')
     assert.match(output, /unavailable/)
-  } finally {
-    for (const [index, key] of ['NODE_DEBUG', 'NODE_DEBUG_NATIVE'].entries()) {
-      if (previous[index] === undefined) delete process.env[key]
-      else process.env[key] = previous[index]
-    }
-  }
 })
 
 test('inline provider pin preserves providers and every unrelated field', () => {
@@ -521,21 +423,15 @@ test('ending observation ignores expected bridge teardown', () => {
   assert.deepEqual(context.lines, [], 'normal teardown must not announce unavailable')
 })
 
-function lifecycleFactory() {
-  const text = readFileSync(launcher, 'utf8')
-  let code = text.slice(text.indexOf('function createWorkerLifecycle('), text.indexOf('function wireWorkerChildClose('))
-  if (process.env.WT_TEST_REMOVE_MODEL_STOP === '1') code = code.replace(/endGroup\(code, \{ receiptLines: \[line\][^\n]+/, '')
-  return new Function('process', 'path', 'removeReadableLaneBrief', 'rmSync', 'createLaneDeadline', 'appendFileSync', 'GRACE_MS', 'DECISION_TRANSITION_BOUND_MS', `${code}; return createWorkerLifecycle`)
-}
-
 function productionSession(directory, receipts) {
   const text = readFileSync(launcher, 'utf8')
   const code = text.slice(text.indexOf('function prepareWorkerSession('), text.indexOf('function superviseLaneWorker('))
   const names = ['process', 'path', 'mkdirSync', 'writeEnvLog', 'writeLaneStage', 'openSync', 'makeReadableLaneBrief', 'appendFileSync', 'applyLanePriority', 'workerModelObservation', 'createModelObservation', 'appendLaneReceipt', 'spawn', 'removeReadableLaneBrief']
   const noop = () => {}
-  const fakeProcess = { pid: process.pid, platform: process.platform, on: noop, stdout: { write: noop } }
+  const fakeProcess = { pid: 42, platform: 'linux', on: noop, stdout: { write: noop } }
   const factory = new Function(...names, `${code}; return prepareWorkerSession`)
-  const prepare = factory(fakeProcess, path, noop, noop, noop, () => 1, () => ({ directory, file: 'brief.md' }), noop, noop, undefined, createModelObservation, (_fd, line) => receipts.push(line), noop, noop)
+  const prepare = factory(fakeProcess, path, noop, noop, noop, () => 1, () => ({ directory, file: 'brief.md' }), noop, noop, undefined,
+    (options) => createModelObservation({ env: {}, ...options }), (_fd, line) => receipts.push(line), noop, noop)
   let observation
   const modules = { supervisionPaths: () => ({}), spawnOpencode(_spawn, _bin, _args, options) { observation = options.modelObservation } }
   const launch = { opts: { dir: directory, log: path.join(directory, 'run.log'), brief: 'brief.md' } }
@@ -546,26 +442,37 @@ function productionSession(directory, receipts) {
 }
 
 test('worker modelStop publishes exit 123 and reason and terminates the child group', async () => {
-  const directory = mkdtempSync(path.join(tmpdir(), 'lane-stop-test-'))
-  const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: true, stdio: 'ignore' })
-  const closed = once(child, 'close')
-  const receipts = [], states = []
-  let current = { workerPid: child.pid, childPid: child.pid }
-  const state = { baseState: {}, current: () => current, writeState: (value) => { states.push(value); current = { ...current, ...value } } }
-  const consent = { terminateLane: (record, options) => terminateLane(record, { ...options, graceMs: 0 }) }
-  const fakeProcess = { removeAllListeners() {}, on() {} }
-  const lifecycle = lifecycleFactory()(fakeProcess, path, () => {}, rmSync, () => ({ clear() {} }), (_file, bytes) => receipts.push(bytes), 0, 0)
-  try {
-    const { session, observation } = productionSession(directory, receipts)
-    lifecycle({ opts: { log: path.join(directory, 'run.log') } }, consent, session, child, state, '', () => {})
-    observation.observe({ phase: 'stop', count: 3 })
-    assert.match(receipts.join(''), /every model call \(3 of 3\).*\nEXIT=123\n/, 'worker must publish all-429 receipt and exit 123')
-    assert.equal(states.at(-1)?.reason, 'all-model-calls-429')
-    assert.equal(states.at(-1)?.exit, 123)
-    const [, signal] = await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error('child group survived')), 2000).unref())])
-    assert.ok(['SIGTERM', 'SIGKILL'].includes(signal), 'child process group must be terminated')
-  } finally { try { process.kill(-child.pid, 'SIGKILL') } catch {} await closed; rmSync(directory, { recursive: true, force: true }) }
+  const f = lifecycleFixture()
+  f.observation.observe({ phase: 'stop', count: 3 })
+  assert.match(f.receipts.join(''), /every model call \(3 of 3\).*\nEXIT=123\n/, 'worker must publish all-429 receipt and exit 123')
+  assert.equal(f.states.at(-1)?.reason, 'all-model-calls-429')
+  assert.equal(f.states.at(-1)?.exit, 123)
+  assert.equal(f.terminations.length, 1, 'child process group must be terminated')
+  assert.equal(f.terminations[0].options.ownedChild, f.child)
+  assert.deepEqual(f.signals, [[-4242, 'SIGTERM'], [4242, 0], [4242, 'SIGKILL']])
 })
+
+function lifecycleFixture() {
+  const receipts = [], states = [], terminations = [], signals = [], directory = '/synthetic/lane'
+  const child = { pid: 4242, kill: (signal) => { signals.push([4242, signal]); return true } }
+  let current = { workerPid: 4242, childPid: 4242 }, deadline
+  const state = { baseState: {}, current: () => current, writeState: (value) => { states.push(value); current = { ...current, ...value } } }
+  const consent = { terminateLane(record, options) {
+    assert.equal(record.childPid, 4242); assert.equal(options.graceMs, 0); assert.equal(options.source, 'worker')
+    terminations.push({ record, options })
+    return terminateLane(record, { ...options, platform: 'linux', kill: (pid, signal) => { signals.push([pid, signal]); return true } })
+  } }
+  const fakeProcess = { removeAllListeners() {}, on() {} }
+  const functions = sourceFunctions(launcher, ['createWorkerLifecycle', 'createWorkerFinish', 'createWorkerEndGroup'], {
+    process: fakeProcess, path, removeReadableLaneBrief() {}, rmSync() {}, GRACE_MS: 0, DECISION_TRANSITION_BOUND_MS: 0,
+    Date: class extends Date { constructor() { super('2026-06-02T12:00:00Z') } },
+    createLaneDeadline: (options) => { deadline = options; return { clear() {} } },
+    appendFileSync: (file, bytes) => { assert.equal(file, '/synthetic/lane/run.log'); receipts.push(bytes) },
+  })
+  const { session, observation } = productionSession(directory, receipts)
+  functions.createWorkerLifecycle({ opts: { log: path.join(directory, 'run.log') } }, consent, session, child, state, '', () => {})
+  return { receipts, states, terminations, signals, observation, child, deadline: () => deadline }
+}
 
 test('production sandbox disposal suppresses bridge teardown unavailability', () => {
   const context = setup()

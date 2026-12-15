@@ -1,8 +1,21 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { discoverConfigDirCandidates, readObserveConfig, writeObserveConfig } from '../src/observe-config.js'
+
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>()
+  return {
+    ...fs,
+    statSync: (...args: Parameters<typeof fs.statSync>) => {
+      if (args[0] === '/custom/dir-without-projects/projects') {
+        throw Object.assign(new Error('missing fixture'), { code: 'ENOENT' })
+      }
+      return fs.statSync(...args)
+    },
+  }
+})
 
 // The hub's source-resolution FRONT DOOR — both feed the PURE resolveHubSources in
 // observe-lifecycle.ts, but are themselves IMPURE fs readers (like project-registry.ts /
@@ -26,10 +39,26 @@ let tmp: string
 
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'wt-observe-config-'))
+  vi.useFakeTimers({ now: 1_700_000_000_000 })
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   rmSync(tmp, { recursive: true, force: true })
+})
+
+describe('private discovery roots', () => {
+  it('keeps absent explicit paths inside the case-owned home', () => {
+    const missingHome = join(tmp, 'missing-home')
+    const missingConfig = join(tmp, 'missing-config')
+    expect(discoverConfigDirCandidates({ CLAUDE_CONFIG_DIR: missingConfig }, missingHome)).toEqual([])
+  })
+
+  it('treats an empty explicit config like an unset one', () => {
+    mkdirSync(join(tmp, '.claude', 'projects'), { recursive: true })
+    expect(discoverConfigDirCandidates({ CLAUDE_CONFIG_DIR: '' }, tmp)).toEqual([join(tmp, '.claude')])
+    expect(discoverConfigDirCandidates({}, tmp)).toEqual([join(tmp, '.claude')])
+  })
 })
 
 describe('readObserveConfig', () => {
