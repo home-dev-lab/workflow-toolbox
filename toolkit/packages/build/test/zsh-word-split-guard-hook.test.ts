@@ -24,7 +24,7 @@ type Payload = Record<string, unknown>
 
 function runInput(input: string, env: NodeJS.ProcessEnv = {}, entry = HOOK) {
   const root = mkdtempSync(join(tmpdir(), 'wt-zsh-word-split-')); roots.push(root)
-  const context = pluginContext({ entry, input, cwd: root, env: {
+  const context = pluginContext({ realFilesystem: true, fs, entry, input, cwd: root, env: {
     HOME: join(root, 'home'), TMPDIR: root, CLAUDE_CONFIG_DIR: join(root, 'config'),
     WT_GUARD_JOURNAL_DIR: join(root, 'journal'), SHELL: '/bin/zsh', WT_GUARD_MODE: '', ...env,
   } })

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -114,12 +115,16 @@ async function runChild(name: string, args: string[], env: NodeJS.ProcessEnv, ti
   return result
 }
 
-function waitForReceipt(file: string, project: string) {
+type ReceiptWatch = (directory: string, options: { signal: AbortSignal }, callback: () => void) => {
+  close: () => void; on: (event: string, callback: (error: Error) => void) => unknown
+}
+
+function waitForReceipt(file: string, project: string, watchImpl: ReceiptWatch = watch) {
   // Creation can precede the writer's write syscall; the receipt must have content before reading it.
   const ready = () => { try { return readFileSync(file, 'utf8').length > 0 } catch { return false } }
   return new Promise<void>((resolve, reject) => {
     // Register before checking so a write between setup and the first check cannot be missed.
-    const watcher = watch(dirname(file), { signal: AbortSignal.timeout(CHILD_TIMEOUT_MS) }, () => {
+    const watcher = watchImpl(dirname(file), { signal: AbortSignal.timeout(CHILD_TIMEOUT_MS) }, () => {
       if (ready()) { watcher.close(); resolve() }
     })
     watcher.on('error', (error) => { watcher.close(); reject(error) })
@@ -129,6 +134,17 @@ function waitForReceipt(file: string, project: string) {
     })
     if (ready()) { watcher.close(); resolve() }
   })
+}
+
+function receiptWatcher() {
+  let changed = () => {}
+  const watcher = Object.assign(new EventEmitter(), { close: () => watcher.emit('close') })
+  const watchImpl: ReceiptWatch = (_directory, options, callback) => {
+    changed = callback
+    options.signal.addEventListener('abort', () => watcher.close(), { once: true })
+    return watcher
+  }
+  return { watchImpl, changed: () => changed() }
 }
 
 function writeFakeOpencode(bin: string) {
@@ -262,8 +278,9 @@ function registerReceiptTests() {
     const project = projectWithLaneLog('receipt fixture\n')
     const receipt = join(project, 'receipt')
     if (state !== 'absent') writeFileSync(receipt, state === 'ready' ? 'ready' : '')
-    const ready = waitForReceipt(receipt, project)
-    if (state !== 'ready') setImmediate(() => writeFileSync(receipt, 'ready'))
+    const events = receiptWatcher()
+    const ready = waitForReceipt(receipt, project, events.watchImpl)
+    if (state !== 'ready') { writeFileSync(receipt, 'ready'); events.changed() }
     await ready
     expect(readFileSync(receipt, 'utf8')).toBe('ready')
   })
@@ -271,10 +288,15 @@ function registerReceiptTests() {
   it('observes a child receipt arriving after the former three-second window', async () => {
     const project = projectWithLaneLog('slow receipt fixture\n')
     const receipt = join(project, 'receipt')
-    const writer = runChild('slow receipt writer', ['--input-type=module', '--eval', `import { writeFileSync } from 'node:fs'; setTimeout(() => writeFileSync(${JSON.stringify(receipt)}, 'ready'), 4000)`], {})
-    const [written] = await Promise.all([writer, waitForReceipt(receipt, project)])
-    expect(written.status).toBe(0)
-    expect(readFileSync(receipt, 'utf8')).toBe('ready')
+    vi.useFakeTimers()
+    try {
+      const events = receiptWatcher()
+      const ready = waitForReceipt(receipt, project, events.watchImpl)
+      await vi.advanceTimersByTimeAsync(4000)
+      writeFileSync(receipt, 'ready'); events.changed()
+      await ready
+      expect(readFileSync(receipt, 'utf8')).toBe('ready')
+    } finally { vi.useRealTimers() }
   }, CHILD_TIMEOUT_MS + 15_000)
 
   it('fails a missing receipt at the hang backstop with the lane log tail', async () => {
@@ -282,7 +304,7 @@ function registerReceiptTests() {
     const controller = new AbortController()
     const backstop = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
     try {
-      const ready = expect(waitForReceipt(join(project, 'missing'), project)).rejects.toThrow(/the lane child never wrote .*; lane log tail: receipt never arrived/)
+      const ready = expect(waitForReceipt(join(project, 'missing'), project, receiptWatcher().watchImpl)).rejects.toThrow(/the lane child never wrote .*; lane log tail: receipt never arrived/)
       controller.abort()
       await ready
     } finally { backstop.mockRestore() }

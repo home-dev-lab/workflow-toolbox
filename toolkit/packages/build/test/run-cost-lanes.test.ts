@@ -19,7 +19,7 @@ beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_80
 afterEach(() => vi.useRealTimers())
 function computeRunCost(options: object): ReturnType<typeof nativeCompute> {
   const home = lookupHome ?? mkdtempSync(join(tmpdir(), 'wt-cost-home-')); roots.push(home)
-  const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host') }, platform: 'linux', cwd: () => home }
+  const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host') }, platform: globalThis.process.platform, cwd: () => home }
   const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => home, tmpdir, userInfo: () => ({ homedir: home }) },
     'node:child_process': { execFileSync: () => { throw new Error('unexpected process') } },
     // Namespace detection belongs to the host; keep this unit adapter independent of /proc.
@@ -666,7 +666,7 @@ it.each([false, true])('K12 binds production host lookup to timeline identity: r
   const f = fixture(); Object.assign(f.timeline, { worktree_realpath: f.worktree }); f.persist()
   lookupHome = f.hostDir
   try {
-    const productionHost = laneHostDir(f.worktree, { home: f.hostDir, env: { WT_LANE_HOST_STATE: join(f.hostDir, 'host') }, platform: 'linux', insideSandbox: false }); mkdirSync(productionHost, { recursive: true }); roots.push(productionHost)
+    const productionHost = laneHostDir(f.worktree, { home: f.hostDir, env: { WT_LANE_HOST_STATE: join(f.hostDir, 'host') }, platform: process.platform, insideSandbox: false }); mkdirSync(productionHost, { recursive: true }); roots.push(productionHost)
     f.save(1, {}, productionHost); f.save(2, {}, productionHost)
     const alias = join(f.hostDir, 'alias'); symlinkSync(retargeted ? f.hostDir : f.worktree, alias, 'junction')
     const query = vi.fn(() => JSON.stringify([{ ...f.row('new-target'), directory: f.hostDir }]))

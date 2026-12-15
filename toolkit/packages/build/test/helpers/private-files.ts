@@ -18,7 +18,7 @@ function entriesUnder(root: string, entries = new Map<string, Entry>()) {
 }
 
 export function privateFiles(tag: string) {
-  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), `${tag}-`)))
+  const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), `${tag}-`)))
   return { fs, promises, root, get entries() { return entriesUnder(root) },
     dispose: () => fs.rmSync(root, { recursive: true, force: true }) }
 }

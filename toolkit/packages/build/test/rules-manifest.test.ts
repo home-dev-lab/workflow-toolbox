@@ -1,4 +1,4 @@
-import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { lifecycleSdkFixture } from './helpers/lifecycle-sdk-fixture.js'
@@ -28,7 +28,7 @@ function spawnSync(program: string, args: string[], options: { cwd: string }) {
 
 function lifecycleGit(program: string, args: string[], options: { cwd: string }) {
   expect(program).toBe('git')
-  expect(roots).toContain(options.cwd)
+  expect(roots.map(root => realpathSync(root))).toContain(realpathSync(options.cwd))
   if (JSON.stringify(args) === '["rev-parse","HEAD"]') return '0123456789abcdef0123456789abcdef01234567\n'
   if (JSON.stringify(args) === '["check-ignore","--no-index",".claude/reports/archive"]') return ''
   if (args.includes('ls-files')) return ''
@@ -58,7 +58,7 @@ function createLifecycleServer(options: Parameters<typeof nativeLifecycleServer>
     static override now() { return instant++ }
   }
   const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host'), WT_LANE_SANDBOX: 'off' },
-    pid: 42, execPath: '/fixture/node', platform: 'linux', getuid: () => fs.statSync(home).uid, cwd: () => home,
+    pid: 42, execPath: '/fixture/node', platform: globalThis.process.platform, getuid: () => fs.statSync(home).uid, cwd: () => home,
     stdout: { write: () => {} }, stderr: { on: () => {}, write: () => {} } }
   const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, options: BufferEncoding) =>
     file === '/proc/self/uid_map' ? '0 0 4294967295\n' : fs.readFileSync(file, options) }

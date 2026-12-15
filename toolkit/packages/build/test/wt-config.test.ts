@@ -17,7 +17,7 @@ const process = { execPath: '/fixture/node' }
 function spawnSync(binary: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; encoding: string; input?: string }) {
   expect(binary).toBe('/fixture/node')
   expect(options.encoding).toBe('utf8')
-  const context = pluginContext({ ...options, entry: args[0], args: args.slice(1) })
+  const context = pluginContext({ ...options, realFilesystem: true, fs, entry: args[0], args: args.slice(1) })
   Object.assign(context.fs, fs, { readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) =>
     file === 0 ? options.input || '' : Reflect.apply(readFileSync, fs, [file, ...rest]) })
   try { context.load(args[0]) } catch (error) {

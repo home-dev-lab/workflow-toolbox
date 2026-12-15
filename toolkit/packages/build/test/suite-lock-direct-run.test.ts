@@ -7,7 +7,7 @@ import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url))
 const forbidden = () => { throw new Error('unexpected external dependency') }
-const runtime = { execPath: '/runtime/node', platform: 'linux', env: {}, cwd: () => root,
+const runtime = { execPath: '/runtime/node', platform: process.platform, env: {}, cwd: () => root,
   stderr: { write: forbidden } }
 const modules = { 'node:fs': fs, 'node:os': { tmpdir }, 'node:assert/strict': assert,
   'node:child_process': { spawn: forbidden }, 'node:timers/promises': { setTimeout: forbidden } }

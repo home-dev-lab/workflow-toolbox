@@ -106,7 +106,7 @@ export function pluginContext(options = {}) {
     } }, exitCode: 0,
     exit: (status) => { throw Object.assign(new Error('virtual exit'), { virtualExit: status }) }, on: () => {}, once: () => {} }
   const context = { process, output, fs: Object.assign(Object.create(files), options.fs), cache: new Map(), unique: 0, timers: [] }
-  context.path = options.path
+  context.path = options.path ?? (options.realFilesystem ? { ...path, resolve: (...args) => path.resolve(process.cwd(), ...args) } : undefined)
   installFiles(context, options)
   context.exec = (command, args, settings) => {
     if (command !== '/virtual/node') throw Object.assign(new Error('not found'), { status: 1 })

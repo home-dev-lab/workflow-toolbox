@@ -92,7 +92,7 @@ describe('resolveClaudeRuntime — platform and failure', () => {
 describe('claudeBinCandidates', () => {
   it('accepts absolute Windows paths and rejects relative ones', () => {
     expect(claudeBinCandidates('C:\\Users\\u\\claude.exe', 'win32', 'C:\\Users\\u')).toEqual({
-      rejectedRelative: null, candidates: ['C:\\Users\\u\\claude.exe', 'claude', posix.join('C:\\Users\\u', '.local/bin/claude')],
+      rejectedRelative: null, candidates: ['C:\\Users\\u\\claude.exe', 'claude', win32.join('C:\\Users\\u', '.local/bin/claude')],
     })
     expect(claudeBinCandidates('bin\\claude.exe', 'win32', 'C:\\Users\\u').rejectedRelative).toBe('bin\\claude.exe')
     expect(win32.isAbsolute('C:\\Users\\u\\claude.exe')).toBe(true)

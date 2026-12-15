@@ -37,7 +37,7 @@ function fixture(tag: string) {
 }
 
 function runHook(payload: unknown, env: NodeJS.ProcessEnv) {
-  const host = pluginContext({ entry: HOOK, input: JSON.stringify(payload), env, cwd: join(env.TMPDIR!, '..', 'project') })
+  const host = pluginContext({ realFilesystem: true, fs, entry: HOOK, input: JSON.stringify(payload), env, cwd: join(env.TMPDIR!, '..', 'project') })
   const write = host.fs.writeSync
   Object.assign(host.fs, fs, {
     readFileSync: (file: fs.PathOrFileDescriptor, ...args: unknown[]) => file === 0

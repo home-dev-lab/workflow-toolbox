@@ -13,8 +13,8 @@ type Server = { instance: { _registeredTools: Record<string, { handler: (args: R
 export function fullLifecycleFixture() {
   const memory = privateFiles('full-lifecycle'), { fs, root: fixtureRoot } = memory
   fs.mkdirSync(join(fixtureRoot, 'home'))
-  const process = { env: {} as Record<string, string>, pid: 42, platform: 'linux', execPath: '/runtime/node',
-    cwd: () => fixtureRoot, getuid: () => 1000, stdout: { write: () => {} }, stderr: { on: () => {}, write: () => {} } }
+  const process = { env: {} as Record<string, string>, pid: 42, platform: globalThis.process.platform, execPath: '/runtime/node',
+    cwd: () => fixtureRoot, getuid: () => fs.statSync(fixtureRoot).uid, stdout: { write: () => {} }, stderr: { on: () => {}, write: () => {} } }
   const git = new LifecycleGit(memory, process.env)
   const spawnSync = (program: string, args: string[], options: Record<string, unknown>) => {
     try { return { status: 0, stdout: git.run(program, args, options), stderr: '' } }

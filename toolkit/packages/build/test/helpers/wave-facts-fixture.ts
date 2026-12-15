@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { moduleSandbox } from './module-sandbox.js'
 import { memoryFiles } from './memory-files.js'
 import { waveGitFixture } from './wave-facts-git-fixture.js'
+import { fixtureKey } from './fixture-path.js'
 
 export function waveFactsFixture() {
   const rootDir = disk.mkdtempSync(path.join(tmpdir(), 'wave-facts-unit-'))
@@ -36,6 +37,6 @@ function captureTree(root: string, entries: ReturnType<typeof memoryFiles>['entr
     if (item.isSymbolicLink()) continue
     if (item.isDirectory()) { captureTree(file, entries); continue }
     const stat = disk.statSync(file)
-    entries.set(file, { directory: false, content: disk.readFileSync(file), mode: stat.mode, mtimeMs: stat.mtimeMs, ino: stat.ino })
+    entries.set(fixtureKey(file), { directory: false, content: disk.readFileSync(file), mode: stat.mode, mtimeMs: stat.mtimeMs, ino: stat.ino })
   }
 }

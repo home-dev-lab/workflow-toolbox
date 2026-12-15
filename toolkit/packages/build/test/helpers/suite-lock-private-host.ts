@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { runInNewContext } from 'node:vm'
@@ -42,15 +42,16 @@ export function suiteLockPrivateHost(root: string) {
     spawn: unexpected, spawnSync: unexpected, execFileSync: unexpected,
   }
   const modules = privateModules(root, identity, adapter, globals, childProcess)
+  const files = modules['node:fs'] as typeof fs
   const sources = new Map<string, string>()
   const sandbox = moduleSandbox(modules, globals, file => privateSource(file, sources.get(file)))
-  return { process, clock, output, starts, identity, adapter, globals, sources, childProcess,
+  return { process, clock, output, starts, identity, adapter, globals, sources, childProcess, files,
     load: (name: string): Runtime => sandbox.load(resolve(plugin, 'bin', name)),
   }
 }
 
 function privateSource(file: string, source = fs.readFileSync(file, 'utf8')) {
-  if (!file.endsWith('/wt-suite-lock.mjs')) return source
+  if (basename(file) !== 'wt-suite-lock.mjs') return source
   const code = ts.transpileModule(source.replaceAll('import.meta.url', JSON.stringify(pathToFileURL(file).href)), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText.replace(/^#![^\n]*\n/, '')
@@ -76,7 +77,7 @@ function privateGlobals(process: unknown, clock: { value: number; monotonic: num
 function privateModules(root: string, identity: object, adapter: object, globals: ReturnType<typeof privateGlobals>, childProcess: object) {
   let serial = 0
   const modules: Record<string, unknown> = {
-    'node:fs': { ...fs, readlinkSync: (file: string, ...args: unknown[]) => {
+    'node:fs': { ...privatePosixFiles(), readlinkSync: (file: string, ...args: unknown[]) => {
       if (file.startsWith('/proc/')) throw Object.assign(new Error('no such file'), { code: 'ENOENT' })
       return Reflect.apply(fs.readlinkSync, fs, [file, ...args])
     } },
@@ -90,6 +91,16 @@ function privateModules(root: string, identity: object, adapter: object, globals
     has: (target, name: string) => name in target || dependency(name, identity, adapter, globals) !== undefined,
     get: (target, name: string) => target[name] ?? dependency(name, identity, adapter, globals),
   })
+}
+
+function privatePosixFiles() {
+  const modes = new Map<string, number>()
+  const stat = (file: fs.PathLike, follow: boolean) => {
+    const info = follow ? fs.statSync(file) : fs.lstatSync(file)
+    return Object.assign(info, { mode: (info.mode & ~0o7777) | (modes.get(String(file)) ?? (info.isDirectory() ? 0o700 : 0o600)) })
+  }
+  return { ...fs, statSync: (file: fs.PathLike) => stat(file, true), lstatSync: (file: fs.PathLike) => stat(file, false),
+    chmodSync: (file: fs.PathLike, mode: number) => { fs.chmodSync(file, mode); modes.set(String(file), mode) } }
 }
 
 export function installSuiteCommandDouble(host: ReturnType<typeof suiteLockPrivateHost>) {

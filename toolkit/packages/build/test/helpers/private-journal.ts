@@ -55,7 +55,7 @@ export function journalRuntime(env: Record<string, string>, cwd: string, input =
   let instant = 1780401600000, monotonic = 0
   const output = { status: 0, stdout: '', stderr: '' }
   const entry = path.join(plugin, 'wt-work-journal.mjs')
-  const process = { env, pid: 42, platform: 'linux', cwd: () => cwd, argv: ['node', args ? entry : path.join(cwd, 'caller.mjs'), ...(args ?? [])],
+  const process = { env, pid: 42, platform: globalThis.process.platform, cwd: () => cwd, argv: ['node', args ? entry : path.join(cwd, 'caller.mjs'), ...(args ?? [])],
     get exitCode() { return output.status }, set exitCode(value) { output.status = value },
     kill: () => { throw new Error('unexpected process liveness probe') } }
   const sandbox = moduleSandbox(journalModules(cwd, input), { process, Date: journalClock(() => instant++), performance: { now: () => monotonic++ },
