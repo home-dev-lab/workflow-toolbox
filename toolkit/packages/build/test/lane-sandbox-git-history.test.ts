@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import * as realFs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { gitHistoryAliasPlan } from './helpers/git-history-alias-fixture.js'
 import { afterEach, expect, it } from 'vitest'
 
 interface Plan {
@@ -129,11 +130,10 @@ it.skipIf(process.platform !== 'linux')('refuses when Git cannot resolve the his
   scripted.error = true
   expect(() => plan(f)).toThrow('cannot resolve repository git history')
 })
+// Runs on every host: the alias fixture describes the Linux mount plan with virtual POSIX paths and a virtual file system
+// (helpers/git-history-alias-fixture.ts), so neither the runner's path spelling nor its symlink rights reach it.
 it('late caller binds through an alias cannot reopen history', () => {
-  const f = fixture(); initialize(f)
-  const alias = join(f.root, 'history-alias')
-  realFs.symlinkSync(join(f.repo, '.git'), alias, 'dir')
-  const p = plan(f, f.repo, { paths: { readable: [alias] } })
+  const { plan: p, alias } = gitHistoryAliasPlan()
   try {
     expect(masked(p, `${alias}/objects/placeholder`)).toBe(true)
   } finally { p.dispose() }

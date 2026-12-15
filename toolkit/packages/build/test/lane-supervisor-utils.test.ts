@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { hostProcessFields, runnerHost, windowsHost, type HostModel } from './helpers/host-model.mjs'
 // @ts-expect-error Shared standalone clock helper has no declaration surface.
 import { fixedDate } from './helpers/unit-host-clock.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -13,15 +14,20 @@ import type * as Core from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import type * as Host from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
 let home = '', now = 1_800_000_000_000
-const privateFs = { ...fs, readFileSync: ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
-  if (file === '/proc/self/uid_map') throw Object.assign(new Error('fixture has no procfs'), { code: 'ENOENT' })
-  return Reflect.apply(fs.readFileSync, fs, [file, ...args])
-}) as typeof fs.readFileSync }
-const isolated = moduleSandbox({ 'node:fs': privateFs, 'node:os': { userInfo: () => ({ homedir: home }) },
-  'node:child_process': { spawnSync: () => { throw new Error('unexpected child') } } },
-{ process: { env: {}, pid: 4242, platform: 'linux', getuid: () => process.getuid!(), stderr: { on() {}, write() {} } }, Date: fixedDate(() => now++), console })
-const { argvSummary, laneHardBoundAt, readCurrentSupervision, readCurrentSupervisions, readLogTail, shellQuote, supervisionPaths, supervisionSlots, terminalExit, writeJsonAtomic } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/lane-supervisor-core.mjs', import.meta.url))) as typeof Core
-const { laneHostDir } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url))) as typeof Host
+// The fake process takes platform and getuid from the host model: Node on Windows has no getuid.
+function supervisorRuntime(model: HostModel = runnerHost(), env: Record<string, string> = {}) {
+  const privateFs = { ...model.fs, readFileSync: ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+    if (file === '/proc/self/uid_map') throw Object.assign(new Error('fixture has no procfs'), { code: 'ENOENT' })
+    return Reflect.apply(model.fs.readFileSync, model.fs, [file, ...args])
+  }) as typeof fs.readFileSync }
+  const isolated = moduleSandbox({ 'node:fs': privateFs, 'node:os': { userInfo: () => ({ homedir: home }) },
+    'node:child_process': { spawnSync: () => { throw new Error('unexpected child') } } },
+  { process: { env, pid: 4242, ...hostProcessFields(model), stderr: { on() {}, write() {} } }, Date: fixedDate(() => now++), console })
+  const core = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/lane-supervisor-core.mjs', import.meta.url))) as typeof Core
+  const hostDir = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url))) as typeof Host
+  return { core, hostDir }
+}
+const { core: { argvSummary, laneHardBoundAt, readCurrentSupervision, readCurrentSupervisions, readLogTail, shellQuote, supervisionPaths, supervisionSlots, terminalExit, writeJsonAtomic }, hostDir: { laneHostDir } } = supervisorRuntime()
 
 const roots: string[] = []
 const tempRoot = () => {
@@ -149,4 +155,12 @@ describe('lane supervisor utilities', () => {
     expect(argvSummary(argv)).not.toContain('8'.repeat(50))
   })
 
+})
+
+it('builds supervision paths on a modelled Windows host', () => {
+  const root = tempRoot()
+  // The runner's paths are POSIX, so the state root comes from the documented override, not a win32 AppData spelling.
+  const windows = supervisorRuntime(windowsHost(), { WT_LANE_HOST_STATE: join(home, 'state') })
+  const dir = join(windows.hostDir.laneHostDir(root), 'supervision')
+  expect(windows.core.supervisionPaths(root, '10-20')).toMatchObject({ dir, record: join(dir, '10-20.json') })
 })
