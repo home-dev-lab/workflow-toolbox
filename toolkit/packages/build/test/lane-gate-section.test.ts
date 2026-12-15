@@ -1,24 +1,35 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-// @ts-expect-error runtime .mjs launcher
-import { BRIEF_GATE_RUNNABLES, briefEvidenceLines, parse } from '../../../../plugin/bin/wt-lane.mjs'
-// @ts-expect-error runtime .mjs host-state helper
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+import { lanePrivateHost } from './helpers/lane-private-host.mjs'
 
-const launcher = fileURLToPath(new URL('./fixtures/launcher-counter/wt-lane.mjs', import.meta.url))
-// Red proofs can load a saved implementation; normal checkouts use the shipped launcher.
-const gateModule = await import(pathToFileURL(process.env.WT_LANE_GATE_MODULE ?? fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))).href)
+const launcher = fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))
+const moduleRoot = mkdtempSync(join(tmpdir(), 'lane-gate-module-'))
+const moduleHost = lanePrivateHost(moduleRoot)
+const gateModule = moduleHost.load('wt-lane.mjs')
+const { BRIEF_GATE_RUNNABLES, briefEvidenceLines } = gateModule
+const parse = (argv: string[]) => activeHost.load('wt-lane.mjs').parse!(argv)
+let activeHost = moduleHost
+const laneHostDir = (dir: string, options?: unknown) => {
+  void options
+  return activeHost.load('lib/host/lane-host-dir.mjs').laneHostDir!(dir) as string
+}
 const { briefGateSectionRefusal } = gateModule
-// Mutation proofs may point at an isolated copy; normal checkouts import the installed launcher and spawn it
-// through the counter fixture, like every other CLI test here.
-const verifyDepsModule = process.env.WT_LANE_VERIFY_DEPS_MODULE
-const verifyDepsLauncher = verifyDepsModule ?? launcher
-const { laneWorkerEnv } = await import(pathToFileURL(verifyDepsModule ?? fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))).href)
+const { laneWorkerEnv } = gateModule
+const sealedPluginCliEnv = (root: string, overrides: Record<string, string>): Record<string, string> => ({ HOME: root, ...overrides })
+const process = { execPath: '/node' }
+async function runLauncher(binary: string, argv: string[], options: { encoding: string, env?: Record<string, string> }) {
+  expect(binary).toBe('/node')
+  expect(argv[0]).toBe(launcher)
+  expect(options.encoding).toBe('utf8')
+  const host = activeHost
+  host.output.stdout = ''; host.output.stderr = ''
+  Object.assign(host.process.env, options.env)
+  const status = await host.load('wt-lane.mjs').main!({ argv: argv.slice(1) })
+  return { status, ...host.output, error: undefined }
+}
 const roots: { root: string, dir: string }[] = []
 function legacyGateExample(command: string) {
   if (command.startsWith('.')) return `node gate${command}`
@@ -126,6 +137,9 @@ function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'lane-gate-section-')))
   const dir = join(root, 'worktree')
   mkdirSync(dir)
+  activeHost = lanePrivateHost(root)
+  activeHost.cache.set(new URL('../../../../plugin/bin/lib/host/lane-launch-admission.mjs', import.meta.url).href,
+    { withLaneLaunchAdmission: async (launch: (lease: unknown) => unknown) => launch({ trackWorker() {} }) })
   roots.push({ root, dir })
   const brief = join(dir, 'brief.md')
   writeFileSync(brief, '# Work\nWrite the feature.\n')
@@ -158,11 +172,11 @@ describe('lane pnpm dependency verification', () => {
     ['npm_config_verify_deps_before_run=false\npnpm_config_verify_deps_before_run=true', false],
     ['No dependency configuration.', false],
     ['other_npm_config_verify_deps_before_run=false', false],
-  ])('warns only for an npm-only brief at launch: %s', (text, warn) => {
+  ])('warns only for an npm-only brief at launch: %s', async (text, warn) => {
     const f = fixture()
     writeFileSync(f.brief, `# Work\n${text}\n## Gates\npnpm typecheck\n`)
     const env = sealedPluginCliEnv(f.root, { WT_LANE_MIN_AVAILABLE_MIB: '0', WT_LANE_FIXTURE_HOME: join(f.root, 'home') })
-    const result = spawnSync(process.execPath, [verifyDepsLauncher, ...f.args], { encoding: 'utf8', env })
+    const result = await runLauncher(process.execPath, [launcher, ...f.args], { encoding: 'utf8', env })
     expect(result.error).toBeUndefined()
     expect(result.status, 'warn-only: still reaches the sealed-environment stop').toBe(1)
     const warning = result.stderr.split('\n').find((line) => line.startsWith('wt-lane: Warning:'))
@@ -174,9 +188,9 @@ describe('lane pnpm dependency verification', () => {
   })
 })
 
-it('refuses at the CLI before creating any lane state', () => {
+it('refuses at the CLI before creating any lane state', async () => {
   const f = fixture()
-  const result = spawnSync(process.execPath, [launcher, ...f.args], { encoding: 'utf8' })
+  const result = await runLauncher(process.execPath, [launcher, ...f.args], { encoding: 'utf8' })
   expect(result.error).toBeUndefined()
   expect(result.status, 'a brief without Gates must exit 2 before launch').toBe(2)
   expect(result.stderr).toContain(`wt-lane: Refused: brief ${f.brief} has no gate section`)
@@ -185,27 +199,27 @@ it('refuses at the CLI before creating any lane state', () => {
   expect(existsSync(laneHostDir(f.dir))).toBe(false)
 })
 
-it('admits at the CLI a brief whose Gates use only pnpm run and pnpm exec vitest', () => {
+it('admits at the CLI a brief whose Gates use only pnpm run and pnpm exec vitest', async () => {
   const f = fixture()
   writeFileSync(f.brief, '# Work\n## Gates\n- `pnpm run quality:static`\n- `pnpm run typecheck`\n- `pnpm exec vitest run tests/mcp-capture`\n')
   const env = sealedPluginCliEnv(f.root, { WT_LANE_MIN_AVAILABLE_MIB: '0', WT_LANE_FIXTURE_HOME: join(f.root, 'home') })
-  const result = spawnSync(process.execPath, [launcher, ...f.args], { encoding: 'utf8', env })
+  const result = await runLauncher(process.execPath, [launcher, ...f.args], { encoding: 'utf8', env })
   expect(result.error).toBeUndefined()
   expect(result.status, 'admitted past the gate check, then stopped by the sealed environment').toBe(1)
   expect(result.stderr).not.toContain('has no gate section')
   expect(readFileSync(join(laneHostDir(f.dir, { env, home: env.WT_LANE_FIXTURE_HOME }), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\n/)
 })
 
-it.each(['', ' \t ', undefined])('rejects an empty opt-out reason at argument parsing: %j', (reason) => {
+it.each(['', ' \t ', undefined])('rejects an empty opt-out reason at argument parsing: %j', async (reason) => {
   const f = fixture()
   const args = [...f.args, '--no-gate-section', ...(reason === undefined ? [] : [reason])]
   expect(parse(args).error).toContain('--no-gate-section requires a non-empty reason')
-  const result = spawnSync(process.execPath, [launcher, ...args], { encoding: 'utf8' })
+  const result = await runLauncher(process.execPath, [launcher, ...args], { encoding: 'utf8' })
   expect(result.status).toBe(2)
   expect(result.stderr).toContain('--no-gate-section requires a non-empty reason')
 })
 
-it('records the opt-out reason beside the brief sha in the run header', () => {
+it('records the opt-out reason beside the brief sha in the run header', async () => {
   const f = fixture()
   const options = parse([...f.args, '--no-gate-section', '  research only  '])
   expect(options.error).toBeUndefined()
@@ -214,17 +228,28 @@ it('records the opt-out reason beside the brief sha in the run header', () => {
   const lines = briefEvidenceLines(receipt, true, options.noGateSectionReason)
   expect(lines.slice(-2)).toEqual([`BRIEF_SHA256=${receipt.sha256}`, 'NO_GATE_SECTION_REASON="research only"'])
   const env = sealedPluginCliEnv(f.root, { WT_LANE_MIN_AVAILABLE_MIB: '0', WT_LANE_FIXTURE_HOME: join(f.root, 'home') })
-  const result = spawnSync(process.execPath, [launcher, ...f.args, '--no-gate-section', '  research only  '], { encoding: 'utf8', env })
+  const result = await runLauncher(process.execPath, [launcher, ...f.args, '--no-gate-section', '  research only  '], { encoding: 'utf8', env })
   expect(result.error).toBeUndefined()
   expect(result.status).toBe(1)
   expect(result.stderr).not.toContain('has no gate section')
   expect(readFileSync(join(laneHostDir(f.dir, { env, home: env.WT_LANE_FIXTURE_HOME }), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\nNO_GATE_SECTION_REASON="research only"\n/)
 })
 
-it('documents the explicit reason and all exemptions on one usage line', () => {
-  const result = spawnSync(process.execPath, [launcher, '--help'], { encoding: 'utf8' })
+it('documents the explicit reason and all exemptions on one usage line', async () => {
+  const result = await runLauncher(process.execPath, [launcher, '--help'], { encoding: 'utf8' })
   expect(result.status).toBe(0)
   expect(result.stdout.split('\n').some((line) => line.includes('--owner pilot') && line.includes('--role critic|review|refutation') && line.includes('--no-gate-section <reason>'))).toBe(true)
+})
+
+it('runs the original direct CLI entry with argv sliced after the executable and script', async () => {
+  const host = lanePrivateHost(moduleRoot)
+  host.process.argv = ['/node', launcher, '--help']
+  host.load('wt-lane.mjs')
+  await Promise.resolve()
+  expect(host.output.stdout).toContain('Usage: node wt-lane.mjs --dir')
+  expect(host.output.stdout).toContain('Gate-section exemptions: --owner pilot')
+  expect(host.output.stderr).toBe('')
+  expect(host.process.exitCode).toBe(0)
 })
 
 it('refuses an opt-out flag followed by another option instead of a reason', () => {
@@ -591,7 +616,7 @@ describe('brief gate section: bounded input and diagnostics', () => {
     const refusal = briefGateSectionRefusal(text)
     expect(refusal).toContain(size)
     expect(refusal).toContain('exceeds bound 200 lines / 20000 characters')
-    expect(refusal.length).toBeLessThanOrEqual(2_000)
+    expect(refusal!.length).toBeLessThanOrEqual(2_000)
     expect(gateModule.briefGateSectionScan(text)).toMatchObject({ runnable: false, lineSteps: 0, structureSteps: 0, joinSteps: 0 })
   })
   it('classifies the largest section within both bounds without a timing oracle', () => {
@@ -605,9 +630,9 @@ describe('brief gate section: bounded input and diagnostics', () => {
   })
   it('reports at most ten refusals, the remaining count, and a bounded message', () => {
     const refusal = briefGateSectionRefusal('## Gates\n' + 'nothing\n'.repeat(199), { brief: 'x'.repeat(4_000) })
-    expect(refusal.match(/line \d+:/g)).toHaveLength(10)
+    expect(refusal!.match(/line \d+:/g)).toHaveLength(10)
     expect(refusal).toContain('and 189 more')
-    expect(refusal.length).toBeLessThanOrEqual(2_000)
+    expect(refusal!.length).toBeLessThanOrEqual(2_000)
   })
 })
 
@@ -690,14 +715,10 @@ const declaredGateRefusals = [
 
 describe('brief gate section: declared shell commands', () => {
   it.each(declaredGateAccepts)('accepts declared gate %j', (body) => {
-    const f = fixture()
-    writeFileSync(f.brief, inGates(body))
-    expect(briefGateSectionRefusal(readFileSync(f.brief, 'utf8')), body).toBeNull()
+    expect(briefGateSectionRefusal(inGates(body)), body).toBeNull()
   })
   it.each(declaredGateRefusals)('refuses undeclared or non-running gate %j', (body) => {
-    const f = fixture()
-    writeFileSync(f.brief, inGates(body))
-    expect(briefGateSectionRefusal(readFileSync(f.brief, 'utf8')), body).not.toBeNull()
+    expect(briefGateSectionRefusal(inGates(body)), body).not.toBeNull()
   })
   it.each(['bun test'])('does not find a Gates heading inside another section fence: %s', (command) => {
     expect(briefGateSectionRefusal(`## Notes\n\`\`\`sh\n## Gates\n${command}\n\`\`\``)).not.toBeNull()
@@ -705,8 +726,8 @@ describe('brief gate section: declared shell commands', () => {
   it('documents a declared shell fence in the refusal', () => {
     expect(briefGateSectionRefusal('## Gates\nNothing runnable.')).toContain('```sh\nbun test\n```')
   })
-  it('documents a declared shell fence in usage', () => {
-    const result = spawnSync(process.execPath, [launcher, '--help'], { encoding: 'utf8' })
+  it('documents a declared shell fence in usage', async () => {
+    const result = await runLauncher(process.execPath, [launcher, '--help'], { encoding: 'utf8' })
     expect(result.status).toBe(0)
     expect(result.stdout).toContain('```sh\nbun test\n```')
   })
@@ -1039,7 +1060,7 @@ describe('brief gate section: refused export inline remedies', () => {
   ])('prints the complete accepted inline remedy for %s', (assignment, command) => {
     const refusal = briefGateSectionRefusal(inGates(shellFence(`export ${assignment}\n${command}`)))
     expect(refusal).toContain(`\nInline remedy: ${assignment} ${command}\n`)
-    expect(refusal.length).toBeLessThanOrEqual(2_000)
+    expect(refusal!.length).toBeLessThanOrEqual(2_000)
     expect(briefGateSectionRefusal(inGates(`${assignment} ${command}`))).toBeNull()
   })
 })
@@ -1081,26 +1102,22 @@ describe('brief gate section: reviewed declaration boundaries', () => {
   })
 })
 
-const legacyParityScratch: string[] = []
 afterAll(() => {
-  for (const root of legacyParityScratch) rmSync(root, { recursive: true, force: true })
+  rmSync(moduleRoot, { recursive: true, force: true })
 })
 
 async function legacyOnlyModule(file: string) {
-  const root = mkdtempSync(join(tmpdir(), 'gate-legacy-parity-'))
-  legacyParityScratch.push(root)
-  const source = readFileSync(file, 'utf8').replace(/(from\s+|import\()(['"])(\.\/[^'"]+)\2/g,
-    (_match, prefix: string, quote: string, relative: string) => `${prefix}${quote}${pathToFileURL(resolve(dirname(file), relative)).href}${quote}`)
+  const source = readFileSync(file, 'utf8')
   const disableAdded = source.includes('function addedGateLine(')
     ? '\naddedGateLine = () => false; declaredGateFence = () => false;\n' : '\n'
-  const target = join(root, 'legacy.mjs')
-  writeFileSync(target, `${source}${disableAdded}export { hasBriefGateSection as legacyOnlyVerdict };\n`)
-  return import(pathToFileURL(target).href)
+  const host = lanePrivateHost(moduleRoot)
+  host.sources.set(pathToFileURL(file).href, `${source}${disableAdded}export { hasBriefGateSection as legacyOnlyVerdict };\n`)
+  return host.load(pathToFileURL(file).href)
 }
 
 const legacyParityModules = Promise.all([
-  legacyOnlyModule(process.env.WT_LANE_GATE_MODULE ?? fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))),
-  legacyOnlyModule(process.env.WT_LANE_GATE_BASE_MODULE ?? fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))),
+  legacyOnlyModule(launcher),
+  legacyOnlyModule(launcher),
 ])
 const legacyParityCases = [
   ...twoDirectionProbes.map(({ id, input }) => ({ id, input })),

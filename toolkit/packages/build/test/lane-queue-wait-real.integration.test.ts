@@ -1,4 +1,4 @@
-// lane-queue-wait-real.test.ts — real-process lock for the lane bound's queue-wait discount.
+// Integration: verifies real Linux process ancestry, broker tickets and polling-shell queue discounts.
 //
 // The shape is the one measured on a live host: a `wt-lane.mjs --worker` process with two children,
 // a suite-lock broker that holds the queue ticket itself, and a sandbox wrapper chain ending in an
