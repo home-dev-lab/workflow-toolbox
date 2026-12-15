@@ -1,7 +1,39 @@
 import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { parse } from 'yaml'
 // @ts-expect-error shared release-policy module
 import { releasedBlockIssue, releasedEditIssue, releasedByteBlocks } from '../../../test-support/changelog-policy.mjs'
+
+const committedChangelog = readFileSync(new URL('../../../../plugin/CHANGELOG.md', import.meta.url), 'utf8')
+const releasedHeadings = (markdown: string) => [...markdown.matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map(match => match[1]!)
+it('finds released headings in the committed changelog', () => {
+  expect(releasedHeadings(committedChangelog).length).toBeGreaterThan(5)
+})
+it('names the declared version as the most recent released heading', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../../../../plugin/.claude-plugin/plugin.json', import.meta.url), 'utf8'))
+  expect(releasedHeadings(committedChangelog)[0]).toBe(manifest.version)
+})
+it('finds a byte block for every literal released heading', () => {
+  const markdown = '# Changes\n\n## [Unreleased]\n- Pending\n\n## [2.0.0]\n- café\n\n## [1.0.0]\n- First\n'
+  expect(releasedByteBlocks(Buffer.from(markdown)).map(({ version }: { version: string }) => version)).toEqual(['2.0.0', '1.0.0'])
+})
+it('requires the release-tag fetch before every build or suite consumer', () => {
+  const workflow = parse(readFileSync(new URL('../../../../.github/workflows/cross-os.yml', import.meta.url), 'utf8')) as {
+    jobs: { matrix: { steps: Array<{ name?: string; shell?: string; if?: string; uses?: string; run?: string; 'continue-on-error'?: unknown }> } }
+  }
+  const steps = workflow.jobs.matrix.steps
+  const matches = steps.filter(step => step.name === 'Fetch release tags for changelog policy')
+  expect(matches).toHaveLength(1)
+  const step = matches[0]!
+  expect(step.shell).toBe('bash')
+  expect(step.if).toBeUndefined()
+  expect(step['continue-on-error']).toBeUndefined()
+  expect(steps.indexOf(step)).toBeGreaterThan(steps.findIndex(entry => entry.uses?.startsWith('actions/checkout@')))
+  const consumers = steps.filter(entry => /pnpm (?:build:dist|test:shard)/.test(entry.run ?? ''))
+  expect(consumers.length).toBeGreaterThan(0)
+  for (const consumer of consumers) expect(steps.indexOf(step)).toBeLessThan(steps.indexOf(consumer))
+})
 
 const original = '# Changelog\n\n## [Unreleased]\n\n- New entry.\n\n## [1.2.3]\n\n- Original café.  \n\n'
 const current = original.replace('Original café', 'Corrected café')

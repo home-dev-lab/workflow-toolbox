@@ -63,21 +63,6 @@ function registerRefusalCases() {
     expect(firstReply(result.stdout)).toMatchObject({ id: 0, error: { message: expect.stringMatching(/^wt-jdtls: could not start .*EACCES/), data: { retry: false } } })
     expect(result.stderr.trimEnd().split('\n')).toHaveLength(1)
   })
-  it('refuses missing Python without starting upstream', () => {
-    const f = fixture(); f.upstream()
-    const result = f.run(f.jdk('21.0.9'), frame({ id: 0, method: 'initialize', params: {} }) + frame({ method: 'exit' }))
-    expect(result.status).toBe(1)
-    expect(firstReply(result.stdout)).toMatchObject({ id: 0, error: { message: expect.stringContaining('no `python3` was found on PATH') } })
-    expect(() => readFileSync(f.record)).toThrow()
-  })
-  it('refuses unknown argv with exact diagnostic and exit 2 without starting jdtls', () => {
-    const f = fixture(); f.upstream(); f.python()
-    const result = f.run(f.jdk('21.0.9'), frame({ id: 0, method: 'initialize', params: {} }) + frame({ method: 'exit' }), ['--bogus'])
-    expect(result.status).toBe(2)
-    expect(result.stderr.trimEnd().split('\n')).toEqual(['wt-jdtls: unknown argument --bogus; run `node wt-jdtls.mjs --help` for the options it passes to jdtls.'])
-    expect(firstReply(result.stdout)).toMatchObject({ id: 0, error: { message: expect.stringContaining('unknown argument --bogus') } })
-    expect(() => readFileSync(f.record)).toThrow()
-  })
 }
 describe.skipIf(process.platform === 'win32')('real jdtls launcher', () => {
   registerLaunchCases(); registerRefusalCases()

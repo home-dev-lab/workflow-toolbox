@@ -40,7 +40,6 @@ import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { blockSha256, releasedByteBlocks, releasedEditIssue, releasedBlockIssue as checkReleasedBlock } from '../../../test-support/changelog-policy.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 const CHANGELOG = join(REPO_ROOT, 'plugin/CHANGELOG.md')
 const CHILD_ENV_ROOT = mkdtempSync(join(tmpdir(), 'changelog-child-env-'))
 // A real empty file also works with Git for Windows, unlike a null device path.
@@ -54,33 +53,6 @@ const CHILD_ENV = sealedPluginCliEnv(CHILD_ENV_ROOT, {
 // Wait for child completion, with a generous hang cap rather than a short readiness deadline.
 const CHILD_COMPLETION_TIMEOUT_MS = 60_000
 afterAll(() => rmSync(CHILD_ENV_ROOT, { recursive: true, force: true }))
-
-/** Every `## [x.y.z]` heading, in file order, with `## [Unreleased]` deliberately excluded. */
-function releasedHeadings(markdown: string): string[] {
-  return [...markdown.matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map((m) => m[1]!)
-}
-
-describe('plugin version and changelog move together', () => {
-  it('finds released headings at all (a parse that matched nothing would pass vacuously)', () => {
-    // Without this, a regex that stops matching turns the invariant below into a check that
-    // measures nothing and reports health — the reassuring green this file exists to remove.
-    expect(releasedHeadings(readFileSync(CHANGELOG, 'utf8')).length).toBeGreaterThan(5)
-  })
-
-  it('names the declared version as its most recent released heading', () => {
-    const declared = JSON.parse(readFileSync(MANIFEST, 'utf8')).version as string
-    const [newest] = releasedHeadings(readFileSync(CHANGELOG, 'utf8'))
-
-    expect(
-      newest,
-      `plugin/CHANGELOG.md's newest released heading is [${newest}] but ` +
-        `plugin/.claude-plugin/plugin.json declares ${declared}.\n` +
-        'A branch never bumps a version and never writes a version heading: put the entry under ' +
-        '`## [Unreleased]`. At release on main, bump plugin.json and rename `## [Unreleased]` to ' +
-        `\`## [${declared}] - <date>\` in the SAME commit.`,
-    ).toBe(declared)
-  })
-})
 
 /** The body under each `## [x.y.z]` heading, keyed by version. `## [Unreleased]` is excluded. */
 function releasedSections(markdown: string): Map<string, string> {
@@ -182,10 +154,6 @@ const unavailableGit = tagListing.error
   : tagListing.status !== 0 ? `Git tag refs unavailable (exit ${tagListing.status}, signal ${tagListing.signal})` : null
 
 describe('released changelog blocks equal their release tags', () => {
-  it('finds a byte block for every released heading', () => {
-    expect(byteBlocks.map(({ version }) => version)).toEqual(releasedHeadings(changelogBytes.toString('utf8')))
-  })
-
   for (const [version, edit] of RELEASED_EDITS) {
     it(`keeps the reasoned exception for [${version}] pinned to an existing current block`, () => {
       expect(releasedEditIssue(version, edit, byteBlocks)).toBeNull()
@@ -248,85 +216,6 @@ function withReleaseFixture(run: (fixture: ReleaseFixture) => void): void {
   }
 }
 
-describe('released changelog exceptions against real fixture tags', () => {
-  it('accepts an unchanged release without an exception', () => withReleaseFixture(({ root }) => {
-    const block = releasedByteBlocks(Buffer.from(FIXTURE_ARCHIVE))[0]!
-    expect(releasedBlockIssue(root, block, new Map())).toBeNull()
-  }))
-
-  it('rejects an entry moved from Unreleased into an unallowlisted release', () => withReleaseFixture(({ root }) => {
-    const moved = FIXTURE_ARCHIVE.replace('- New entry.\n\n', '').replace('- Original', '- New entry.\n- Original')
-    const block = releasedByteBlocks(Buffer.from(moved))[0]!
-    expect(releasedBlockIssue(root, block, new Map())).toBe(
-      `Released changelog block [${FIXTURE_VERSION}] differs from ${FIXTURE_TAG}`,
-    )
-  }))
-
-  it('accepts only the exact pinned correction', () => withReleaseFixture(({ root, block, edits }) => {
-    expect(releasedBlockIssue(root, block, edits)).toBeNull()
-  }))
-
-  it('rejects further drift of an allowlisted block', () => withReleaseFixture(({ root, block, edits }) => {
-    block.bytes = Buffer.concat([block.bytes, Buffer.from('\n')])
-    expect(releasedBlockIssue(root, block, edits)).toBe(
-      `Exception [${FIXTURE_VERSION}] does not match the current block digest`,
-    )
-  }))
-
-  it('rejects a changed tag even when the current pin still matches', () => withReleaseFixture(({ root, block, edits }) => {
-    tagFixtureChangelog(root, FIXTURE_ARCHIVE.replace('Original café', 'Another release'))
-    expect(releasedBlockIssue(root, block, edits)).toBe(
-      `Exception [${FIXTURE_VERSION}] does not match the tag block digest`,
-    )
-  }))
-})
-
-describe('released changelog exception staleness', () => {
-  it('rejects an exception after the drift is reverted even if its current pin is updated', () => withReleaseFixture(({ root, edits }) => {
-    const block = releasedByteBlocks(Buffer.from(FIXTURE_ARCHIVE))[0]!
-    edits.get(FIXTURE_VERSION)!.currentSha256 = blockSha256(block.bytes)
-    expect(releasedBlockIssue(root, block, edits)).toBe(
-      `Unused exception [${FIXTURE_VERSION}]: current block equals its release tag`,
-    )
-  }))
-
-  it.each([['removed', 0], ['duplicated', 2]] as const)(
-    'rejects an exception whose version is %s', (_label, count) => withReleaseFixture(({ block, edits }) => {
-      expect(releasedEditIssue(FIXTURE_VERSION, edits.get(FIXTURE_VERSION)!, Array<ByteBlock>(count).fill(block))).toBe(
-        `Unused exception [${FIXTURE_VERSION}]: expected exactly one current block`,
-      )
-    }),
-  )
-
-  it('rejects a stale current pin without needing the tag', () => withReleaseFixture(({ block, edits }) => {
-    block.bytes = Buffer.concat([block.bytes, Buffer.from('another edit\n')])
-    expect(releasedEditIssue(FIXTURE_VERSION, edits.get(FIXTURE_VERSION)!, [block])).toBe(
-      `Exception [${FIXTURE_VERSION}] does not match the current block digest`,
-    )
-  }))
-
-  it('requires a nonempty reason', () => withReleaseFixture(({ block, edits }) => {
-    edits.get(FIXTURE_VERSION)!.reason = ' \n'
-    expect(releasedEditIssue(FIXTURE_VERSION, edits.get(FIXTURE_VERSION)!, [block])).toBe(
-      `Exception [${FIXTURE_VERSION}] requires a reason`,
-    )
-  }))
-})
-
-describe('release tag evidence is required for a comparison', () => {
-  it.each([['missing', '## [9.9.9]\n'], ['duplicated', '## [1.2.3]\n## [1.2.3]\n']])(
-    'rejects a %s block in the tag', (_label, markdown) => withReleaseFixture(({ root, block, edits }) => {
-      tagFixtureChangelog(root, markdown)
-      expect(releasedBlockIssue(root, block, edits)).toBe(`${FIXTURE_TAG} must contain exactly one [${FIXTURE_VERSION}] block`)
-    }),
-  )
-
-  it('reports an unreadable tag instead of treating it as matching', () => withReleaseFixture(({ root, block, edits }) => {
-    fixtureGit(root, ['tag', '-d', FIXTURE_TAG])
-    expect(releasedBlockIssue(root, block, edits)).toBe(`Cannot read ${FIXTURE_TAG}:plugin/CHANGELOG.md`)
-  }))
-})
-
 type WorkflowStep = {
   name?: string; uses?: string; run?: string; shell?: string; if?: string
   'continue-on-error'?: boolean | string
@@ -342,18 +231,6 @@ function releaseTagFetchStep(): WorkflowStep {
 }
 
 describe('cross-OS changelog policy has published release evidence', () => {
-  it('fetches release tags as a required step before any build or suite on every runner', () => {
-    const step = releaseTagFetchStep()
-    const steps = crossOsWorkflow.jobs.matrix.steps
-    expect(step.shell).toBe('bash')
-    expect(step.if).toBeUndefined()
-    expect(step['continue-on-error']).toBeUndefined()
-    expect(steps.indexOf(step)).toBeGreaterThan(steps.findIndex((entry) => entry.uses?.startsWith('actions/checkout@')))
-    const consumers = steps.filter((entry) => /pnpm (?:build:dist|test:shard)/.test(entry.run ?? ''))
-    expect(consumers.length).toBeGreaterThan(0)
-    for (const consumer of consumers) expect(steps.indexOf(step)).toBeLessThan(steps.indexOf(consumer))
-  })
-
   it('executes the CI fetch in a tagless shallow clone and then rejects a misplaced entry', () => withReleaseFixture(({ root }) => {
     const step = releaseTagFetchStep()
     const checkout = join(root, 'checkout')

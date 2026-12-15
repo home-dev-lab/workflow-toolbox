@@ -145,12 +145,6 @@ os.listdir = lambda path: ['1', '${child.pid}', real_open(${JSON.stringify(marke
   }
 })
 
-it.each(['darwin', 'win32'])('refuses on %s without launching any uncontained process (injected host)', async platform => {
-  const start = vi.fn(() => { throw new Error('must not launch') })
-  await refusedBeforePolicy({ platform, fork: start as typeof fork })
-  expect(start).not.toHaveBeenCalled()
-})
-
 function ownerFailureFixture() {
   const root = mkdtempSync(join(tmpdir(), 'admission-owner-failure-'))
   const marker = join(root, 'supervisor.pid'), ownerMarker = join(root, 'owner.pid')

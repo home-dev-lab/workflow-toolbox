@@ -4,7 +4,8 @@ import { it } from 'vitest'
 
 const { resourceCases } = await import(new URL('../../../test-support/suite-lock-resources.selftest.mjs', import.meta.url).href)
 const integrationCases = /journal|old rows|admission|event loop|status|lease|acquisition|first census|release|telemetry serialization/
-for (const [name, test] of resourceCases) if (integrationCases.test(name)) it(name, test)
+const pureReaderCases = /^(?:exit during the status read|explicit zombies|a process past its address space release)/
+for (const [name, test] of resourceCases) if (integrationCases.test(name) && !pureReaderCases.test(name)) it(name, test)
 
 const { resourceChurnCases } = await import(new URL('../../../test-support/suite-lock-resources-churn.selftest.mjs', import.meta.url).href)
 for (const [name, test] of resourceChurnCases) it(name, async (context) => {

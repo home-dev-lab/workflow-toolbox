@@ -78,6 +78,18 @@ function runNoInput(script: string, args: string[], env: NodeJS.ProcessEnv): Run
   return { stdout: (res.stdout ?? '').trim(), stderr: (res.stderr ?? '').trim(), code: res.status }
 }
 
+it('the hook writes one spawn envelope consumed by the scan entry', () => {
+  const { dir, env } = guardEnv('entry-roundtrip')
+  const result = run(GUARD_HOOK, { hook_event_name: 'PostToolUse', tool_name: 'Agent', session_id: 'synthetic',
+    tool_input: { name: 'worker', description: 'fixture work' }, tool_response: { agent_id: 'child' } }, env)
+  expect(result).toEqual({ code: 0, stdout: '', stderr: '' })
+  expect(JSON.parse(readFileSync(join(dir, 'synthetic.jsonl'), 'utf8'))).toMatchObject({
+    t: 'spawn', parentName: '(main-loop)', child: 'child', childName: 'worker', purpose: 'fixture work' })
+  const scan = runNoInput(SCAN, ['--session', 'synthetic', '--json'], env)
+  expect(scan.code).toBe(0)
+  expect(JSON.parse(scan.stdout)).toMatchObject({ totalSpawns: 1, open: 1, flagged: [] })
+})
+
 // A session that holds SEVERAL workflow runs (the ordinary state of a long session) — the
 // Workflow tool hands hooks the SESSION transcript, so the run must be found by the agent's
 // own transcript file inside one of the run directories, never by "there is exactly one run".

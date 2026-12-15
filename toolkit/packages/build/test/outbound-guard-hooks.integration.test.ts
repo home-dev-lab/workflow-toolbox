@@ -1,6 +1,6 @@
 // Integration: real CLI activation, stdin transport, exit codes and nested sibling-scan argv require a child process.
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,22 +14,6 @@ function environment() {
   return { root, env: { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: join(root, 'config'),
     WT_OUTBOUND_GUARD_DIR: join(root, 'registry'), CLAUDE_PLUGIN_DATA: join(root, 'data'), XDG_STATE_HOME: join(root, 'state') } }
 }
-
-it('the real hook CLI writes one spawn envelope and the real scan CLI reads it', () => {
-  const { root, env } = environment()
-  const result = spawnSync(process.execPath, [join(bin, 'wt-outbound-guard-hook.mjs')], { env, encoding: 'utf8', input: JSON.stringify({
-    hook_event_name: 'PostToolUse', tool_name: 'Agent', session_id: 'synthetic',
-    tool_input: { name: 'worker', description: 'fixture work' }, tool_response: { agent_id: 'child' },
-  }) })
-  expect(result.status).toBe(0)
-  expect(result.stdout).toBe('')
-  expect(result.stderr).toBe('')
-  const record = JSON.parse(readFileSync(join(root, 'registry', 'synthetic.jsonl'), 'utf8'))
-  expect(record).toMatchObject({ t: 'spawn', parentName: '(main-loop)', child: 'child', childName: 'worker', purpose: 'fixture work' })
-  const scan = spawnSync(process.execPath, [join(bin, 'wt-spawn-registry-scan.mjs'), '--session', 'synthetic', '--json'], { env, encoding: 'utf8' })
-  expect(scan.status).toBe(0)
-  expect(JSON.parse(scan.stdout)).toMatchObject({ totalSpawns: 1, open: 1, flagged: [] })
-})
 
 it('the real heartbeat and session-start CLIs execute their sibling scan', () => {
   const { env } = environment()

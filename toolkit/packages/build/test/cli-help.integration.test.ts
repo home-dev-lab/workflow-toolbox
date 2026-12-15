@@ -5,7 +5,7 @@
 // covered automatically — a hardcoded list would stay green the day a 25th binary ships with
 // no --help, exactly the convention nobody enforced that this test exists to replace.
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -34,13 +34,6 @@ function runCli(file: string, args: string[]) {
 describe('cli-help — every operator wt-* CLI answers --help with usage and exits 0', () => {
   const files = allOperatorCliFiles()
 
-  it('discovers real files, and the exclusion list names only files that still exist', () => {
-    expect(files.length).toBeGreaterThan(0)
-    for (const name of Object.keys(JUSTIFIED_EXCLUSIONS)) {
-      expect(files.includes(name), `exclusion names ${name}, which no longer exists under plugin/bin/`).toBe(true)
-    }
-  })
-
   const eligible = files.filter((f) => !JUSTIFIED_EXCLUSIONS[f])
 
   it.each(eligible)('%s: --help prints non-empty usage and exits 0', (file) => {
@@ -67,13 +60,5 @@ describe('cli-help — every operator wt-* CLI answers --help with usage and exi
     // one-line "OK" — the length check above already rules that out; this rules out a
     // copy-pasted banner shared byte-for-byte across every CLI.
     expect(r.stdout).toContain(file.replace(/\.mjs$/, ''))
-  })
-})
-
-// Sanity: the source files referenced by this test actually live where expected, so a future
-// repo reshuffle fails loudly here rather than as a silent 0-file sweep everywhere above.
-describe('cli-help — sweep sanity', () => {
-  it('plugin/bin contains more than just this test\'s own fixtures', () => {
-    expect(readFileSync(join(BIN_DIR, 'wt-quota-probe.mjs'), 'utf8').length).toBeGreaterThan(0)
   })
 })

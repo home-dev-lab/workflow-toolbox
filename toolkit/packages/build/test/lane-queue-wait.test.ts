@@ -10,6 +10,7 @@ import { assertRootStateEquivalent } from './helpers/lane-queue-equivalence.mjs'
 
 const LIB = join(fileURLToPath(new URL('../../../..', import.meta.url)), 'plugin/bin/lib')
 const { inspectLaneQueueWait } = await import(pathToFileURL(join(LIB, 'host/lane-queue-wait.mjs')).href)
+const { countLaneProcessesReal } = await import(pathToFileURL(join(LIB, 'wt-lane-saturation-core.mjs')).href)
 
 const NS = 'pid:[4026531836]'
 const LOCK_ROOT = '/lock'
@@ -58,6 +59,51 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
 }
 
 const inspect = (deps: Record<string, unknown>) => inspectLaneQueueWait(100, deps)
+
+it('counts a lane whose supervision record says running', () => {
+  const f = makeDeps()
+  expect(inspect(f.deps).state).toBe('waiting')
+  f.records[RECORD] = queuedRecord({ queueWait: { runId: 'r1', status: 'running' } })
+  expect(inspect(f.deps)).toEqual({ state: 'unknown', reason: 'supervision record not queued' })
+})
+it('counts a lane with no supervision record', () => {
+  const f = makeDeps()
+  expect(inspect(f.deps).state).toBe('waiting')
+  delete f.records[RECORD]
+  expect(inspect(f.deps)).toEqual({ state: 'unknown', reason: 'no supervision record' })
+})
+it('counts a lane whose record names a worker start time off by one', () => {
+  const f = makeDeps()
+  f.records[RECORD] = queuedRecord({ workerStartTime: 801 })
+  expect(inspect(f.deps)).toEqual({ state: 'unknown', reason: 'supervision record names another worker' })
+})
+it('counts a lane whose record child is not an ancestor of it', () => {
+  const f = makeDeps()
+  f.records[RECORD] = queuedRecord({ childPid: 81, childStartTime: 810 })
+  expect(inspect(f.deps)).toEqual({ state: 'unknown', reason: 'record child is not an ancestor of the lane' })
+})
+it('counts a lane whose broker ticket is gone', () => {
+  const f = makeDeps()
+  f.tickets[join(LOCK_ROOT, 'queue.d')] = []
+  expect(inspect(f.deps)).toEqual({ state: 'unknown', reason: 'no fresh broker ticket' })
+})
+it('counts a lane whose broker ticket stopped being refreshed', () => {
+  const f = makeDeps()
+  f.tickets[join(LOCK_ROOT, 'queue.d')] = [brokerTicket({ ageMs: 120_000 })]
+  expect(inspect(f.deps)).toEqual({ state: 'unknown', reason: 'no fresh broker ticket' })
+})
+it('counts a lane once the root lock holder is the broker itself', () => {
+  const f = makeDeps()
+  f.holders[LOCK_ROOT] = { pid: 81, startTime: 810, pidNamespace: NS }
+  expect(inspect(f.deps)).toEqual({ state: 'unknown', reason: 'broker holds the suite lock' })
+})
+it('discounts only one of two lanes that share a run', () => {
+  const result = countLaneProcessesReal(['opencode'], null, {
+    pgrep: () => ({ status: 0, stdout: '100\n200\n' }),
+    inspectLockWait: () => ({ state: 'waiting', reason: 'queued behind another holder', waiterKey: 'r1' }),
+  })
+  expect(result).toMatchObject({ state: 'ok', count: 1, liveCount: 2, excludedCount: 1, pids: [200] })
+})
 
 function registerTicketTests() {
   it('proves a lane waiting when every source agrees', () => {
