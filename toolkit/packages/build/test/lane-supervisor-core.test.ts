@@ -3,11 +3,31 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
-import { describe, expect, it, vi } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { appendSupervisorJournal, classifyLane, inspectProcess, latestWorktreeWrite, processEvidenceStatus, sameIdentity, supervisionUnavailableMessage, terminateLane } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+// @ts-expect-error Shared standalone clock helper has no declaration surface.
+import { fixedDate } from './helpers/unit-host-clock.mjs'
 // @ts-expect-error runtime .mjs launcher helper
-import { inspectLauncherProcess, inspectStartedProcess } from '../../../../plugin/bin/wt-lane.mjs'
+import type * as Launcher from '../../../../plugin/bin/wt-lane.mjs'
+// @ts-expect-error runtime .mjs helper
+import type * as Core from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
+
+vi.useFakeTimers()
+vi.setSystemTime(1_800_000_000_000)
+class ProviderDate extends fixedDate(() => Date.now()) {
+  static parse(value: string) { return Date.parse(/^[A-Z][a-z]{2} [A-Z][a-z]{2} /.test(value) ? `${value} UTC` : value) }
+}
+const isolated = moduleSandbox({ 'node:fs': fs, 'node:os': os,
+  'node:child_process': { spawn: () => { throw new Error('unexpected child') }, spawnSync: () => { throw new Error('unexpected child') } } },
+{ process: { env: {}, pid: 4242, platform: 'linux', execPath: '/node', argv: ['/node'], uptime: () => 0, stderr: { on() {}, write() {} } },
+  Date: ProviderDate, performance: { timeOrigin: 1_800_000_000_000, now: () => 0 }, console })
+const { appendSupervisorJournal, classifyLane, inspectProcess, latestWorktreeWrite, processEvidenceStatus, sameIdentity, supervisionUnavailableMessage, terminateLane } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/lane-supervisor-core.mjs', import.meta.url))) as typeof Core
+const { inspectLauncherProcess, inspectStartedProcess } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))) as typeof Launcher
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_800_000_000_000) })
+afterEach(() => { vi.useRealTimers() })
 
 // A hang remains a failure; provider selection and budgets are asserted by calls,
 // never by the time this worker happens to receive on a busy host.
@@ -152,7 +172,7 @@ function registerDarwinTranscriptCases() {
     const expected = {
       pid: 432,
       argv: ['/usr/local/bin/node worker.mjs --flag'],
-      startTime: Math.floor(Date.parse('Wed Sep 16 12:34:56 2026') / 1000),
+      startTime: 1_789_562_096,
       groupId: 431,
       cwd: '/Users/runner/work/lane',
     }
@@ -248,7 +268,7 @@ function registerDarwinCwdAliasCase() {
       : { status: 0, stdout: `p432\nfcwd\nn${cwds.shift()}\n` })
     try {
       const recorded = inspectProcess(432, { platform: 'darwin', spawnSync: execFile })!
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 501)
+      vi.advanceTimersByTime(501)
       const actual = inspectProcess(432, { platform: 'darwin', spawnSync: execFile })!
       expect(recorded.cwd).not.toBe(actual.cwd)
       expect(sameIdentity(recorded, actual)).toBe(true)
@@ -344,7 +364,7 @@ function registerWindowsSpawnIdentityCases() {
       expect(withinContainment(() => inspectStartedProcess(inspect, 432, { platform: 'win32', timeoutMs: 100, expectedCommand: 'opencode.CMD', expectedArgv: ['opencode.CMD', 'run'], spawnedAt: 123_456 })))
         .toEqual({ identity: { pid: 432, argv: ['opencode.CMD', 'run'], startTime: 123_456, startTimeApproximate: true, image: { name: 'opencode', path: null }, groupId: null, cwd: null }, unavailable: 'unavailable (powershell); using spawn-time identity' })
       expect(execFile).toHaveBeenCalledTimes(2)
-      expect(execFile).toHaveBeenCalledWith('powershell.exe', expect.any(Array), expect.objectContaining({ timeout: 50 }))
+      expect(execFile).toHaveBeenCalledWith('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', expect.stringContaining('Get-Process -Id 432')], expect.objectContaining({ timeout: 50 }))
       expect(execFile.mock.calls.reduce((total, call) => total + call[2].timeout, 0)).toBe(100)
     } finally { vi.useRealTimers() }
   }, CONTAINMENT_TEST_BUDGET_MS)

@@ -1,10 +1,9 @@
 import fs, { mkdtempSync, rmSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-
-// @ts-expect-error ESM runtime module
-import { launchProcessWithOutput, waitForLaneReceipt } from '../../../../plugin/bin/lib/lifecycle-receipts.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -20,14 +19,46 @@ function outputDir() {
   return { dir, stdoutPath: join(dir, 'launcher.stdout'), stderrPath: join(dir, 'launcher.stderr') }
 }
 
+type Output = { code: number; stdout: string; stderr: string }
+type SpawnOptions = { shell: boolean; stdio: [string, number, number] }
+type ReceiptOptions = { log: string; nonce: string; timeoutMs: number; pollMs: number;
+  readAttestation: (file: string) => unknown; readRegularFile: (file: string) => string }
+function receipts(spawn: (program: string, args: string[], options: SpawnOptions) => EventEmitter, clock: () => number = () => 1000) {
+  const sleeps: number[] = []
+  const loaded = moduleSandbox({ 'node:fs': fs, 'node:child_process': { spawn } }, {
+    Date: { now: clock }, setTimeout: (callback: () => void, ms: number) => { sleeps.push(ms); queueMicrotask(callback) },
+  }).load(join(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-receipts.mjs'))
+  return { sleeps, launch: loaded.launchProcessWithOutput as
+    (program: string, args: string[], options: Record<string, unknown>) => Promise<Output>,
+  wait: loaded.waitForLaneReceipt as (options: ReceiptOptions) => Promise<unknown> }
+}
+
+function launcher(action: (options: SpawnOptions) => void, error?: Error) {
+  return (program: string, args: string[], options: SpawnOptions) => {
+    expect(program).toBe('fixture-launcher')
+    expect(args).toEqual(['fixture-argument'])
+    expect(options.shell).toBe(false)
+    expect(options.stdio[0]).toBe('ignore')
+    expect(options.stdio.slice(1).every(Number.isInteger)).toBe(true)
+    const child = new EventEmitter()
+    queueMicrotask(() => {
+      action(options)
+      if (error) child.emit('error', error)
+      child.emit('close', 0, null)
+    })
+    return child
+  }
+}
+
 describe('launchProcessWithOutput', () => {
-  // wt-lane.mjs holds its launch admission until the new lane is counted, so a short lane can
-  // finish, and its worker remove the --brief-cleanup-dir holding these two files, before the
-  // launcher exits. The caller must still read what the launcher printed, and never hang.
   it('returns the launcher output even when its directory was removed before the launcher exited', async () => {
     const { dir, stdoutPath, stderrPath } = outputDir()
-    const script = "process.stdout.write('pid=4242\\nrun=1-2\\n'); process.stderr.write('note\\n'); require('fs').rmSync(process.argv[1], { recursive: true, force: true })"
-    const result = await launchProcessWithOutput(process.execPath, ['-e', script, dir], { stdoutPath, stderrPath })
+    const runtime = receipts(launcher(({ stdio }) => {
+      fs.writeSync(stdio[1], 'pid=4242\nrun=1-2\n')
+      fs.writeSync(stdio[2], 'note\n')
+      fs.rmSync(dir, { recursive: true, force: true })
+    }))
+    const result = await runtime.launch('fixture-launcher', ['fixture-argument'], { stdoutPath, stderrPath })
     expect(fs.existsSync(dir)).toBe(false)
     expect(result).toEqual({ code: 0, stdout: 'pid=4242\nrun=1-2\n', stderr: 'note\n' })
   }, 15_000)
@@ -36,52 +67,50 @@ describe('launchProcessWithOutput', () => {
     const { stdoutPath, stderrPath } = outputDir()
     const failure = Object.assign(new Error('EIO: read failed'), { code: 'EIO' })
     vi.spyOn(fs, 'readSync').mockImplementation(() => { throw failure })
-    await expect(launchProcessWithOutput(process.execPath, ['-e', "process.stdout.write('pid=1\\n')"], { stdoutPath, stderrPath })).rejects.toThrow('EIO')
+    const runtime = receipts(launcher(({ stdio }) => { fs.writeSync(stdio[1], 'pid=1\n') }))
+    await expect(runtime.launch('fixture-launcher', ['fixture-argument'], { stdoutPath, stderrPath })).rejects.toThrow('EIO')
   }, 15_000)
 
-  // The first descriptor's close fails (it is still released, as close(2) does on EIO): the second
-  // must still be closed and the promise must settle, on the spawn-failure path and on a normal exit.
   it.each([
     ['a spawn failure', 'missing-launcher', 'ENOENT'],
     ['a normal exit', null, 'EIO'],
-  ] as const)('settles and closes both descriptors when the first close fails after %s', async (_label, missing, expected) => {
-    const { dir, stdoutPath, stderrPath } = outputDir()
-    const realClose = fs.closeSync
-    const closed: number[] = []
-    vi.spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
-      realClose(fd)
-      closed.push(fd)
-      if (closed.length === 1) throw Object.assign(new Error('EIO: close failed'), { code: 'EIO' })
-    })
-    const program = missing ? join(dir, missing) : process.execPath
-    // An unsettled promise fails this test through its own timeout below; no fixed wait is needed.
-    const outcome = await launchProcessWithOutput(program, ['-e', ''], { stdoutPath, stderrPath }).then(() => 'resolved', (error: Error & { code?: string }) => error.code)
-    expect(outcome).toBe(expected)
-    expect(closed).toHaveLength(2)
-  }, 15_000)
+  ] as const)('settles and closes both descriptors when the first close fails after %s', closeFailure, 15_000)
 })
 
-describe('waitForLaneReceipt', () => {
-  // readAttestation reports the log's terminal EXIT= value as a string.
-  const receipt = { exit: '0' }
-  const reads = (content: string) => ({
-    readAttestation: () => receipt,
-    readRegularFile: () => content,
+async function closeFailure(_label: string, missing: string | null, expected: string) {
+  const { stdoutPath, stderrPath } = outputDir()
+  const realClose = fs.closeSync
+  const closed: number[] = []
+  vi.spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
+    realClose(fd)
+    closed.push(fd)
+    if (closed.length === 1) throw Object.assign(new Error('EIO: close failed'), { code: 'EIO' })
   })
+  const failure = missing ? Object.assign(new Error('launcher not found'), { code: 'ENOENT' }) : undefined
+  const runtime = receipts(launcher(() => {}, failure))
+  const outcome = await runtime.launch('fixture-launcher', ['fixture-argument'], { stdoutPath, stderrPath })
+    .then(() => 'resolved', (error: Error & { code?: string }) => error.code)
+  expect(outcome).toBe(expected)
+  expect(closed).toHaveLength(2)
+}
+
+describe('waitForLaneReceipt', () => {
+  const receipt = { exit: '0' }
+  const reads = (content: string) => ({ readAttestation: () => receipt, readRegularFile: () => content })
 
   it('returns a receipt already on disk even when the deadline passed before the first read', async () => {
-    // The clock jumps past the deadline between arming it and the first read, as it does when a
-    // loaded host deschedules the process. A lane that already finished still counts.
     let calls = 0
-    vi.spyOn(Date, 'now').mockImplementation(() => (calls++ === 0 ? 1_000 : 100_000))
-    const entry = await waitForLaneReceipt({ log: 'lane.log', nonce: 'n1', timeoutMs: 60_000, pollMs: 1, ...reads('LANE_NONCE=n1\nEXIT=0\n') })
+    const runtime = receipts(() => { throw new Error('unexpected child') }, () => (calls++ === 0 ? 1_000 : 100_000))
+    const entry = await runtime.wait({ log: 'lane.log', nonce: 'n1', timeoutMs: 60_000, pollMs: 1, ...reads('LANE_NONCE=n1\nEXIT=0\n') })
     expect(entry).toBe(receipt)
+    expect(runtime.sleeps).toEqual([])
   })
 
   it('still times out when the log never carries the launch nonce', async () => {
     let clock = 0
-    vi.spyOn(Date, 'now').mockImplementation(() => (clock += 30_000))
-    const entry = await waitForLaneReceipt({ log: 'lane.log', nonce: 'n1', timeoutMs: 60_000, pollMs: 1, ...reads('LANE_NONCE=other\nEXIT=0\n') })
+    const runtime = receipts(() => { throw new Error('unexpected child') }, () => (clock += 30_000))
+    const entry = await runtime.wait({ log: 'lane.log', nonce: 'n1', timeoutMs: 60_000, pollMs: 1, ...reads('LANE_NONCE=other\nEXIT=0\n') })
     expect(entry).toBeNull()
+    expect(runtime.sleeps).toEqual([1, 1])
   })
 })

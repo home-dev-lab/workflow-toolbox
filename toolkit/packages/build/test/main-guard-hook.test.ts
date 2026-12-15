@@ -1,25 +1,39 @@
-import { hookSandbox } from './helpers/hook-sandbox.js'
-import { readFileSync as readCommittedFile } from 'node:fs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import fs from 'node:fs'
+import { tmpdir as privateTmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-let sandbox = hookSandbox()
-const tmpdir = () => '/fixture'
+const tmpdir = privateTmpdir
+let sandbox = { fs, run: runHook }
 const process = { execPath: 'node', env: {} }
 class Date extends globalThis.Date {
-  constructor(value: number) { super(value) }
+  constructor(value: number = 1_797_120_000_000) { super(value) }
   static now() { return 1_797_120_000_000 }
 }
 const chmodSync = (...args: Parameters<typeof sandbox.fs.chmodSync>) => sandbox.fs.chmodSync(...args)
 const existsSync = (path: string) => sandbox.fs.existsSync(path)
 const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
 const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
-const readFileSync = (path: string, encoding: string) => String(sandbox.fs.readFileSync(path, encoding))
+const readFileSync = (path: string, encoding: BufferEncoding) => String(sandbox.fs.readFileSync(path, encoding))
 const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
 const writeFileSync = (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args)
 const utimesSync = (...args: Parameters<typeof sandbox.fs.utimesSync>) => sandbox.fs.utimesSync(...args)
 const branches = new Map<string, string>()
 const sealedPluginCliEnv = (_root: string, env: Record<string, string | undefined>) => env
+
+function runHook(file: string, input: unknown, env: Record<string, string | undefined> = {}, _args: string[] = [], modules = {}) {
+  expect(_args).toEqual([])
+  let stdout = '', stderr = ''
+  const process = { env, argv: ['node', join(REPO_ROOT, 'plugin/bin', file)], pid: 42, platform: 'linux',
+    cwd: () => sandboxHome, stdout: { write: (text: string) => { stdout += text } },
+    stderr: { write: (text: string) => { stderr += text } }, exitCode: 0 }
+  const io = { ...fs, readFileSync: (path: fs.PathOrFileDescriptor, options?: unknown) =>
+    path === 0 ? JSON.stringify(input) : fs.readFileSync(path, options as BufferEncoding),
+  writeSync: (fd: number, text: string) => { if (fd === 2) stderr += text; else stdout += text; return Buffer.byteLength(text) } }
+  moduleSandbox({ 'node:fs': io, 'node:os': { homedir: () => sandboxHome }, ...modules }, { process, Date }).load(process.argv[1]!)
+  return { stdout, stderr, status: process.exitCode }
+}
 
 function spawnSync(binary: string, args: string[], options?: { input?: string; encoding?: string; env?: NodeJS.ProcessEnv }) {
   if (binary === 'git') {
@@ -49,10 +63,9 @@ const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 let sandboxHome: string
 
 beforeEach(() => {
-  sandbox = hookSandbox()
+  sandbox = { fs, run: runHook }
   branches.clear()
   sandboxHome = mkdtempSync(join(tmpdir(), 'wt-main-guard-test-'))
-  sandbox.fs.writeFileSync(PLUGIN_MANIFEST, readCommittedFile(PLUGIN_MANIFEST))
 })
 
 afterEach(() => {

@@ -3,9 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-
-// @ts-expect-error ESM runtime module
-import { ensureLaneHostDir, laneHostDir, laneWritablePath } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+import { lanePrivateHost } from './helpers/lane-private-host.mjs'
 
 // The marker publication goes through an injected write/link/rename seam, so a test can cut a write
 // short, let a concurrent writer publish first, or have the OS refuse a step, at an exact point.
@@ -16,9 +14,7 @@ function markerFs(overrides: { writeFileSync?: Step, linkSync?: Step }) {
 const failure = (code: string) => Object.assign(new Error(code), { code })
 
 const roots: string[] = []
-const previous = process.env.WT_LANE_HOST_STATE
 afterEach(() => {
-  if (previous === undefined) delete process.env.WT_LANE_HOST_STATE; else process.env.WT_LANE_HOST_STATE = previous
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -27,9 +23,9 @@ function fixture(name = 'worktree') {
   roots.push(root)
   const worktree = join(root, name)
   mkdirSync(worktree)
-  process.env.WT_LANE_HOST_STATE = join(root, 'state')
-  const host = () => laneHostDir(worktree)
-  return { root, worktree, host, marker: () => join(host(), 'worktree'), staged: () => readdirSync(host()).filter((entry) => entry !== 'worktree') }
+  const api = lanePrivateHost(root).load('lib/host/lane-host-dir.mjs')
+  const host = () => api.laneHostDir!(worktree) as string
+  return { root, worktree, api, host, marker: () => join(host(), 'worktree'), staged: () => readdirSync(host()).filter((entry) => entry !== 'worktree') }
 }
 
 function withEmptyMarker(f: ReturnType<typeof fixture>) {
@@ -43,7 +39,7 @@ it('never leaves a marker without its path, nor a staging file, when the write i
     writeFileSync(file as string, '', { flag: 'wx' })
     throw failure('ENOSPC')
   } })
-  expect(() => ensureLaneHostDir(f.worktree, { markerFs: cutShort })).toThrow('ENOSPC')
+  expect(() => f.api.ensureLaneHostDir!(f.worktree, { markerFs: cutShort })).toThrow('ENOSPC')
   expect(existsSync(f.marker())).toBe(false)
   expect(f.staged()).toEqual([])
 })
@@ -55,7 +51,7 @@ it('keeps the marker a concurrent writer published first', () => {
     writeFileSync(to as string, `${competitor}\n`, { flag: 'wx' })
     return fs.linkSync(from as string, to as string)
   }
-  ensureLaneHostDir(f.worktree, { markerFs: markerFs({ linkSync }) })
+  f.api.ensureLaneHostDir!(f.worktree, { markerFs: markerFs({ linkSync }) })
   expect(readFileSync(f.marker(), 'utf8')).toBe(`${competitor}\n`)
 })
 
@@ -66,13 +62,13 @@ it('keeps a first writer\'s marker where the file system refuses hard links, wha
     writeFileSync(to as string, `${competitor}\n`, { flag: 'wx' })
     throw failure('EISDIR')
   }
-  ensureLaneHostDir(f.worktree, { markerFs: markerFs({ linkSync }) })
+  f.api.ensureLaneHostDir!(f.worktree, { markerFs: markerFs({ linkSync }) })
   expect(readFileSync(f.marker(), 'utf8')).toBe(`${competitor}\n`)
 })
 
 it('publishes the marker where the file system refuses hard links', () => {
   const f = fixture()
-  ensureLaneHostDir(f.worktree, { markerFs: markerFs({ linkSync: () => { throw failure('EINVAL') } }) })
+  f.api.ensureLaneHostDir!(f.worktree, { markerFs: markerFs({ linkSync: () => { throw failure('EINVAL') } }) })
   const marker = readFileSync(f.marker(), 'utf8')
   expect(marker.endsWith('\n')).toBe(true)
   expect(isAbsolute(marker.slice(0, -1))).toBe(true)
@@ -90,7 +86,7 @@ it('removes its own half-written marker when the fallback write fails', () => {
     return (fs.writeFileSync as Step)(file, ...rest)
   }
   const linkSync = () => { throw failure('EPERM') }
-  expect(() => ensureLaneHostDir(f.worktree, { markerFs: markerFs({ writeFileSync, linkSync }) })).toThrow('ENOSPC')
+  expect(() => f.api.ensureLaneHostDir!(f.worktree, { markerFs: markerFs({ writeFileSync, linkSync }) })).toThrow('ENOSPC')
   expect(existsSync(f.marker())).toBe(false)
   expect(f.staged()).toEqual([])
 })
@@ -99,14 +95,14 @@ it('leaves an invalid marker in place, never replacing what sits at the marker p
   const f = fixture()
   withEmptyMarker(f)
   const refuse = () => { throw failure('unexpected publication') }
-  expect(ensureLaneHostDir(f.worktree, { markerFs: markerFs({ writeFileSync: refuse, linkSync: refuse }) })).toBe(f.host())
+  expect(f.api.ensureLaneHostDir!(f.worktree, { markerFs: markerFs({ writeFileSync: refuse, linkSync: refuse }) })).toBe(f.host())
   expect(readFileSync(f.marker(), 'utf8')).toBe('')
 })
 
 it.skipIf(process.platform === 'win32')('protects a worktree whose name contains a newline', () => {
   const f = fixture('lane\nworktree')
-  ensureLaneHostDir(f.worktree)
+  f.api.ensureLaneHostDir!(f.worktree)
   const other = join(f.root, 'other')
   mkdirSync(other)
-  expect(laneWritablePath(other, join(f.worktree, 'run.log'))).toBe(true)
+  expect(f.api.laneWritablePath!(other, join(f.worktree, 'run.log'))).toBe(true)
 })

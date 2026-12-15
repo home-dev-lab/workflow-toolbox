@@ -1,8 +1,9 @@
-import { execFileSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error -- runtime .mjs helper intentionally has no declaration file.
 import { inspectCard, renderRoute, triageCards } from '../../../../plugin/bin/lib/intake-triage-core.mjs'
 
@@ -11,6 +12,20 @@ const TEMPLATE = `${REPO_ROOT}/plugin/agent-templates/pilot-orchestrator.md`
 const MIRROR_TEMPLATE = `${REPO_ROOT}/plugin/launch-agents/agents/pilot-orchestrator.md`
 const CLI = `${REPO_ROOT}/plugin/bin/wt-intake-triage.mjs`
 const CLI_FIXTURE = join(REPO_ROOT, 'toolkit/packages/build/test/fixtures/intake-triage/cards.json')
+
+function execFileSync(program: string, args: string[], options: { encoding: string }) {
+  expect([program, args, options]).toEqual(['node', [CLI, '--cards', CLI_FIXTURE], { encoding: 'utf8' }])
+  let stdout = ''
+  const process = {
+    argv: ['node', ...args], env: {}, exitCode: 0,
+    stdout: { write: (text: string) => { stdout += text } },
+    stderr: { write: (text: string) => { throw new Error(text) } },
+    exit: (code: number) => { throw new Error(`unexpected exit ${code}`) },
+  }
+  moduleSandbox({ 'node:fs': fs }, { process }).load(CLI)
+  expect(process.exitCode).toBe(0)
+  return stdout
+}
 
 describe('intake triage', () => {
   it('classifies one fixture wave in one batch and preserves the deterministic evidence', async () => {

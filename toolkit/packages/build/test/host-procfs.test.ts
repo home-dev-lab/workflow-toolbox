@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -155,16 +155,15 @@ describe('host procfs roots and permissions', () => {
     expect(readFile).toHaveBeenCalledWith('/proc/loadavg', 'utf8')
   })
 
-  // Permission bits are an actual Linux syscall lock; root bypasses them and Windows does not model them.
-  it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)('keeps an unreadable process directory unknown in the lane classifier', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-procfs-denied-'))
-    roots.push(root)
-    mkdirSync(join(root, '42'))
+  it('keeps an unreadable process directory unknown in the lane classifier', () => {
+    const { root } = fixture()
+    const stat = vi.fn(() => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }) })
     const record = { runId: 'fixture', state: 'running', workerPid: 42, workerArgv: ['node'], workerStartTime: 100, childPid: null, childArgv: null }
-    chmodSync(root, 0)
-    try {
-      expect(classifyLane(record, { platform: 'linux', procRoot: root, inspect: () => null }).status,
+    expect(classifyLane(record, {
+      platform: 'linux', procRoot: root, inspect: () => null,
+      processExists: (pid: number) => host!.procfsProcessExists(pid, { root, platform: 'linux', stat }),
+    }).status,
         'EACCES is unreadable evidence, never a gone lane').toBe('unknown')
-    } finally { chmodSync(root, 0o700) }
+    expect(stat).toHaveBeenCalledExactlyOnceWith(join(root, '42'))
   })
 })

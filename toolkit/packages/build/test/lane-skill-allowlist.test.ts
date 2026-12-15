@@ -1,13 +1,24 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import * as fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error Standalone plugin helpers have no declaration surface.
-import { REFUSED_LANE_SKILLS, resolveLaneSkillAllowlist } from '../../../../plugin/bin/lib/lane-skill-allowlist.mjs'
+import type * as Allowlist from '../../../../plugin/bin/lib/lane-skill-allowlist.mjs'
 // @ts-expect-error Standalone plugin helpers have no declaration surface.
-import { materialiseAllowedSkills } from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
+import type * as Fence from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
+
+let privateHome = ''
+const isolated = moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => privateHome },
+  'node:child_process': { spawnSync: () => { throw new Error('unexpected child') } } },
+{ process: { env: {}, platform: 'linux', pid: 4242, stderr: { on() {}, write() {} } }, console })
+const { REFUSED_LANE_SKILLS, resolveLaneSkillAllowlist } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/lane-skill-allowlist.mjs', import.meta.url))) as typeof Allowlist
+const { materialiseAllowedSkills } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/opencode-skill-fence.mjs', import.meta.url))) as typeof Fence
 
 const roots: string[] = []
+beforeEach(() => { privateHome = mkdtempSync(path.join(os.tmpdir(), 'wt-skill-config-')); roots.push(privateHome) })
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 describe('lane skill allow-list', () => {
