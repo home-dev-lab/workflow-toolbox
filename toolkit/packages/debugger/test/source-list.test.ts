@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,7 +20,7 @@ function writeJournal(slug: string, session: string, file: string, mtimeSec: num
   return path
 }
 
-beforeAll(() => {
+beforeEach(() => {
   configDir = mkdtempSync(join(tmpdir(), 'wt-source-list-'))
   writeJournal('-proj-a', 'sess-1', 'wf_a1.json', 1000)
   writeJournal('-proj-a', 'sess-1', 'wf_a2.json', 2000)
@@ -29,7 +29,7 @@ beforeAll(() => {
   writeJournal('-proj-b', 'sess-2', 'agent-aXYZ.meta.json', 3500)
 })
 
-afterAll(() => {
+afterEach(() => {
   rmSync(configDir, { recursive: true, force: true })
 })
 
@@ -64,7 +64,14 @@ describe('listRuns', () => {
   })
 
   it('returns [] for a missing configDir / project, never throws', () => {
-    expect(listRuns({ configDir: '/nonexistent-config-xyz' })).toEqual([])
+    expect(listRuns({ configDir: join(configDir, 'missing-config') })).toEqual([])
     expect(listRuns({ configDir, project: '-does-not-exist' })).toEqual([])
+  })
+})
+
+it('preserves exact fixture metadata and journal path', () => {
+  expect(listRuns({ configDir })[0]).toEqual({
+    runId: 'wf_b1', sessionId: 'sess-2', project: '-proj-b', mtimeMs: 3_000_000,
+    journalPath: join(configDir, 'projects', '-proj-b', 'sess-2', 'workflows', 'wf_b1.json'),
   })
 })

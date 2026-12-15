@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,7 +13,7 @@ const JOURNAL = JSON.stringify({ status: 'completed', agents: [] })
 let configDir: string
 let journalPath: string
 
-beforeAll(() => {
+beforeEach(() => {
   configDir = mkdtempSync(join(tmpdir(), 'wt-source-test-'))
   const wfDir = join(configDir, 'projects', '-some-project', 'sess-1', 'workflows')
   mkdirSync(wfDir, { recursive: true })
@@ -21,13 +21,13 @@ beforeAll(() => {
   writeFileSync(journalPath, JOURNAL)
 })
 
-afterAll(() => {
+afterEach(() => {
   rmSync(configDir, { recursive: true, force: true })
 })
 
 describe('findJournal — literal journal path', () => {
   it('resolves an existing wf_*.json path directly, bypassing project discovery', () => {
-    const r = findJournal(journalPath, { configDir: '/nonexistent-config', cwd: '/nowhere' })
+    const r = findJournal(journalPath, { configDir: join(configDir, 'missing-config'), cwd: configDir })
     expect(r).not.toBeNull()
     expect(r!.path).toBe(journalPath)
     expect(r!.runId).toBe('wf_pathtest')
@@ -36,7 +36,7 @@ describe('findJournal — literal journal path', () => {
   })
 
   it('returns null for a path that does not exist', () => {
-    const r = findJournal(join(configDir, 'missing', 'wf_nope.json'), { configDir, cwd: '/nowhere' })
+    const r = findJournal(join(configDir, 'missing', 'wf_nope.json'), { configDir, cwd: configDir })
     expect(r).toBeNull()
   })
 })
@@ -48,7 +48,7 @@ describe('scannedProjectDir', () => {
   })
 
   it('uses the explicit project slug when given', () => {
-    const dir = scannedProjectDir({ configDir, project: '-explicit-slug' })
+    const dir = scannedProjectDir({ configDir, project: '-explicit-slug', cwd: configDir })
     expect(dir).toBe(join(configDir, 'projects', '-explicit-slug'))
   })
 })
