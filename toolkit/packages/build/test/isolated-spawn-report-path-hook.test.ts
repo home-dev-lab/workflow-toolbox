@@ -1,18 +1,83 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-isolated-spawn-report-path-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
 let journalDir: string
+const process = { execPath: '/fixture/node', env: {} }
+
+class HookDate extends Date {
+  constructor(value: string | number = '2026-01-15T12:00:00.000Z') { super(value) }
+  static override now() { return 1768478400000 }
+}
+
+function spawnSync(command: string, args: string[], options: { input: string; encoding: string; env: Record<string, string> }) {
+  expect([command, args, options.encoding]).toEqual(['/fixture/node', [HOOK], 'utf8'])
+  const output = { stdout: '', stderr: '', status: 0 }
+  const env = { ...options.env, CLAUDE_CONFIG_DIR: join(journalDir, 'config'), WT_GUARD_JOURNAL_TEST_ORIGIN: '1' }
+  const fakeProcess = {
+    env, argv: [command, ...args], platform: 'linux', pid: 42, cwd: () => journalDir,
+    get exitCode() { return output.status }, set exitCode(value: number) { output.status = value },
+    stdout: { write: (text: string) => { output.stdout += text } },
+    stderr: { write: (text: string) => { output.stderr += text } },
+  }
+  const adapter = {
+    ...fs,
+    readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) => file === 0 ? options.input : Reflect.apply(fs.readFileSync, fs, [file, ...rest]),
+    writeSync: (fd: number, text: string) => { output[fd === 1 ? 'stdout' : 'stderr'] += text; return Buffer.byteLength(text) },
+  }
+  moduleSandbox({ 'node:fs': adapter, 'node:os': { ...os, homedir: () => journalDir } }, { process: fakeProcess, Date: HookDate }).load(HOOK)
+  return output
+}
 
 beforeEach(() => {
   journalDir = mkdtempSync(join(tmpdir(), 'wt-isolated-spawn-journal-'))
+})
+
+describe('isolated hook entry filters', () => {
+  it.each(['Bash', 'Task', '', undefined])('ignores a matching command carried by tool %j', (tool) => {
+    const result = spawnSync('/fixture/node', [HOOK], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { isolation: 'worktree', prompt: 'write /tmp/example/report.md' } }),
+      encoding: 'utf8', env: { WT_GUARD_JOURNAL_DIR: journalDir },
+    })
+    expect(result.stdout).toBe('')
+    expect(result.status).toBe(0)
+  })
+  it.each(['PostToolUse', '', undefined])('ignores the wrong event %j', (event) => {
+    const result = spawnSync('/fixture/node', [HOOK], {
+      input: JSON.stringify({ hook_event_name: event, tool_name: 'Agent', tool_input: { isolation: 'worktree', prompt: 'write /tmp/example/report.md' } }),
+      encoding: 'utf8', env: { WT_GUARD_JOURNAL_DIR: journalDir },
+    })
+    expect(result.stdout).toBe('')
+  })
+})
+
+describe('isolated write-target alternatives', () => {
+  it.each(['write', 'writes', 'written', 'save', 'saved', 'report', 'report dir', 'REPORT_DIR', 'output'])('recognizes the %s prefix', (prefix) => {
+    expect(run({ isolation: 'worktree', prompt: `${prefix} /tmp/example/report.md` }).warned).toBe(true)
+  })
+  it.each(['/home', '/Users', '/tmp', '/var', '/opt'])('recognizes the %s absolute root', (root) => {
+    expect(run({ isolation: 'worktree', prompt: `write ${root}/example/report.md` }).warned).toBe(true)
+  })
+  it.each(['worktree', 'worktrees'])('allows a target inside a %s directory', (directory) => {
+    expect(run({ isolation: 'worktree', prompt: `write /tmp/${directory}/report.md` }).stdout).toBe('')
+  })
+  it.each([undefined, '', ' ', 42])('is silent for missing or unusable isolation %j', (isolation) => {
+    expect(run({ isolation, prompt: 'write /tmp/example/report.md' }).stdout).toBe('')
+  })
+  it('counts unique targets and preserves the journal metadata', () => {
+    const result = run({ isolation: 'worktree', prompt: 'write /tmp/a.md\nwrite /tmp/a.md\noutput /var/b.md' })
+    expect(result.stdout).toContain('2 absolute write path(s).')
+    expect(result.entries[0]).toMatchObject({ evidence: { isolation: 'worktree', targets: '2' } })
+  })
 })
 
 afterEach(() => {

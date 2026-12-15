@@ -2,20 +2,40 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
-import { randomBytes } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi, type TestContext } from 'vitest'
-import { laneSandboxContext, skipInsideLaneSandbox } from '../../../test-support/lane-sandbox-context.js'
+import { lanePrivateHost } from './helpers/lane-private-host.mjs'
 import { laneWaitResult } from './helpers/lane-wait-unit.mjs'
 import { advanceVirtualTime, installVirtualTime } from './helpers/virtual-time.js'
-// @ts-expect-error ESM runtime module
-import { main, parse, reportWorkerReturnedBeforeSpawn, spawnAndReportOpencode } from '../../../../plugin/bin/wt-lane.mjs'
-// @ts-expect-error ESM runtime module
-import { inspectProcess, readCurrentSupervision, supervisionPaths, supervisionSlots } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
-// @ts-expect-error ESM runtime module
-import { makeReadableLaneBrief, readLifecycleRegular, readWorktreeRegular } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
-// @ts-expect-error ESM runtime module
-import { appendLaunchFailure, awaitChildSpawn, ensureLaneHostDir, laneHostDir, laneHostStateRoot, laneWritablePath } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
-beforeEach(() => { installVirtualTime() })
+let host: ReturnType<typeof lanePrivateHost>
+const process = { env: {} as NodeJS.ProcessEnv, pid: 4242, platform: 'linux' }
+// @ts-expect-error runtime JavaScript APIs retain their original heterogeneous result shapes
+const call = (module: string, name: string, args: unknown[]) => host.load(module)[name](...args)
+const main = (...args: unknown[]) => call('wt-lane.mjs', 'main', args)
+const parse = (...args: unknown[]) => call('wt-lane.mjs', 'parse', args)
+const reportWorkerReturnedBeforeSpawn = (...args: unknown[]) => call('wt-lane.mjs', 'reportWorkerReturnedBeforeSpawn', args)
+const spawnAndReportOpencode = (...args: unknown[]) => call('wt-lane.mjs', 'spawnAndReportOpencode', args)
+const inspectProcess = (pid: number) => ({ pid, argv: ['/node', 'fixture'], startTime: 100 })
+const readCurrentSupervision = (...args: unknown[]) => call('lib/lane-supervisor-core.mjs', 'readCurrentSupervision', args)
+const supervisionPaths = (...args: unknown[]) => call('lib/lane-supervisor-core.mjs', 'supervisionPaths', args)
+const supervisionSlots = (...args: unknown[]) => call('lib/lane-supervisor-core.mjs', 'supervisionSlots', args)
+const hostCall = (name: string, args: unknown[]) => call('lib/host/lane-host-dir.mjs', name, args)
+const makeReadableLaneBrief = (...args: unknown[]) => hostCall('makeReadableLaneBrief', args)
+const readLifecycleRegular = (...args: unknown[]) => hostCall('readLifecycleRegular', args)
+const readWorktreeRegular = (...args: unknown[]) => hostCall('readWorktreeRegular', args)
+const appendLaunchFailure = (...args: unknown[]) => hostCall('appendLaunchFailure', args)
+const awaitChildSpawn = (...args: unknown[]) => hostCall('awaitChildSpawn', args)
+const ensureLaneHostDir = (...args: unknown[]) => hostCall('ensureLaneHostDir', args)
+const laneHostDir = (...args: unknown[]) => hostCall('laneHostDir', args) as string
+const laneHostStateRoot = (...args: unknown[]) => hostCall('laneHostStateRoot', args)
+const laneWritablePath = (...args: unknown[]) => hostCall('laneWritablePath', args)
+beforeEach(() => {
+  installVirtualTime()
+  const root = mkdtempSync(join(tmpdir(), 'lane-host-module-')); dirs.push(root)
+  host = lanePrivateHost(root)
+  process.env = host.process.env
+  host.cache.set(new URL('../../../../plugin/bin/lib/host/lane-launch-admission.mjs', import.meta.url).href,
+    { withLaneLaunchAdmission: async (launch: (lease: unknown) => unknown) => launch({ trackWorker() {} }) })
+})
 afterEach(() => { vi.unstubAllGlobals() })
 
 it.each(['spawn', 'error', 'timeout', 'null-error', 'undefined-error'])('settles child spawn on %s and clears its listeners and timer', async (event) => {
@@ -179,7 +199,7 @@ it.each([false, true])('bounds a never-spawning worker child with live handle=%s
 })
 
 const dirs: string[] = []
-afterEach(() => { for (const dir of dirs.splice(0)) { rmSync(laneHostDir(join(dir, 'worktree')), { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }) } })
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'lane-host-state-'))
   dirs.push(dir)
@@ -277,21 +297,21 @@ it.skipIf(process.platform === 'win32')('accepts an operator worktree alias but 
 
 it('allows an ordinary brief read on simulated unsandboxed Windows', () => {
   const { worktree } = fixture()
-  const original = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const original = Object.getOwnPropertyDescriptor(host.process, 'platform')!
   try {
-    Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+    Object.defineProperty(host.process, 'platform', { configurable: true, value: 'win32' })
     expect(readWorktreeRegular(join(worktree, 'brief.md'), null, worktree)?.toString()).toBe('# brief\n')
     expect(readWorktreeRegular(join(worktree, 'brief.md'), null, worktree, { unsandboxed: true })?.toString()).toBe('# brief\n')
     expect(readLifecycleRegular(join(worktree, 'brief.md'), worktree)).toBe('# brief\n')
-  } finally { Object.defineProperty(process, 'platform', original) }
+  } finally { Object.defineProperty(host.process, 'platform', original) }
 })
 
 function onSimulatedWindows(check: () => void) {
-  const original = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const original = Object.getOwnPropertyDescriptor(host.process, 'platform')!
   try {
-    Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+    Object.defineProperty(host.process, 'platform', { configurable: true, value: 'win32' })
     check()
-  } finally { Object.defineProperty(process, 'platform', original) }
+  } finally { Object.defineProperty(host.process, 'platform', original) }
 }
 
 it.skipIf(process.platform === 'win32')('refuses a symlinked leaf on simulated unsandboxed Windows', () => {
@@ -359,6 +379,7 @@ it.skipIf(process.platform !== 'linux')('refuses launch while a legacy record na
   const id = '1-1'
   writeFileSync(join(legacy, 'current.json'), JSON.stringify({ runId: id }))
   const identity = inspectProcess(process.pid)
+  host.load('lib/lane-supervisor-core.mjs').inspectProcess = () => identity
   writeFileSync(join(legacy, `${id}.json`), JSON.stringify({ runId: id, state: 'launch-failed', workerPid: process.pid, workerArgv: identity.argv, workerStartTime: identity.startTime, childPid: process.pid, childArgv: identity.argv, childStartTime: identity.startTime }))
   const result = await refusedLaunch(dir, ['--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', join(worktree, 'brief.md'), '--allow-no-git'])
   expect(result.stderr).toContain('Refused: legacy lane supervision may still have a live worker or child')
@@ -366,7 +387,7 @@ it.skipIf(process.platform !== 'linux')('refuses launch while a legacy record na
 
 async function refusedLaunch(dir: string, argv: string[]) {
   const stderr: string[] = []
-  const write = vi.spyOn(process.stderr, 'write').mockImplementation(chunk => { stderr.push(String(chunk)); return true })
+  const write = vi.spyOn(host.process.stderr, 'write').mockImplementation(chunk => { stderr.push(String(chunk)); return true })
   try {
     let instant = 0
     const status = await main({ argv, admissionOptions: { clock: () => ++instant, lockPath: join(dir, 'admission.lock'), counter: () => ({ state: 'ok', count: 0, pids: [] }) } })
@@ -408,21 +429,11 @@ function withStateRoot<T>(stateRoot: string, body: () => T): T {
 // Namespace fixtures use the effective root and their own entry, so every reading rule remains non-vacuous.
 function withMarker(ctx: TestContext, content: (dir: string) => string, check: (fixture: { dir: string; worktree: string; stateRoot: string }) => void) {
   const { dir, worktree } = fixture()
-  const context = laneSandboxContext()
-  const stateRoot = context.inside ? laneHostStateRoot() as string : join(dir, 'state')
-  const markerDir = join(stateRoot, context.inside ? randomBytes(16).toString('hex') : 'a'.repeat(32))
-  let markerCreated = false
-  try {
-    try {
-      mkdirSync(markerDir, { recursive: true })
-      markerCreated = true
-      writeFileSync(join(markerDir, 'worktree'), content(realpathSync.native(dir)))
-    } catch (error) {
-      skipInsideLaneSandbox(ctx, `effective host-state root is not writable: ${String(error)}`, context)
-      throw error
-    }
-    withStateRoot(stateRoot, () => check({ dir, worktree, stateRoot }))
-  } finally { if (context.inside && markerCreated) rmSync(markerDir, { recursive: true, force: true }) }
+  const stateRoot = join(dir, 'state')
+  const markerDir = join(stateRoot, 'a'.repeat(32))
+  mkdirSync(markerDir, { recursive: true })
+  writeFileSync(join(markerDir, 'worktree'), content(realpathSync.native(dir)))
+  withStateRoot(stateRoot, () => check({ dir, worktree, stateRoot }))
 }
 
 it('never reads an empty worktree marker as a path containing every other path', (ctx) => {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import fs, { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { moduleSandbox } from './helpers/module-sandbox.ts'
 import path from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -288,20 +289,17 @@ test('suite-lock entrypoint clears identity during execution and restores an emp
 test('reservation watchdog spawn explicitly strips identity without mutating its parent', (t) => {
   const f = gateFixture(t), root = path.join(f.root, 'queue')
   mkdirSync(root)
-  writeFileSync(path.join(root, 'reservations.json'), JSON.stringify({ version: 1, generation: 'synthetic', holders: [], createdAt: Date.now() }))
+  writeFileSync(path.join(root, 'reservations.json'), JSON.stringify({ version: 1, generation: 'synthetic', holders: [], createdAt: 1000 }))
   const url = pathToFileURL(path.join(plugin, 'bin/lib/host/suite-lock-reservations.mjs')).href
-  const body = `const cp=await import('node:child_process'),{syncBuiltinESMExports}=await import('node:module');
-    const original=cp.default.spawn;let captured;
-    try {
-      cp.default.spawn=(exe,args,options)=>{captured={exe,args,env:options.env};return {pid:process.pid,on(){},unref(){}}};
-      syncBuiltinESMExports();
-      const m=await import(${JSON.stringify(url)});
-      m.maintainReservationWatchdog({root:${JSON.stringify(root)}});
-      console.log(JSON.stringify({captured,parent:process.env.WT_LAUNCHER_AGENT}));
-    } finally {cp.default.spawn=original;syncBuiltinESMExports()}`
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', body], { cwd: f.root, env: { ...f.env, WT_SUITE_LEASE: 'synthetic-parent-lease' }, encoding: 'utf8', timeout: 15_000 })
-  assert.equal(result.status, 0, result.stderr)
-  const { captured, parent } = JSON.parse(result.stdout)
+  let captured
+  const runtime = { env: { ...f.env, WT_SUITE_LEASE: 'synthetic-parent-lease' }, pid: 41, execPath: '/fixture/node',
+    platform: 'linux', getuid: () => fs.statSync(root).uid, cwd: () => f.root, stderr: { on() {}, write() {} } }
+  const cp = { spawn(exe, args, options) { captured = { exe, args, env: options.env }; return { pid: 41, on() {}, unref() {} } } }
+  const loaded = moduleSandbox({ 'node:fs': fs, 'node:child_process': cp },
+    { process: runtime, Date: class extends Date { static now() { return 1000 } } }).load(new URL(url).pathname)
+  loaded.maintainReservationWatchdog({ root })
+  const parent = runtime.env.WT_LAUNCHER_AGENT
+  assert.equal(captured.exe, '/fixture/node')
   assert.match(captured.args[0], /suite-lock-watchdog\.mjs$/)
   assert.equal(Object.hasOwn(captured.env, 'WT_LAUNCHER_AGENT'), false, 'watchdog environment must omit the launcher identity')
   assert.equal(captured.env.WT_SUITE_LEASE, '')

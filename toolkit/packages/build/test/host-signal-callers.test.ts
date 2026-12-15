@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 // @ts-expect-error runtime .mjs helper
 import { pidAlive } from '../../../../plugin/bin/lib/artifact-server.mjs'
@@ -8,6 +8,15 @@ import { pidAlive } from '../../../../plugin/bin/lib/artifact-server.mjs'
 import { pilotAdmission } from '../../../../plugin/bin/lib/pilot-admission.mjs'
 // @ts-expect-error runtime .mjs helper
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+
+vi.mock('../../../../plugin/bin/lib/host/lane-host-dir.mjs', () => ({
+  laneHostDir: (worktree: string) => join(dirname(worktree), 'host-state'),
+  ensureLaneHostDir: (worktree: string) => {
+    const dir = join(dirname(worktree), 'host-state')
+    mkdirSync(dir, { recursive: true })
+    return dir
+  },
+}))
 
 function unknownOwner() {
   return vi.spyOn(process, 'kill').mockImplementation((pid) => {
@@ -29,12 +38,14 @@ function unknownOwner() {
     const kill = unknownOwner(); let waited = false
     try {
       const lease = await pilotAdmission.awaitPilotAdmission({
-        root: queue, worktree, card: 'fixture', maxActive: 1,
+        root: queue, worktree, card: 'fixture', maxActive: 1, env: {}, now: () => 1000, pid: 73,
         measureLoad: () => ({ available: true, load: 0, cores: 4 }),
         sleep: async () => { waited = true; expect(existsSync(lock), 'unknown owner lock retained').toBe(true); rmSync(lock, { recursive: true }) },
       })
       expect(waited, 'waited for unknown queue owner').toBe(true)
-      await pilotAdmission.finishPilotAdmission(lease)
+      expect(lease.record.enqueuedAt).toBe(1000)
+      await pilotAdmission.finishPilotAdmission(lease, { now: () => 2000 })
+      expect(JSON.parse(readFileSync(lease.record.statusFile, 'utf8')).finishedAt).toBe(2000)
     } finally { kill.mockRestore(); rmSync(laneHostDir(worktree), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }) }
   })
 
@@ -47,11 +58,13 @@ function unknownOwner() {
     const kill = unknownOwner(); let waited = false
     try {
       const lease = await pilotAdmission.awaitPilotAdmission({
-        root: queue, worktree, card: 'fixture', maxActive: 1,
+        root: queue, worktree, card: 'fixture', maxActive: 1, env: {}, now: () => 1000, pid: 73,
         measureLoad: () => ({ available: true, load: 0, cores: 4 }),
         sleep: async () => { waited = true; expect(JSON.parse(readFileSync(blocker, 'utf8')).pid).toBe(42); rmSync(blocker) },
       })
       expect(waited, 'unknown active owner retains its slot').toBe(true)
-      await pilotAdmission.finishPilotAdmission(lease)
+      expect(lease.record.admittedAt).toBe(1000)
+      await pilotAdmission.finishPilotAdmission(lease, { now: () => 2000 })
+      expect(JSON.parse(readFileSync(lease.record.statusFile, 'utf8')).finishedAt).toBe(2000)
     } finally { kill.mockRestore(); rmSync(laneHostDir(worktree), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }) }
   })

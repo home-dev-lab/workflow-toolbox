@@ -10,6 +10,10 @@ import { readSuiteLock } from './suite-lock.mjs'
 import { laneRunStartMs, resolveLaneReport, standardLaneReport } from './host/lane-report.mjs'
 import { readCurrentSupervision } from './lane-supervisor-core.mjs'
 import { prepareCertification, certifyIntegration, cleanupCertification, certifiedIndexDifference } from './host/integration-quality.mjs'
+import { assertPublicRepository, assertStandardWorkflows, assertDownstreamWorkflows, pushRepository } from './crossos-cost.mjs'
+import { githubArgs } from './crossos-github.mjs'
+import { assertDispatchCorrelation, checkedRunList, checkedRunView, dispatchToken, RUN_FIELDS } from './crossos-identity.mjs'
+import { cancelSuperseded } from './crossos-supersession.mjs'
 
 const STEP_NAMES = ['preflight', 'commit', 'merge', 'archive', 'pre-remove-check', 'remove', 'ci-branch', 'push', 'dispatch']
 const COMMAND_ENV = process.env
@@ -394,6 +398,7 @@ function removeLane(options, runner) {
 }
 
 function setupCiBranch(options, runner, stdout) {
+  checkCiWorkflows(options, runner)
   git(runner, options.into, ['branch', '-f', options.ciBranch, 'HEAD'])
   const remoteBranch = `${options.remote}/${options.ciBranch}`
   const exists = runner('git', hardenedGitArgs(['-C', options.into, 'rev-parse', '--verify', '--quiet', remoteBranch]), { encoding: 'utf8', env: COMMAND_ENV })
@@ -402,6 +407,22 @@ function setupCiBranch(options, runner, stdout) {
   fs.mkdirSync(path.dirname(options.authorizeFile), { recursive: true })
   fs.writeFileSync(options.authorizeFile, `${JSON.stringify({ commits })}\n`, { mode: 0o600 })
   stdout(`authorization commits=${commits.length}`)
+}
+
+// Visibility does not depend on the merge, so it is read in preflight: a refusal leaves the lane untouched.
+function checkCiRepository(options, runner) {
+  options.ciRepository = pushRepository((args) => git(runner, options.into, args), options.remote)
+  assertPublicRepository((args) => run(runner, 'gh', args, { cwd: options.into }), options.ciRepository,
+    `push the CI branch to a remote whose push URL names a PUBLIC repository instead of ${options.remote}`)
+}
+
+// The CI branch push starts every matching workflow of the merged commit, dispatched or not: check them all.
+function checkCiWorkflows(options, runner) {
+  const readGit = (args) => git(runner, options.into, args)
+  options.ciSha = readGit(['rev-parse', '--verify', 'HEAD^{commit}']).trim()
+  assertStandardWorkflows({ readGit, sha: options.ciSha, dispatched: options.dispatch ?? undefined })
+  if (options.dispatch) assertDispatchCorrelation(readGit(['show', `${options.ciSha}:.github/workflows/${options.dispatch}`]))
+  assertDownstreamWorkflows({ readGit, readGh: (args) => run(runner, 'gh', args, { cwd: options.into }), repository: options.ciRepository, remote: options.remote })
 }
 
 function sleep(milliseconds) {
@@ -415,31 +436,28 @@ function jsonResult(result, description) {
 }
 
 function listRuns(options, runner) {
-  const args = ['run', 'list', '--workflow', options.dispatch, '--branch', options.ciBranch, '--limit', '20', '--json', 'databaseId,status,conclusion,event,createdAt']
+  const args = githubArgs(options.ciRepository, ['run', 'list', '--workflow', options.dispatch, '--branch', options.ciBranch, '--limit', '20', '--json', RUN_FIELDS])
   const runs = jsonResult(runner('gh', args, { encoding: 'utf8', env: COMMAND_ENV, cwd: options.into }), 'gh run list failed')
-  return Array.isArray(runs) ? runs : []
+  return checkedRunList(runs)
 }
 
-function viewRun(options, runner, runId) {
-  return jsonResult(runner('gh', ['run', 'view', String(runId), '--json', 'databaseId,status,conclusion'], { encoding: 'utf8', env: COMMAND_ENV, cwd: options.into }), 'gh run view failed')
+function viewRun(options, runner, runId, fields = 'databaseId,status,conclusion') {
+  const args = githubArgs(options.ciRepository, ['run', 'view', String(runId), '--json', fields])
+  return checkedRunView(jsonResult(runner('gh', args, { encoding: 'utf8', env: COMMAND_ENV, cwd: options.into }), 'gh run view failed'), runId)
 }
 
-function artifactNames(runId, runner, cwd) {
-  const repository = runner('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], { encoding: 'utf8', env: COMMAND_ENV, cwd })
-  if (resultCode(repository) !== 0 || !String(repository.stdout).trim()) return []
-  const result = runner('gh', ['api', `repos/${String(repository.stdout).trim()}/actions/runs/${runId}/artifacts`, '--jq', '.artifacts[].name'], { encoding: 'utf8', env: COMMAND_ENV, cwd })
+function artifactNames(runId, runner, cwd, repository) {
+  const result = runner('gh', githubArgs(repository, ['api', `repos/${repository}/actions/runs/${runId}/artifacts`, '--jq', '.artifacts[].name']), { encoding: 'utf8', env: COMMAND_ENV, cwd })
   if (resultCode(result) !== 0) return []
   return String(result.stdout).split(/\r?\n/).filter((name) => /diagnostics/i.test(name))
 }
 
-function readCiRunEvidence({ runId, runner = defaultRunner, stdout = (line) => process.stdout.write(`${line}\n`), artifactDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-lane-ci-')), cwd = process.cwd() }) {
-  const jobs = runner('gh', ['run', 'view', String(runId), '--json', 'jobs'], { encoding: 'utf8', env: COMMAND_ENV, cwd })
-  const parsed = jsonResult(jobs, 'gh run view jobs failed')
-  for (const job of parsed.jobs ?? []) stdout(`job ${job.name}: ${job.conclusion ?? 'unknown'}`)
+// Prints each downloaded diagnostics artifact; true when at least one was read.
+function readDiagnosticsArtifacts({ runId, repository, runner, stdout, artifactDir, cwd }) {
   let artifactRead = false
-  for (const name of artifactNames(runId, runner, cwd)) {
+  for (const name of artifactNames(runId, runner, cwd, repository)) {
     fs.mkdirSync(artifactDir, { recursive: true })
-    const downloaded = runner('gh', ['run', 'download', String(runId), '-n', name, '-D', artifactDir], { encoding: 'utf8', env: COMMAND_ENV, cwd })
+    const downloaded = runner('gh', githubArgs(repository, ['run', 'download', String(runId), '-n', name, '-D', artifactDir]), { encoding: 'utf8', env: COMMAND_ENV, cwd })
     if (resultCode(downloaded) !== 0) continue
     artifactRead = true
     stdout(`diagnostics artifact: ${name}`)
@@ -448,33 +466,55 @@ function readCiRunEvidence({ runId, runner = defaultRunner, stdout = (line) => p
       if (fs.lstatSync(file).isFile()) stdout(fs.readFileSync(file, 'utf8'))
     }
   }
-  if (artifactRead) return 0
-  const logs = runner('gh', ['run', 'view', String(runId), '--log'], { encoding: 'utf8', env: COMMAND_ENV, cwd })
-  if (resultCode(logs) !== 0) throw new Error(commandFailure('gh', ['run', 'view', String(runId), '--log'], logs))
+  return artifactRead
+}
+
+function readCiRunEvidence({ runId, repository, runner, stdout, artifactDir, cwd }) {
+  const jobs = runner('gh', githubArgs(repository, ['run', 'view', String(runId), '--json', 'databaseId,jobs']), { encoding: 'utf8', env: COMMAND_ENV, cwd })
+  const parsed = checkedRunView(jsonResult(jobs, 'gh run view jobs failed'), runId)
+  for (const job of parsed.jobs ?? []) stdout(`job ${job.name}: ${job.conclusion ?? 'unknown'}`)
+  if (readDiagnosticsArtifacts({ runId, repository, runner, stdout, artifactDir, cwd })) return 0
+  const logArgs = githubArgs(repository, ['run', 'view', String(runId), '--log'])
+  const logs = runner('gh', logArgs, { encoding: 'utf8', env: COMMAND_ENV, cwd })
+  if (resultCode(logs) !== 0) throw new Error(commandFailure('gh', logArgs, logs))
   const text = String(logs.stdout ?? '')
   stdout(text ? `log: ${Buffer.byteLength(text)} bytes\n${text}` : 'log: 0 bytes (fallback empty — not evidence of no failures)')
   return 0
 }
 
-function dispatchWorkflow(options, runner, stdout, wait) {
-  const existing = new Set(listRuns(options, runner).map((run) => run.databaseId))
-  run(runner, 'gh', ['workflow', 'run', options.dispatch, '--ref', options.ciBranch], { cwd: options.into })
+function identifyDispatch(options, runner, stdout, wait) {
+  const previous = listRuns(options, runner)
+  const existing = new Set(previous.map((run) => run.databaseId))
+  const token = dispatchToken()
+  run(runner, 'gh', githubArgs(options.ciRepository, ['workflow', 'run', options.dispatch, '--ref', options.ciBranch, '-f', `wt_dispatch_id=${token}`]), { cwd: options.into })
   let current = null
   for (let attempt = 0; attempt < 60 && !current; attempt += 1) {
-    const candidates = listRuns(options, runner).filter((candidate) => !existing.has(candidate.databaseId) && candidate.event === 'workflow_dispatch')
+    const candidates = listRuns(options, runner).filter((candidate) => !existing.has(candidate.databaseId) && candidate.event === 'workflow_dispatch' && candidate.displayTitle === token)
     if (candidates.length > 1) throw new Error(`could not identify the dispatched workflow run: multiple new runs appeared (${candidates.map((candidate) => candidate.databaseId).join(', ')})`)
     current = candidates[0] ?? null
     if (!current) wait(1_000)
   }
   if (!current?.databaseId) throw new Error('could not identify the dispatched workflow run: no new workflow_dispatch run appeared')
-  const urlResult = runner('gh', ['run', 'view', String(current.databaseId), '--json', 'url', '--jq', '.url'], { encoding: 'utf8', env: COMMAND_ENV, cwd: options.into })
-  const url = resultCode(urlResult) === 0 ? String(urlResult.stdout).trim() : '(URL unavailable)'
+  checkDispatchedIdentity(options, current)
+  cancelSuperseded({ prior: previous, current, branch: options.ciBranch,
+    read: (id) => viewRun(options, runner, id, 'databaseId,event,headBranch,status,workflowDatabaseId'),
+    cancel: (id) => run(runner, 'gh', githubArgs(options.ciRepository, ['run', 'cancel', String(id)]), { cwd: options.into }), print: stdout })
+  return current
+}
+
+function checkDispatchedIdentity(options, current) {
+  if (current.headBranch !== options.ciBranch || current.headSha !== options.ciSha) throw new Error('dispatched workflow run branch or commit mismatch')
+}
+
+function dispatchWorkflow(options, runner, stdout, wait) {
+  let current = identifyDispatch(options, runner, stdout, wait)
+  const url = viewRun(options, runner, current.databaseId, 'databaseId,url').url ?? '(URL unavailable)'
   stdout(`run id=${current.databaseId} url=${url}`)
   if (!options.wait) return
   for (let attempt = 0; attempt < 360 && current.status !== 'completed'; attempt += 1) { wait(10_000); current = viewRun(options, runner, current.databaseId) }
   if (current.status !== 'completed') throw new Error(`workflow run ${current.databaseId} did not complete within the polling bound`)
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-lane-ci-'))
-  try { readCiRunEvidence({ runId: current.databaseId, runner, stdout, artifactDir: temporary, cwd: options.into }) } finally { fs.rmSync(temporary, { recursive: true, force: true }) }
+  try { readCiRunEvidence({ runId: current.databaseId, repository: options.ciRepository, runner, stdout, artifactDir: temporary, cwd: options.into }) } finally { fs.rmSync(temporary, { recursive: true, force: true }) }
   if (current.conclusion !== 'success') throw new Error(`workflow run ${current.databaseId} concluded ${current.conclusion ?? 'unknown'}`)
 }
 
@@ -507,7 +547,7 @@ export async function integrateLane(input) {
     }
   }
   const actions = [
-    () => preflight(options, runner),
+    () => { preflight(options, runner); if (options.ciBranch) checkCiRepository(options, runner) },
     () => commitLane(options, runner),
     () => mergeCheckedLane(options, runner),
     () => archiveLane(options, copy),

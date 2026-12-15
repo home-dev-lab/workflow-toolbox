@@ -1,14 +1,15 @@
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const { createBaseIdleWatch, createIdleWatch } = await import(new URL('../../../../plugin/bin/lib/host/lane-idle-worker.mjs', import.meta.url).href)
 const { createLaneDeadline } = await import(new URL('../../../../plugin/bin/lib/host/lane-deadline-worker.mjs', import.meta.url).href)
 const watches = [['CPU watch', createIdleWatch], ['base watch', createBaseIdleWatch]] as const
+afterEach(() => vi.useRealTimers())
 
 function unknownSnapshotHarness(createWatch = createIdleWatch, knownAtMs = 1375) {
-  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  vi.useFakeTimers({ now: 0, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(0)
   const root = mkdtempSync(join(tmpdir(), 'lane-unknown-sample-'))
   const log = join(root, 'run.log')

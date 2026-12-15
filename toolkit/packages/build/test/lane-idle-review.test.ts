@@ -1,9 +1,9 @@
 import { appendFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const lib = process.env.WT_IDLE_REVIEW_LIB ?? new URL('../../../../plugin/bin/lib/', import.meta.url).href
+const lib = new URL('../../../../plugin/bin/lib/', import.meta.url).href
 const { readLinuxIdleProcProcesses: readLinuxProcProcesses } = await import(new URL('host/linux.mjs', lib).href)
 const { createIdleWatch } = await import(new URL('host/lane-idle-worker.mjs', lib).href)
 const { createLaneDeadline } = await import(new URL('host/lane-deadline-worker.mjs', lib).href)
@@ -13,6 +13,7 @@ const scanner = await import(new URL('host/lane-worktree-scan.mjs', lib).href)
 
 // Fall back only for the pre-fix red run, so the exact old scanner is exercised.
 const idleScan = scanner.scanIdleWorktree ?? scanner.scanWorktree
+afterEach(() => vi.useRealTimers())
 
 function procSnapshot(childUser = '0', childSystem = '0', parent = '4', { readLink = () => String(process.pid), state = 'S' } = {}) {
   return readLinuxProcProcesses({
@@ -33,7 +34,7 @@ function procSnapshot(childUser = '0', childSystem = '0', parent = '4', { readLi
 }
 
 function harness(idleTimeout = 8, snapshot = procSnapshot('0', '0', '1')) {
-  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  vi.useFakeTimers({ now: 0, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(0)
   const root = mkdtempSync(join(tmpdir(), 'lane-idle-review-'))
   const worktree = join(root, 'worktree')

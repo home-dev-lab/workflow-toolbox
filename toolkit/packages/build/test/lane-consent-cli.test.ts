@@ -1,5 +1,5 @@
 import { consentHarvestFixture } from './helpers/consent-harvest-fixture.js'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -120,5 +120,13 @@ it.each([undefined, '', '/fixture/explicit-config'])('resolves config override %
 
 it.each([undefined, ''])('uses the original home fallback for HOME %s', (HOME) => {
   const result = host.run(CLI, ['--json'], { HOME }, '/fixture')
-  expect(JSON.parse(result.stdout).account.file).toBe('/fixture/fallback-home/.claude/settings.json')
+  expect(JSON.parse(result.stdout).account.file).toBe(join('/fixture/fallback-home', '.claude', 'settings.json'))
+})
+
+it.each([['posix', posix], ['win32', win32]] as const)('resolves both unset HOME fallbacks with injected path semantics (%s)', (_name, paths) => {
+  for (const HOME of [undefined, '']) {
+    const result = consentHarvestFixture(paths).run(CLI, ['--json'], { HOME }, '/fixture')
+    expect(result.status).toBe(0)
+    expect(JSON.parse(result.stdout).account.file).toBe(paths.join('/fixture/fallback-home', '.claude', 'settings.json'))
+  }
 })

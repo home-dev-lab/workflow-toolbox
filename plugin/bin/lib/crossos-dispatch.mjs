@@ -1,6 +1,10 @@
 import { commandIO } from './host/command-io.mjs'
 import { EVIDENCE_FIELDS, ciBranchFor, matchesHostPath, verdictFromEvidence } from './crossos-verdict.mjs'
 import { JOBS_PER_PAGE, readJobPages, workflowJobNames } from './crossos-evidence.mjs'
+import { assertFreeDispatch, assertPushTarget, pushRepository } from './crossos-cost.mjs'
+import { githubArgs } from './crossos-github.mjs'
+import { checkedRunList, checkedRunView, dispatchToken, RUN_FIELDS } from './crossos-identity.mjs'
+import { cancelSuperseded } from './crossos-supersession.mjs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -66,7 +70,9 @@ function checked(io, cwd, program, args) {
   return result.stdout.trim()
 }
 const git = (ctx, ...args) => checked(ctx.io, ctx.cwd, 'git', args)
-const gh = (ctx, ...args) => JSON.parse(checked(ctx.io, ctx.cwd, 'gh', args))
+const ghText = (ctx, args) => checked(ctx.io, ctx.cwd, 'gh', githubArgs(ctx.slug, args))
+const gh = (ctx, ...args) => JSON.parse(ghText(ctx, args))
+const runView = (ctx, id, fields) => checkedRunView(gh(ctx, 'run', 'view', String(id), '--json', fields), id)
 const shaOf = (ctx, ref) => checkDevelopAncestry(ctx, git(ctx, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`))
 const recordPath = (ctx, sha) => ctx.io.join(ctx.store, `${sha}.json`)
 
@@ -94,7 +100,7 @@ node ${shellQuote(DISPATCHER)} run --repo <dir> --merge HEAD`)
 function reportSuccessfulDiagnostics(ctx, jobs) {
   for (const job of jobs) {
     let log
-    try { log = checked(ctx.io, ctx.cwd, 'gh', ['run', 'view', '-R', ctx.slug, '--job', String(job.databaseId), '--log']) }
+    try { log = ghText(ctx, ['run', 'view', '--job', String(job.databaseId), '--log']) }
     catch { continue }
     const diagnostic = extractFailedTests(log).filter((item) => !item.gating)
     if (diagnostic.length) ctx.print(`DIAGNOSTIC FAILURES (did not block): ${job.name}`)
@@ -109,10 +115,10 @@ function reportSuccessfulDiagnostics(ctx, jobs) {
 // reads both. The final summary still reads gh's own log after completion.
 function earlyJobLog(ctx, job) {
   const base = `repos/${ctx.slug}/actions/jobs/${job.databaseId}`
-  const steps = (JSON.parse(checked(ctx.io, ctx.cwd, 'gh', ['api', base])).steps ?? [])
+  const steps = (gh(ctx, 'api', base).steps ?? [])
     .filter((step) => step.conclusion !== 'skipped' && step.started_at)
     .map((step) => ({ name: step.name, start: Date.parse(step.started_at), end: step.completed_at ? Date.parse(step.completed_at) : Infinity }))
-  return checked(ctx.io, ctx.cwd, 'gh', ['api', `${base}/logs`]).split('\n').map((line) => {
+  return ghText(ctx, ['api', `${base}/logs`]).split('\n').map((line) => {
     const second = Math.floor(Date.parse(line.slice(0, line.indexOf(' '))) / 1000) * 1000
     const started = steps.filter((candidate) => candidate.start <= second)
     const step = (started.find((candidate) => candidate.end >= second) ?? started.at(-1))?.name ?? '(unknown step)'
@@ -217,11 +223,13 @@ function decide(ctx, sha, announce = true, listSource) {
 }
 
 function slugFor(ctx) {
-  if (ctx.args.slug) return ctx.args.slug
-  const url = git(ctx, 'remote', 'get-url', ctx.args.remote)
-  const match = url.match(new RegExp('^(?:https://github\\.com/|git@github\\.com:)([^/]+/[^/]+?)(?:\\.git)?$'))
-  if (!match) throw failure(`cannot parse GitHub repo slug from ${url}; pass --repo-slug`)
-  return match[1]
+  if (ctx.args.command === 'run') return ctx.args.slug
+  return checkedTarget(ctx)
+}
+
+function checkedTarget(ctx) {
+  const readGit = (args) => git(ctx, ...args)
+  return ctx.args.slug ? assertPushTarget(readGit, ctx.args.remote, ctx.args.slug) : pushRepository(readGit, ctx.args.remote)
 }
 
 function hookGuard(ctx) {
@@ -269,11 +277,11 @@ function removeBranch(ctx, record) {
 }
 
 function runList(ctx, branch) {
-  return gh(ctx, 'run', 'list', '-R', ctx.slug, '--workflow', ctx.args.workflow, '--branch', branch, '--json', 'databaseId,url,event,headBranch,headSha,status,conclusion')
+  return checkedRunList(gh(ctx, 'run', 'list', '--workflow', ctx.args.workflow, '--branch', branch, '--json', RUN_FIELDS))
 }
 
 function freshEvidence(ctx, runId, sha) {
-  const run = gh(ctx, 'run', 'view', String(runId), '-R', ctx.slug, '--json', EVIDENCE_FIELDS)
+  const run = runView(ctx, runId, `databaseId,${EVIDENCE_FIELDS}`)
   // Leave malformed identity evidence to the verdict's existing mismatch checks.
   if (!COMMIT_ID.test(run.headSha)) return run
   // A foreign run must not supply the workflow roster or jobs used for collection.
@@ -287,11 +295,13 @@ function freshEvidence(ctx, runId, sha) {
 }
 
 async function discoverRun(ctx, record) {
-  const prior = new Set(runList(ctx, record.branch).map((run) => run.databaseId))
-  checked(ctx.io, ctx.cwd, 'gh', ['workflow', 'run', ctx.args.workflow, '-R', ctx.slug, '--ref', record.branch])
+  const previous = runList(ctx, record.branch)
+  const prior = new Set(previous.map((run) => run.databaseId))
+  const token = dispatchToken()
+  ghText(ctx, ['workflow', 'run', ctx.args.workflow, '--ref', record.branch, '-f', `wt_dispatch_id=${token}`])
   let fresh = []
   for (let attempt = 0; attempt < 90; attempt++) {
-    fresh = runList(ctx, record.branch).filter((run) => !prior.has(run.databaseId) && run.event === 'workflow_dispatch' && validRunId(run.databaseId))
+    fresh = runList(ctx, record.branch).filter((run) => !prior.has(run.databaseId) && run.event === 'workflow_dispatch' && run.displayTitle === token)
     if (fresh.length) break
     await ctx.io.sleep(2000)
   }
@@ -301,6 +311,9 @@ async function discoverRun(ctx, record) {
   if (run.headBranch !== record.branch || run.headSha !== record.sha) throw failure(`run evidence mismatch: headBranch=${run.headBranch} expected=${record.branch}; headSha=${run.headSha} expected=${record.sha}`, 3)
   Object.assign(record, { runId: run.databaseId, workflow: ctx.args.workflow, url: run.url, event: run.event, headBranch: run.headBranch, headSha: run.headSha, status: run.status })
   save(ctx, record)
+  cancelSuperseded({ prior: previous, current: run, branch: record.branch,
+    read: (id) => runView(ctx, id, 'databaseId,event,headBranch,status,workflowDatabaseId'),
+    cancel: (id) => ghText(ctx, ['run', 'cancel', String(id)]), print: ctx.print })
 }
 
 // Polls GitHub until the run completes; returns the run, or null once the deadline passed (record marked timed_out).
@@ -319,7 +332,7 @@ async function pollUntilCompleted(ctx, record) {
     if (run.status === 'completed') return run
     if (ctx.io.now() >= deadline) {
       record.status = 'timed_out'; save(ctx, record)
-      ctx.print(`TIMEOUT: branch kept; collect with (POSIX shell; Git Bash on Windows):\nnode ${shellQuote(DISPATCHER)} collect --repo ${shellQuote(resolve(ctx.cwd))} --merge ${record.sha} --repo-slug ${shellQuote(ctx.slug)} --workflow ${shellQuote(ctx.args.workflow)}`)
+      ctx.print(`TIMEOUT: branch kept; collect with (POSIX shell; Git Bash on Windows):\nnode ${shellQuote(DISPATCHER)} collect --repo ${shellQuote(resolve(ctx.cwd))} --merge ${record.sha} --repo-slug ${shellQuote(ctx.slug.replace(/^github\.com\//, ''))} --workflow ${shellQuote(ctx.args.workflow)}`)
       return null
     }
     await ctx.io.sleep(30000)
@@ -334,7 +347,7 @@ function reportFailedJobs(ctx, record, failingJobs) {
     const url = `${record.url}/job/${job.databaseId}`
     ctx.print(`FAILED JOB ${job.name}: ${url}`)
     let log = ''
-    try { log = checked(ctx.io, ctx.cwd, 'gh', ['run', 'view', '-R', ctx.slug, '--job', String(job.databaseId), '--log']) }
+    try { log = ghText(ctx, ['run', 'view', '--job', String(job.databaseId), '--log']) }
     catch (error) { ctx.print(`JOB LOG UNAVAILABLE ${job.name}: ${error.message}`) }
     const found = extractFailedTests(log)
     const gating = found.filter((item) => item.gating)
@@ -396,13 +409,17 @@ async function collect(ctx, record) {
   return result
 }
 
-async function run(ctx, sha) {
-  const decision = decide(ctx, sha)
-  const record = { sha, decision: decision.decision }
-  if (decision.decision === 'skip') {
-    if (!readRecord(ctx, sha)?.runId && !ctx.args.dryRun) save(ctx, record)
-    return 'skip'
-  }
+// Every check that keeps the run free, before the first fetch, push or dispatch: the repository the push URL
+// reaches is the one whose visibility is read, and no workflow the push can start uses a paid runner.
+function assertFreeRun(ctx, sha) {
+  const readGit = (args) => git(ctx, ...args)
+  assertFreeDispatch({ repository: ctx.slug, workflow: ctx.args.workflow, sha, readGit,
+    readGh: (args) => checked(ctx.io, ctx.cwd, 'gh', args), remedy: 'select a PUBLIC repository with --repo-slug <owner/repo>' })
+}
+
+function prepareRun(ctx, sha) {
+  ctx.slug = ctx.args.dryRun && ctx.args.slug ? `github.com/${ctx.args.slug.replace(/^github\.com\//, '')}` : checkedTarget(ctx)
+  if (!ctx.args.dryRun) assertFreeRun(ctx, sha)
   if (!ctx.args.dryRun) git(ctx, 'fetch', ctx.args.remote, 'main')
   const branch = ciBranchFor(sha)
   if (!ctx.args.dryRun && git(ctx, 'ls-remote', '--heads', ctx.args.remote, `refs/heads/${branch}`)) throw failure(`branch already exists: ${branch}`)
@@ -412,9 +429,21 @@ async function run(ctx, sha) {
     ctx.print(`DRY-RUN branch=${branch} commits=${commits.join(',')} auth=${auth}`)
     ctx.print(`DRY-RUN git push ${ctx.args.remote} ${sha}:refs/heads/${branch}`)
     ctx.print(`DRY-RUN gh workflow run ${ctx.args.workflow} -R ${ctx.slug} --ref ${branch}`)
-    return 'dry-run'
+    return { branch, commits }
   }
   hookGuard(ctx)
+  return { branch, commits }
+}
+
+async function run(ctx, sha) {
+  const decision = decide(ctx, sha)
+  const record = { sha, decision: decision.decision }
+  if (decision.decision === 'skip') {
+    if (!readRecord(ctx, sha)?.runId && !ctx.args.dryRun) save(ctx, record)
+    return 'skip'
+  }
+  const { branch, commits } = prepareRun(ctx, sha)
+  if (ctx.args.dryRun) return 'dry-run'
   record.branch = branch
   try {
     authorizedPush(ctx, ['push', ctx.args.remote, `${sha}:refs/heads/${branch}`], JSON.stringify({ commits }), true)

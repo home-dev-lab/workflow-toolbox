@@ -2,10 +2,11 @@ import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, posix, win32 } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it as vitestIt, vi } from 'vitest'
 import { moduleSandbox } from './helpers/entry-module-sandbox.js'
+import { fixturePaths } from '../../../test-support/fixture-paths.mjs'
 import { createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk'
 import { prepareContextModeFixture } from './helpers/context-mode-fixture.js'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
@@ -138,24 +139,45 @@ async function assistantOnlySummary() {
   const completed = new Promise<number>((resolve) => { finish = resolve })
   const fakeProcess = { argv: ['node', CLI], env: {}, exit: vi.fn(), set exitCode(code: number) { finish(code) },
      stdout: { write: (text: string) => { stdout += text } }, stderr: { write: vi.fn() } }
-  moduleSandbox(CLI, { process: fakeProcess, modules: pilotEntryModules(result) })
-  expect(await completed).toBe(1)
+  expect(await executePilotEntry(fakeProcess, pilotEntryModules(result), completed)).toBe(1)
   expect(stdout).toMatch(/fresh=unavailable turns=unavailable report=false/)
   expect(stdout).not.toMatch(/fresh=(?:undefined|NaN|0) turns=/)
 }
 
-function pilotEntryModules(result: Awaited<ReturnType<typeof runPilot>>) {
+function pilotEntryModules(result: Awaited<ReturnType<typeof runPilot>>, sdk = join(ROOT, 'fixture', 'sdk.mjs'), windows = process.platform === 'win32') {
   return {
     'node:fs': { existsSync: () => true },
     './lib/pilot-runner-core.mjs': { parsePilotRunnerArgs: () => ({ dir: '/fixture', contract: '/contract', cardFile: '/card' }), runPilot: async () => result },
     './lib/pilot-model-config.mjs': { resolvePilotModels: models },
-    './lib/sdk-resolution.mjs': { resolveAgentSdk: () => ({ entryPath: '/fixture/sdk.mjs' }), resolvedAgentSdkCodePaths: () => [] },
+    './lib/sdk-resolution.mjs': { resolveAgentSdk: () => ({ entryPath: sdk }), resolvedAgentSdkCodePaths: () => [] },
     './lib/session-env-log.mjs': { recordSessionEnvLog: () => {} },
     './lib/pilot-admission.mjs': { pilotAdmission: { awaitPilotAdmission: async () => ({}), finishPilotAdmission: async () => {} } },
     './lib/plugin-options.mjs': { resolveWorkflowToolboxOption: () => ({ value: 1 }) },
     './lib/host/pilot-decision-store.mjs': { decidePilotRun: () => {} },
-    'file:///fixture/sdk.mjs': {},
+    [pathToFileURL(sdk, { windows }).href]: {},
   }
+}
+
+vitestIt.each([['posix', posix], ['win32', win32]] as const)('prints the assistant-only summary with native SDK URLs (%s)', async (_name, paths) => {
+  const windows = paths.sep === '\\', f = fixturePaths(paths, windows ? 'D:\\scratch' : '/scratch')
+  const result = { exitCode: 1, summary: { fresh_tokens: 'unavailable', turns: 'unavailable', report_exists: false } } as Awaited<ReturnType<typeof runPilot>>
+  let stdout = '', stderr = '', finish!: (code: number) => void
+  const completed = new Promise<number>(resolve => { finish = resolve })
+  const process = { argv: ['node', CLI], env: {}, exit() {}, set exitCode(code: number) { finish(code) },
+    stdout: { write: (s: string) => { stdout += s } }, stderr: { write: (s: string) => { stderr += s } } }
+  const modules = { ...pilotEntryModules(result, f.file('sdk #é.mjs'), windows),
+    'node:url': { pathToFileURL: (file: string) => pathToFileURL(file, { windows }) } }
+  expect(await executePilotEntry(process, modules, completed)).toBe(1)
+  expect(stderr).toBe('')
+  expect(stdout).toMatch(/fresh=unavailable turns=unavailable report=false/)
+})
+
+async function executePilotEntry(process: Record<string, unknown>, modules: Record<string, unknown>, completed: Promise<number>) {
+  vi.useFakeTimers()
+  try {
+    moduleSandbox(CLI, { process, modules })
+    return await completed
+  } finally { vi.useRealTimers() }
 }
 
 // Keep the legacy oversized registration block byte-identical: replace this

@@ -1,8 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { gitHistoryAliasPlan } from './helpers/git-history-alias-fixture.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as realFs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { afterEach, expect, it } from 'vitest'
 
 interface Plan {
   kind: string
@@ -14,8 +16,8 @@ interface Plan {
   readable: string[]
   unreadable: (paths: string[][], options?: Record<string, unknown>) => Array<{ path: string }>
 }
-const scripted = vi.hoisted(() => ({ error: false }))
-vi.mock('node:child_process', () => ({ spawn: () => { throw new Error('unexpected child') }, spawnSync: (bin: string, args: string[], options: { env: Record<string, string>, encoding: string, timeout: number, maxBuffer: number }) => {
+const scripted = { error: false }
+const spawnSync = (bin: string, args: string[], options: { env: Record<string, string>, encoding: string, timeout: number, maxBuffer: number }) => {
   expect(bin.endsWith('/git')).toBe(true)
   expect(args.slice(0, 1)).toEqual(['-C'])
   expect(args.slice(2)).toEqual(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'])
@@ -28,18 +30,23 @@ vi.mock('node:child_process', () => ({ spawn: () => { throw new Error('unexpecte
   const gitdir = linked ? readFileSync(pointer, 'utf8').slice(8).trim() : pointer
   const common = linked ? join(directory, '../repo/.git') : pointer
   return { status: 0, stdout: `${gitdir}\n${common}\n`, stderr: '' }
-} }))
-vi.resetModules()
-// @ts-expect-error ESM runtime module
-const { resolveLaneSandbox } = await import('../../../../plugin/bin/lib/host/lane-sandbox.mjs')
+}
 const roots: string[] = []
+const fixtureProcess = { env: { PATH: '' }, execPath: '/fixture/node', platform: 'linux', pid: 42 }
 class PlanDate extends Date {
   constructor(value: string | number = 1_700_000_000_000) { super(value) }
   static now() { return 1_700_000_000_000 }
 }
-beforeEach(() => { vi.stubGlobal('Date', PlanDate) })
-afterEach(() => { vi.unstubAllGlobals() })
-afterEach(() => { scripted.error = false; vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+const isolated = moduleSandbox({ 'node:fs': realFs,
+  'node:child_process': { spawn: () => { throw new Error('unexpected child') }, spawnSync },
+  'node:os': { userInfo: () => ({ homedir: '/fixture/home' }) },
+  './pid-namespace.mjs': { processStartTime: () => 420 },
+  './lane-host-dir.mjs': { laneHostStateRoot: () => '/fixture/state' } },
+{ process: fixtureProcess, Date: PlanDate, console })
+const { resolveLaneSandbox } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-sandbox.mjs', import.meta.url))) as {
+  resolveLaneSandbox: (options: Record<string, unknown>) => Plan
+}
+afterEach(() => { scripted.error = false; for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 // Git discovery is scripted; mount-plan fixtures use only this test's temporary tree.
 
 function fixture() {
@@ -47,24 +54,29 @@ function fixture() {
   roots.push(root)
   const repo = join(root, 'repo'); mkdirSync(repo)
   const home = join(root, 'home'); mkdirSync(home)
+  mkdirSync(join(root, 'tools/bin'), { recursive: true })
+  for (const binary of ['bwrap', 'git', 'node']) writeFileSync(join(root, 'tools/bin', binary), '', { mode: 0o755 })
+  fixtureProcess.env.PATH = join(root, 'tools/bin')
   return { root, repo, home }
 }
 function plan(f: ReturnType<typeof fixture>, cwd = f.repo, extra = {}) {
   const fs = {
-    exists: (file: string) => file.endsWith('broker.sock') || existsSync(file),
+    exists: (file: string) => existsSync(file),
     realpath: (file: string) => { try { return realpathSync(file) } catch { return null } },
     isFile: (file: string) => { try { return statSync(file).isFile() } catch { return false } },
-    isExecutable: () => true,
+    isExecutable: (file: string) => { try { realFs.accessSync(file, realFs.constants.X_OK); return true } catch { return false } },
     isDir: (file: string) => { try { return statSync(file).isDirectory() } catch { return false } },
     readText: (file: string) => { try { return file.startsWith(f.root) ? readFileSync(file, 'utf8') : null } catch { return null } },
-    ensureDir: (directory: string) => { mkdirSync(directory, { recursive: true }) }, ensureFile: () => {}, copy: () => {},
+    ensureDir: (directory: string) => { mkdirSync(directory, { recursive: true }) },
+    ensureFile: (file: string) => { mkdirSync(join(file, '..'), { recursive: true }); if (!existsSync(file)) writeFileSync(file, '') },
+    copy: (from: string, to: string) => { try { mkdirSync(join(to, '..'), { recursive: true }); realFs.copyFileSync(from, to) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error } },
     identity: (file: string) => { const info = statSync(file); return `${info.dev}:${info.ino}` },
   }
-  return resolveLaneSandbox({ profile: 'opencode', bin: process.execPath, cwd, readonlyCwd: true, hideGitHistory: true,
-    platform: 'linux', bwrap: '/usr/bin/bwrap', socat: null, probe: () => ({ ok: true }),
-    fs: { ...fs, exists: (file: string) => file === '/usr/bin/bwrap' || fs.exists(file) },
-    env: { HOME: f.home, PATH: '/usr/bin:/bin' }, optionEnv: {}, runtimeParent: f.root,
-    spawnFn: () => ({ kill: () => {}, once: () => {} }), ...extra })
+  return resolveLaneSandbox({ profile: 'opencode', bin: join(f.root, 'tools/bin/node'), execPath: join(f.root, 'tools/bin/node'), cwd, readonlyCwd: true, hideGitHistory: true,
+    platform: 'linux', bwrap: join(f.root, 'tools/bin/bwrap'), socat: null, probe: () => ({ ok: true }),
+    fs,
+    env: { HOME: f.home, PATH: join(f.root, 'tools/bin') }, optionEnv: {}, runtimeParent: f.root,
+    spawnFn: (_command: string, args: string[]) => { writeFileSync(args[args.indexOf('--socket') + 1]!, ''); return { kill: () => {}, once: () => {} } }, ...extra })
 }
 function initialize(f: ReturnType<typeof fixture>) {
   mkdirSync(join(f.repo, '.git/objects'), { recursive: true })
@@ -118,7 +130,10 @@ it.skipIf(process.platform !== 'linux')('refuses when Git cannot resolve the his
   expect(() => plan(f)).toThrow('cannot resolve repository git history')
 })
 it('late caller binds through an alias cannot reopen history', () => {
-  const { plan: p, alias } = gitHistoryAliasPlan()
+  const f = fixture(); initialize(f)
+  const alias = join(f.root, 'history-alias')
+  realFs.symlinkSync(join(f.repo, '.git'), alias, 'dir')
+  const p = plan(f, f.repo, { paths: { readable: [alias] } })
   try {
     expect(masked(p, `${alias}/objects/placeholder`)).toBe(true)
   } finally { p.dispose() }
