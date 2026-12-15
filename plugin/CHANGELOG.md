@@ -5,6 +5,12 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Fixed
+
+- Second opinion on Windows: a request naming a drive-letter (`C:\...`), UNC (`\\server\share`) or
+  backslash path is now recognised, so an input missing from the snapshot is refused with
+  `SNAPSHOT_REQUEST_PATH` instead of being let through or refused later as a containment error.
+
 ### Changed
 
 - Declare the configurable-model default migrations: verifier first attempt and retry move

@@ -1,7 +1,8 @@
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { snapshotBoundsFixture } from './helpers/snapshot-bounds-fixture.js'
 import { fixtureRoot } from './helpers/fixture-path.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 function fixture(tracked = true) {
   const sandbox = snapshotBoundsFixture(), { fs } = sandbox
@@ -98,4 +99,40 @@ it('admits tracked inputs, including zero-byte files and names containing spaces
   f.fs.writeFileSync(f.request, `Review \`${join(f.repo, 'two words.md')}\` and ./source.txt`)
   await f.review()
   expect(f.run).toHaveBeenCalledOnce()
+})
+
+function windowsRequestFixture(originalRepo = 'C:\\review\\repo') {
+  const named = win32.join(originalRepo, 'reports', 'two words.md')
+  const tracked = win32.join(originalRepo, 'source.txt')
+  const files = new Set([named, tracked, 'C:\\snapshot\\source.txt'].map(file => win32.normalize(file)))
+  const filesystem = {
+    existsSync: (file: string) => files.has(win32.normalize(file)),
+    statSync: () => ({ isFile: () => true }),
+  }
+  const sandbox = moduleSandbox({ 'node:path': win32, 'node:fs': filesystem }, { process: { platform: 'win32' } })
+  const { snapshotRequestPathRefusal } = sandbox.load(join(snapshotBoundsFixture().root, 'second-opinion-request-paths.mjs')) as {
+    snapshotRequestPathRefusal: (snapshot: unknown, text: string) => string | null;
+  }
+  const snapshot = { originalRepo, rewrite: (file: string) => file.replace(originalRepo, 'C:\\snapshot') }
+  return { named, tracked, snapshot, refuse: (text: string) => snapshotRequestPathRefusal(snapshot, text) }
+}
+
+it.each(['absolute-backslash', 'absolute-slash', 'relative-backslash', 'dot-relative-backslash', 'relative-slash', 'unc'])(
+  'refuses an omitted Windows %s input with an injected native path implementation', spelling => {
+    const f = windowsRequestFixture(spelling === 'unc' ? '\\\\server\\share\\repo' : undefined)
+    const names: Record<string, string> = {
+      'absolute-backslash': f.named, 'absolute-slash': f.named.replaceAll('\\', '/'),
+      'relative-backslash': 'reports\\two words.md', 'dot-relative-backslash': '.\\reports\\two words.md',
+      'relative-slash': 'reports/two words.md', unc: f.named,
+    }
+    expect(f.refuse(`Review \`${names[spelling]}\`.`)).toContain('SNAPSHOT_REQUEST_PATH:')
+    const named = names[spelling]!
+    const expected = win32.isAbsolute(named) ? named : `${f.snapshot.originalRepo}\\${named}`
+    expect(f.refuse(`Review \`${named}\`.`)).toContain(`${expected} absent from snapshot`)
+  },
+)
+
+it('admits tracked Windows inputs and ignores URLs, prose and nonexistent source paths', () => {
+  const f = windowsRequestFixture()
+  expect(f.refuse(`Review \`${f.tracked}\`, \`${f.tracked.replaceAll('\\', '/')}\` and ./source.txt; read/write and https://example.com/a/b and ./missing.md.`)).toBeNull()
 })

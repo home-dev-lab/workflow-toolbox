@@ -599,6 +599,26 @@ it.each(['darwin', 'win32'])('platform containment contract: %s refuses even an 
   expect(existsSync(join(f.root, 'policy-imported'))).toBe(false)
 })
 
+it.each(['absolute', 'dot-relative', 'relative'] as const)('validates an omitted %s input before injected Windows containment', spelling => {
+  const f = fixture(refusingImportPolicy)
+  f.platform = 'win32'
+  writeFileSync(join(f.repo, 'untracked.md'), 'omitted input')
+  const named = spelling === 'absolute' ? join(f.repo, 'untracked.md') : `${spelling === 'dot-relative' ? './' : ''}untracked.md`
+  writeFileSync(f.request, `Review \`${named}\`.`)
+  const loader = readFileSync(f.loader, 'utf8').replace('export async function load', 'async function originalLoad')
+  writeFileSync(f.loader, loader + `
+    export async function load(url, context, next) {
+      if (url.endsWith('/host/admission-snapshot-git.mjs')) return {
+        format: 'module', shortCircuit: true,
+        source: 'export async function trackedSnapshotPaths() { return [["request.md"]] }'
+      };
+      return originalLoad(url, context, next);
+    }`)
+  expectRefusal(f, f.module, 'SNAPSHOT_REQUEST_PATH:', 5000, false)
+  expect(readFileSync(f.out, 'utf8')).not.toContain('containment unknown')
+  expect(existsSync(join(f.root, 'policy-imported'))).toBe(false)
+})
+
 describe('second-opinion worker containment', () => {
   it.each([
     ['detached rejection plus null', 'export default () => { Promise.reject(new Error("detached failed")); return null }', 'detached failed'],

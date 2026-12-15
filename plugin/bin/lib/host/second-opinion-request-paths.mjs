@@ -10,13 +10,17 @@ function expandHome(value, home) {
   const base = home.endsWith('/') ? home.slice(0, -1) : home
   return `${base}${value.slice(1)}`
 }
-// A path starts at `/` or `~/` unless the character before it makes it part of a URL, a relative
-// path or a word (`https://x`, `./x`, `a/b`).
-const START = /(?:~\/|\/)/g
-const NOT_A_START_AFTER = /[\w:/.~]/
+// Windows also names drive roots, UNC shares and backslash-separated paths. Keep POSIX
+// backslashes literal; only the native Windows path implementation treats them as separators.
+const WINDOWS_PATHS = path.sep === '\\'
+const START = WINDOWS_PATHS ? /(?:~\/|[a-zA-Z]:[\\/]|\\\\|[\\/])/g : /(?:~\/|\/)/g
+const REPO_START = WINDOWS_PATHS
+  ? /(?:~\/|[a-zA-Z]:[\\/]|\\\\|\.{1,2}[\\/]|[\\/]|[\w.-]+[\\/]|(?<=[`'"])[\w-]+\.[a-zA-Z][\w.-]*)/g
+  : /(?:~\/|\.{1,2}\/|\/|[\w.-]+\/|(?<=[`'"])[\w-]+\.[a-zA-Z][\w.-]*)/g
+const NOT_A_START_AFTER = WINDOWS_PATHS ? /[\w:\\/.~]/ : /[\w:/.~]/
 // A candidate may end wherever the text could end a filename: end of line, or before any character
 // that is not a word character, `-` or `/` (so `/outside/typo.md` never shrinks to `/outside`).
-const INSIDE_A_NAME = /[\w/-]/
+const INSIDE_A_NAME = WINDOWS_PATHS ? /[\w/\\-]/ : /[\w/-]/
 
 // Every spelling a request line could mean from one start, LONGEST first. The host keeps the first
 // spelling that exists, so the longest real file wins over its punctuation-stripped prefixes, over a
@@ -29,7 +33,7 @@ const PATH_MAX = 4096
 function longestPossibleEnd(line, start) {
   let component = 0
   for (let end = start; end < line.length && end - start < PATH_MAX; end += 1) {
-    component = line[end] === '/' ? 0 : component + 1
+    component = line[end] === '/' || (WINDOWS_PATHS && line[end] === '\\') ? 0 : component + 1
     if (component > NAME_MAX) return end
   }
   return Math.min(line.length, start + PATH_MAX)
@@ -49,7 +53,7 @@ function spellingsFrom(line, start, home) {
 
 export function requestNamedPaths(text, home, repo) {
   const candidates = []
-  const starts = repo ? /(?:~\/|\.{1,2}\/|\/|[\w.-]+\/|(?<=[`'"])[\w-]+\.[a-zA-Z][\w.-]*)/g : START
+  const starts = repo ? REPO_START : START
   for (const line of text.split(/\r?\n/)) {
     for (const match of line.matchAll(starts)) {
       if (NOT_A_START_AFTER.test(line[match.index - 1] ?? '')) continue
@@ -63,6 +67,11 @@ export function requestNamedPaths(text, home, repo) {
 
 // Resolve longest existing spellings against the source before rewriting: an untracked source file
 // still exists there, even though the snapshot deliberately omitted it. Relative paths use --repo.
+function nativeSnapshotPath(named) {
+  // Match native snapshot aliases without folding symlink/.. spelling.
+  return WINDOWS_PATHS ? named.replaceAll('/', '\\') : named
+}
+
 export function snapshotRequestPathRefusal(snapshot, text, home = '') {
   const missing = []
   for (const variants of requestNamedPaths(text, home, snapshot.originalRepo)) {
@@ -70,7 +79,7 @@ export function snapshotRequestPathRefusal(snapshot, text, home = '') {
     if (!named) continue
     const relative = path.relative(snapshot.originalRepo, named)
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue
-    if (statSync(named).isFile() && !existsSync(snapshot.rewrite(named))) missing.push(named)
+    if (statSync(named).isFile() && !existsSync(snapshot.rewrite(nativeSnapshotPath(named)))) missing.push(named)
   }
   if (!missing.length) return null
   return `SNAPSHOT_REQUEST_PATH: the request names ${[...new Set(missing)].join(', ')} absent from snapshot. Only Git-tracked files travel; add the required files with git add -- <path> and re-run, or change the request to name tracked inputs.`
