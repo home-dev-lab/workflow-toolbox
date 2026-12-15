@@ -1,9 +1,14 @@
-import { spawn } from 'node:child_process'
+import * as fs from 'node:fs'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { isolatedModule } from './helpers/isolated-module.js'
+import ts from 'typescript'
 // @ts-expect-error plugin runtime module
 import { guardLightRun, heavyJobAdvice, lightRunScope } from '../../../../plugin/bin/lib/suite-lock-light-scope.mjs'
 // @ts-expect-error toolkit test-support runtime module
@@ -13,6 +18,8 @@ import { readLightScopeFirings } from '../../../../plugin/bin/lib/host/suite-loc
 
 type Scope = { kind: 'single' | 'multi' | 'suite' | 'other'; files: string[] }
 const scope = (argv: string[]): Scope => lightRunScope(argv)
+beforeEach(() => vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }))
+afterEach(() => vi.useRealTimers())
 
 // Commands taken from real light runs on this suite lock (journal and transcripts, 2026-11-09..14).
 describe('lightRunScope on commands that cover several test files', () => {
@@ -148,17 +155,51 @@ const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'wt-light-scope-
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 const cli = fileURLToPath(new URL('../../../../plugin/bin/wt-suite-lock.mjs', import.meta.url))
 
-function runCli(args: string[], env: Record<string, string>, cwd: string): Promise<{ code: number | null; stderr: string; stdout: string }> {
-  return new Promise((resolve, reject) => {
-    // HOME, XDG_STATE_HOME and CLAUDE_CONFIG_DIR are sealed to the scratch dir: the CLI must never read the owner's state.
-    const child = spawn(process.execPath, [cli, ...args], { cwd, env: { ...process.env, HOME: cwd, XDG_STATE_HOME: cwd, CLAUDE_CONFIG_DIR: cwd, WT_SUITE_LEASE: '', WT_SUITE_LOCK: '1', WT_SUITE_LOCK_BROKER: '', WT_SUITE_LOCK_PRIORITY: 'P1', WT_SUITE_LOCK_HEAVY_JOB: '', WT_SUITE_LOCK_LIGHT_SCOPE: '', ...env } })
-    let stderr = ''
-    let stdout = ''
-    child.stderr.on('data', (chunk) => { stderr += chunk })
-    child.stdout.on('data', (chunk) => { stdout += chunk })
-    child.once('error', reject)
-    child.once('exit', (code) => resolve({ code, stderr, stdout }))
-  })
+async function runCli(args: string[], env: Record<string, string>, cwd: string) {
+  let stderr = ''; let stdout = ''
+  const process = Object.assign(new EventEmitter(), { pid: 4242, platform: 'linux',
+    argv: ['node', 'fixture'], execPath: '/fixture/node', cwd: () => cwd,
+    env: { HOME: cwd, XDG_STATE_HOME: cwd, CLAUDE_CONFIG_DIR: cwd, WT_SUITE_LEASE: '', WT_SUITE_LOCK: '1', WT_SUITE_LOCK_BROKER: '', WT_SUITE_LOCK_PRIORITY: 'P1', ...env },
+    stderr: Object.assign(new EventEmitter(), { write: (text: string) => { stderr += text; return true } }),
+    stdout: { write: (text: string) => { stdout += text; return true } } })
+  const identity = { currentPidNamespace: () => 'fixture-namespace', processStartTime: () => 1 }
+  const platform = { hostPlatform: 'linux', readHostPlatform: () => 'linux', suiteLockBootClock: () => ({ uptimeMs: 1000, bootId: 'fixture-boot' }) }
+  const sandbox = moduleSandbox({ 'node:fs': fs, 'node:child_process': { spawn: commandDouble(cwd) },
+    './host/pid-namespace.mjs': identity, './pid-namespace.mjs': identity,
+    './host/platform.mjs': platform, './platform.mjs': platform,
+    './host/suite-lock-resources.mjs': { startSuiteResourceSampler: () => undefined },
+  }, { process, Date, performance, setTimeout, clearTimeout, AbortController, queueMicrotask })
+  const syntax = ts.createSourceFile(cli, readFileSync(cli, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  const imports = Object.fromEntries(syntax.statements.filter(ts.isImportDeclaration).map((statement) => {
+    const name = (statement.moduleSpecifier as ts.StringLiteral).text
+    return [name, name.startsWith('.') ? sandbox.load(resolve(dirname(cli), name)) : builtin(name, cwd)]
+  }))
+  const api = await isolatedModule(new URL('../../../../plugin/bin/wt-suite-lock.mjs', import.meta.url), imports,
+    { process, Date, performance, setTimeout, clearTimeout, AbortController, queueMicrotask, Buffer, URL, Error }) as { runSuiteLockCli: (args: string[]) => Promise<number> }
+  const code = await api.runSuiteLockCli(args)
+  return { code, stderr, stdout }
+}
+
+function builtin(name: string, cwd: string): unknown {
+  if (name === 'node:child_process') return { spawn: commandDouble(cwd) }
+  return createRequire(import.meta.url)(name)
+}
+
+function commandDouble(cwd: string) {
+  return (command: string, args: string[], options: { cwd?: string; env: Record<string, string>; stdio: unknown }) => {
+    expect(command).toBe('node')
+    expect(args[0]).toBe('--test')
+    expect(options.stdio).toBe('inherit')
+    expect(options.env.HOME).toBe(cwd)
+    expect(args.slice(1)).toEqual(args.length === 2 ? ['a.test.mjs'] : ['a.test.mjs', 'b.test.mjs'])
+    const child = Object.assign(new EventEmitter(), { pid: 5252, exitCode: null, signalCode: null })
+    queueMicrotask(() => {
+      for (const name of args.slice(1)) writeFileSync(join(cwd, name.replace('.test.mjs', '.ran')), '1')
+      vi.advanceTimersByTime(1500)
+      child.emit('exit', 0, null)
+    })
+    return child
+  }
 }
 
 // Two real test files; each leaves a marker so a test can tell whether the covered command ran.

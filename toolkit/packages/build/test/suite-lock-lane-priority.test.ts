@@ -1,30 +1,51 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import path, { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { EventEmitter } from 'node:events'
 import ts from 'typescript'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { suiteBrokerAddress, suiteBrokerFixture } from './helpers/suite-broker-fixture.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 import { withoutRealDeps } from './helpers/no-real-deps.js'
 // Long-running test: the root performance fix is tracked separately.
 const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
-const ROOT = resolve(process.env.WT_SUITE_PRIORITY_TEST_ROOT ?? fileURLToPath(new URL('../../../..', import.meta.url)))
+const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const RESOLVER = join(ROOT, 'plugin/bin/lib/suite-lock-priority.mjs')
-const load = (file: string) => import(pathToFileURL(join(ROOT, file)).href)
-// The small worker-env module, loaded from ROOT like every other module here, so the root override still applies.
-const { laneWorkerEnv } = await load('plugin/bin/lib/lane-worker-env.mjs')
+const importRuntime = (file: string) => import(file)
+let load: typeof importRuntime
+let warning: ReturnType<typeof vi.fn>
+let transport: ReturnType<typeof privateTransport>
+beforeEach(() => {
+  vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+  const root = temp()
+  warning = vi.fn(() => true)
+  transport = privateTransport()
+  const identity = { currentPidNamespace: () => 'fixture-namespace', processStartTime: () => 1 }
+  const platform = { hostPlatform: 'linux', suiteLockBootClock: () => ({ uptimeMs: 1000, bootId: 'fixture-boot' }) }
+  const sandbox = moduleSandbox({ 'node:fs': fs, 'node:net': transport.net,
+    'node:path': { ...path, resolve: (...parts: string[]) => path.resolve(root, ...parts) },
+    'node:os': { homedir: () => root, userInfo: () => ({ homedir: root }), tmpdir: () => root },
+    './pid-namespace.mjs': identity, './host/pid-namespace.mjs': identity,
+    './platform.mjs': platform, './host/platform.mjs': platform,
+    './host/suite-lock-resources.mjs': { startSuiteResourceSampler: () => undefined },
+  }, { process: { env: {}, pid: 4242, platform: 'linux', argv: ['node', 'fixture'], cwd: () => root,
+    stderr: Object.assign(new EventEmitter(), { write: warning }) }, Date, performance,
+    setTimeout, clearTimeout, AbortController, queueMicrotask })
+  load = async (file) => sandbox.load(join(ROOT, file)) as never
+})
 const roots: string[] = []
 const temp = () => { const root = mkdtempSync(join(tmpdir(), 'wt-lane-priority-')); roots.push(root); return root }
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.useRealTimers()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
 describe('one lane priority policy', () => {
   it('the owned priority carries lane context through the child environment filter', async () => {
     const { spawnOpencode } = await load('plugin/bin/lib/opencode-skill-fence.mjs')
-    vi.spyOn(process.stderr, 'write').mockReturnValue(true)
     const spawn = vi.fn().mockReturnValue({ status: 0 })
     spawnOpencode(spawn, 'opencode', [], { env: { HOME: temp(), WT_SUITE_LOCK_CONTEXT: 'lane', WT_SUITE_LOCK_PRIORITY: 'P2' } }, 'darwin', ['WT_SUITE_LOCK_PRIORITY'])
     expect(spawn.mock.calls[0]?.[2].env).toMatchObject({ WT_SUITE_LOCK_CONTEXT: 'lane', WT_SUITE_LOCK_PRIORITY: 'P2' })
@@ -32,7 +53,7 @@ describe('one lane priority policy', () => {
 
   it.each([undefined, '', '   ', 'invalid\n\u001b[31m', 'release'])('invalid lane ambient %j warns and resolves below P1', async (ambient) => {
     const { suiteLockPriority } = await load('plugin/bin/lib/suite-lock-priority.mjs')
-    const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+    const { laneWorkerEnv } = await load('plugin/bin/lib/lane-worker-env.mjs')
     withoutRealDeps(() => {
       const env = laneWorkerEnv({ WT_SUITE_LOCK_PRIORITY: ambient }, null)
       expect(env.WT_SUITE_LOCK_PRIORITY, 'invalid lane ambient must resolve to P2').toBe('P2')
@@ -59,7 +80,6 @@ describe('one lane priority policy', () => {
 describe('static acquisition priority', () => {
   it.each([undefined, '', 'bad', 'P0', 'P1', 'P2'])('static wrapper lane acquisition retains the resolved level for ambient %j', async (ambient) => {
     const api = await load('plugin/bin/lib/suite-lock.mjs')
-    vi.spyOn(process.stderr, 'write').mockReturnValue(true)
     const root = temp()
     const lease = await api.acquireSuiteLock({ root, static: true, light: true,
       env: { WT_SUITE_LOCK_CONTEXT: 'lane', WT_SUITE_LOCK_PRIORITY: ambient, WT_SUITE_LOCK_STATIC_LANE: '1' },
@@ -75,7 +95,6 @@ describe('static acquisition priority', () => {
   it.each([undefined, '', 'bad', 'P0', 'P1', 'P2'])('non-lane defaults and static FIFO stay unchanged for ambient %j', async (ambient) => {
     const { suiteLockPriority } = await load('plugin/bin/lib/suite-lock-priority.mjs')
     const { staticSemaphoreOptions } = await load('plugin/bin/lib/host/suite-lock-static-semaphore.mjs')
-    vi.spyOn(process.stderr, 'write').mockReturnValue(true)
     const env = { WT_SUITE_LOCK_PRIORITY: ambient }
     expect(suiteLockPriority({}, env)).toBe(ambient?.match(/^P[012]$/) ? ambient : 'P1')
     expect(staticSemaphoreOptions(temp(), { env, priority: 'P0' }).priority).toBe('P1')
@@ -86,11 +105,9 @@ describe('broker wrapper priority', () => {
   it.each([undefined, '', 'bad', 'P0', 'P1', 'P2'])('broker package-script wrapper uses host ambient %j', async (ambient) => {
     const api = await load('plugin/bin/lib/suite-lock.mjs')
     const { createSuiteLockBroker } = await load('plugin/bin/lib/host/lane-suite-lock-broker.mjs')
-    vi.spyOn(process.stderr, 'write').mockReturnValue(true)
-    const root = temp(); const address = suiteBrokerAddress(root)
+    const root = temp(); const address = join(root, 'broker.sock')
     const broker = createSuiteLockBroker({ env: { WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_PRIORITY: ambient, WT_SUITE_LOCK_STATIC_LANE: '1' } })
-    const fixture = suiteBrokerFixture(broker)
-    await fixture.listen(address)
+    transport.listen(address)
     try {
       const lease = await api.acquireSuiteLock({ env: { WT_SUITE_LOCK_BROKER: address, WT_SUITE_LOCK_PRIORITY: 'P0' },
         light: true, argv: ['node', 'scripts/lint-gate.mjs'] })
@@ -98,9 +115,46 @@ describe('broker wrapper priority', () => {
         const holder = JSON.parse(readFileSync(join(root, 'static-lane/lock.d/holder.json'), 'utf8'))
         expect(holder.level).toBe(ambient?.match(/^P[012]$/) ? Number(ambient.slice(1)) : 2)
       } finally { api.releaseSuiteLock(lease) }
-    } finally { broker.releaseAll(); await fixture.close() }
+    } finally { broker.releaseAll() }
   })
 })
+
+function privateTransport() {
+  let serve: (socket: FixtureSocket) => void
+  let address: string
+  return { listen: (value: string) => { address = value }, net: {
+    createServer: (callback: typeof serve) => { serve = callback; return {} },
+    connect: (value: string) => {
+      expect(value).toBe(address)
+      const client = new FixtureSocket(); const server = new FixtureSocket()
+      client.peer = server; server.peer = client
+      serve(server)
+      queueMicrotask(() => client.emit('connect'))
+      return client
+    },
+  } }
+}
+
+class FixtureSocket extends EventEmitter {
+  peer?: FixtureSocket
+  destroyed = false
+  writableLength = 0
+  write(text: string) {
+    expect(typeof text).toBe('string')
+    queueMicrotask(() => { if (!this.peer?.destroyed) this.peer?.emit('data', Buffer.from(text)) })
+    return true
+  }
+  end(text?: string) {
+    if (text) this.write(text)
+    queueMicrotask(() => { this.peer?.emit('end'); this.destroy() })
+  }
+  destroy() {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.emit('close')
+    this.peer?.destroy()
+  }
+}
 
 function modules(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
