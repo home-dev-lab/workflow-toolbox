@@ -292,8 +292,8 @@ function registerReceiptTests() {
     try {
       const events = receiptWatcher()
       const ready = waitForReceipt(receipt, project, events.watchImpl)
-      setTimeout(() => { writeFileSync(receipt, 'ready'); events.changed() }, 4000)
       await vi.advanceTimersByTimeAsync(4000)
+      writeFileSync(receipt, 'ready'); events.changed()
       await ready
       expect(readFileSync(receipt, 'utf8')).toBe('ready')
     } finally { vi.useRealTimers() }

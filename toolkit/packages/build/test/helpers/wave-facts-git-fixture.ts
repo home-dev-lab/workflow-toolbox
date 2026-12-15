@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { memoryFiles } from './memory-files.js'
 import { assertWaveGitCall } from './wave-facts-git-contract.js'
 import { fixtureKey } from './fixture-path.js'
+import { fileURLToPath } from 'node:url'
 
 type Commit = { sha: string; message: string; files: Map<string, Buffer>; parent?: string }
 type Repo = { head: string; branch: string; branches: Map<string, string>; commits: Map<string, Commit>; shallow: boolean; remote?: string }
@@ -33,7 +34,8 @@ class WaveGit {
     return ''
   }
   clone(args: string[]) {
-    const target = args.at(-1)!, source = args.at(-2)!.replace(/^file:\/\//, '')
+    const target = args.at(-1)!, location = args.at(-2)!
+    const source = location.startsWith('file:') ? fileURLToPath(location) : location
     const original = this.repos.get(fixtureKey(source))!, repo = this.initialize(target)
     Object.assign(repo, { head: original.branches.get('main') ?? original.head, branches: new Map(original.branches), commits: new Map(original.commits), shallow: args.includes('--depth'), remote: source })
     repo.branches.set('origin/HEAD', repo.head)

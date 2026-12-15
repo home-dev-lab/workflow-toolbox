@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -446,9 +446,9 @@ const VALIDATION_MESSAGES: Record<string, string> = {
 
   it.each([0o644, 0o1700])('refuses mode %i and symlink directories', async (mode) => {
     const f = fixture()
-    chmodSync(f.directory, mode)
+    host.files.chmodSync(f.directory, mode)
     let insecure
-    try { insecure = await f.run(f.flags) } finally { chmodSync(f.directory, 0o700) }
+    try { insecure = await f.run(f.flags) } finally { host.files.chmodSync(f.directory, 0o700) }
     expect(insecure.status, 'insecure directory must be refused').toBe(2)
     expect(insecure.stderr).toContain('owned by the caller with mode 0700')
     const link = join(f.root, 'link')

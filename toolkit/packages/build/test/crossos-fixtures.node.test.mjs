@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import * as url from 'node:url'
 import { EventEmitter } from 'node:events'
+import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { sourceFunctions } from '../../../test-support/source-functions.mjs'
 import { pluginContext } from '../../../test-support/in-process-plugin.mjs'
@@ -85,4 +86,49 @@ test('runtime candidate path flavor follows the selected platform on every runne
     ['claude', '/fixture/home/.local/bin/claude'])
   assert.deepEqual([...claudeBinCandidates(undefined, 'win32', 'C:\\fixture\\home').candidates],
     ['claude', 'C:\\fixture\\home\\.local\\bin\\claude'])
+})
+
+test('wave snapshot capture keys match Git lookup keys on a Windows drive', () => {
+  const file = helper('wave-facts-fixture'), entries = new Map()
+  const { captureTree } = sourceFunctions(file, ['captureTree'], {
+    path: path.win32, fixtureKey: value => value.replaceAll('\\', '/'),
+    disk: { readdirSync: () => [{ name: 'queue.mjs', isSymbolicLink: () => false, isDirectory: () => false }],
+      statSync: () => ({ mode: 0o600, mtimeMs: 0, ino: 1 }), readFileSync: () => Buffer.from('retryBudget') },
+  }, javascript(file))
+  captureTree('C:\\fixture\\app', entries)
+  assert.deepEqual([...entries.keys()], ['C:/fixture/app/queue.mjs'])
+})
+
+test('journal native filesystem operations select the injected Windows platform', () => {
+  const file = helper('private-journal')
+  const { journalRuntime } = sourceFunctions(file, ['journalRuntime'], {
+    path: path.win32, plugin: 'C:\\plugin', globalThis: { process: { platform: 'win32' } },
+    journalModules: () => ({}), journalClock: () => Date,
+    moduleSandbox: (_modules, globals) => ({ process: globals.process }), SharedArrayBuffer,
+  }, javascript(file))
+  assert.equal(journalRuntime({}, 'C:\\fixture').process.platform, 'win32')
+})
+
+test('park synthetic POSIX permissions do not depend on native Windows modes', () => {
+  const file = helper('suite-lock-private-host')
+  const { privatePosixFiles } = sourceFunctions(file, ['privatePosixFiles'], {
+    fs: { statSync: () => ({ mode: 0o40777, isDirectory: () => true }),
+      lstatSync: () => ({ mode: 0o100666, isDirectory: () => false }), chmodSync: () => {} },
+  }, javascript(file))
+  const files = privatePosixFiles()
+  assert.equal(files.statSync('C:\\fixture').mode & 0o7777, 0o700)
+  assert.equal(files.lstatSync('C:\\fixture\\key').mode & 0o7777, 0o600)
+  files.chmodSync('C:\\fixture', 0o1700)
+  assert.equal(files.statSync('C:\\fixture').mode & 0o7777, 0o1700)
+})
+
+test('wave Git clone decodes file URLs before resolving the repository', () => {
+  const code = javascript(helper('wave-facts-git-fixture')).replace(/^import .*\n/gm, '').replace(/^export /gm, '')
+  const fixtureKey = value => value.replaceAll('\\', '/')
+  const WaveGit = runInNewContext(`${code}\n;WaveGit`, { Buffer, fixtureKey, join: path.join, fileURLToPath: url.fileURLToPath })
+  const git = new WaveGit({ mkdirSync: () => {} }, new Map())
+  const location = path.resolve('fixture space'), sha = 'a'.repeat(40)
+  git.repos.set(fixtureKey(location), { head: sha, branches: new Map(), commits: new Map([[sha, { files: new Map() }]]) })
+  git.clone(['clone', url.pathToFileURL(location).href, path.resolve('target')])
+  assert.equal(git.repos.get(fixtureKey(path.resolve('target'))).head, sha)
 })
