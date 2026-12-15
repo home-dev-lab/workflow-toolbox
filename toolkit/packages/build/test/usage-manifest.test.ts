@@ -1,3 +1,4 @@
+// Repository-source contract: all filesystem reads are committed inputs resolved from this test, never machine state.
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
