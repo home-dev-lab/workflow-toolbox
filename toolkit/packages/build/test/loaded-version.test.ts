@@ -1,25 +1,35 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error runtime module
 import { cleanup, fixtureRoot, loadedVersionModule, procTree, profileDir, serverScript } from '../../../test-support/loaded-version-fixture.mjs'
 
-const scan = await import(/* @vite-ignore */ loadedVersionModule('bin/lib/host/loaded-version/scan.mjs')).catch(() => null)
-const report = await import(/* @vite-ignore */ loadedVersionModule('bin/lib/host/loaded-version/report.mjs')).catch(() => null)
-const census = await import(/* @vite-ignore */ loadedVersionModule('bin/lib/host/loaded-version/census.mjs')).catch(() => null)
-const { hostLoadedVersionFiles: hostFiles } = await import(/* @vite-ignore */ loadedVersionModule('bin/lib/host/loaded-version/files.mjs'))
-const procfsModule = await import(/* @vite-ignore */ loadedVersionModule('bin/lib/host/procfs.mjs'))
+const sandbox = moduleSandbox({ 'node:fs': fs }, { process: { platform: 'linux', pid: 900, getuid: () => 1000, env: {} } })
+const load = (relative: string) => sandbox.load(fileURLToPath(loadedVersionModule(`bin/lib/host/${relative}.mjs`))) as Record<string, (...args: never[]) => unknown>
+// @ts-expect-error runtime module
+const scan = load('loaded-version/scan') as typeof import('../../../../plugin/bin/lib/host/loaded-version/scan.mjs')
+// @ts-expect-error runtime module
+const report = load('loaded-version/report') as typeof import('../../../../plugin/bin/lib/host/loaded-version/report.mjs')
+const census = load('loaded-version/census') as { parseStat: (input: string) => unknown }
+const { hostLoadedVersionFiles: hostFiles } = sandbox.load(fileURLToPath(loadedVersionModule('bin/lib/host/loaded-version/files.mjs'))) as
+  { hostLoadedVersionFiles: { isDirectory: (path: string) => boolean; realpath: (path: string) => string } }
+// @ts-expect-error runtime module
+const procfsModule = sandbox.load(fileURLToPath(loadedVersionModule('bin/lib/host/procfs.mjs'))) as typeof import('../../../../plugin/bin/lib/host/procfs.mjs')
 
 const SELF = 900
 const SID_A = '11111111-2222-4333-8444-555555555555'
 const SID_B = '66666666-7777-4888-9999-aaaaaaaaaaaa'
 const trees: Array<{ root: string, locked?: string[] }> = []
+let fixtureDirectory = ''
 afterEach(() => { for (const tree of trees.splice(0)) cleanup(tree) })
 
 type Row = Record<string, unknown> & { pid: number, ppid: number, comm: string }
 
 function world() {
   const root = fixtureRoot()
+  fixtureDirectory = root
   const home = profileDir(root, 'user/.claude', 'demo', ['1.0.0', '1.0.1'])
   const work = profileDir(root, 'user/.claude-work', 'demo', ['1.0.0', '1.0.1'])
   return { root, home, work }
@@ -32,7 +42,15 @@ function session(pid: number, profile: string, sessionId: string | null): Row {
 }
 
 function server(pid: number, ppid: number, script: string, extra: Partial<Row> = {}): Row {
-  return { pid, ppid, comm: 'MainThread', argv: ['node', script, '--token=argv-secret-value'], cwd: '/', ...extra }
+  const row = { pid, ppid, comm: 'MainThread', argv: ['node', script, '--token=argv-secret-value'], cwd: fixtureDirectory, ...extra }
+  return rootedRow(row, fixtureDirectory)
+}
+
+function rootedRow(row: Row, root: string): Row {
+  const rooted = (value: string) => value.startsWith('/') && !value.startsWith(`${root}/`) && value !== root
+    ? join(root, 'outside', value) : value
+  return { uid: 1000, ...row, cwd: rooted(String(row.cwd ?? root)),
+    ...(row.argv ? { argv: (row.argv as string[]).map(rooted) } : {}) }
 }
 
 function recordingProcfs(proc: string) {
@@ -40,15 +58,19 @@ function recordingProcfs(proc: string) {
   const log = <T extends (...args: never[]) => unknown>(reader: T) => ((path: string, ...rest: unknown[]) => {
     reads.push(path); return (reader as unknown as (...a: unknown[]) => unknown)(path, ...rest)
   })
+  const readable = <T extends (...args: never[]) => unknown>(reader: T) => ((path: string, ...rest: unknown[]) => {
+    if ((statSync(path).mode & 0o444) === 0) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    return (reader as unknown as (...a: unknown[]) => unknown)(path, ...rest)
+  })
   const procfs = procfsModule.createProcfs({
-    root: proc, platform: 'linux', readFile: log(readFileSync), readdir: log(readdirSync),
+    root: proc, platform: 'linux', readFile: log(readable(readFileSync)), readdir: log(readable(readdirSync)),
     readlink: log(readlinkSync), realpath: log(realpathSync), stat: log(statSync), exists: log(existsSync),
   })
   return { procfs, reads }
 }
 
 function run(w: ReturnType<typeof world>, processes: Row[], options: Record<string, unknown> = {}) {
-  const tree = procTree(w.root, { selfPid: SELF, processes, ...(options.tree as object ?? {}) })
+  const tree = procTree(w.root, { selfPid: SELF, processes: processes.map(row => rootedRow(row, w.root)), ...(options.tree as object ?? {}) })
   trees.push(tree)
   const { procfs, reads } = recordingProcfs(tree.proc)
   const lookups: Array<[string, string]> = []
@@ -57,12 +79,12 @@ function run(w: ReturnType<typeof world>, processes: Row[], options: Record<stri
     realpath: (path: string) => { lookups.push(['realpath', path]); return hostFiles.realpath(path) },
   }
   const result = scan!.checkLoadedVersions({
-    plugin: 'demo', expect: '1.0.1', procfs, platform: 'linux', selfPid: SELF, uid: process.getuid!(), env: {}, files, ...options,
+    plugin: 'demo', expect: '1.0.1', procfs, platform: 'linux', selfPid: SELF, uid: 1000, env: {}, files, ...options,
   })
   return { result, reads, lookups, text: report!.renderText(result) as string }
 }
 
-const lit = it.skipIf(process.platform === 'win32')
+const lit = it
 
 lit('ships the scanner and the report renderer', () => {
   expect(scan, 'scan module must ship').not.toBeNull()
@@ -263,14 +285,14 @@ lit('never reads an environment file, never reads inside a profile, never prints
 
 lit('a process that vanishes between listing and reading is skipped, not unreadable', () => {
   const w = world()
-  const tree = procTree(w.root, { selfPid: SELF, processes: [session(100, w.home, SID_A), server(101, 100, serverScript(w.home, '1.0.1'))] })
+  const tree = procTree(w.root, { selfPid: SELF, processes: [session(100, w.home, SID_A), server(101, 100, serverScript(w.home, '1.0.1'))].map(row => ({ uid: 1000, ...row })) })
   trees.push(tree)
   const { procfs } = recordingProcfs(tree.proc)
   const racing = { ...procfs, listProcesses: () => [...procfs.listProcesses(), '555'] }
-  const result = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', procfs: racing, platform: 'linux', selfPid: SELF, uid: process.getuid!(), env: {} })
+  const result = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', procfs: racing, platform: 'linux', selfPid: SELF, uid: 1000, env: {} })
   expect(result.exitCode).toBe(0)
   rmSync(join(tree.proc, '101'), { recursive: true, force: true })
-  const after = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', procfs, platform: 'linux', selfPid: SELF, uid: process.getuid!(), env: {} })
+  const after = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', procfs, platform: 'linux', selfPid: SELF, uid: 1000, env: {} })
   expect(after.sessions[0].status).toBe('absent')
 })
 
@@ -335,6 +357,7 @@ lit('a version label that resolves to another cached version is judged by the re
 
 lit('a profile path holding a space is still recognised', () => {
   const root = fixtureRoot()
+  fixtureDirectory = root
   const spaced = profileDir(root, 'A B/.claude', 'demo', ['1.0.0'])
   const { result } = run({ root, home: spaced, work: spaced }, [session(100, spaced, SID_A), server(101, 100, serverScript(spaced, '1.0.0'))])
   expect(result.sessions[0]).toMatchObject({ status: 'stale', versions: ['1.0.0'], profile: spaced })
@@ -359,14 +382,14 @@ lit('a failing metadata lookup (not a missing path) makes the session unknown', 
 
 lit('a command line that vanishes while its process is still present is unknown, not absent', () => {
   const w = world()
-  const tree = procTree(w.root, { selfPid: SELF, processes: [session(100, w.home, SID_A), server(101, 100, serverScript(w.home, '1.0.1'))] })
+  const tree = procTree(w.root, { selfPid: SELF, processes: [session(100, w.home, SID_A), server(101, 100, serverScript(w.home, '1.0.1'))].map(row => ({ uid: 1000, ...row })) })
   trees.push(tree)
   const { procfs } = recordingProcfs(tree.proc)
   const flaky = { ...procfs, readCommandLine: (pid: string, ...rest: unknown[]) => {
     if (pid === '101') throw Object.assign(new Error('gone'), { code: 'ENOENT' })
     return procfs.readCommandLine(pid, ...rest)
   } }
-  const result = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', procfs: flaky, platform: 'linux', selfPid: SELF, uid: process.getuid!(), env: {} })
+  const result = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', procfs: flaky, platform: 'linux', selfPid: SELF, uid: 1000, env: {} })
   expect(result.sessions[0]).toMatchObject({ status: 'unknown' })
   expect(result.sessions[0].reason).toMatch(/command line of pid 101 unreadable: ENOENT while the process is still present/)
 })
@@ -375,7 +398,7 @@ lit('an empty command line of a live process is unknown; of a zombie, gone', () 
   const w = world()
   const live = run(w, [session(100, w.home, SID_A), { pid: 101, ppid: 100, comm: 'node', argv: [], cwd: '/' }])
   expect(live.result.sessions[0].status).toBe('unknown')
-  const tree = procTree(fixtureRoot(), { selfPid: SELF, processes: [session(100, w.home, SID_A), { pid: 101, ppid: 100, comm: 'node', argv: [], cwd: '/' }] })
+  const tree = procTree(fixtureRoot(), { selfPid: SELF, processes: [session(100, w.home, SID_A), { pid: 101, ppid: 100, comm: 'node', argv: [], cwd: '/' }].map(row => ({ uid: 1000, ...row })) })
   trees.push(tree)
   const { procfs } = recordingProcfs(tree.proc)
   let statReads = 0
@@ -385,7 +408,7 @@ lit('an empty command line of a live process is unknown; of a zombie, gone', () 
     statReads += 1
     return statReads > 1 ? text.replace(') S ', ') Z ') : text
   } }
-  const after = scan!.checkLoadedVersions({ plugin: 'demo', expect: null, procfs: exiting, platform: 'linux', selfPid: SELF, uid: process.getuid!(), env: {} })
+  const after = scan!.checkLoadedVersions({ plugin: 'demo', expect: null, procfs: exiting, platform: 'linux', selfPid: SELF, uid: 1000, env: {} })
   expect(after.sessions[0].status).toBe('absent')
   expect(statReads).toBeGreaterThan(1)
 })
