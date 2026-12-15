@@ -5,11 +5,13 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
-### Fixed
+## [0.206.0] - 2026-12-15
 
-- Second opinion on Windows: a request naming a drive-letter (`C:\...`), UNC (`\\server\share`) or
-  backslash path is now recognised, so an input missing from the snapshot is refused with
-  `SNAPSHOT_REQUEST_PATH` instead of being let through or refused later as a containment error.
+### Added
+
+- Gate and suite-lock wrappers route completion to `WT_LAUNCHER_AGENT` through the durable
+  launcher event channel, using the final wrapper exit code. Nested commands do not inherit
+  the recipient; attributed gates also write `.final-exit` beside the child `.exit` artifact.
 
 ### Changed
 
@@ -22,14 +24,11 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   critic roles. The default lane allow-list adds `openai/gpt-6.3-astra` while retaining
   previously allowed explicit model selections. Implementation remains on `openai/gpt-6.1-sol`.
 
-### Added
-
-- Gate and suite-lock wrappers route completion to `WT_LAUNCHER_AGENT` through the durable
-  launcher event channel, using the final wrapper exit code. Nested commands do not inherit
-  the recipient; attributed gates also write `.final-exit` beside the child `.exit` artifact.
-
 ### Fixed
 
+- Second opinion on Windows: a request naming a drive-letter (`C:\...`), UNC (`\\server\share`) or
+  backslash path is now recognised, so an input missing from the snapshot is refused with
+  `SNAPSHOT_REQUEST_PATH` instead of being let through or refused later as a containment error.
 - Envelope retries preserve an explicit `--fallback-model` when a repeated trailing flag
   has no value; the configured fallback applies only when no value was supplied.
 - GitHub dispatchers retain the push URL's full `github.com/owner/repo` target and reject conflicting `GH_HOST` values. Cost checks include default-branch `workflow_run` workflows. Dispatches carry a unique `wt_dispatch_id` input rendered as the run name, reject malformed run lists, and revalidate every JSON run-view identity before using it.
@@ -60,6 +59,32 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - Lane integration on Windows no longer fails to remove its own certification checkout when the temp
   directory is reached through an 8.3 short path (the checkout path is now canonicalized before Git
   registers it).
+
+### Quality
+
+Against 0.205.0's figures:
+
+- ESLint warnings rose from 629 to 638.
+- Knip issues fell from 189 to 185.
+- Cyclomatic complexity (82), cognitive complexity (99) and the longest function (284 lines) are unchanged.
+- Coverage lines rose from 84.91 % to 85.09 %, branches from 76.81 % to 77.05 % and statements from 82.99 % to 83.36 %; functions fell from 87.89 % to 87.27 %.
+
+| Judge | Total before -> after | Delta | Touched files before -> after | Resorbed files |
+|---|---:|---:|---:|---|
+| Cyclomatic complexity | 126 -> 82 | -44 | 51 -> - | - |
+| Cognitive complexity | 268 -> 99 | -169 | - -> - | - |
+| Biggest file (lines) | 2719 -> 2655 | -64 | 567 -> 703 | - |
+| Longest function (lines) | 700 -> 284 | -416 | - -> - | - |
+| Max depth | 7 -> 7 | 0 | - -> - | - |
+| Max params | 7 -> 7 | 0 | 7 -> 7 | - |
+| ESLint warnings | 684 -> 638 | -46 | - -> - | - |
+| Duplication % | 2.432415513803064 -> 1.7466842884752043 | -0.69 | 80 -> - | - |
+| Knip issues | 196 -> 185 | -11 | 3 -> 4 | - |
+| Dependency cycles | 2 -> 2 | 0 | - -> - | - |
+| Coverage lines % | 78.61 -> 85.09 | +6.48 | - -> - | - |
+| Coverage branches % | 69.76 -> 77.05 | +7.29 | - -> - | - |
+| Coverage functions % | 80.86 -> 87.27 | +6.41 | - -> - | - |
+| Coverage statements % | 76.5 -> 83.36 | +6.86 | - -> - | - |
 
 ## [0.205.0] - 2026-12-11
 
