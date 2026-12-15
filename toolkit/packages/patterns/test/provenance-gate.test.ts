@@ -7,9 +7,13 @@
 // parseTranscriptExternalCalls on the same transcript content — so any divergence between the
 // embedded scanner and the canonical signal fails here.
 
-import { describe, it, expect } from 'vitest'
-import { execFileSync, spawn } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, readdirSync } from 'node:fs'
+import { afterEach, describe, it, expect } from 'vitest'
+import * as fs from 'node:fs'
+import { mkdirSync, realpathSync, readdirSync } from 'node:fs'
+import * as path from 'node:path'
+import * as crypto from 'node:crypto'
+import { runInNewContext } from 'node:vm'
+import { privateModule } from '../../../test-support/private-module.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,6 +31,94 @@ import {
   runProvenanceChecker,
   PROVENANCE_CHECK_SUFFIX,
 } from '../src/provenance-gate.js'
+
+let instant = 1_800_000_000_000
+const process = { env: {} }
+const Date = { now: () => instant }
+const directories: string[] = []
+// Keep existing oversized describe bodies byte-identical; replace their process/clock boundary here.
+// A queued write lands only during the scanner's fake Atomics wait, after its first pass.
+let pendingScanner: (() => void) | undefined
+let pendingWrite: (() => void) | undefined
+let pendingWriteAt = 0
+function mkdtempSync(prefix: string): string {
+  const dir = fs.mkdtempSync(prefix)
+  directories.push(dir)
+  return dir
+}
+function writeFileSync(file: string, text: string): void {
+  if (pendingScanner && file.endsWith('agent-pos001.jsonl')) {
+    pendingWrite = () => { fs.writeFileSync(file, text); fs.utimesSync(file, instant / 1000, instant / 1000) }
+    return
+  }
+  fs.writeFileSync(file, text)
+  fs.utimesSync(file, instant / 1000, instant / 1000)
+}
+afterEach(() => {
+  for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+  pendingScanner = undefined
+  pendingWrite = undefined
+  instant = 1_800_000_000_000
+})
+
+function executeScanner(file: string, env: NodeJS.ProcessEnv): string {
+  let output = ''
+  const modules: Record<string, unknown> = { fs, path, crypto,
+    os: { homedir: () => env.HOME ?? env.CLAUDE_CONFIG_DIR, tmpdir: () => env.WT_VERIFIER_MARKER_DIR } }
+  runInNewContext(`(function(){${fs.readFileSync(file, 'utf8')}\n})()`, {
+    require: (name: string) => {
+      if (!(name in modules)) throw new Error(`undeclared scanner dependency: ${name}`)
+      return modules[name]
+    }, Date, SharedArrayBuffer, Int32Array,
+    Atomics: { wait: (_array: unknown, _index: number, _value: number, ms: number) => {
+      instant += ms
+      const callback = pendingWrite
+      if (instant >= pendingWriteAt) { pendingWrite = undefined; callback?.() }
+    } },
+    process: { env, stdout: { write: (text: string) => { output += text } } },
+  })
+  return output
+}
+
+function execFileSync(binary: string, args: string[], options: { env: NodeJS.ProcessEnv; encoding: string; input?: string; timeout?: number }): string {
+  expect(binary).toBe('node')
+  expect(args).toHaveLength(1)
+  expect(options.encoding).toBe('utf8')
+  if (args[0] !== GUARD_HOOK) {
+    expect(options.timeout).toBe(20000)
+    return executeScanner(args[0]!, options.env)
+  }
+  let output = ''
+  const root = options.env.WT_VERIFIER_MARKER_DIR!
+  privateModule(new URL(`file://${GUARD_HOOK}`), root, {
+    env: options.env, argv: ['node', GUARD_HOOK],
+    stdout: { write: (text: string) => { output += text } },
+    stderr: { write: (text: string) => { throw new Error(text) } },
+  }, () => instant, { 'node:fs': { ...fs, writeFileSync, readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => {
+    if (file === 0) { expect(encoding).toBe('utf8'); return options.input }
+    return fs.readFileSync(file, encoding)
+  } } })
+  return output
+}
+
+function spawn(binary: string, args: string[], options: { env: NodeJS.ProcessEnv }) {
+  expect(binary).toBe('node')
+  expect(args).toHaveLength(1)
+  let write!: (text: string) => void
+  return {
+    stdout: { on: (event: string, callback: (text: string) => void) => { expect(event).toBe('data'); write = callback } },
+    on: (event: string, callback: () => void) => {
+      if (event === 'close') pendingScanner = () => { write(executeScanner(args[0]!, options.env)); callback() }
+    },
+  }
+}
+
+function setTimeout(callback: (value: undefined) => void, delay: number): void {
+  expect(delay).toBe(250)
+  pendingWriteAt = instant + delay
+  callback(undefined)
+  queueMicrotask(() => queueMicrotask(() => pendingScanner?.()))
+}
 
 // --------------------------------------------------------------------------
 // Synthetic transcript fixtures (safe to commit — no real repo content, unlike

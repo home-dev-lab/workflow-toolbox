@@ -7,7 +7,6 @@ import type { ScaffoldSpec, PatternName } from '../src/scaffold.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const GOLDEN_FILE = path.join(__dirname, 'fixtures', 'all-patterns.workflow.ts')
-const UPDATE_GOLDEN = process.env['UPDATE_GOLDEN'] === '1'
 
 const single = (pattern: PatternName): ScaffoldSpec => ({
   meta: { name: 'demo-workflow', description: 'A demo workflow.' },
@@ -185,7 +184,7 @@ describe('scaffoldWorkflow — actionable validation', () => {
 // That committed file is typechecked by `pnpm typecheck` (proves the emitted code compiles against
 // the REAL @workflow-toolbox types) and eslint-checked by `pnpm lint` (proves it is lint-clean) — so this golden
 // is the regression guard that keeps the emitter producing that proven-good output.
-// Regenerate after an intentional emitter change: UPDATE_GOLDEN=1 pnpm -F @workflow-toolbox/scaffold test
+// Update the committed fixture explicitly after an intentional emitter change.
 const ALL_PATTERNS_SPEC: ScaffoldSpec = {
   meta: {
     name: 'all-patterns-demo',
@@ -207,14 +206,9 @@ const ALL_PATTERNS_SPEC: ScaffoldSpec = {
 describe('golden — all-patterns fixture (typechecked + linted by the workspace gates)', () => {
   it('emitted all-patterns source matches the committed fixture exactly', () => {
     const src = scaffoldWorkflow(ALL_PATTERNS_SPEC)
-    if (UPDATE_GOLDEN) {
-      fs.mkdirSync(path.dirname(GOLDEN_FILE), { recursive: true })
-      fs.writeFileSync(GOLDEN_FILE, src, 'utf8')
-      return
-    }
     expect(
       fs.existsSync(GOLDEN_FILE),
-      `Golden not found: ${GOLDEN_FILE}\nRun: UPDATE_GOLDEN=1 pnpm -F @workflow-toolbox/scaffold test`,
+      `Golden not found: ${GOLDEN_FILE}\nRestore the committed all-patterns fixture.`,
     ).toBe(true)
     expect(src).toBe(fs.readFileSync(GOLDEN_FILE, 'utf8'))
   })

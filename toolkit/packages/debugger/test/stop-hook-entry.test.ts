@@ -1,20 +1,20 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { afterEach, describe, expect, it } from 'vitest'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { projectSlug } from '../src/source.js'
+import { privateModule } from '../../../test-support/private-module.mjs'
 
-const originalEnv = { ...process.env }
+// The entry still runs at import; its entire process object belongs to this case.
+const process = { env: {} as NodeJS.ProcessEnv }
 const systemTmp = tmpdir()
 const HERE = dirname(fileURLToPath(import.meta.url))
 const COMPLETED = join(HERE, 'fixtures', 'real-completed.json')
 const made: string[] = []
 
 afterEach(() => {
-  process.env = { ...originalEnv }
-  vi.restoreAllMocks()
-  vi.resetModules()
+  process.env = {}
   for (const path of made.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
@@ -26,27 +26,29 @@ async function runHook(input: string, setup?: (root: string) => void): Promise<{
   delete process.env['DWT_WORKFLOW_LOG_DIR']
   setup?.(root)
 
-  const stdout: string[] = []
-  const stderr: string[] = []
-  vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
-    stdout.push(String(chunk))
-    return true
+  const output = { stdout: '', stderr: '' }
+  let exited!: () => void
+  const done = new Promise<void>((resolve) => { exited = resolve })
+  const stdin = {
+    setEncoding: (encoding: string) => { expect(encoding).toBe('utf8'); return stdin },
+    on: (event: string, listener: (value?: string) => void) => {
+      if (event === 'data') listener(input)
+      if (event === 'end') listener()
+      return stdin
+    },
+  }
+  privateModule(new URL('../src/stop-hook.ts', import.meta.url), root, {
+    env: process.env, cwd: () => root, stdin,
+    stdout: { write: (text: string) => { output.stdout += text; return true } },
+    stderr: { write: (text: string) => { output.stderr += text; return true } },
+    exit: (code: number) => { expect(code).toBe(0); exited() },
   })
-  vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
-    stderr.push(String(chunk))
-    return true
-  })
-  vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
-  vi.spyOn(process.stdin, 'setEncoding').mockImplementation(() => process.stdin)
-  vi.spyOn(process.stdin, 'on').mockImplementation(((event: string, listener: (value?: string) => void) => {
-    if (event === 'data') listener(input)
-    if (event === 'end') listener()
-    return process.stdin
-  }) as typeof process.stdin.on)
-
-  await import('../src/stop-hook.js')
-  await vi.waitFor(() => expect(process.exit).toHaveBeenCalled())
-  return { stdout: stdout.join(''), stderr: stderr.join('') }
+  await done
+  if (output.stdout === '{}' && input.includes('session-characterization')) {
+    expect(JSON.parse(readFileSync(join(root, 'wt-stop-hook', 'session-characterization.json'), 'utf8')))
+      .toEqual({ pending: [], reported: [], tries: {} })
+  }
+  return output
 }
 
 describe('Stop-hook source entry', () => {
