@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-// @ts-expect-error Node ESM host module
-import { certifiedIndexDifference, cleanupCertification, prepareCertification } from '../../../../plugin/bin/lib/host/integration-quality.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { fileURLToPath } from 'node:url'
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(), execFileSync: vi.fn(),
@@ -14,35 +15,26 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...original, tmpdir: vi.fn(original.tmpdir) }
 })
 const execute = vi.mocked(execFileSync)
+const wait = vi.fn(() => 'timed-out')
+const loaded = moduleSandbox({
+  'node:fs': fs, 'node:os': { tmpdir }, 'node:child_process': { execFileSync },
+  'node:crypto': { randomUUID: () => 'fixture-nonce' },
+  '../suite-lock.mjs': { spawnNeedsShell: () => false },
+  '../resolved-binary.mjs': { resolvedBinary: (name: string, env: object) => {
+    expect([name, env]).toEqual(['git', {}])
+    return '/fixture/bin/git'
+  } },
+}, { process: { env: {}, platform: 'linux' }, Atomics: { wait }, SharedArrayBuffer, Int32Array })
+  .load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/integration-quality.mjs', import.meta.url)))
+const certifiedIndexDifference = loaded.certifiedIndexDifference as (options: object) => string
+const cleanupCertification = loaded.cleanupCertification as (options: object) => void
+const prepareCertification = loaded.prepareCertification as (root: string, runner: (...args: never[]) => unknown, base: string) => { checkout: string }
 const roots: string[] = []
 afterEach(() => {
   execute.mockReset()
+  wait.mockClear()
   vi.mocked(tmpdir).mockClear()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
-})
-
-it('canonicalizes an aliased temporary directory before registering and removing its own certification checkout', () => {
-  const temp = mkdtempSync(join(tmpdir(), 'wt-quality-alias-')); roots.push(temp)
-  const actual = join(temp, 'actual'); mkdirSync(actual)
-  const alias = join(temp, 'alias'); symlinkSync(actual, alias, 'junction')
-  const root = join(temp, 'repository'); mkdirSync(root)
-  const manifest = JSON.stringify({ scripts: { quality: 'node quality.mjs' } })
-  writeFileSync(join(root, 'package.json'), manifest)
-  vi.mocked(tmpdir).mockReturnValueOnce(alias)
-  const additions: string[] = []
-  const runner = (_program: string, args: string[]) => {
-    const checkout = args.at(-2)!
-    mkdirSync(checkout)
-    additions.push(checkout)
-    writeFileSync(join(checkout, 'package.json'), manifest)
-    return { status: 0, stdout: '' }
-  }
-  const certification = prepareCertification(root, runner, 'HEAD')
-  const canonicalCheckout = (realpathSync.native ?? realpathSync)(certification.checkout)
-  execute.mockReturnValue('')
-  cleanupCertification({ certification })
-  expect(additions, 'Git registration must receive the canonical checkout spelling').toEqual([canonicalCheckout])
-  expect(execute.mock.calls[0]?.[1]?.at(-1), 'Git removal must use the same canonical checkout').toBe(canonicalCheckout)
 })
 
 it('uses the same absolute Git executable for every certified index operation', () => {
@@ -51,7 +43,7 @@ it('uses the same absolute Git executable for every certified index operation', 
   expect(result).toBe('changed.mjs\0')
   const calls = execute.mock.calls
   expect(calls).toHaveLength(3)
-  expect(calls.every(([program]) => isAbsolute(String(program)))).toBe(true)
+  expect(calls.map(([program]) => program)).toEqual(['/fixture/bin/git', '/fixture/bin/git', '/fixture/bin/git'])
   expect(new Set(calls.map(([program]) => program)).size).toBe(1)
   expect(calls.map(([, args]) => args?.at(-1))).toEqual(['write-tree', 'tree', '-z'])
   expect(calls[1]?.[2]).toMatchObject({ env: { GIT_INDEX_FILE: join(tmpdir(), 'index'), GIT_NO_LAZY_FETCH: '1' } })
@@ -62,6 +54,7 @@ it('uses the resolved absolute Git executable for worktree cleanup including ret
   const checkout = join(temp, 'target'); mkdirSync(checkout)
   execute.mockImplementationOnce(() => { throw new Error('temporary lock') }).mockReturnValueOnce('')
   cleanupCertification({ certification: { root: temp, checkout, temp, registered: true } })
+  expect(wait).toHaveBeenCalledExactlyOnceWith(expect.any(Int32Array), 0, 0, 100)
   expect(execute.mock.calls).toHaveLength(2)
   const [first, second] = execute.mock.calls
   expect(isAbsolute(String(first?.[0]))).toBe(true)

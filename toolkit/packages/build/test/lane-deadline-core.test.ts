@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-const { createIdleWatch } = await import(process.env.WT_IDLE_WORKER_MODULE ?? new URL('../../../../plugin/bin/lib/host/lane-idle-worker.mjs', import.meta.url).href)
+// @ts-expect-error ESM worker module
+import { createIdleWatch } from '../../../../plugin/bin/lib/host/lane-idle-worker.mjs'
 // @ts-expect-error ESM worker module
 import { createLaneDeadline } from '../../../../plugin/bin/lib/host/lane-deadline-worker.mjs'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -11,6 +12,14 @@ import { createLaneWorkerState } from '../../../../plugin/bin/lib/lane-worker-st
 // @ts-expect-error standalone supervision module
 import { supervisionPaths } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import { Writable } from 'node:stream'
+vi.mock('../../../../plugin/bin/lib/host/lane-host-dir.mjs', () => ({
+  laneHostDir: (worktree: string) => join(dirname(worktree), 'host-state'),
+  ensureLaneHostDir: (worktree: string) => {
+    const dir = join(dirname(worktree), 'host-state')
+    mkdirSync(dir, { recursive: true })
+    return dir
+  },
+}))
 // @ts-expect-error ESM runtime module
 import { activityEvidence, idleVerdict, liveDescendants, unattendedMaxSeconds } from '../../../../plugin/bin/lib/lane-deadline-core.mjs'
 
@@ -384,7 +393,9 @@ describe('host-owned deadline authority without real dependencies', () => {
 
 describe('decision path authority', () => {
   it('places every decision slot outside the lane worktree', () => {
-    const root = mkdtempSync(join(tmpdir(), 'lane-decision-path-'))
+    const fixture = mkdtempSync(join(tmpdir(), 'lane-decision-path-'))
+    const root = join(fixture, 'worktree')
+    mkdirSync(root)
     try {
       withoutRealDeps(() => {
         for (const slot of [null, 'review']) {
@@ -394,7 +405,7 @@ describe('decision path authority', () => {
           expect(dirname(paths.decision)).toBe(paths.dir)
         }
       })
-    } finally { rmSync(root, { recursive: true, force: true }) }
+    } finally { rmSync(fixture, { recursive: true, force: true }) }
   })
 })
 
@@ -444,7 +455,7 @@ describe('asynchronous diagnostic sink supervision', () => {
     try {
       h.appendLine.mockImplementation(() => { throw new Error('receipt unavailable') })
       await vi.advanceTimersByTimeAsync(2000)
-      await new Promise<void>((resolve) => setImmediate(resolve))
+      await Promise.resolve()
       expect(uncaught, 'diagnostic stderr errors must not escape supervision').toEqual([])
       await vi.advanceTimersByTimeAsync(5000)
       expect(h.current()).toMatchObject({ state: 'running', extensionCount: 1, decisionSource: 'grace-default' })
