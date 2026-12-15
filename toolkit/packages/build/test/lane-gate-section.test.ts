@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { lanePrivateHost } from './helpers/lane-private-host.mjs'
+import { runnerHost, windowsHost, type HostModel } from './helpers/host-model.mjs'
 
 const launcher = fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))
 const moduleRoot = mkdtempSync(join(tmpdir(), 'lane-gate-module-'))
@@ -133,11 +134,11 @@ describe('brief gate section: exemptions and refusal text', () => {
   })
 })
 
-function fixture() {
+function fixture(model: HostModel = runnerHost()) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'lane-gate-section-')))
   const dir = join(root, 'worktree')
   mkdirSync(dir)
-  activeHost = lanePrivateHost(root)
+  activeHost = lanePrivateHost(root, {}, model)
   activeHost.cache.set(new URL('../../../../plugin/bin/lib/host/lane-launch-admission.mjs', import.meta.url).href,
     { withLaneLaunchAdmission: async (launch: (lease: unknown) => unknown) => launch({ trackWorker() {} }) })
   roots.push({ root, dir })
@@ -208,6 +209,17 @@ it('admits at the CLI a brief whose Gates use only pnpm run and pnpm exec vitest
   expect(result.status, 'admitted past the gate check, then stopped by the sealed environment').toBe(1)
   expect(result.stderr).not.toContain('has no gate section')
   expect(readFileSync(join(laneHostDir(f.dir, { env, home: env.WT_LANE_FIXTURE_HOME }), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\n/)
+})
+
+// Node on Windows has no O_NOFOLLOW and no getuid: the brief is read without the protected open and still gated.
+it('admits at the CLI a gated brief on a modelled Windows host', async () => {
+  const f = fixture(windowsHost())
+  writeFileSync(f.brief, '# Work\n## Gates\n- `pnpm run typecheck`\n')
+  const env = sealedPluginCliEnv(f.root, { WT_LANE_MIN_AVAILABLE_MIB: '0', WT_LANE_FIXTURE_HOME: join(f.root, 'home') })
+  const result = await runLauncher(process.execPath, [launcher, ...f.args], { encoding: 'utf8', env })
+  expect(result.stderr).not.toContain('protected regular file')
+  expect(result.status, 'admitted past the gate check, then stopped by the sealed environment').toBe(1)
+  expect(readFileSync(join(laneHostDir(f.dir), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\n/)
 })
 
 it.each(['', ' \t ', undefined])('rejects an empty opt-out reason at argument parsing: %j', async (reason) => {

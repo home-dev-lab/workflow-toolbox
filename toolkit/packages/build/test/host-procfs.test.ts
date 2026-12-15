@@ -155,8 +155,13 @@ describe('host procfs roots and permissions', () => {
     expect(readFile).toHaveBeenCalledWith('/proc/loadavg', 'utf8')
   })
 
-  it('keeps an unreadable process directory unknown in the lane classifier', () => {
-    const { root } = fixture()
+  // procfs.mjs joins every /proc path with posix.join (plugin/bin/lib/host/procfs.mjs:40), whatever the runner: the expected
+  // path is that join, never the runner's own. The second row is a root spelled the way a Windows runner's tmpdir spells it.
+  it.each([
+    ['a runner tmpdir root', () => fixture().root],
+    ['a Windows-spelled root', () => 'C:\\Users\\runner\\AppData\\Local\\Temp\\wt-host-procfs-fixture'],
+  ])('keeps an unreadable process directory unknown in the lane classifier (%s)', (_name, rootOf) => {
+    const root = rootOf()
     const stat = vi.fn(() => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }) })
     const record = { runId: 'fixture', state: 'running', workerPid: 42, workerArgv: ['node'], workerStartTime: 100, childPid: null, childArgv: null }
     expect(classifyLane(record, {
@@ -164,6 +169,6 @@ describe('host procfs roots and permissions', () => {
       processExists: (pid: number) => host!.procfsProcessExists(pid, { root, platform: 'linux', stat }),
     }).status,
         'EACCES is unreadable evidence, never a gone lane').toBe('unknown')
-    expect(stat).toHaveBeenCalledExactlyOnceWith(join(root, '42'))
+    expect(stat).toHaveBeenCalledExactlyOnceWith(posix.join(root, '42'))
   })
 })

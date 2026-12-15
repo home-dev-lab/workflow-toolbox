@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { lanePrivateHost } from './helpers/lane-private-host.mjs'
+import { runnerHost, windowsHost, type HostModel } from './helpers/host-model.mjs'
 
 // The marker publication goes through an injected write/link/rename seam, so a test can cut a write
 // short, let a concurrent writer publish first, or have the OS refuse a step, at an exact point.
@@ -18,12 +19,12 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-function fixture(name = 'worktree') {
+function fixture(name = 'worktree', model: HostModel = runnerHost()) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'lane-marker-publish-')))
   roots.push(root)
   const worktree = join(root, name)
   mkdirSync(worktree)
-  const api = lanePrivateHost(root).load('lib/host/lane-host-dir.mjs')
+  const api = lanePrivateHost(root, {}, model).load('lib/host/lane-host-dir.mjs')
   const host = () => api.laneHostDir!(worktree) as string
   return { root, worktree, api, host, marker: () => join(host(), 'worktree'), staged: () => readdirSync(host()).filter((entry) => entry !== 'worktree') }
 }
@@ -72,6 +73,15 @@ it('publishes the marker where the file system refuses hard links', () => {
   const marker = readFileSync(f.marker(), 'utf8')
   expect(marker.endsWith('\n')).toBe(true)
   expect(isAbsolute(marker.slice(0, -1))).toBe(true)
+  expect(realpathSync.native(marker.slice(0, -1))).toBe(realpathSync.native(f.worktree))
+  expect(f.staged()).toEqual([])
+})
+
+// Node on Windows reports uid 0, mode 0o666 and no getuid; the marker still publishes under the host directory.
+it('publishes the marker on a modelled Windows host', () => {
+  const f = fixture('worktree', windowsHost())
+  f.api.ensureLaneHostDir!(f.worktree)
+  const marker = readFileSync(f.marker(), 'utf8')
   expect(realpathSync.native(marker.slice(0, -1))).toBe(realpathSync.native(f.worktree))
   expect(f.staged()).toEqual([])
 })

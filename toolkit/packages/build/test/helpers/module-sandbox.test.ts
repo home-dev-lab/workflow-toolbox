@@ -20,3 +20,11 @@ it('propagates entry errors and does not share mutable state across sandboxes', 
   expect(first.state).toEqual(['entry']); expect(second.state).not.toBe(first.state)
   expect(() => moduleSandbox({}, {}, () => "throw new Error('entry failed')").load('/fixture/error.mjs')).toThrow('entry failed')
 })
+
+it('takes a file URL as a URL and refuses the drive-letter pathname a Windows file URL leaves', () => {
+  const source = () => 'export const loaded = true'
+  const fixture = fixturePaths()
+  expect(moduleSandbox({}, {}, source).load(fixture.url('entry.mjs')).loaded).toBe(true)
+  const windowsUrl = new URL('file:///D:/a/workflow-toolbox/plugin/bin/lib/host/suite-lock-reservations.mjs')
+  expect(() => moduleSandbox({}, {}, source).load(windowsUrl.pathname)).toThrow(/file URL pathname with a drive letter: \/D:\/a\//)
+})

@@ -8,6 +8,7 @@ import * as util from 'node:util'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { inProcessCli } from './in-process-cli.mjs'
+import { hostProcessFields, runnerHost } from './host-model.mjs'
 
 const bin = new URL('../../../../../plugin/bin/', import.meta.url)
 const builtin = createRequire(import.meta.url)
@@ -21,29 +22,30 @@ function executeModule(file, source, modules, globals) {
   return inProcessCli(file, { source, modules, globals }).exports
 }
 
-export function lanePrivateHost(root, globals = {}) {
+// The fake process takes its platform and getuid from the host model, so they agree with the files production sees.
+export function lanePrivateHost(root, globals = {}, model = runnerHost()) {
   fs.writeFileSync(path.join(root, 'uid-map'), '         0          0 4294967295\n')
   const cache = new Map(), output = { stdout: '', stderr: '' }, emitter = new events.EventEmitter()
   const process = Object.assign(emitter, { env: { HOME: root, WT_LANE_HOST_STATE: path.join(root, 'state') },
-    pid: 4242, ppid: 1, platform: 'linux', argv: ['/node', '/fixture'], execPath: '/node',
-    uptime: () => 0, cwd: () => root, getuid: () => fs.statSync(root).uid, exitCode: 0,
+    pid: 4242, ppid: 1, ...hostProcessFields(model, () => model.fs.statSync(root).uid), argv: ['/node', '/fixture'], execPath: '/node',
+    uptime: () => 0, cwd: () => root, exitCode: 0,
     stdout: Object.assign(new events.EventEmitter(), { write: text => { output.stdout += text; return true } }),
     stderr: Object.assign(new events.EventEmitter(), { write: text => { output.stderr += text; return true } }), exit: unexpected })
-  const adapter = { platform: 'linux', readProcessIdentity: () => ({ status: 'known', startIdentity: 'fixture-birth' }),
+  const adapter = { platform: model.platform, readProcessIdentity: () => ({ status: 'known', startIdentity: 'fixture-birth' }),
     readAvailableMemory: () => ({ mib: 8192, source: 'fixture' }),
     readProcessExecutionState: () => ({ status: 'gone' }), readProcessLiveness: () => ({ status: 'gone' }),
     readProcessGroupLiveness: () => ({ status: 'gone' }), readProcessSnapshot: () => ({ processes: [] }) }
-  const host = { process, output, adapter, cache, sources: new Map(), serial: 0 }
+  const host = { process, output, adapter, cache, sources: new Map(), serial: 0, fs: model.fs }
   const builtins = hostBuiltins(host)
   const load = (name) => loadModule(new URL(name, bin), host, builtins, globals)
   return { ...host, load }
 }
 
 function hostBuiltins(host) {
-  const guardedFs = { ...fs, readFileSync: (file, ...args) => {
-    if (file === '/proc/self/uid_map') return fs.readFileSync(path.join(host.process.env.HOME, 'uid-map'), ...args)
+  const guardedFs = { ...host.fs, readFileSync: (file, ...args) => {
+    if (file === '/proc/self/uid_map') return host.fs.readFileSync(path.join(host.process.env.HOME, 'uid-map'), ...args)
     if (typeof file === 'string' && file.startsWith('/proc/')) return unavailable()
-    return fs.readFileSync(file, ...args)
+    return host.fs.readFileSync(file, ...args)
   } }
   const explicitPath = { ...path, resolve: (...args) => path.resolve(host.process.cwd(), ...args) }
   return { 'node:fs': guardedFs, 'node:path': explicitPath, 'node:url': url, 'node:events': events, 'node:util': util,
@@ -82,7 +84,8 @@ function moduleStub(file, host) {
   if (file.href.endsWith('/host/adapter.mjs')) return { hostAdapter: host.adapter }
   if (file.href.endsWith('/host/lane-sandbox.mjs')) return {
     suiteLockCli: () => '/fixture/wt-suite-lock.mjs',
-    laneUnsandboxedAtStart: () => false, laneWritableForLaunch: () => candidate => Boolean(host.process.env.WT_LANE_SANDBOX_WRITE && candidate.startsWith(host.process.env.WT_LANE_SANDBOX_WRITE)),
+    // Production (lane-sandbox.mjs laneUnsandboxedAtStart): never sandboxed off Linux; on Linux the fixture has bwrap.
+    laneUnsandboxedAtStart: () => host.process.platform !== 'linux', laneWritableForLaunch: () => candidate => Boolean(host.process.env.WT_LANE_SANDBOX_WRITE && candidate.startsWith(host.process.env.WT_LANE_SANDBOX_WRITE)),
   }
   return null
 }

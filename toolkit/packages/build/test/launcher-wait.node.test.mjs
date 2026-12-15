@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, test } from 'node:test'
 import { moduleSandbox } from './helpers/module-sandbox.ts'
+import { hostProcessFields, runnerHost, windowsHost } from './helpers/host-model.mjs'
 import { deadlineCases, runDeadlineCase } from './helpers/lane-wait-deadline-cases.mjs'
 
 const roots = []
@@ -21,26 +22,28 @@ for (const scenario of deadlineCases) {
     assert.deepEqual(result, { status: scenario.status, stdout: scenario.output }, scenario.title)
   })
 }
-function fixture() {
+function fixture(model = runnerHost()) {
   const root = mkdtempSync(path.join(tmpdir(), 'launcher-wait-')); roots.push(root)
   const f = { root, stateRoot: path.join(root, 'host'), poll: 1, timeout: 10, opened: [], stdout: '', stderr: '', status: 0 }
-  return waiterRuntime(f)
+  return waiterRuntime(f, model)
 }
 
-function waiterRuntime(f) {
+// The fake process, its file system and the host adapter describe ONE host (helpers/host-model.mjs): a Linux identity
+// over a Windows file system sends production into ownership checks no Windows stat can pass.
+function waiterRuntime(f, model) {
   const { root } = f
-  const process = { pid: 41, platform: 'linux', getuid: () => fs.statSync(root).uid, env: {},
+  const process = { pid: 41, ...hostProcessFields(model, () => model.fs.statSync(root).uid), env: {},
     argv: ['node', 'waiter', '--launcher-agent', 'first', '--poll', '0.01', '--timeout', '1'],
     get exitCode() { return f.status }, set exitCode(value) { f.status = value },
     stdout: { on() {}, write: text => { f.stdout += text } }, stderr: { on() {}, write: text => { f.stderr += text } } }
-  const io = { ...fs, openSync(file, flags, ...args) {
+  const io = { ...model.fs, openSync(file, flags, ...args) {
     if (/\.(?:tmp|ready)$/.test(String(file))) f.opened.push({ file, flags, mode: args[0] })
-    return fs.openSync(file, flags, ...args)
+    return model.fs.openSync(file, flags, ...args)
   }, writeSync(fd, ...args) {
     if (fd === 1) { if (f.closed) throw new Error('fake EPIPE'); f.stdout += args[0]; return Buffer.byteLength(args[0]) }
-    return fs.writeSync(fd, ...args)
+    return model.fs.writeSync(fd, ...args)
   } }
-  const hostAdapter = { platform: 'linux', readProcessIdentity: () => ({ status: 'known', startIdentity: 'linux:11111111-2222-3333-4444-555555555555:41' }),
+  const hostAdapter = { platform: model.platform, readProcessIdentity: () => ({ status: 'known', startIdentity: 'linux:11111111-2222-3333-4444-555555555555:41' }),
     readProcessExecutionState: () => ({ status: 'alive' }) }
   const sandbox = moduleSandbox({ 'node:fs': io, './adapter.mjs': { hostAdapter },
     './lane-host-dir.mjs': { laneHostStateRoot: () => f.stateRoot } },
@@ -81,7 +84,8 @@ test('persistent acknowledgement does not reannounce an event on the next waiter
   await waitForLauncher('first', { ...f, write: (line) => lines.push(line) })
   assert.deepEqual(lines, ['first event', 'second event'])
   const done = path.join(f.root, 'wt-launcher-events/first/done')
-  assert.equal(statSync(path.join(done, readdirSync(done)[0])).mode & 0o777, 0o600)
+  // Windows file modes carry only the read-only bit (Node fs.chmod: "on Windows only the write permission can be changed").
+  if (process.platform !== 'win32') assert.equal(statSync(path.join(done, readdirSync(done)[0])).mode & 0o777, 0o600)
 })
 
 test('wait budget expires with 125 and no invented completion', async () => {
@@ -102,6 +106,16 @@ test('launcher waiter CLI returns its pending event on stdout', async () => {
   appendLauncherEvent('first', { key: 'one', line: 'LANE exited: runId=fake launcher-agent=first' }, f)
   const result = await runWaiter(f)
   assert.equal(result.status, 0, 'launcher waiter CLI must return on its first pending event')
+  assert.equal(result.stdout, 'LANE exited: runId=fake launcher-agent=first\n')
+  assert.equal(takeLauncherEvent('first', f), null)
+})
+
+test('launcher waiter CLI returns its pending event on a modelled Windows host', async () => {
+  const f = fixture(windowsHost())
+  appendLauncherEvent('first', { key: 'one', line: 'LANE exited: runId=fake launcher-agent=first' }, f)
+  const result = await runWaiter(f)
+  assert.equal(result.stderr, '', 'the Windows branch must not refuse its own event storage')
+  assert.equal(result.status, 0)
   assert.equal(result.stdout, 'LANE exited: runId=fake launcher-agent=first\n')
   assert.equal(takeLauncherEvent('first', f), null)
 })
