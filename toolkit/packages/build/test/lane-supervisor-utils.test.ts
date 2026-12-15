@@ -1,17 +1,38 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+// @ts-expect-error Shared standalone clock helper has no declaration surface.
+import { fixedDate } from './helpers/unit-host-clock.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { argvSummary, laneHardBoundAt, readCurrentSupervision, readCurrentSupervisions, readLogTail, shellQuote, supervisionPaths, supervisionSlots, terminalExit, writeJsonAtomic } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
+import type * as Core from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 // @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+import type * as Host from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+
+let home = '', now = 1_800_000_000_000
+const privateFs = { ...fs, readFileSync: ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+  if (file === '/proc/self/uid_map') throw Object.assign(new Error('fixture has no procfs'), { code: 'ENOENT' })
+  return Reflect.apply(fs.readFileSync, fs, [file, ...args])
+}) as typeof fs.readFileSync }
+const isolated = moduleSandbox({ 'node:fs': privateFs, 'node:os': { userInfo: () => ({ homedir: home }) },
+  'node:child_process': { spawnSync: () => { throw new Error('unexpected child') } } },
+{ process: { env: {}, pid: 4242, platform: 'linux', getuid: () => process.getuid!(), stderr: { on() {}, write() {} } }, Date: fixedDate(() => now++), console })
+const { argvSummary, laneHardBoundAt, readCurrentSupervision, readCurrentSupervisions, readLogTail, shellQuote, supervisionPaths, supervisionSlots, terminalExit, writeJsonAtomic } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/lane-supervisor-core.mjs', import.meta.url))) as typeof Core
+const { laneHostDir } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url))) as typeof Host
 
 const roots: string[] = []
-const tempRoot = () => { const root = mkdtempSync(join(tmpdir(), 'wt-supervisor-utils-')); roots.push(root); return root }
+const tempRoot = () => {
+  const root = mkdtempSync(join(tmpdir(), 'wt-supervisor-utils-')); roots.push(root)
+  home = join(root, 'home'); mkdirSync(home)
+  const worktree = join(root, 'worktree'); mkdirSync(worktree)
+  return worktree
+}
 
 afterEach(() => {
-  for (const root of roots.splice(0)) { rmSync(laneHostDir(root), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }) }
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
 describe('lane supervisor utilities', () => {
