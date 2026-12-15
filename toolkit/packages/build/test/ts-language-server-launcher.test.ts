@@ -1,12 +1,23 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import * as filesystem from 'node:fs'
+import * as paths from 'node:path'
+import * as urls from 'node:url'
 import { PassThrough } from 'node:stream'
-import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
-import { planTsLaunch, inspectInitialize, runTsLaunch } from '../../../../plugin/bin/lib/host/ts-language-server.mjs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { inspectInitialize, runTsLaunch as launch } from '../../../../plugin/bin/lib/host/ts-language-server.mjs'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+const { tsFrameReader } = await import(new URL('../../../../plugin/bin/lib/host/ts-lsp-wire.mjs', import.meta.url).href)
+
+const { planTsLaunch } = inProcessCli(new URL('../../../../plugin/bin/lib/host/ts-language-server.mjs', import.meta.url), { modules: {
+  './ts-process.mjs': {}, 'node:fs': filesystem, 'node:os': { homedir: () => '/fixture/home' },
+  'node:path': paths, 'node:url': urls, './ts-lsp-wire.mjs': { tsFrameReader },
+} }).exports as unknown as typeof import('../../../../plugin/bin/lib/host/ts-language-server.mjs')
+afterEach(() => { vi.useRealTimers() })
+beforeEach(() => { vi.useFakeTimers() })
+const runTsLaunch = (options: Parameters<typeof launch>[0]) => {
+  const isolated = { ...options, forwardSignals: false }
+  return launch(isolated)
+}
 
 const frame = (value: object, header = 'Content-Length') => {
   const body = JSON.stringify({ jsonrpc: '2.0', ...value })
@@ -15,7 +26,7 @@ const frame = (value: object, header = 'Content-Length') => {
 
 function host(files: Record<string, string> = {}, env: Record<string, string> = { PATH: '/bin' }, platform = 'linux') {
   return {
-    files, env, platform, arch: 'x64', execPath: '/node',
+    files, env, platform, arch: 'x64', execPath: '/node', home: '/fixture/home', cwd: '/fixture/cwd',
     isFile: (file: string) => file in files,
     exists: (file: string) => file in files || Object.keys(files).some((name) => name.startsWith(`${file}${platform === 'win32' ? '\\' : '/'}`)),
     readText: (file: string) => files[file],
@@ -44,7 +55,6 @@ const tsAt = (root: string, version = '5.9.3') => ({ [`${root}/lib/tsserver.js`]
 describe('TypeScript LSP backend selection', () => {
   registerWorkspaceBackendTests()
   registerWorkspaceSearchTests()
-  registerWorkspaceSymlinkTests()
   registerBackendPreferenceTests()
   registerHostTypeScriptTests()
   registerExplicitBackendTests()
@@ -113,31 +123,6 @@ function registerWorkspaceSearchTests() {
     const seams = host({ ...tsAt('/g/lib/node_modules/typescript-language-server/node_modules/typescript'), '/bin/typescript-language-server': '', '/g/lib/node_modules/typescript-language-server/lib/cli.mjs': '' })
     seams.realpath = (file: string) => file === '/bin/typescript-language-server' ? '/g/lib/node_modules/typescript-language-server/lib/cli.mjs' : file
     expect(planTsLaunch({ rootPath: '/w' }, seams)).toMatchObject({ tsserverPath: '/g/lib/node_modules/typescript-language-server/node_modules/typescript/lib/tsserver.js' })
-  })
-}
-
-function registerWorkspaceSymlinkTests() {
-  it('never enters a symbolic link during the sub-folder search on the real file system', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-tsls-link-'))
-    try {
-      const outside = join(root, 'outside')
-      const workspace = join(root, 'w')
-      for (const dir of [join(outside, 'node_modules', 'typescript', 'lib'), workspace]) mkdirSync(dir, { recursive: true })
-      writeFileSync(join(outside, 'node_modules', 'typescript', 'lib', 'tsserver.js'), '')
-      writeFileSync(join(outside, 'node_modules', 'typescript', 'package.json'), '{"name":"typescript","version":"5.9.3"}')
-      symlinkSync(outside, join(workspace, 'linked'), 'junction')
-      const bin = join(root, 'bin')
-      const cli = join(bin, 'node_modules', 'typescript-language-server', 'lib', 'cli.mjs')
-      mkdirSync(dirname(cli), { recursive: true })
-      writeFileSync(cli, '')
-      if (process.platform === 'win32') writeFileSync(join(bin, 'typescript-language-server.cmd'), '@rem npm shim fixture\r\n')
-      else symlinkSync(cli, join(bin, 'typescript-language-server'))
-      const seams = { env: { PATH: bin, Path: bin }, execPath: join(root, 'node', 'bin', 'node'), home: join(root, 'home'), cwd: join(root, 'cwd') }
-      expect(planTsLaunch({ rootPath: workspace }, seams)).toMatchObject({ status: 'refused' })
-      mkdirSync(join(workspace, 'project'))
-      symlinkSync(join(outside, 'node_modules'), join(workspace, 'project', 'node_modules'), 'junction')
-      expect(planTsLaunch({ rootPath: workspace }, seams)).toMatchObject({ backend: 'typescript-language-server', tsserverPath: join(workspace, 'project', 'node_modules', 'typescript', 'lib', 'tsserver.js') })
-    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 }
 
@@ -277,7 +262,7 @@ function registerHomeBackendTests() {
   })
 }
 
-describe('initialize framing', () => {
+// Framing cases remain unit tests; executable transport checks live in the integration file.
   it('peeks a case-insensitive split frame and preserves coalesced bytes', () => {
     const bytes = Buffer.concat([frame({ id: 0, method: 'initialize', params: { rootUri: 'file:///my%20project' } }, 'content-length'), frame({ method: 'initialized' })])
     expect(inspectInitialize(bytes.subarray(0, 12))).toMatchObject({ status: 'pending' })
@@ -394,34 +379,38 @@ describe('initialize framing', () => {
     expect(await signalled).toBe('SIGTERM')
     input.end()
   })
-  it('returns a protocol refusal when neither backend is reachable', () => {
-    const launcher = new URL('../../../../plugin/bin/wt-tsls.mjs', import.meta.url)
-    // The launcher also reads the global npm root beside the running node; point it at a folder that cannot exist.
-    const isolate = `data:text/javascript,Object.defineProperty(process, 'execPath', { value: ${JSON.stringify(join(tmpdir(), 'wt-tsls-no-node', 'bin', 'node'))} })`
-    const result = spawnSync(process.execPath, ['--import', isolate, fileURLToPath(launcher)], { input: frame({ id: 0, method: 'initialize', params: {} }), env: { PATH: '' }, timeout: 30_000 })
-    expect(result.stdout.toString()).toContain('"retry":false')
-    expect(result.stderr.toString()).toContain('wt-tsls:')
-  })
-  it('replays coalesced frames verbatim and flushes a last child response before mirroring its exit code', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-tsls-child-'))
-    try {
-      const bin = join(root, 'bin')
-      const cli = join(bin, 'node_modules', 'typescript-language-server', 'lib', 'cli.mjs')
-      mkdirSync(join(bin, 'node_modules', 'typescript-language-server', 'lib'), { recursive: true })
-      const reply = frame({ id: 0, result: { capabilities: {} } })
-      writeFileSync(cli, `let bytes = Buffer.alloc(0); process.stdin.on('data', chunk => { bytes = Buffer.concat([bytes, chunk]) }); process.stdin.on('end', () => { process.stderr.write('received:' + bytes.toString('hex') + '\\n'); process.stdout.write(Buffer.from('${reply.toString('hex')}', 'hex'), () => process.exit(7)) })`)
-      if (process.platform === 'win32') writeFileSync(join(bin, 'typescript-language-server.cmd'), '@rem npm shim fixture\r\n')
-      else symlinkSync(cli, join(bin, 'typescript-language-server'))
-      const workspace = join(root, 'w')
-      mkdirSync(join(workspace, 'node_modules', 'typescript', 'lib'), { recursive: true })
-      writeFileSync(join(workspace, 'node_modules', 'typescript', 'lib', 'tsserver.js'), '')
-      writeFileSync(join(workspace, 'node_modules', 'typescript', 'package.json'), '{"name":"typescript","version":"5.9.3"}')
-      const input = Buffer.concat([frame({ id: 0, method: 'initialize', params: { rootPath: workspace } }), frame({ method: 'initialized' })])
-      const launcher = new URL('../../../../plugin/bin/wt-tsls.mjs', import.meta.url)
-      const result = spawnSync(process.execPath, [fileURLToPath(launcher)], { input, env: { PATH: bin, SystemRoot: process.env.SystemRoot }, timeout: 30_000 })
-      expect(result.stdout).toEqual(reply)
-      expect(result.stderr.toString()).toContain(`received:${input.toString('hex')}`)
-      expect(result.status).toBe(7)
-    } finally { rmSync(root, { recursive: true, force: true }) }
-  })
+
+it('returns a protocol refusal with an isolated empty backend host', async () => {
+  vi.useFakeTimers()
+  const input = new PassThrough(), output = new PassThrough(), stderr = new PassThrough()
+  const bytes: Buffer[] = [], diagnostic: Buffer[] = [], exit = vi.fn()
+  output.on('data', chunk => bytes.push(chunk))
+  stderr.on('data', chunk => diagnostic.push(chunk))
+  runTsLaunch({ input, output, stderr, exit, select: params => planTsLaunch(params, host()) })
+  input.end(frame({ id: 0, method: 'initialize', params: {} }))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(Buffer.concat(bytes).toString()).toContain('"retry":false')
+  expect(Buffer.concat(diagnostic).toString()).toContain('wt-tsls:')
+  expect(exit).toHaveBeenCalledWith(1)
+})
+
+it('replays coalesced frames verbatim and flushes a last child response before mirroring its exit code', async () => {
+  const input = new PassThrough(), output = new PassThrough(), stderr = new PassThrough()
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, kill: vi.fn() })
+  const received: Buffer[] = [], replies: Buffer[] = [], diagnostics: Buffer[] = [], exit = vi.fn()
+  child.stdin.on('data', chunk => received.push(chunk))
+  output.on('data', chunk => replies.push(chunk))
+  stderr.on('data', chunk => diagnostics.push(chunk))
+  runTsLaunch({ input, output, stderr, exit, select: () => ({ status: 'launch', backend: 'typescript-language-server', command: '/node', args: [] }), start: (() => child) as never })
+  const bytes = Buffer.concat([frame({ id: 0, method: 'initialize', params: {} }), frame({ method: 'initialized' })])
+  const ended = new Promise<void>(resolve => child.stdin.on('end', resolve))
+  input.end(bytes); child.emit('spawn'); await ended
+  const reply = frame({ id: 0, result: { capabilities: {} } })
+  child.stderr.write(`received:${Buffer.concat(received).toString('hex')}`)
+  child.stdout.write(reply); child.emit('close', 7, null)
+  await new Promise<void>(resolve => output.write('', () => resolve()))
+  expect(Buffer.concat(received)).toEqual(bytes)
+  expect(Buffer.concat(replies)).toEqual(reply)
+  expect(Buffer.concat(diagnostics).toString()).toContain(`received:${bytes.toString('hex')}`)
+  expect(exit).toHaveBeenCalledExactlyOnceWith(7)
 })

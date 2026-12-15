@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { privateAdoptCli } from './helpers/private-adopt-cli.js'
 // @ts-expect-error dependency-free Node locks are also run directly before the suite
 import { fixLocks, runFixLock } from './helpers/adopt-shim-fix-locks.mjs'
 
@@ -43,13 +44,13 @@ function registry(config: string, entries: object | object[], wrapped = true) {
   writeFileSync(join(config, 'plugins/installed_plugins.json'), JSON.stringify(wrapped ? { plugins } : plugins))
 }
 function install(f: ReturnType<typeof fixture>, ...extra: string[]) {
-  return spawnSync(process.execPath, [INSTALLER, '--set', 'scripts', '--install', '--dir', f.scripts, ...extra], { env: f.env, cwd: f.project, encoding: 'utf8' })
+  return privateAdoptCli(process.execPath, [INSTALLER, '--set', 'scripts', '--install', '--dir', f.scripts, ...extra], { env: f.env, cwd: f.project, encoding: 'utf8' })
 }
 function adopt(f: ReturnType<typeof fixture>) {
   const result = install(f); expect(result.status, result.stdout + result.stderr).toBe(0)
 }
 function check(f: ReturnType<typeof fixture>, strict = true) {
-  return spawnSync(process.execPath, [INSTALLER, '--set', 'scripts', '--check', '--dir', f.scripts, ...(strict ? ['--fail-on-drift'] : [])], { env: f.env, cwd: f.project, encoding: 'utf8' })
+  return privateAdoptCli(process.execPath, [INSTALLER, '--set', 'scripts', '--check', '--dir', f.scripts, ...(strict ? ['--fail-on-drift'] : [])], { env: f.env, cwd: f.project, encoding: 'utf8' })
 }
 function run(f: ReturnType<typeof fixture>, file: string, args: string[] = []) {
   return spawnSync(process.execPath, [join(f.scripts, file), ...args], { env: f.env, cwd: f.project })

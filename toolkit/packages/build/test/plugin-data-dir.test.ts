@@ -1,11 +1,36 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import * as fs from 'node:fs'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, isAbsolute } from 'node:path'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import assert from 'node:assert/strict'
+import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 // @ts-expect-error Standalone plugin helper has no declaration surface.
-import { resolvePluginDataDir } from '../../../../plugin/bin/lib/plugin-data-dir.mjs'
+import * as dataDir from '../../../../plugin/bin/lib/plugin-data-dir.mjs'
+
+const { resolvePluginDataDir } = dataDir
+const process = { execPath: '/fixture/node', env: {} }
+const selftestRoots: string[] = []
+afterEach(() => { for (const root of selftestRoots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+
+function spawnSync(command: string, args: string[], options: { encoding: string; env: { TMPDIR: string } }) {
+  expect(command).toBe('/fixture/node')
+  expect(args).toEqual([join(ROOT, 'plugin/bin/lib/plugin-data-dir.selftest.mjs')])
+  expect(options.encoding).toBe('utf8')
+  selftestRoots.push(options.env.TMPDIR)
+  const result = inProcessCli(pathToFileURL(args[0]!), {
+    modules: { 'node:fs': fs, 'node:assert/strict': { ...assert,
+      deepEqual: (actual: unknown, expected: unknown) => expect(actual).toEqual(expected) }, 'node:path': path,
+      'node:os': { tmpdir: () => options.env.TMPDIR }, './plugin-data-dir.mjs': dataDir },
+    globals: { console: { log: (text: string) => { output += `${text}\n` } } },
+  })
+  return { ...result, stdout: result.stdout + output }
+}
+
+let output = ''
+afterEach(() => { output = '' })
 
 const ROOT = join(import.meta.dirname, '../../../..')
 

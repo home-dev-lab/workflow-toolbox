@@ -10,25 +10,28 @@
 // `null`, or an object without a numeric pct) is said ONCE per run, in words, to be not reported by
 // the probe, and its crossing and reset history is kept, never cleared as if the window were gone.
 // Only a reading with no numeric window at all is DEGRADED.
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { quotaCli, QUOTA_NOW } from './helpers/private-quota-cli.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const WATCH = process.env.WT_QUOTA_WATCH_SCRIPT || join(REPO_ROOT, 'plugin/bin/wt-quota-watch.mjs')
+const WATCH = join(REPO_ROOT, 'plugin/bin/wt-quota-watch.mjs')
+const process = { execPath: '/fixture/node' }
 const TOKEN = 'token-abc123abc123'
-const FUTURE = new Date(Date.now() + 3 * 86_400_000).toISOString()
-const PAST = new Date(Date.now() - 60_000).toISOString()
+const FUTURE = new Date(QUOTA_NOW + 3 * 86_400_000).toISOString()
+const PAST = new Date(QUOTA_NOW - 60_000).toISOString()
 const LOST_WINDOW = { pct: null, pctRaw: null, resets_at: null }
 const CONTRADICTED = { pct: null, pctRaw: 94, resets_at: null }
 const FIVE_HOUR_NOT_REPORTED = 'QUOTA WATCH: the 5-hour window is not reported by the probe'
 const SEVEN_DAY_NOT_REPORTED = 'QUOTA WATCH: the 7-day window is not reported by the probe'
 
 const roots: string[] = []
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(QUOTA_NOW) })
+afterEach(() => vi.useRealTimers())
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -47,70 +50,51 @@ const fixtureToken = (key: string | null) => key && key !== 'login' ? 'fixture-t
  * 'during-cache-read': the login changes while the cache file read is awaited.
  * 'after-cache-check': the login changes right after the first identity read that follows that cache read.
  */
-function identitySwitchPreload(identitySwitch: IdentitySwitch | undefined) {
-  if (!identitySwitch) return ''
-  return `const identitySwitch = ${JSON.stringify(identitySwitch)};
-let armed = false, switched = false;
-const readFile = fsp.readFile, readFileSync = fs.readFileSync;
-fsp.readFile = async function(path, ...args) {
-  const result = await readFile.call(this, path, ...args);
-  if (path === cache && !switched) {
-    if (identitySwitch.when === 'during-cache-read') { switched = true; writeIdentity(identitySwitch.uuid) } else armed = true;
+function identityAdapters(root: string, identitySwitch?: IdentitySwitch) {
+  let armed = false, switched = false
+  const identity = join(root, '.claude.json'), cache = join(root, '.quota-cache.json')
+  const switchIdentity = () => { switched = true; writeIdentity(root, identitySwitch!.uuid) }
+  return {
+    readFileSync: ((file, ...args) => {
+      const result = readFileSync(file, ...args)
+      if (armed && file === identity) { armed = false; switchIdentity() }
+      return result
+    }) as typeof readFileSync,
+    readFile: ((file: string, encoding: BufferEncoding) => {
+      const result = readFileSync(file, encoding)
+      if (identitySwitch && file === cache && !switched) {
+        if (identitySwitch.when === 'during-cache-read') switchIdentity()
+        else armed = true
+      }
+      return result
+    }),
   }
-  return result;
-};
-fs.readFileSync = function(path, ...args) {
-  const result = readFileSync.call(this, path, ...args);
-  if (armed && path === identity) { armed = false; switched = true; writeIdentity(identitySwitch.uuid) }
-  return result;
-};\n`
+}
+
+function writeIdentity(root: string, uuid: string) {
+  writeFileSync(join(root, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: uuid } }))
 }
 
 /** Change real cache/identity files at the watcher's own sleep boundary, without wall-clock races. */
-function sequencePreload(root: string, accountKey: string | null, steps: Step[], identitySwitch?: IdentitySwitch) {
-  const preload = join(root, 'steps.mjs')
-  writeFileSync(preload, `import fs from 'node:fs';
-import fsp from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
-const root = ${JSON.stringify(root)}, steps = ${JSON.stringify(steps)};
-// Built with the platform's own join, as the watcher builds them: compared by string equality below.
-const cache = ${JSON.stringify(join(root, accountKey && accountKey !== 'login' ? `.quota-cache.${accountKey}.json` : '.quota-cache.json'))};
-const identity = ${JSON.stringify(join(root, '.claude.json'))};
-const sleepLog = ${JSON.stringify(join(root, 'sleeps'))};
-const writeIdentity = (uuid) => fs.writeFileSync(identity, JSON.stringify({ oauthAccount: { accountUuid: uuid } }));
-const append = fs.appendFileSync, now = Date.now();
-let cycle = 0, offset = 0;
-Date.now = () => now + offset;
-fs.appendFileSync = function(path, ...args) {
-  const result = append.call(this, path, ...args);
-  if (path !== sleepLog) return result;
-  const step = steps[cycle++] || {};
-  offset += step.advanceMs || 0;
-  if (step.uuid) writeIdentity(step.uuid);
-  if (step.cache === null) fs.rmSync(cache, { force: true });
-  else if (step.cache) fs.writeFileSync(cache, JSON.stringify({ at: Date.now(), data: { configDir: root, accountKey: ${JSON.stringify(accountKey ?? 'login')}, ...step.cache } }));
-  return result;
-};
-${identitySwitchPreload(identitySwitch)}syncBuiltinESMExports();\n`)
-  return `--import=${pathToFileURL(preload).href}`
+function stepAtBoundary(root: string, accountKey: string | null, step: Step, instant: { value: number }) {
+  const cache = join(root, accountKey && accountKey !== 'login' ? `.quota-cache.${accountKey}.json` : '.quota-cache.json')
+  instant.value += step.advanceMs || 0
+  if (step.uuid) writeIdentity(root, step.uuid)
+  if (step.cache === null) rmSync(cache, { force: true })
+  else if (step.cache) writeFileSync(cache, JSON.stringify({ at: instant.value, data: { configDir: root, accountKey: accountKey ?? 'login', ...step.cache } }))
 }
 
 /**
  * A copy of the real watcher that records its event maps (keys AND values) at every sleep boundary.
  * It rewrites only the sleep function's first line, so the poll logic under test is the shipped one.
  */
-function instrumentedWatcher(root: string) {
-  const source = readFileSync(WATCH, 'utf8').replace(/from '(\.[^']+)'/g,
-    (_, specifier: string) => `from ${JSON.stringify(new URL(specifier, pathToFileURL(WATCH)).href)}`)
+function instrumentedWatcher(source: string) {
   const hook = "async function sleep(ms) {\n  appendFileSync(process.env.WT_TEST_SNAPSHOTS, JSON.stringify(Object.fromEntries(['lastPct', 'lastResetsAt', 'fired'].map((key) => [key, [...state[key].entries()]])" +
     "), (_key, value) => (value instanceof Set ? [...value] : value)) + '\\n')"
   const instrumented = source.replace('async function sleep(ms) {', hook)
   if (instrumented === source) throw new Error('the poll-boundary observation seam must be installed')
-  const script = join(root, 'watch-instrumented.mjs')
-  writeFileSync(script, instrumented)
-  return script
+  return instrumented
 }
-const watchScript = (root: string, options: RunOptions) => (options.instrument ? instrumentedWatcher(root) : WATCH)
 const readSnapshots = (root: string) => readFileSync(join(root, 'snapshots'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
 
 /**
@@ -120,25 +104,27 @@ const readSnapshots = (root: string) => readFileSync(join(root, 'snapshots'), 'u
 function runSequence(payloads: Array<Record<string, unknown>>, options: RunOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), 'wt-quota-plan-'))
   roots.push(root)
-  const counter = join(root, 'counter')
-  const probe = join(root, 'probe.mjs')
   const accountKey = options.accountKey === undefined ? TOKEN : options.accountKey
   const identity = accountKey === null ? {} : { accountKey }
-  writeFileSync(probe, `import { readFileSync, writeFileSync } from 'node:fs';
-let n = 0; try { n = Number(readFileSync(${JSON.stringify(counter)}, 'utf8')) } catch {}
-writeFileSync(${JSON.stringify(counter)}, String(n + 1));
-const all = ${JSON.stringify(payloads)};
-const { __uuid, ...payload } = all[Math.min(n, all.length - 1)];
-if (__uuid) writeFileSync(process.env.CLAUDE_CONFIG_DIR + '/.claude.json', JSON.stringify({ oauthAccount: { accountUuid: __uuid } }));
-console.log(JSON.stringify({ configDir: process.env.CLAUDE_CONFIG_DIR, ...${JSON.stringify(identity)}, ...payload }));\n`)
-  if (options.fingerprint) writeFileSync(join(root, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'uuid-fixture' } }))
-  const res = spawnSync(process.execPath, [watchScript(root, options), '--probe', probe, '--poll', String(options.poll ?? 5), '--timeout', '3'], {
-    encoding: 'utf8',
-    timeout: 20_000,
+  if (options.fingerprint) writeIdentity(root, 'uuid-fixture')
+  let count = 0, cycle = 0
+  const instant = { value: QUOTA_NOW }
+  const adapter = identityAdapters(root, options.identitySwitch)
+  const res = quotaCli('wt-quota-watch.mjs', {
+    home: root, args: ['--poll', String(options.poll ?? 5), '--timeout', '3'], now: () => instant.value,
+    probe: (env) => {
+      const { __uuid, ...payload } = payloads[Math.min(count++, payloads.length - 1)]!
+      if (__uuid) writeIdentity(root, String(__uuid))
+      return { configDir: env.CLAUDE_CONFIG_DIR, ...identity, ...payload }
+    },
+    fs: { readFileSync: adapter.readFileSync, appendFileSync: (...args) => {
+      appendFileSync(...args)
+      if (args[0] === join(root, 'sleeps')) stepAtBoundary(root, accountKey, options.steps?.[cycle++] ?? {}, instant)
+    } },
+    promises: { readFile: adapter.readFile as never },
+    source: (file, source) => file === WATCH && options.instrument ? instrumentedWatcher(source) : source,
     env: {
-       ...process.env,
        WT_SESSION_CONFIG_DIR_SET: '1',
-       NODE_OPTIONS: sequencePreload(root, accountKey, options.steps ?? [], options.identitySwitch),
       ANTHROPIC_BASE_URL: '',
       ANTHROPIC_AUTH_TOKEN: '',
       WT_SESSION_ROLE: '',
@@ -149,13 +135,20 @@ console.log(JSON.stringify({ configDir: process.env.CLAUDE_CONFIG_DIR, ...${JSON
       WT_QUOTA_WATCH_TEST_MAX_CYCLES: String(options.cycles ?? payloads.length),
     },
   })
-  const count = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0
   const sleeps = existsSync(join(root, 'sleeps')) ? readFileSync(join(root, 'sleeps'), 'utf8').trim().split('\n').filter(Boolean).map(Number) : []
   return { stdout: res.stdout, status: res.status, count, root, sleeps }
 }
 
 const armedLine = (stdout: string) => stdout.split('\n').find((line) => line.startsWith('QUOTA WATCH ARMED')) ?? ''
 const countOf = (stdout: string, needle: string) => stdout.split('\n').filter((line) => line.includes(needle)).length
+function spawnSync(binary: string, args: string[], settings: { encoding: string }) {
+  expect(binary).toBe(process.execPath)
+  expect(args).toEqual([WATCH, '--help'])
+  expect(settings).toEqual({ encoding: 'utf8' })
+  const home = mkdtempSync(join(tmpdir(), 'wt-quota-help-'))
+  roots.push(home)
+  return quotaCli('wt-quota-watch.mjs', { home, args: ['--help'] })
+}
 
 // The three shapes a window without a numeric percentage takes; none of them is absence.
 const UNREPORTED_SHAPES: Array<[string, unknown]> = [
@@ -337,33 +330,10 @@ describe('point 4: the armed line names the watched windows; a window that turns
 
 /** Live baseline from `live`, then a login-cache reading seeded before the second cycle (which reads the cache first). */
 async function runWithSeededCache(live: Record<string, unknown>, seed: Record<string, unknown>) {
-  const root = mkdtempSync(join(tmpdir(), 'wt-quota-plan-cache-'))
-  roots.push(root)
-  const counter = join(root, 'counter')
-  const probe = join(root, 'probe.mjs')
-  const sleeps = join(root, 'sleeps')
-  const barrier = join(root, 'barrier')
-  writeFileSync(join(root, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'uuid-fixture' } }))
-  writeFileSync(probe, `import { readFileSync, writeFileSync } from 'node:fs';
-let n = 0; try { n = Number(readFileSync(${JSON.stringify(counter)}, 'utf8')) } catch {}
-writeFileSync(${JSON.stringify(counter)}, String(n + 1));
-console.log(JSON.stringify({ configDir: process.env.CLAUDE_CONFIG_DIR, accountKey: 'login', ...${JSON.stringify(live)} }));\n`)
-  writeFileSync(sleeps, '')
-  const child = spawn(process.execPath, [WATCH, '--probe', probe, '--poll', '5', '--timeout', '3'], { env: { ...process.env, WT_SESSION_CONFIG_DIR_SET: '1', ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '', WT_SESSION_ROLE: '', CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CONFIG_DIR: root, WT_QUOTA_WATCH_ALLOW_DUPLICATE: '1', WT_QUOTA_WATCH_TEST_SLEEP_LOG: sleeps, WT_QUOTA_WATCH_TEST_SLEEP_BARRIER: barrier, WT_QUOTA_WATCH_TEST_MAX_CYCLES: '2' } })
-  let stdout = ''
-  child.stdout.on('data', (chunk) => { stdout += chunk })
-  const done = new Promise<number | null>((resolve, reject) => { child.on('error', reject); child.on('close', resolve) })
-  const watcher = watch(sleeps)
-  try {
-    await new Promise<void>((resolve, reject) => {
-      watcher.on('change', () => { if (readFileSync(sleeps, 'utf8').trim() !== '') resolve() })
-      done.then(() => reject(new Error('watcher exited before its sleep barrier')), reject)
-    })
-    writeFileSync(join(root, '.quota-cache.json'), JSON.stringify({ at: Date.now(), data: { configDir: root, accountKey: 'login', accountFingerprint: fingerprint('uuid-fixture'), ...seed } }))
-    writeFileSync(barrier, '')
-    expect(await done).toBe(0)
-    return { stdout, count: Number(readFileSync(counter, 'utf8')) }
-  } finally { watcher.close(); child.kill('SIGKILL') }
+  const result = runSequence([live], { accountKey: 'login', fingerprint: true, cycles: 2,
+    steps: [{ cache: { accountFingerprint: fingerprint('uuid-fixture'), ...seed } }] })
+  expect(result.status).toBe(0)
+  return result
 }
 
 describe('cache requirements survive partial live readings', () => {
@@ -562,26 +532,21 @@ describe('login cache fingerprint provenance', () => {
   }
 })
 
-const BUNDLED_PROBE = join(REPO_ROOT, 'plugin/bin/wt-quota-probe.mjs')
-
 /** The real watcher driving the bundled probe, for a usage endpoint stubbed to answer `body`. */
 function watchWithBundledProbe(body: Record<string, unknown> | Record<string, unknown>[], cycles = 1) {
   const root = mkdtempSync(join(tmpdir(), 'wt-quota-plan-bundled-'))
   roots.push(root)
-  const stub = join(root, 'fetch-stub.mjs')
   const bodies = Array.isArray(body) ? body : [body]
-  writeFileSync(stub, `import { readFileSync, writeFileSync } from 'node:fs';
-globalThis.fetch = async () => {
-  const counter = ${JSON.stringify(join(root, 'fetch-count'))};
-  let n = 0; try { n = Number(readFileSync(counter, 'utf8')) } catch {}
-  writeFileSync(counter, String(n + 1));
-  const bodies = ${JSON.stringify(bodies)};
-  return { ok: true, status: 200, json: async () => bodies[Math.min(n, bodies.length - 1)] };
-};\n`)
-  return spawnSync(process.execPath, [WATCH, '--probe', BUNDLED_PROBE, '--poll', '5', '--timeout', '3'], {
-    encoding: 'utf8',
-    timeout: 20_000,
-    env: { ...process.env, WT_SESSION_CONFIG_DIR_SET: '1', NODE_OPTIONS: `--import=${pathToFileURL(stub).href}`, ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '', WT_SESSION_ROLE: '', CLAUDE_CODE_OAUTH_TOKEN: 'stub-session', CLAUDE_CONFIG_DIR: root, WT_QUOTA_WATCH_TEST_SLEEP_LOG: join(root, 'sleeps'), WT_QUOTA_WATCH_TEST_MAX_CYCLES: String(cycles) },
+  let count = 0
+  return quotaCli('wt-quota-watch.mjs', { home: root, args: ['--poll', '5', '--timeout', '3'],
+    env: { WT_SESSION_CONFIG_DIR_SET: '1', CLAUDE_CODE_OAUTH_TOKEN: 'stub-session', CLAUDE_CONFIG_DIR: root,
+      WT_QUOTA_WATCH_TEST_SLEEP_LOG: join(root, 'sleeps'), WT_QUOTA_WATCH_TEST_MAX_CYCLES: String(cycles) },
+    probe: (env) => {
+      const result = quotaCli('wt-quota-probe.mjs', { home: root, env,
+        fetch: () => ({ ok: true, status: 200, json: () => bodies[Math.min(count++, bodies.length - 1)] }) })
+      expect(result.status).toBe(0)
+      return JSON.parse(result.stdout)
+    },
   }).stdout
 }
 

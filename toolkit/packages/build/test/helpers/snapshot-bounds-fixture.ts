@@ -1,35 +1,24 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { resolve, relative, basename, dirname, join } from 'node:path'
-import { fixtureKey, fixtureRoot } from './fixture-path.js'
+import { fixtureKey } from './fixture-path.js'
 import { readFileSync } from 'node:fs'
 import { moduleSandbox } from './module-sandbox.js'
-import { snapshotMemoryFiles } from './snapshot-memory-files.js'
+import { privateFiles } from './private-files.js'
 import { expect } from 'vitest'
 
 export function snapshotBoundsFixture() {
-  const memory = snapshotMemoryFiles(), { fs } = memory
-  fs.mkdirSync(fixtureRoot)
+  const memory = privateFiles('snapshot-bounds'), { fs, root: fixtureRoot } = memory
   const tracked = new Map<string, string[]>()
   const timers = new Map<number, () => void>()
   let serial = 0
   const spawn = (binary: string, args: string[], options: Record<string, unknown>) => {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true })
-    expect(args[0]).toBe('-C'); assertSpawnOptions(options)
+    expect(args[0]).toBe('-C'); assertSpawnOptions(options, fixtureRoot)
     queueMicrotask(() => emitGit(child, binary, args, tracked))
     return child
   }
-  const execFileSync = fifoCreator(memory)
-  const files = { ...fs, lstatSync: (file: string) => {
-    const stat = fs.lstatSync(file)
-    return memory.entries.get(fixtureKey(file))?.mode === 0o010600 ? { ...stat, isFile: () => false } : stat
-  } }
-  const promises = { ...memory.promises, open: async (file: string, flags: string | number) => {
-    const handle = await memory.promises.open(file, flags) as { stat: () => Promise<unknown> }
-    if (memory.entries.get(fixtureKey(file))?.mode === 0o010600) handle.stat = async () => files.lstatSync(file)
-    return handle
-  } }
-  const modules = { 'node:fs': files, 'node:fs/promises': promises, 'node:child_process': { spawn, execFileSync },
+  const modules = { 'node:fs': fs, 'node:fs/promises': memory.promises, 'node:child_process': { spawn },
     'node:os': { tmpdir: () => fixtureRoot, homedir: () => join(fixtureRoot, 'home') }, 'node:perf_hooks': { performance: { now: () => 0 } } }
   const process = { env: {}, platform: 'linux', cwd: () => fixtureRoot, on: () => {}, once: () => {}, removeListener: () => {} }
   const globals = { process, console, AbortController, AbortSignal, queueMicrotask,
@@ -40,26 +29,18 @@ export function snapshotBoundsFixture() {
     const file = resolve(root, name)
     return moduleSandbox(modules, globals, sourceFile => sourceFile === file ? transform(readFileSync(sourceFile, 'utf8')) : readFileSync(sourceFile, 'utf8')).load(file)
   }
-  return { ...memory, tracked, timers, load: sandbox.load, instrument, root, snapshot: sandbox.load(resolve(root, 'second-opinion-snapshot.mjs')),
+  return { ...memory, rootDirectory: fixtureRoot, tracked, timers, load: sandbox.load, instrument, root, snapshot: sandbox.load(resolve(root, 'second-opinion-snapshot.mjs')),
     budget: sandbox.load(resolve(root, 'admission-snapshot-budget.mjs')) }
 }
 
-function assertSpawnOptions(options: Record<string, unknown>) {
+function assertSpawnOptions(options: Record<string, unknown>, fixtureRoot: string) {
   const env = options.env as Record<string, string>
   expect(options).toEqual({ env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   const config = env.GIT_CONFIG_GLOBAL!
   expect(basename(config)).toBe('config')
-  expect(relative(fixtureRoot, dirname(config))).toMatch(/^wt-snapshot-git-\d+$/)
+  expect(relative(fixtureRoot, dirname(config))).toMatch(/^wt-snapshot-git-[A-Za-z0-9]+$/)
   expect(env).toEqual({ LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config,
     GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' })
-}
-
-function fifoCreator(memory: ReturnType<typeof snapshotMemoryFiles>) {
-  return (binary: string, args: string[]) => {
-    expect(binary).toBe('mkfifo'); expect(args).toHaveLength(1)
-    memory.fs.writeFileSync(args[0]!, '')
-    memory.entries.get(fixtureKey(args[0]!))!.mode = 0o010600
-  }
 }
 
 function emitGit(child: EventEmitter & { stdout: PassThrough; stderr: PassThrough }, binary: string, args: string[], tracked: Map<string, string[]>) {

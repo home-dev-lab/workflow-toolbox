@@ -15,6 +15,15 @@ vi.mock('../../../../plugin/bin/lib/host/platform.mjs', async (original) => ({
   suiteLockBootClock: () => ({ uptimeMs: 1_000_000, bootId: 'fake-boot' }),
 }))
 
+vi.mock('../../../../plugin/bin/lib/host/adapter.mjs', () => ({
+  hostAdapter: { readProcessLiveness: () => ({ status: 'alive' }) },
+}))
+
+vi.mock('../../../../plugin/bin/lib/host/pid-namespace.mjs', () => ({
+  currentPidNamespace: () => 'fake-namespace', processStartTime: () => 1,
+  pidNamespaceHasProcesses: () => true,
+}))
+
 beforeEach(() => {
   vi.useFakeTimers({ now: clock, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
   vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
@@ -104,7 +113,7 @@ it.each(['P0', 'P1'])('a %s light cannot acquire while the fake live holder owns
   const before = readFileSync(join(root, 'lock.d/holder.json'), 'utf8')
   const beforeAcquire = vi.fn()
   const lines: string[] = []
-  await expect(lock.acquireSuiteLock({ root, env: {}, priority, project: 'gamma', size: 'L', light: true,
+  await expect(lock.acquireSuiteLock({ root, cwd: root, env: {}, priority, project: 'gamma', size: 'L', light: true,
     waitS: 0, now: () => Date.now(), platform: 'linux', insideSandbox: false,
     pidNamespace: 'fake-namespace', startTime: 1, processStartTime: () => 1,
     beforeAcquire, onWait: (line: string) => lines.push(line),

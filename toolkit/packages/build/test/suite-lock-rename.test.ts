@@ -1,22 +1,37 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
 // @ts-expect-error plugin runtime module
-import { acquireSuiteLock, operatorReleaseSuiteLock } from '../../../../plugin/bin/lib/suite-lock.mjs'
+import type * as Lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 // @ts-expect-error plugin runtime module
-import { ensureLightCounter, readLightCounter, recordLightGrant, setLockAside } from '../../../../plugin/bin/lib/host/suite-lock-queue.mjs'
+import type * as Queue from '../../../../plugin/bin/lib/host/suite-lock-queue.mjs'
 // @ts-expect-error plugin runtime module
-import { claimJournalRotation } from '../../../../plugin/bin/lib/host/suite-lock-journal-rotation.mjs'
+import type * as Rotation from '../../../../plugin/bin/lib/host/suite-lock-journal-rotation.mjs'
 // @ts-expect-error plugin runtime module
-import { readSavedIdentity, savedIdentitySuffix } from '../../../../plugin/bin/lib/host/suite-lock-saved-identity.mjs'
+import type * as Identity from '../../../../plugin/bin/lib/host/suite-lock-saved-identity.mjs'
+
+let host: ReturnType<typeof suiteLockPrivateHost>
+let acquireSuiteLock: typeof Lock.acquireSuiteLock, operatorReleaseSuiteLock: typeof Lock.operatorReleaseSuiteLock
+let ensureLightCounter: typeof Queue.ensureLightCounter, readLightCounter: typeof Queue.readLightCounter
+let recordLightGrant: typeof Queue.recordLightGrant, setLockAside: typeof Queue.setLockAside
+let claimJournalRotation: typeof Rotation.claimJournalRotation
+let readSavedIdentity: typeof Identity.readSavedIdentity, savedIdentitySuffix: typeof Identity.savedIdentitySuffix
+beforeEach(() => {
+  host = suiteLockPrivateHost(scratch())
+  ;({ acquireSuiteLock, operatorReleaseSuiteLock } = host.load('lib/suite-lock.mjs'))
+  ;({ ensureLightCounter, readLightCounter, recordLightGrant, setLockAside } = host.load('lib/host/suite-lock-queue.mjs'))
+  ;({ claimJournalRotation } = host.load('lib/host/suite-lock-journal-rotation.mjs'))
+  ;({ readSavedIdentity, savedIdentitySuffix } = host.load('lib/host/suite-lock-saved-identity.mjs'))
+})
 
 const roots: string[] = []
 const attempts = 4
 const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'wt-rename-')); roots.push(root); return root }
 const denied = (code: string) => Object.assign(new Error(`rename refused: ${code}`), { code })
 const refusingRename = (code: string) => vi.fn(() => { throw denied(code) })
-const envFor = (root: string) => ({ ...process.env, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' })
+const envFor = (root: string) => ({ HOME: root, WT_SUITE_LOCK_PROJECT: 'fixture', WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' })
 
 function lockFixture(name = 'lock.d') {
   const root = scratch()
@@ -56,9 +71,11 @@ it('persistent EPERM reaches the public acquisition timeout, reports busy, and n
   const rename = refusingRename('EPERM')
   const notices: string[] = []
   const afterLockAside = vi.fn()
-  let now = Date.now()
-  vi.spyOn(Date, 'now').mockImplementation(() => now)
-  rename.mockImplementation(() => { now += 10; throw denied('EPERM') })
+  vi.spyOn(host.globals.Atomics, 'wait').mockReturnValue('timed-out')
+  vi.spyOn(host.globals, 'setTimeout').mockImplementation((callback) => {
+    queueMicrotask(callback); return { cancelled: false, unref() {} }
+  })
+  rename.mockImplementation(() => { host.clock.value += 10; throw denied('EPERM') })
   await expect(acquireSuiteLock({ root: fixture.root, env: envFor(fixture.root), waitS: 0.05, staleS: 0,
     pollMs: 5, insideSandbox: false,
     reclaimRename: rename, afterLockAside, onWait: (line: string) => notices.push(line),
@@ -71,7 +88,7 @@ it('persistent EPERM reaches the public acquisition timeout, reports busy, and n
 
 it('operator removal reports failure and prints the refused rename when no wait callback exists', () => {
   const fixture = lockFixture()
-  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+  const stderr = vi.spyOn(host.process.stderr, 'write').mockReturnValue(true)
   const rename = refusingRename('EPERM')
   expect(operatorReleaseSuiteLock({ root: fixture.root, force: true, reclaimRename: rename }).released).toBe(false)
   expect(rename).toHaveBeenCalledTimes(attempts)
@@ -126,7 +143,7 @@ it('treats only ENOENT as gone and propagates unrelated reclamation errors witho
 it('pauses between every refused rename, never before the first or after the last attempt', () => {
   const fixture = lockFixture()
   const events: string[] = []
-  const wait = vi.spyOn(Atomics, 'wait').mockImplementation((_array, _index, _value, timeout) => {
+  const wait = vi.spyOn(host.globals.Atomics, 'wait').mockImplementation((_array, _index, _value, timeout) => {
     events.push(`pause ${timeout}`)
     return 'timed-out'
   })
@@ -138,13 +155,13 @@ it('pauses between every refused rename, never before the first or after the las
 
 it('publishes the saved identity in the same rename without writing inside the original directory', () => {
   const fixture = lockFixture()
-  const holder = { pid: process.pid, startTime: 123, pidNamespace: 'test-namespace' }
+  const holder = { pid: 4242, startTime: 123, pidNamespace: 'test-namespace' }
   writeFileSync(join(fixture.directory, 'holder.json'), JSON.stringify(holder))
   const rename = vi.fn((source: string, destination: string) => {
     expect(readdirSync(source)).toEqual(['holder.json'])
     const encoded = destination.split('.identity-')[1]
     if (encoded === undefined) throw new Error('saved destination must contain an identity')
-    expect(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))).toEqual([process.pid, 123, 'test-namespace'])
+    expect(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))).toEqual([4242, 123, 'test-namespace'])
     renameSync(source, destination)
   })
   const aside = setLockAside(fixture.directory, { rename })

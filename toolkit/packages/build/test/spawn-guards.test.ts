@@ -1,4 +1,4 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { privatePluginCli } from './helpers/private-plugin-cli.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,10 +9,12 @@ import { channelFalse, channelTrue, readonlyFalse, readonlyTrue, nestedFalse, ne
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BIN = join(REPO_ROOT, 'plugin/bin')
 const roots: string[] = []
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), homedir: () => '/fixture/home' }))
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function fixture(name: string, tools?: string) {
@@ -29,11 +31,11 @@ function fixture(name: string, tools?: string) {
 
 function run(hook: string, payload: unknown, cwd: string) {
   const journal = join(cwd, 'journal')
-  const result = spawnSync(process.execPath, [join(BIN, hook)], {
-    input: JSON.stringify(payload), encoding: 'utf8',
+  const result = privatePluginCli(join(BIN, hook), {
+    input: JSON.stringify(payload), cwd,
     // The journal file is named by ISO week, so the clock is PINNED (WT_GUARD_JOURNAL_NOW): written on
     // 2026-09-06 (W36) this test read `2026-W36.ndjson` from the real clock and went red the next morning.
-    env: { ...process.env, CLAUDE_CONFIG_DIR: join(cwd, 'empty-config'), WT_GUARD_JOURNAL_DIR: journal, WT_GUARD_JOURNAL_NOW: '2026-09-06T12:00:00Z' },
+    env: { CLAUDE_CONFIG_DIR: join(cwd, 'empty-config'), WT_GUARD_JOURNAL_DIR: journal, WT_GUARD_JOURNAL_NOW: '2026-09-06T12:00:00Z' },
   })
   const journalFile = join(journal, '2026-W36.ndjson')
   return { ...result, journal: existsSync(journalFile) ? readFileSync(journalFile, 'utf8') : '' }
@@ -64,6 +66,7 @@ function denies(result: { stdout: string | Buffer | undefined; journal: string }
 }
 
 async function runObserveLaunch(args: unknown): Promise<{ stderr: string; fetchCalls: number }> {
+  observeHost()
   const { main } = await import('../../debugger/src/observe-cli.js')
   let stderr = ''
   const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
@@ -81,6 +84,18 @@ async function runObserveLaunch(args: unknown): Promise<{ stderr: string; fetchC
     stdoutSpy.mockRestore()
     fetchSpy.mockRestore()
   }
+}
+
+function observeHost() {
+  const cwd = fixture('observer', 'Read')
+  const env = { HOME: join(cwd, 'home'), XDG_STATE_HOME: join(cwd, 'state'),
+    CLAUDE_CONFIG_DIR: join(cwd, 'config'), OBSERVE_WEB_AVAILABLE: '0' }
+  const host = process
+  vi.stubGlobal('process', new Proxy(host, { get: (target, key) => {
+    if (key === 'env') return env
+    if (key === 'cwd') return () => cwd
+    return Reflect.get(target, key)
+  } }))
 }
 
 describe('spawn surface warn-only guards', () => {

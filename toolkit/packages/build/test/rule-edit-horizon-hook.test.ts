@@ -1,12 +1,12 @@
-// rule-edit-horizon-hook.test.ts — behavior gate for the PostToolUse signal that
-// makes an ambient-rule edit's session-reload horizon explicit. Drives the REAL
-// hook as a child process against isolated fixture paths, never the real ~/.claude.
+// Execute the complete hook entry with explicit stdin, environment and home doubles.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import fs from 'node:fs'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+import path from 'node:path'
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -22,17 +22,20 @@ function fixture(tag: string) {
   roots.push(root)
   const home = join(root, 'home')
   mkdirSync(home, { recursive: true })
-  return { root, home, env: { ...process.env, HOME: home } }
+  return { root, home, env: { HOME: home } }
 }
 
 function runHook(
   payload: unknown,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = {},
 ): { status: number | null; stdout: string; context: string } {
-  const res = spawnSync(process.execPath, [HOOK], {
-    input: typeof payload === 'string' ? payload : JSON.stringify(payload),
-    encoding: 'utf8',
-    env,
+  const res = inProcessCli(pathToFileURL(HOOK), {
+    env, modules: {
+      'node:fs': { ...fs, readFileSync: (file: unknown, encoding: BufferEncoding) => file === 0
+        ? typeof payload === 'string' ? payload : JSON.stringify(payload)
+        : fs.readFileSync(file as string, encoding) },
+      'node:os': { homedir: () => env.HOME ?? '/fixture/home' }, 'node:path': path,
+    },
   })
   const stdout = (res.stdout ?? '').trim()
   let context = ''

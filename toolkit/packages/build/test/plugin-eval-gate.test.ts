@@ -1,4 +1,10 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import * as url from 'node:url'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+// @ts-expect-error Standalone plugin helper has no declaration surface.
+import { spawnCommand } from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
+import { handleHelpFlag } from '../../../../plugin/bin/lib/cli-help.mjs'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -41,11 +47,26 @@ function withFixture(content: unknown, body: (fixture: string) => void) {
   }
 }
 
+class EvalDate extends Date {
+  static override now() { return 1_767_225_600_000 }
+}
+
+function fixtureClaude(command: string, args: string[], options: unknown) {
+  expect(command).toMatch(/fake-claude\.(?:mjs|cmd)$/)
+  expect(args).toEqual(['plugin', 'eval', './plugin', '--runs', '3', '--ablation', 'none', '--no-publish',
+    '--model', 'haiku', '--json', expect.any(String), '--report', join(REPO_ROOT, '.lane/plugin-eval-report.html')])
+  expect(options).toEqual({ cwd: REPO_ROOT, encoding: 'utf8', stdio: 'inherit', env: expect.any(Object) })
+  const entry = command.replace(/\.cmd$/, '.mjs')
+  return inProcessCli(url.pathToFileURL(entry), { args, modules: { 'node:fs': fs } })
+}
+
 function run(env: NodeJS.ProcessEnv) {
-  return spawnSync(process.execPath, [GATE], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    env: { ...process.env, ...env },
+  return inProcessCli(url.pathToFileURL(GATE), {
+    env,
+    globals: { URL, Date: EvalDate },
+    modules: { 'node:fs': fs, 'node:path': path, 'node:url': url, 'node:process': { platform: 'linux' },
+      'node:child_process': { spawnSync: fixtureClaude }, './lib/cli-help.mjs': { handleHelpFlag },
+      './lib/opencode-skill-fence.mjs': { spawnCommand } },
   })
 }
 
@@ -237,6 +258,24 @@ describe('wt-plugin-eval-gate', () => {
 
       expect(result.status).toBe(2)
       expect(result.stderr).toContain('plugin eval: invalid result')
+    })
+  })
+})
+
+it.each([undefined, ''])('skips without consulting a real environment when the flag is %s', flag => {
+  expect(run({ CLAUDE_CODE_WALNUT_SPIRE: flag })).toMatchObject({
+    status: 0, stdout: 'plugin eval: not run (early access flag absent)\n', stderr: '',
+  })
+})
+
+it.each([
+  ['2025-12-31', 1, 'plugin eval: expected failure declaration expired: boundary (until 2025-12-31)\n'],
+  ['2026-01-01', 0, ''],
+])('checks expiry at the UTC next-day boundary for %s', (until, status, stderr) => {
+  withExpectedFailures(JSON.stringify([{ case: 'boundary', reason: 'test', until }]), expectedFailures => {
+    withFixture(resultFor('boundary', false), fixture => {
+      expect(run({ CLAUDE_CODE_WALNUT_SPIRE: '1', WT_PLUGIN_EVAL_RESULT: fixture,
+        WT_PLUGIN_EVAL_EXPECTED_FAILURES: expectedFailures })).toMatchObject({ status, stderr })
     })
   })
 })

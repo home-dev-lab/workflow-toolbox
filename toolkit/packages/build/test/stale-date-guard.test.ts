@@ -16,7 +16,7 @@
 //   3. a PROVENANCE date is never flagged, at any age
 // All three are required; any one missing means the guard is not done.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { privatePluginCli } from './helpers/private-plugin-cli.js'
 import { mkdtempSync, writeFileSync, rmSync, readdirSync, readFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,6 +29,14 @@ import { scanText } from '../../../../plugin/bin/lib/stale-date-guard-core.mjs'
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const GUARD_CLI = join(REPO_ROOT, 'plugin/bin/wt-stale-date-guard.mjs')
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-stale-date-guard-hook.mjs')
+const process = { execPath: '/fixture/node', env: {} }
+
+function spawnSync(command: string, args: string[], options: { input?: string; encoding: string; env?: NodeJS.ProcessEnv }) {
+  expect(['node', process.execPath]).toContain(command)
+  const cwd = makeTmpDir()
+  return privatePluginCli(args[0]!, { cwd, args: args.slice(1), input: options.input,
+    env: { WT_GUARD_JOURNAL_DIR: options.env?.WT_GUARD_JOURNAL_DIR } })
+}
 
 let tmpDirs: string[] = []
 function makeTmpDir() {

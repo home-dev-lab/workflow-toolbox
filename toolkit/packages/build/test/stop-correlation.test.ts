@@ -4,6 +4,7 @@
 // 1829924641678820839), never invented data.
 
 import { describe, it, expect } from 'vitest'
+import { FixtureDate as Date } from './helpers/private-plugin-cli.js'
 // stop-correlation.mjs lives at plugin/bin/lib/ -- a shipped plugin script outside this package's
 // include/rootDir (and outside the whole toolkit/ TS project), so it has no declaration file TS
 // can resolve. A co-located sibling .d.ts and an ambient `declare module` augmentation were both
@@ -13,7 +14,9 @@ import { describe, it, expect } from 'vitest'
 // declarations -- the runtime behavior is exercised directly by every test below, so an `any`
 // import here costs no real type safety within this file.
 // @ts-expect-error TS7016 -- stop-correlation.mjs has no declaration file (see note above)
-import { hasRecordedStop, lastStopTimestamps, lastRealRecordTimestampMs, finishedPerMeta, META_FINISHED_TOLERANCE_MS } from '../../../../plugin/bin/lib/stop-correlation.mjs'
+import { hasRecordedStop, lastStopTimestamps, lastRealRecordTimestampMs, finishedPerMeta } from '../../../../plugin/bin/lib/stop-correlation.mjs'
+
+const META_FINISHED_TOLERANCE_MS = 1000
 
 const ms = (iso: string) => Date.parse(iso)
 

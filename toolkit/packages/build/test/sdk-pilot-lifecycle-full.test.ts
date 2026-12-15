@@ -1,15 +1,15 @@
 import { readFileSync as readCommittedFile } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { fullLifecycleFixture } from './helpers/full-lifecycle-fixture.js'
-import { fixtureRoot } from './helpers/fixture-path.js'
 const fixture = fullLifecycleFixture(), { fs, process, Date, createLifecycleServer } = fixture
 const execFileSync = fixture.execFileSync, spawnSync = fixture.spawnSync
 const appendFileSync = fs.appendFileSync, existsSync = fs.existsSync, mkdtempSync = fs.mkdtempSync, mkdirSync = fs.mkdirSync
-const readFileSync = (file: string | URL, encoding: string): string => file instanceof URL ? readCommittedFile(file, 'utf8') : String(fs.readFileSync(file, encoding))
+const readFileSync = (file: string | URL, encoding: string): string => file instanceof URL ? readCommittedFile(file, 'utf8') : String(fs.readFileSync(file, encoding as BufferEncoding))
 const rmSync = (file: string, options: Parameters<typeof fs.rmSync>[1] & { maxRetries?: number; retryDelay?: number }) => fs.rmSync(file, options)
 const statSync = fs.statSync, writeFileSync = fs.writeFileSync
-const tmpdir = () => fixtureRoot
+const tmpdir = () => fixture.root
+afterAll(() => fixture.dispose())
 // @ts-expect-error runtime ESM constants are immutable policy values, not host operations
 import { MAX_CRITIC_ROUNDS, MAX_REVIEW_ROUNDS } from '../../../../plugin/bin/lib/lifecycle-state-machine.mjs'
 const phaseLaunchPlan = fixture.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-launch.mjs')).phaseLaunchPlan as (...args: unknown[]) => { executor: string }
@@ -36,6 +36,18 @@ afterEach(() => {
   delete process.env.WT_EDGE_CONFIG
   delete process.env.WT_FULL_CALLS
   delete process.env.WT_FULL_COUNTS
+})
+
+it('stamps gate receipts from the fixture clock despite fractional lane mtimes', async () => {
+  const worktree = root()
+  const lane = join(worktree, '.lane', 'tdd-run.log')
+  writeFileSync(lane, 'lane\n')
+  fs.utimesSync(lane, 1_797_120_000.123456, 1_797_120_000.123456)
+  const log = join(worktree, '.lane', 'typecheck.log')
+  const expected = Date.now() + 20
+  expect(await writePassingGate({ log, root: worktree })).toBe(0)
+  expect(readFileSync(log, 'utf8')).toBe('gate\n')
+  expect(statSync(log).mtimeMs).toBe(expected)
 })
 
   it.each([true, false])('SDK quality plan proof lock: follows the current quality declaration %s', async (declared) => {
@@ -1293,7 +1305,7 @@ async function runCriticRounds(rounds: Array<string[] | null>) {
 }
 async function writePassingGate({ log, root }: { log: string, root: string }) {
   expect(log.startsWith(join(root, '.lane'))).toBe(true)
-  const laneMtime = Math.max(0, ...[...fixture.entries].filter(([name]) => /-run(?:\..+)?\.log$/.test(name)).map(([, entry]) => entry.mtimeMs))
+  const laneMtime = Date.now() // The fixture clock, not a fractional kernel timestamp.
   writeFileSync(log, 'gate\n')
   fs.utimesSync(log, new Date(laneMtime + 20), new Date(laneMtime + 20))
   expect(statSync(log).mtimeMs - laneMtime).toBe(20)

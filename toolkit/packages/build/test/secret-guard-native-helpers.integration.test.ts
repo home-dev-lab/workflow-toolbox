@@ -1,3 +1,4 @@
+// integration: native range writes, inode identity, fsync and concurrent journal appends require real OS processes.
 import { spawn } from 'node:child_process'
 import { access, appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -60,6 +61,15 @@ async function journal(path: string, text: string) {
 }
 
 describe.skipIf(process.platform === 'win32')('POSIX native prompt-storage range helper [requires POSIX inode semantics]', () => {
+  registerPosixRange()
+  registerPosixMismatch()
+  registerPosixIdentity()
+  registerPosixRecordJson()
+  registerPosixRecordIdentity()
+  registerPosixAppend()
+})
+
+function registerPosixRange() {
   it('replaces exact bytes after multi-byte UTF-8 in a file larger than 4 MiB without replacing the file', async () => {
     const root = await fixture('range')
     const path = join(root, 'prompt.jsonl')
@@ -85,6 +95,9 @@ describe.skipIf(process.platform === 'win32')('POSIX native prompt-storage range
     expect(finalIdentity.ino).toBe(identity.ino)
   }, 60_000) // The fsync-heavy native proof can exceed Vitest's 20s default on loaded CI disks.
 
+}
+
+function registerPosixMismatch() {
   it('refuses an expected-bytes mismatch without writing', async () => {
     const root = await fixture('mismatch')
     const path = join(root, 'prompt.jsonl')
@@ -97,6 +110,9 @@ describe.skipIf(process.platform === 'win32')('POSIX native prompt-storage range
     expect(await readFile(path)).toEqual(before)
   })
 
+}
+
+function registerPosixIdentity() {
   it('refuses a replacement file by inode without writing to it', async () => {
     const root = await fixture('identity')
     const path = join(root, 'prompt.jsonl')
@@ -113,6 +129,9 @@ describe.skipIf(process.platform === 'win32')('POSIX native prompt-storage range
     expect(await readFile(path)).toEqual(before)
   })
 
+}
+
+function registerPosixRecordJson() {
   it('refuses a supplied record range whose replacement would leave unparsable JSON, and accepts the bare byte contract', async () => {
     const root = await fixture('record-json')
     const path = join(root, 'prompt.jsonl')
@@ -127,6 +146,9 @@ describe.skipIf(process.platform === 'win32')('POSIX native prompt-storage range
     expect(await readFile(path)).toEqual(before)
   })
 
+}
+
+function registerPosixRecordIdentity() {
   it('refuses a same-size same-prefix JSONL record carrying a different tool_use id', async () => {
     const root = await fixture('record-identity')
     const path = join(root, 'prompt.jsonl')
@@ -146,6 +168,9 @@ describe.skipIf(process.platform === 'win32')('POSIX native prompt-storage range
     expect(await readFile(path)).toEqual(changed)
   })
 
+}
+
+function registerPosixAppend() {
   it('never loses an append racing the range operation', async () => {
     const root = await fixture('append-race')
     const path = join(root, 'prompt.jsonl')
@@ -168,7 +193,7 @@ describe.skipIf(process.platform === 'win32')('POSIX native prompt-storage range
       replacement.toString('hex'),
     ]).toContain(after.subarray(before.length - expected.length, before.length).toString('hex'))
   })
-})
+}
 
 type WriteInterception = (path: string) => Promise<void>
 
@@ -198,6 +223,16 @@ async function windowsScrub(config: string, raw: string, token: string, beforeWr
 }
 
 describe.skipIf(process.platform !== 'win32')('Windows native prompt-storage range helper [requires native Windows PowerShell]', () => {
+  registerWindowsRecordIdentity()
+  registerWindowsRecordWrite()
+  registerWindowsBareWrite()
+  registerWindowsNative()
+  registerWindowsMismatch()
+  registerWindowsIdentity()
+  registerWindowsAppend()
+})
+
+function registerWindowsRecordIdentity() {
   it('refuses a same-size same-prefix JSONL record carrying a different tool_use id', async () => {
     const config = await fixture('windows-record-identity')
     const path = join(config, 'history.jsonl')
@@ -218,6 +253,9 @@ describe.skipIf(process.platform !== 'win32')('Windows native prompt-storage ran
     expect(await readFile(path)).toEqual(changed)
   })
 
+}
+
+function registerWindowsRecordWrite() {
   it('writes a record carrying the matching tool_use id', async () => {
     const config = await fixture('windows-record-write')
     const path = join(config, 'history.jsonl')
@@ -240,6 +278,9 @@ describe.skipIf(process.platform !== 'win32')('Windows native prompt-storage ran
     expect(after.subarray(offset + Buffer.byteLength(raw))).toEqual(before.subarray(offset + Buffer.byteLength(raw)))
   })
 
+}
+
+function registerWindowsBareWrite() {
   it('writes a bare range with empty record arguments through the host argv shape', async () => {
     const config = await fixture('windows-bare-write')
     const path = join(config, 'history.jsonl')
@@ -261,6 +302,9 @@ describe.skipIf(process.platform !== 'win32')('Windows native prompt-storage ran
     expect(after.subarray(offset + expected.length)).toEqual(before.subarray(offset + expected.length))
   })
 
+}
+
+function registerWindowsNative() {
   it('uses the host argv builder for an exact in-place write on a large UTF-8 file and treats punctuation as data', async () => {
     const parent = await fixture('windows-native')
     const config = join(parent, 'config with spaces;New-Item injected;#')
@@ -285,6 +329,9 @@ describe.skipIf(process.platform !== 'win32')('Windows native prompt-storage ran
     await expect(access(join(config, 'injected'))).rejects.toThrow()
   }, 60_000) // PowerShell opens and fsyncs the same 4 MiB proof as the POSIX helper above.
 
+}
+
+function registerWindowsMismatch() {
   it('refuses an expected-bytes mismatch without overwriting the changed bytes', async () => {
     const config = await fixture('windows-mismatch')
     const path = join(config, 'history.jsonl')
@@ -299,6 +346,9 @@ describe.skipIf(process.platform !== 'win32')('Windows native prompt-storage ran
     expect(await readFile(path, 'utf8')).toContain(changed)
   })
 
+}
+
+function registerWindowsIdentity() {
   it('refuses a replaced file without writing to the new identity', async () => {
     const config = await fixture('windows-identity')
     const path = join(config, 'history.jsonl')
@@ -314,6 +364,9 @@ describe.skipIf(process.platform !== 'win32')('Windows native prompt-storage ran
     expect(await readFile(path, 'utf8')).toBe(replacementFile)
   })
 
+}
+
+function registerWindowsAppend() {
   it('preserves an append that lands between the host check and PowerShell write', async () => {
     const config = await fixture('windows-append')
     const path = join(config, 'history.jsonl')
@@ -324,7 +377,7 @@ describe.skipIf(process.platform !== 'win32')('Windows native prompt-storage ran
     expect(await readFile(path, 'utf8')).not.toContain('raw-secret')
     expect(await readFile(path, 'utf8')).toContain(marker)
   })
-})
+}
 
 describe('native journal append helper', () => {
   it('loses neither of two concurrent appends', async () => {

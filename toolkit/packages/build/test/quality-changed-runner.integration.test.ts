@@ -1,3 +1,4 @@
+// Integration: the fixture loader must restore the actual process environment and console after dynamic import.
 import { expect, it } from 'vitest'
 import { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

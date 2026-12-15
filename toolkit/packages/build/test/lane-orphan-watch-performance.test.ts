@@ -165,7 +165,9 @@ it('refuses a state root inside a swept worktree or a marked lane worktree', () 
 async function windowsHostReader() {
   const adapter = new URL('../../../test-support/in-process-plugin.mjs', import.meta.url)
   const { virtualPath } = await import('../../../test-support/virtual-path.mjs')
-  const { builtin } = sourceFunctions(adapter, ['builtin'], { path: win32, virtualPath, pluginRoot: '' })
+  const { builtin } = sourceFunctions(adapter, ['builtin', 'contextPath'], {
+    virtualPath: (cwd: () => string, root: string) => virtualPath(cwd, root, win32), pluginRoot: '',
+  })
   const path = builtin('path', { process: { cwd: () => '/virtual' } })
   const reader = await isolatedModule(new URL('../../../../plugin/bin/lib/host/lane-watch-records.mjs', import.meta.url), {
     'node:path': path, 'node:fs': files,

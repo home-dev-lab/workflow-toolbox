@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+// @ts-expect-error shared JavaScript module loader has no declaration
+import { fixedDate, importPlugin } from '../../../test-support/in-process-plugin.mjs'
+import * as fs from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const EXPIRY = join(REPO_ROOT, 'plugin/bin/lib/queue-gate-marker-expiry.mjs')
 const roots: string[] = []
+const Date = fixedDate(1_800_000_000_000)
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
@@ -29,20 +32,15 @@ function marker(dir: string, name: string, record: unknown) {
   return file
 }
 
-function invokeHelper(action: 'scan' | 'one', args: unknown, throwUnlink = false) {
-  const program = `import { expireMarker, expireOwnedMarkers } from ${JSON.stringify(pathToFileURL(EXPIRY).href)};
-const { action, args, throwUnlink } = JSON.parse(process.env.WT_MARKER_TEST);
-const options = { ...(args.options || {}), ...(throwUnlink ? { unlinkSync: () => { throw new Error('read-only directory') } } : {}) };
-const result = action === 'scan'
-  ? expireOwnedMarkers(args.dir, args.kinds, args.now, options)
-  : expireMarker(args.kind, args.file, args.now, options);
-process.stdout.write(JSON.stringify({ ...result, error: result.error?.message }));`
-  const run = spawnSync(process.execPath, ['--input-type=module', '--eval', program], {
-    encoding: 'utf8',
-    env: { ...process.env, WT_MARKER_TEST: JSON.stringify({ action, args, throwUnlink }) },
-  })
-  if (run.status !== 0) throw new Error(run.stderr)
-  return JSON.parse(run.stdout) as { expired: boolean; removed: boolean; unknown: string[]; error?: string }
+function invokeHelper(action: 'scan' | 'one', args: Record<string, unknown>, throwUnlink = false) {
+  const { expireMarker, expireOwnedMarkers } = importPlugin(EXPIRY, { realFilesystem: true, fs })
+  const options = { ...(args.options as object), ...(throwUnlink ? { unlinkSync: () => {
+    throw Object.assign(new Error('read-only directory'), { code: 'EACCES' })
+  } } : {}) }
+  const result = action === 'scan'
+    ? expireOwnedMarkers(args.dir, args.kinds, args.now, options)
+    : expireMarker(args.kind, args.file, args.now, options)
+  return { ...result, error: result.error?.message }
 }
 
 describe('wt-queue-gate marker expiry', () => {
@@ -93,4 +91,20 @@ describe('wt-queue-gate marker expiry', () => {
     expect(existsSync(queue)).toBe(false)
     expect(existsSync(mandate)).toBe(true)
   })
+})
+
+it.each([
+  ['queue', 'queue-boundary.json', 'at', 7_200_000],
+  ['mandate', 'engine-boundary.json', 'declaredAtMs', 28_800_000],
+  ['cooldown', 'session-boundary-123456789abc.json', 'lastBlockedAt', 2_700_000],
+] as const)('%s expires strictly after its default window at two clock origins', (kind, name, field, window) => {
+  const { dir } = stateDir()
+  for (const origin of [100_000_000, 200_000_000]) {
+    const file = marker(dir, name, { [field]: origin, open: 1, next: 'next', sessionId: 'session' })
+    expect(invokeHelper('one', { kind, file, now: origin + window - 1 })).toEqual({ expired: false, removed: false, error: undefined })
+    expect(invokeHelper('one', { kind, file, now: origin + window })).toEqual({ expired: false, removed: false, error: undefined })
+    expect(existsSync(file)).toBe(true)
+    expect(invokeHelper('one', { kind, file, now: origin + window + 1 })).toEqual({ expired: true, removed: true, error: undefined })
+    expect(existsSync(file)).toBe(false)
+  }
 })

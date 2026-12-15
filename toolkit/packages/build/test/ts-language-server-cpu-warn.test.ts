@@ -4,9 +4,12 @@ import { PassThrough } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { frame } from './helpers/ts-watch-fixture.js'
+const frame = (value: object) => {
+  const body = JSON.stringify({ jsonrpc: '2.0', ...value })
+  return Buffer.from(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
+}
 
-const plugin = process.env.WT_TSLS_CPU_TEST_ROOT ?? fileURLToPath(new URL('../../../../plugin/', import.meta.url))
+const plugin = fileURLToPath(new URL('../../../../plugin/', import.meta.url))
 const url = (name: string) => pathToFileURL(join(plugin, `bin/lib/host/${name}.mjs`)).href
 const { monitorTsserverCpu } = await import(url('ts-cpu-watchdog'))
 const { runTsLaunch } = await import(url('ts-language-server'))
@@ -18,6 +21,7 @@ const sample = (cpuMs: number, family = false) => ({ status: 'measured', parent,
 
 function fixture(family = false, censusPending = false) {
   vi.useFakeTimers()
+  vi.setSystemTime(0)
   const input = new PassThrough(), output = new PassThrough(), stderr = new PassThrough()
   const kill = vi.fn(() => { expect.fail('CPU supervision must never signal a process') })
   const child = Object.assign(new EventEmitter(), { pid: 10, exitCode: null, kill,
@@ -30,7 +34,7 @@ function fixture(family = false, censusPending = false) {
   const readFamily = vi.fn(async (): Promise<ReturnType<typeof sample> | { status: string; reason: string }> => sample(Date.now() * 1.5, family))
   const exit = vi.fn(() => output.end()), exitSignal = vi.fn(() => output.end())
   output.on('data', (chunk: Buffer) => bytes.push(chunk))
-  runTsLaunch({ input, output, stderr, exit, exitSignal,
+  runTsLaunch({ input, output, stderr, exit, exitSignal, forwardSignals: false,
     select: () => ({ status: 'launch', backend: 'typescript-language-server', command: '/fake', args: [] }), start: () => child })
   input.write(frame({ id: 1, method: 'initialize', params: {} })); child.emit('spawn')
   child.stdout.write(frame({ id: 1, result: { capabilities: {} } }))

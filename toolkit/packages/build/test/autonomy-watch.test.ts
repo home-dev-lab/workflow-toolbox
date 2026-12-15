@@ -1,28 +1,28 @@
-import { spawn, spawnSync, type ChildProcess } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
+import * as fs from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import path, { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createContext, runInContext } from 'node:vm'
+import ts from 'typescript'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const WATCH = join(REPO_ROOT, 'plugin/bin/wt-autonomy-watch.mjs')
 const MONITORS_JSON = join(REPO_ROOT, 'plugin/monitors/monitors.json')
 
 const roots: string[] = []
-const laneProcesses: ChildProcess[] = []
+const laneProcesses = new Map<number, string>()
+const process = { env: {} as NodeJS.ProcessEnv, platform: 'linux' }
+class Date extends globalThis.Date {
+  constructor(value: string | number = 1_800_000_000_000) { super(value) }
+  static override now() { return 1_800_000_000_000 }
+}
 
-afterEach(async () => {
-  const children = laneProcesses.splice(0)
-  for (const child of children) {
-    try {
-      child.kill('SIGKILL')
-    } catch {
-      // already dead
-    }
-  }
-  await Promise.all(children.map((child) => child.exitCode !== null ? Promise.resolve() : new Promise<void>((resolve) => child.once('exit', () => resolve()))))
+afterEach(() => {
+  laneProcesses.clear()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -42,46 +42,46 @@ function touch(filePath: string, mtimeMs: number, contents = '{}\n'): void {
   utimesSync(filePath, t, t)
 }
 
-async function waitForLane(child: ChildProcess, args0: string): Promise<void> {
-  const deadline = Date.now() + 15_000
-  let observed = ''
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`lane ${child.pid} exited before becoming observable as ${args0}`)
-    }
-    try {
-      observed = readFileSync(`/proc/${child.pid}/cmdline`, 'utf8').split('\0')[0] ?? ''
-      if (observed === args0) return
-    } catch {
-      // /proc may not be readable yet; only the observed argv permits progress.
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, 10))
-  }
-  throw new Error(`lane ${child.pid} was not observable as ${args0} before the deadline (last argv0: ${observed})`)
+async function launchLane(args0: string, cwd: string, holdStartup = false): Promise<number> {
+  expect(args0).toBe('opencode run')
+  if (holdStartup) await Promise.resolve()
+  const pid = 900 + laneProcesses.size
+  laneProcesses.set(pid, cwd)
+  return pid
 }
 
-async function launchLane(args0: string, cwd: string, holdStartup = false): Promise<number> {
-  // Keep the name out of bash's argv: pgrep -f must observe the actual lane,
-  // rather than matching the shell command that will eventually launch it.
-  const command = `${holdStartup ? 'read -r; ' : ''}exec -a "$WT_TEST_LANE_ARGV0" sleep 30`
-  const child = spawn('bash', ['-lc', command], {
-    cwd,
-    detached: true,
-    stdio: [holdStartup ? 'pipe' : 'ignore', 'ignore', 'ignore'],
-    env: { ...process.env, HOME: cwd, WT_TEST_LANE_ARGV0: args0 },
-  })
-  child.unref()
-  if (!child.pid) throw new Error('lane did not start')
-  laneProcesses.push(child)
-  if (holdStartup) {
-    // An event-loop barrier, not a sleep: a premature synchronous runWatch
-    // prevents this release until after its /proc scan has finished.
-    setImmediate(() => {
-      if (!child.killed) child.stdin?.end('\n')
-    })
+const watchSource = ts.transpileModule(readFileSync(WATCH, 'utf8').replace(/^#![^\n]*\n/, ''), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText
+
+function watchImports(runtime: object, cwd: string) {
+  const files = { ...fs }
+  for (const method of ['existsSync', 'mkdirSync', 'readFileSync', 'readdirSync', 'rmSync', 'statSync', 'writeFileSync', 'realpathSync', 'unlinkSync'] as const) {
+    Object.assign(files, { [method]: (file: string, ...args: unknown[]) => Reflect.apply(fs[method], fs, [path.resolve(cwd, file), ...args]) })
   }
-  await waitForLane(child, args0)
-  return child.pid
+  const procfs = {
+    readProcessStat: (pid: number, encoding: string) => {
+      expect([pid, encoding]).toEqual([41, 'utf8'])
+      return '41 (watcher) S 1'
+    },
+    readWorkingDirectory: (pid: number) => {
+      const directory = laneProcesses.get(pid)
+      if (!directory) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
+      return directory
+    },
+  }
+  const modules = { 'node:fs': files, 'node:path': { ...path, resolve: (...args: string[]) => path.resolve(cwd, ...args) },
+    'node:os': { homedir: () => cwd },
+    'node:child_process': { execFileSync: (command: string, args: string[], options: object) => {
+      expect(command).toBe('pgrep')
+      expect(options).toEqual({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      expect(args[0]).toBe('-f')
+      expect(args).toHaveLength(2)
+      return args[1] === 'opencode run' ? [...laneProcesses.keys()].join('\n') : ''
+    } }, './lib/host/procfs.mjs': { hostProcfs: procfs }, './lib/service-flag.mjs': { isServiceDegraded: () => false } }
+  const sandbox = moduleSandbox(modules, { process: runtime, Date })
+  return (name: string) => name in modules ? modules[name as keyof typeof modules]
+    : name.startsWith('.') ? sandbox.load(resolve(REPO_ROOT, 'plugin/bin', name)) : { createHash }
 }
 
 function scaffold(tag: string) {
@@ -152,12 +152,7 @@ function runWatch(
   extraArgs: string[] = [],
   cwd?: string,
 ): { status: number | null; stdout: string; stderr: string; armed: string } {
-  const res = spawnSync(process.execPath, [WATCH, '--once', '--project', projectDir, ...extraArgs], {
-    encoding: 'utf8',
-    env,
-    timeout: 10_000,
-    cwd,
-  })
+  const res = executeWatch(projectDir, env, extraArgs, cwd ?? projectDir)
   // The watcher now writes ONE unconditional banner at arming, on the same stream as its wakes.
   // It is split out here rather than folded into `stdout` so that every silence assertion below
   // keeps asserting exactly what it always asserted — "no WAKE was emitted" — instead of being
@@ -172,6 +167,40 @@ function runWatch(
     armed,
   }
 }
+
+function executeWatch(projectDir: string, env: NodeJS.ProcessEnv, args: string[], cwd: string, projectArg = true) {
+  const res = { status: 0, stdout: '', stderr: '' }
+  const exit = new Error('fixture exit')
+  const runtime = { env, argv: ['node', WATCH, '--once', ...(projectArg ? ['--project', projectDir] : []), ...args], pid: 41, platform: 'linux',
+    cwd: () => cwd, exit: (code: number) => { res.status = code; throw exit },
+    stdout: { on: () => {}, write: (value: string) => { res.stdout += value } },
+    stderr: { write: (value: string) => { res.stderr += value } } }
+  const realm = createContext({ require: watchImports(runtime, cwd), process: runtime, Date, exports: {},
+    done: false, failure: undefined }, { microtaskMode: 'afterEvaluate' })
+  runInContext(`(async () => { ${watchSource}\n })().then(() => { done = true }, error => { failure = error; done = true })`, realm, { filename: WATCH })
+  if (realm.failure !== undefined && realm.failure !== exit) throw realm.failure
+  expect(realm.done, 'single-poll entry must complete without host timers').toBe(true)
+  return res
+}
+
+describe('watch entry uses isolated runtime defaults', () => {
+  it.each([undefined, ''])('resolves config/state HOME fallback and cwd when overrides are %j', (empty) => {
+    const s = scaffold('default-home')
+    const config = join(s.root, '.claude'), state = join(s.root, '.local/state/wt-queue-gate')
+    const transcript = join(config, 'projects', projectSlug(s.root), `${s.sessionId}.jsonl`)
+    mkdirSync(path.dirname(transcript), { recursive: true }); mkdirSync(state, { recursive: true })
+    touch(transcript, Date.now() - 20 * 60_000)
+    writeMandate(join(state, `engine-${projectSlug(s.root)}.json`), s.sessionId, Date.now() - 60_000)
+    const slug = `${s.root.replace(/[^A-Za-z0-9]/g, '-').slice(0, 120)}-${createHash('sha1').update(s.root).digest('hex').slice(0, 12)}`
+    writeQueue(join(state, `queue-${slug}.json`), { at: Date.now(), open: 1, next: 'default-root' })
+    const result = executeWatch(s.root, { CLAUDE_CODE_SESSION_ID: s.sessionId, CLAUDE_CONFIG_DIR: empty,
+      XDG_STATE_HOME: empty, WT_AUTONOMY_WATCH_STATE_DIR: empty, WT_AUTONOMY_WATCH_TEST_NOW_MS: 'not-a-number',
+      WT_AUTONOMY_WATCH_LANE_PATTERNS: 'definitely-no-match' }, [], s.root, false)
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('AUTONOMY WAKE: idle session with mandate, 1 open, next: default-root')
+    expect(existsSync(join(state, `autonomy-watch-${s.sessionId}.json`))).toBe(true)
+  })
+})
 
 describe('wt-autonomy-watch', () => {
   it('relay sessions print the skip line and leave the state directory empty', () => {

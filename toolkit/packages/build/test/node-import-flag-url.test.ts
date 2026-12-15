@@ -310,7 +310,7 @@ describe('node --import / --loader arguments are URLs', () => {
     // Witnesses: files known to spawn with --import; a scan that misses them scanned nothing.
     expect(seen).toEqual(expect.arrayContaining([
       'toolkit/packages/build/test/pilot-decision-store.test.ts',
-      'toolkit/packages/build/test/quota-probe-token.test.ts',
+      'toolkit/packages/build/test/admission-snapshot.test.ts',
       'toolkit/packages/build/test/service-watch.test.ts',
       'plugins/wt-rules-on-demand/test/store-join.test.mjs',
     ]))

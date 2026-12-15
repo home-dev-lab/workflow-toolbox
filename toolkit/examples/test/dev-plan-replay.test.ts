@@ -13,8 +13,8 @@ interface Recording {
   input: { goal: string; areas: string[]; projectDir: string }
   agents: Record<string, unknown>
 }
-const fixturePath = process.env.DEV_PLAN_REPLAY_FIXTURE ??
-  new URL('./fixtures/dev-plan-zero-survivors.replay.json', import.meta.url)
+// The recording is a committed input, never a path selected by the host environment.
+const fixturePath = new URL('./fixtures/dev-plan-zero-survivors.replay.json', import.meta.url)
 const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as Recording
 const candidates = Object.entries(fixture.agents)
   .filter(([label]) => /^planAndExecute:work:\d+$/.test(label))
