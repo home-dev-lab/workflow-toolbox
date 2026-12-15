@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 const here = dirname(fileURLToPath(import.meta.url))
 // `Date.now() - <name>` is a wall-clock offset (a file age, a seeded stamp), not a measured interval, for these names.
@@ -26,11 +26,14 @@ it('suite-lock tests measure elapsed intervals on the monotonic clock', () => {
 })
 
 it('the monotonic clock ignores a wall-clock step back that shrinks a Date.now() interval', () => {
-  const realNow = Date.now
-  const startWall = realNow(); const startMono = performance.now()
-  Date.now = () => realNow() - 900
+  vi.useFakeTimers({ now: 1_797_120_000_000, toFake: ['Date', 'performance'] })
+  const startWall = Date.now(); const startMono = performance.now()
+  vi.advanceTimersByTime(25)
+  vi.setSystemTime(Date.now() - 900)
   try {
     expect(Date.now() - startWall).toBeLessThan(0)
     expect(performance.now() - startMono).toBeGreaterThanOrEqual(0)
-  } finally { Date.now = realNow }
+    expect(Date.now() - startWall).toBe(-875)
+    expect(performance.now() - startMono).toBe(25)
+  } finally { vi.useRealTimers() }
 }, 5000)
