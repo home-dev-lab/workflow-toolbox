@@ -1,4 +1,4 @@
-// Locks the RESOLUTION side of the portable spawn (cross-OS I3, review finding):
+// Integration: verifies the installed tsx package's real exports map and executable file.
 // spawnServer runs `node + require.resolve('tsx/cli')` — the exec path is not
 // exercised by unit tests (it drives a real child process), so THIS test at least
 // pins that the resolved entry exists in the current checkout. A tsx major bump
