@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it as vitestIt, vi as vitestVi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { isAbsolute } from 'node:path'
@@ -10,6 +10,55 @@ import { createAccountGate } from '../../../../plugin/bin/lib/sdk-account-check.
 import { pilotDecisionCommand } from '../../../../plugin/bin/lib/host/pilot-decision-store.mjs'
 
 const parent = 'test-parent [abc123]'
+const process = { execPath: '/runtime/node' }
+const vi = { ...vitestVi, waitFor: async (assertion: () => unknown) => {
+  for (let turn = 0; turn < 1_000; turn++) {
+    try { return assertion() } catch (error) {
+      if (turn === 999) throw error
+      await vitestVi.advanceTimersByTimeAsync(0)
+    }
+  }
+} }
+beforeEach(() => vi.useFakeTimers({ now: 1_800_000_000_000 }))
+afterEach(() => vi.useRealTimers())
+
+const clockDrivenCases = [
+  'aborts even a permanently hung iterator at its cap',
+  'drains delayed consumers serially and counts usage after timeout and finish abort',
+  'keeps the timeout outcome when an account verdict arrives during the drain',
+  'queues unique requests serially without retrying and aborts pending work at run end',
+  'lets a held notice during the abort drain supersede earlier transport acceptance',
+  'preserves the correlated outcome across %s then %s',
+  'denies a send during the abort drain on %s',
+]
+
+async function driveClock(test: (...args: unknown[]) => unknown, args: unknown[]) {
+  let settled = false
+  const running = Promise.resolve().then(() => test(...args)).finally(() => { settled = true })
+  void running.catch(() => {})
+  while (!settled) {
+    await vi.advanceTimersByTimeAsync(0)
+    if (!settled) await vi.advanceTimersToNextTimerAsync()
+  }
+  await running
+}
+
+function testRegistrar(register: typeof vitestIt) {
+  return new Proxy(register, {
+    apply(target, receiver, args) {
+      if (clockDrivenCases.includes(args[0])) {
+        const test = args[1]
+        args[1] = (...values: unknown[]) => driveClock(test, values)
+      }
+      return Reflect.apply(target, receiver, args)
+    },
+    get(target, key, receiver) {
+      if (key === 'each') return (...values: unknown[]) => testRegistrar(Reflect.apply(target.each, target, values))
+      return Reflect.get(target, key, receiver)
+    },
+  })
+}
+const it = testRegistrar(vitestIt)
 const request = { runId: '1-1000', requestId: `dodreq-${'a'.repeat(24)}`, criteria: [1, 2], requestFile: '/fixture/.lane/dod-decision-request.md', command: "node runner.mjs decide --run '1-1000' --dod <n> --reading <text>" }
 const body = () => composeWakeBody(request)
 const input = (overrides = {}) => ({ to: parent, message: body(), ...overrides })

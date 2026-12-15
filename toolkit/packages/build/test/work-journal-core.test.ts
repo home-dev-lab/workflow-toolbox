@@ -1,25 +1,26 @@
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/host/
-import * as io from '../../../../plugin/bin/lib/host/work-journal-io.mjs'
-
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import * as journal from '../../../../plugin/bin/lib/work-journal.mjs'
+import { privateJournal } from './helpers/private-journal.js'
+let current: ReturnType<typeof privateJournal>
+const journal = new Proxy({} as ReturnType<typeof privateJournal>['api'], { get: (_target, key) => current.api[key] })
+const io = new Proxy({} as ReturnType<typeof privateJournal>['io'], {
+  get: (_target, key) => current.io[key],
+  set: (_target, key, value) => { current.io[key] = value; return true },
+  defineProperty: (_target, key, descriptor) => Reflect.defineProperty(current.io, key, descriptor),
+  getOwnPropertyDescriptor: (_target, key) => ({ configurable: true, enumerable: true, writable: true, value: current.io[key] }),
+})
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { parsePushCommand } from '../../../../plugin/bin/lib/git-push.mjs'
 const roots: string[] = []
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture(profile = 'profile') {
-  const root = mkdtempSync(join(tmpdir(), 'wt-journal-core-'))
+  const f = privateJournal(); current = f
+  const { root, project, env } = f
   roots.push(root)
-  const project = join(root, 'project')
-  mkdirSync(project)
-  const env = { HOME: join(root, 'home'), XDG_STATE_HOME: join(root, 'state'), CLAUDE_CONFIG_DIR: join(root, profile), CLAUDE_PROJECT_DIR: project,
-    WT_WORK_JOURNAL_DIR: join(root, 'live'), WT_WORK_JOURNAL_ARCHIVE_DIR: join(root, 'archive'), WT_WORK_JOURNAL_NOW: '2026-06-02T12:00:00Z' }
-  return { root, project, env, ctx: journal.resolveJournal({}, env) }
+  env.CLAUDE_CONFIG_DIR = join(root, profile)
+  return { root, project, env, runtime: f.runtime, ctx: journal.resolveJournal({}, env) }
 }
 function act(text = 'Committed the change', extra = {}) { return { kind: 'commit', subject: 'feature', text, link: 'repo@abc', src: 'call', rec: 'git', actor: 'main', ...extra } }
 function day(ctx: { store: string }, date = '2026-06-02') { return join(ctx.store, 'days', `${date}.ndjson`) }
@@ -84,10 +85,9 @@ function registerDateTests() {
   })
   it('uses the append date when midnight passes after resolving the context', () => {
     const f = fixture()
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date(2026, 5, 2, 23, 59, 59))
+    f.runtime.setTime(Date.UTC(2026, 5, 2, 23, 59, 59))
     const ctx = journal.resolveJournal({}, { ...f.env, WT_WORK_JOURNAL_NOW: '' })
-    vi.setSystemTime(new Date(2026, 5, 3, 0, 0, 1))
+    f.runtime.setTime(Date.UTC(2026, 5, 3, 0, 0, 1))
     journal.appendJournal(ctx, act('After midnight'))
     expect(existsSync(day(ctx, '2026-06-03'))).toBe(true)
     expect(existsSync(day(ctx, '2026-06-02'))).toBe(false)
@@ -97,7 +97,7 @@ function registerPendingTests() {
   it('queues a stable act while a live lock is held and never reclaims by age', () => {
     const f = fixture()
     mkdirSync(join(f.ctx.store, 'lock'), { recursive: true })
-    writeFileSync(join(f.ctx.store, 'lock', 'owner.json'), JSON.stringify({ pid: process.pid, ts: '2000-01-01', nonce: 'held' }))
+    writeFileSync(join(f.ctx.store, 'lock', 'owner.json'), JSON.stringify({ pid: 42, ts: '2000-01-01', nonce: 'held' }))
     const result = journal.appendJournal(f.ctx, act('Busy', { id: '1234567890abcdef' }), { waitMs: 0 })
     expect(result.outcome).toBe('failed:busy')
     expect(existsSync(day(f.ctx))).toBe(false)

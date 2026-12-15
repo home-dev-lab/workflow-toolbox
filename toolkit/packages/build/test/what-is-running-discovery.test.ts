@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import * as fs from 'node:fs'
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync as write } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync as write } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -86,16 +86,17 @@ it.skipIf(process.platform === 'win32')('keeps a root below a dangling ancestor 
   expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: worktrees' })
 })
 
-// Windows chmod does not implement POSIX directory permissions; root bypasses mode 000.
-it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each(discoveryRoots)(
+// Inject EACCES at the fs boundary so privileges cannot bypass the case.
+it.each(discoveryRoots)(
   'keeps an unreadable %s root unknown', async (name, rootPath) => {
     const f = fixture(), dir = rootPath(f)
-    chmodSync(dir, 0)
-    try {
-      const snapshot = await collect(f)
-      expect(snapshot.discovery).toBe('unknown')
-      expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: ' + name })
-    } finally { chmodSync(dir, 0o700) }
+    const opendirSync = (file: fs.PathLike, options?: Parameters<typeof fs.opendirSync>[1]) => {
+      if (String(file) === dir) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+      return fs.opendirSync(file, options)
+    }
+    const snapshot = await collect(f, undefined, { opendirSync } as Partial<typeof fs>)
+    expect(snapshot.discovery).toBe('unknown')
+    expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: ' + name })
   },
 )
 
@@ -156,10 +157,10 @@ async function collect(f: Fixture, reads?: Reads, fsOverride: Partial<typeof fs>
 
 function measuredRequire(f: Fixture, reads?: Reads, fsOverride: Partial<typeof fs> = {}) {
   return (name: string) => {
-    if (name === 'node:fs') return { ...fs, ...fsOverride, accessSync: () => { throw new Error('Host executable lookup is sealed') }, opendirSync: (dir: string) => {
+    if (name === 'node:fs') return { ...fs, accessSync: () => { throw new Error('Host executable lookup is sealed') }, opendirSync: (dir: string) => {
       if (reads && worktreeRead(dir, canonical(join(f.config.suiteRoot, 'worktrees'))) && new Error().stack?.includes('freshestWrite')) reads.walks.push(dir)
       return fs.opendirSync(dir)
-    } }
+    }, ...fsOverride }
     if (name === 'node:child_process') return { spawnSync: (command: string, _args: string[], options: { cwd: string }) => {
       if (command !== 'git') throw new Error('Unexpected command: ' + command)
       reads?.git.push(options.cwd)

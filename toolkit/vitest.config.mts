@@ -67,7 +67,7 @@ const parallelProject = {
     ...commonTestConfig,
     name: 'parallel',
     include,
-    exclude: spawningTestFiles,
+    exclude: [...spawningTestFiles, 'packages/build/test/what-is-running.test.ts'],
     sequence: { groupOrder: 0 },
   },
 }

@@ -5,11 +5,11 @@ import { waveFactsFixture } from './helpers/wave-facts-fixture.js'
 
 const sandbox = waveFactsFixture(), { fs } = sandbox
 const chmodSync = fs.chmodSync, existsSync = fs.existsSync, linkSync = fs.linkSync, mkdtempSync = fs.mkdtempSync
-const readFileSync = fs.readFileSync, readdirSync = fs.readdirSync, rmSync = fs.rmSync, symlinkSync = fs.symlinkSync
+const readFileSync = fs.readFileSync, readdirSync = fs.readdirSync, symlinkSync = fs.symlinkSync
 const unlinkSync = fs.unlinkSync, writeFileSync = fs.writeFileSync
-const tmpdir = () => '/fixture'
+const tmpdir = () => sandbox.rootDir
 const execFileSync = sandbox.execFileSync
-const process = { cwd: () => '/fixture', execPath: 'node' }
+const process = { cwd: sandbox.process.cwd, execPath: 'node' }
 const gatherFacts = (options: unknown) => (sandbox.facts.gatherFacts as (options: unknown) => Promise<unknown>)(options)
 const writeFacts = (facts: unknown, out: string) => (sandbox.facts.writeFacts as (facts: unknown, out: string) => void)(facts, out)
 const runCli = (args: string[], deps: unknown) => (sandbox.facts.runCli as (args: string[], deps: unknown) => Promise<number>)(args, deps)
@@ -43,7 +43,7 @@ beforeAll(async () => {
   exported = JSON.parse(readFileSync(fixture.exportFile, 'utf8'))
   facts = await gatherFacts(options()) as Facts
 }, 30_000)
-afterAll(() => { vi.unstubAllGlobals(); if (dir) rmSync(dir, { recursive: true, force: true }) })
+afterAll(() => { vi.unstubAllGlobals(); sandbox.cleanup() })
 
 async function changedCard(changes: Partial<Card>, description?: string) {
   const candidate = { ...exported.candidates[13]!, ...changes }

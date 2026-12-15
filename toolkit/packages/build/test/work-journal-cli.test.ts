@@ -1,17 +1,24 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { journalFixture } from './fixtures/work-journal.js'
+import { privateJournal as journalFixture } from './helpers/private-journal.js'
 
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import * as api from '../../../../plugin/bin/lib/work-journal.mjs'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import * as commands from '../../../../plugin/bin/lib/work-journal-commands.mjs'
+let current: ReturnType<typeof journalFixture>
+const api = new Proxy({} as ReturnType<typeof journalFixture>['api'], { get: (_target, key) => current.api[key] })
+const commands = new Proxy({} as ReturnType<typeof journalFixture>['commands'], { get: (_target, key) => current.commands[key] })
+const process = { execPath: 'node' }
+function spawnSync(binary: string, args: string[], options: { input: string; encoding: string; env: Record<string, string> }) {
+  expect(binary).toBe('node')
+  expect(args.slice(0, 2)).toEqual(['--input-type=module', '-e'])
+  expect(args[2]).toBe(`await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../../../plugin/bin/wt-work-journal.mjs')).href)})`)
+  expect(options).toEqual({ input: '', encoding: 'utf8', env: current.env })
+  current.runtime.load(join(import.meta.dirname, '../../../../plugin/bin/wt-work-journal.mjs'))
+  return current.runtime.output
+}
 const fixtures: ReturnType<typeof journalFixture>[] = []
 afterEach(() => { for (const f of fixtures.splice(0)) f.cleanup() })
-function fixture() { const f = journalFixture(); fixtures.push(f); return f }
+function fixture() { const f = journalFixture(); current = f; fixtures.push(f); return f }
 function ctx(f: ReturnType<typeof fixture>) { return api.resolveJournal({}, f.env) }
 function taskFile(f: ReturnType<typeof fixture>, text = '# Work\n\n## 2026-05-01\nCompleted the initial change\n') {
   mkdirSync(join(f.project, '.claude'), { recursive: true })
