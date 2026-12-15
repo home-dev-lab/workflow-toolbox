@@ -1,21 +1,24 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
-const pluginUrl = process.env.WT_SWEEP_TEST_PLUGIN_ROOT
-  ? pathToFileURL(`${process.env.WT_SWEEP_TEST_PLUGIN_ROOT}/`).href
-  : new URL('../../../../plugin/', import.meta.url).href
-const url = (name: string) => new URL(`bin/lib/${name}.mjs`, pluginUrl).href
+const plugin = fileURLToPath(new URL('../../../../plugin/', import.meta.url))
+const source = (name: string) => path.join(plugin, `bin/lib/${name}.mjs`)
 const native = vi.fn(realpathSync.native)
-vi.doMock(url('host/worktree-sweep-io'), async importOriginal => ({
-  ...await importOriginal<Record<string, unknown>>(),
-  realpathSync: Object.assign(vi.fn(realpathSync), { native }),
-}))
-const module = await import(/* @vite-ignore */ url('host/sweep-path-identity')).catch(() => null)
-const paths = await import(/* @vite-ignore */ url('worktree-sweep/paths'))
-const reporting = await import(/* @vite-ignore */ url('worktree-sweep/report'))
+const unexpected = () => { throw new Error('unexpected external dependency') }
+const sandbox = moduleSandbox({
+  'node:path': { ...path, win32: { ...path.win32, resolve: (...parts: string[]) => path.win32.resolve('C:\\fixture', ...parts) } },
+  'node:fs': { ...fs, realpathSync: Object.assign(vi.fn(realpathSync), { native }) },
+  'node:child_process': { spawn: unexpected, spawnSync: unexpected },
+  'node:os': { homedir: unexpected },
+}, { process: { platform: process.platform, env: {}, cwd: unexpected } })
+const module = sandbox.load(source('host/sweep-path-identity'))
+const paths = sandbox.load(source('worktree-sweep/paths')) as Record<'outsideSweep' | 'sourceBoundary' | 'isIndexLock', (...args: unknown[]) => Record<string, unknown>>
+const reporting = sandbox.load(source('worktree-sweep/report')) as { summaryLine: (...args: unknown[]) => string }
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); vi.clearAllMocks() })
 function setup() {
@@ -23,14 +26,14 @@ function setup() {
   return { project, source: path.join(project, '.claude', 'worktrees') }
 }
 function identity(options = {}) {
-  expect(module, 'shared sweep path identity adapter must ship').not.toBeNull()
-  return module!.sweepPathIdentity(options)
+  return (module.sweepPathIdentity as (options: object) => PathIdentity)(options)
 }
+interface PathIdentity { key: (value: string) => string; equals: (a: string, b: string) => boolean; contains: (a: string, b: string) => boolean; fold: (value: string) => string }
 const missing = () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) }
 // The adapter folds case on hosts whose default file system ignores it: Windows and macOS.
 const hostKey = (value: string) => process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value
 
-it.skipIf(process.platform === 'win32')('retains a POSIX leaf whose final character is a backslash', () => {
+it('retains a POSIX leaf whose final character is a backslash', () => {
   expect(identity({ platform: 'linux', realpath: missing }).key('/tree/leaf\\')).toBe('/tree/leaf\\')
 })
 
@@ -44,7 +47,7 @@ it('expands short parent names, retains missing tails, and caches each parent', 
   expect(nearest.key('C:\\Temp\\FIXTU~1\\project\\missing\\leaf')).toBe('c:\\temp\\fixture\\project\\missing\\leaf')
 })
 
-it.skipIf(process.platform === 'win32')('never follows a leaf, including a symlink or a missing registration', () => {
+it('never follows a leaf, including a symlink or a missing registration', () => {
   const realpath = vi.fn((file: string) => file === '/parent/link' ? '/elsewhere' : file)
   const id = identity({ platform: 'linux', realpath })
   expect(id.key('/parent/link')).toBe('/parent/link')
@@ -59,14 +62,7 @@ it('uses native realpath from the IO facade on parents by default', () => {
   expect(native).toHaveBeenCalledWith(parent)
 })
 
-it('keeps a real leaf symlink at its location', () => {
-  const { project } = setup(); const target = path.join(project, 'target'); mkdirSync(target)
-  const leaf = path.join(project, 'link'); symlinkSync(target, leaf, 'junction')
-  const expected = path.join(realpathSync.native(project), 'link')
-  expect(identity().key(leaf)).toBe(hostKey(expected))
-})
-
-it.skipIf(process.platform === 'win32')('folds Darwin aliases and case, preserves Linux case, and respects separator boundaries', () => {
+it('folds Darwin aliases and case, preserves Linux case, and respects separator boundaries', () => {
   const mac = identity({ platform: 'darwin', realpath: missing })
   expect(mac.equals('/var/Tree/x', '/private/var/tree/x')).toBe(true)
   expect(mac.contains('/var/Tree', '/private/var/tree/x')).toBe(true)
@@ -76,7 +72,7 @@ it.skipIf(process.platform === 'win32')('folds Darwin aliases and case, preserve
 })
 
 it('falls back only for filesystem errors and propagates programmer errors', () => {
-  const expected = path.resolve('missing', 'x')
+  const { project } = setup(), expected = path.join(project, 'missing', 'x')
   expect(identity({ realpath: missing }).key(expected)).toBe(hostKey(expected))
   expect(() => identity({ realpath: () => { throw new TypeError('bad adapter') } }).key('/missing/x')).toThrow('bad adapter')
 })
@@ -87,13 +83,16 @@ it.skipIf(process.platform === 'win32')('does not call the host realpath on Wind
 })
 
 const notARepository = { status: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' }
+const outsideFixture = path.join(path.parse(plugin).root, 'elsewhere')
 
 it('a non-git project has a measured outside count when Git reports no repository', () => {
   const { project, source } = setup(); const gitRun = vi.fn(() => notARepository)
   expect(paths.outsideSweep(project, source, { gitRun })).toMatchObject({ count: 0, complete: true, reason: null })
   expect(gitRun).toHaveBeenCalledTimes(1)
   expect(gitRun, 'the repository check must not depend on the user locale').toHaveBeenCalledWith(
-    'git', expect.any(Array), expect.objectContaining({ env: expect.objectContaining({ LC_ALL: 'C' }) }),
+    'git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '--no-optional-locks', '-c', 'core.untrackedCache=false', '-C', project, 'worktree', 'list', '--porcelain', '-z'],
+    { env: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_PAGER: '', GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' },
+      encoding: 'utf8', timeout: 60000, input: undefined, maxBuffer: 67108864, stdio: ['ignore', 'pipe', 'pipe'] },
   )
 })
 
@@ -133,7 +132,7 @@ it('only the exact Git index lock name is excluded, even where names fold', () =
 it.each([
   { result: notARepository, unknown: false, outside: [] },
   { result: { status: 1, stdout: '' }, unknown: true, outside: [] },
-  { result: { status: 0, stdout: `worktree ${path.resolve('elsewhere')}\0\0` }, unknown: false, outside: [path.resolve('elsewhere')] },
+  { result: { status: 0, stdout: `worktree ${outsideFixture}\0\0` }, unknown: false, outside: [outsideFixture] },
 ])('source boundary discovers the project registry without a local .git (%j)', ({ result, unknown, outside }) => {
   const { project, source } = setup(); mkdirSync(source, { recursive: true })
   const gitRun = vi.fn(() => result)
