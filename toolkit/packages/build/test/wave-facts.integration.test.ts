@@ -10,6 +10,7 @@ import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 // @ts-expect-error public runtime module
 import { gatherFacts, writeFacts } from '../../../../plugin/bin/lib/wave-facts.mjs'
 
+// Windows measured 18.8 s before later runs exceeded the 20 s default timeout.
 it('collects the fixture population through native Git and the public CLI', async () => {
   const root = mkdtempSync(join(tmpdir(), 'wave-facts-contract-'))
   try {
@@ -31,4 +32,4 @@ it('collects the fixture population through native Git and the public CLI', asyn
     await writeFacts(direct, out)
     expect(JSON.parse(readFileSync(join(out, 'facts.json'), 'utf8'))).toEqual(facts)
   } finally { rmSync(root, { recursive: true, force: true }) }
-})
+}, 60_000)
