@@ -43,7 +43,7 @@ function fixture(env: Record<string, string>) {
   let stdout = ''
   const write = (file: string | number, text: string) => { writes.push([file, text]); files.set(file, text) }
   const fs = {
-    existsSync: (file: string) => file.endsWith('/wt-quota-probe.mjs'),
+    existsSync: (file: string) => /[/\\]wt-quota-probe\.mjs$/.test(file),
     readFileSync: (file: string | number, encoding: string) => {
       expect(encoding).toBe('utf8')
       if (!files.has(file)) throw Object.assign(new Error('absent fixture'), { code: 'ENOENT' })
@@ -72,7 +72,7 @@ function transport(requests: unknown[], queue: Reading[]) {
   }
 }
 
-async function run(env: Record<string, string>) {
+async function run(env: Record<string, string>, paths = path) {
   const f = fixture(env), requests: unknown[] = [], sleeps: number[] = []
   const globals = { process: f.process, Date: FixedDate, Buffer, AbortController, URL,
     setTimeout: (callback: () => void, ms: number) => { expect(ms).toBe(0); sleeps.push(ms); queueMicrotask(callback) },
@@ -83,7 +83,7 @@ async function run(env: Record<string, string>) {
   const imports = {
     'node:child_process': { spawn: () => { throw new Error('proxy must not spawn a probe') } },
     './lib/host/process-signal-boundary.mjs': { retainProcessOwner: () => { throw new Error('no instance fixture') } },
-    'node:fs': f.fs, 'node:crypto': crypto, 'node:url': url, 'node:path': path, 'node:os': { homedir: () => '/fixture/home' },
+    'node:fs': f.fs, 'node:crypto': crypto, 'node:url': url, 'node:path': paths, 'node:os': { homedir: () => '/fixture/home' },
     './lib/quota-cache.mjs': {}, './lib/quota-backoff.mjs': backoff, './lib/quota-cache-tolerance.mjs': tolerance,
     './lib/quota-window-completeness.mjs': completeness, './lib/quota-drop.mjs': drop,
     './lib/cli-help.mjs': { handleHelpFlag: (argv: string[]) => expect(argv).toEqual(['--poll', '5', '--timeout', '3']) },
@@ -98,9 +98,9 @@ async function run(env: Record<string, string>) {
   return { result: { stdout: f.stdout(), status }, cache: f.files.get(path.join(f.config, '.quota-cache.json')), writes: f.writes, requests, sleeps }
 }
 
-describe.sequential('wt-quota-watch proxy route', () => {
+describe.sequential.each([['native', path], ['win32', path.win32]] as const)('wt-quota-watch proxy route (%s)', (_name, paths) => {
   it('relay sessions print the skip line and leave the config state untouched', async () => {
-    const { result, writes, requests } = await run({ WT_SESSION_ROLE: 'relay' })
+    const { result, writes, requests } = await run({ WT_SESSION_ROLE: 'relay' }, paths)
     expect(result.status).toBe(0)
     expect(result.stdout).toBe("QUOTA WATCH NOT ARMED: relay session (WT_SESSION_ROLE=relay) — this session only relays; it cannot act on this watcher's events\n")
     expect(writes).toEqual([])
@@ -109,7 +109,7 @@ describe.sequential('wt-quota-watch proxy route', () => {
 
   it('names the proxy family and emits only its 7d threshold crossing', async () => {
     responses = [reading(10), reading(80)]
-    const { result, requests } = await run({ ANTHROPIC_BASE_URL: base, ANTHROPIC_AUTH_TOKEN: 'gateway', WT_QUOTA_PROXY_ORIGINS: base })
+    const { result, requests } = await run({ ANTHROPIC_BASE_URL: base, ANTHROPIC_AUTH_TOKEN: 'gateway', WT_QUOTA_PROXY_ORIGINS: base }, paths)
     expect(result.status).toBe(0)
     expect(result.stdout).toContain(`route=proxy ${base} family=codex`)
     expect(result.stdout, requestTrail()).toContain('QUOTA codex 7d: 80%')
@@ -117,14 +117,14 @@ describe.sequential('wt-quota-watch proxy route', () => {
     expect(requests).toHaveLength(2)
   })
 
-  registerDropCases()
-  registerDegradedCases()
+  registerDropCases(paths)
+  registerDegradedCases(paths)
 })
 
-function registerDropCases() {
+function registerDropCases(paths = path) {
   it('a drop before the previously reported reset time is a DROP with the reset unverified', async () => {
     responses = [reading(42, new Date(instant + 5 * 86400000).toISOString()), reading(32, new Date(instant + 7 * 86400000).toISOString())]
-    const { result } = await run({ ANTHROPIC_BASE_URL: base, ANTHROPIC_AUTH_TOKEN: 'gateway', WT_QUOTA_PROXY_ORIGINS: base })
+    const { result } = await run({ ANTHROPIC_BASE_URL: base, ANTHROPIC_AUTH_TOKEN: 'gateway', WT_QUOTA_PROXY_ORIGINS: base }, paths)
     expect(result.status).toBe(0)
     expect(result.stdout, requestTrail()).toContain('QUOTA DROP codex 7d: 32% (was 42%) — reset unverified')
     expect(result.stdout).toContain('capacity not asserted')
@@ -132,10 +132,10 @@ function registerDropCases() {
   })
 }
 
-function registerDegradedCases() {
+function registerDegradedCases(paths = path) {
   it('a drop once the previously reported reset time has passed is still a DROP on the proxy route (no identity signal)', async () => {
     responses = [reading(90, new Date(instant - 60000).toISOString()), reading(3, new Date(instant + 7 * 86400000).toISOString())]
-    const { result } = await run({ ANTHROPIC_BASE_URL: base, ANTHROPIC_AUTH_TOKEN: 'gateway', WT_QUOTA_PROXY_ORIGINS: base })
+    const { result } = await run({ ANTHROPIC_BASE_URL: base, ANTHROPIC_AUTH_TOKEN: 'gateway', WT_QUOTA_PROXY_ORIGINS: base }, paths)
     expect(result.status).toBe(0)
     expect(result.stdout, requestTrail()).toContain('QUOTA DROP codex 7d: 3% (was 90%) — reset likely but unverified: past the reported reset time')
     expect(result.stdout).toContain('source continuity not verified on this route')
@@ -143,14 +143,14 @@ function registerDegradedCases() {
   })
 
   it('stays alive and explicitly degraded for an unknown route', async () => {
-    const { result, requests } = await run({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000', ANTHROPIC_AUTH_TOKEN: 'other' })
+    const { result, requests } = await run({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000', ANTHROPIC_AUTH_TOKEN: 'other' }, paths)
     expect(result.stdout).toContain('QUOTA WATCH DEGRADED: route http://127.0.0.1:4000 has no quota source')
     expect(result.stdout).not.toMatch(/QUOTA (claude|codex) /)
     expect(requests).toEqual([])
   })
 
   it('degrades when the proxy is down and does not write the Claude cache', async () => {
-    const { result, cache, requests } = await run({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:1', ANTHROPIC_AUTH_TOKEN: 'gateway', WT_QUOTA_PROXY_ORIGINS: 'http://127.0.0.1:1' })
+    const { result, cache, requests } = await run({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:1', ANTHROPIC_AUTH_TOKEN: 'gateway', WT_QUOTA_PROXY_ORIGINS: 'http://127.0.0.1:1' }, paths)
     expect(result.status).toBe(0)
     expect(result.stdout).toContain('QUOTA WATCH DEGRADED: http://127.0.0.1:1 unreachable')
     expect(result.stdout).not.toContain('probe returned')
