@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs, { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { moduleSandbox } from './helpers/module-sandbox.ts'
+import { hostProcessFields, runnerHost } from './helpers/host-model.mjs'
 import path from 'node:path'
 import { test } from 'node:test'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { artifact, assertState, command, events, gateArgs, gateFixture, plugin, runCli } from './helpers/launcher-gate-fixtures.mjs'
 import { eventPaths } from '../../../../plugin/bin/lib/host/launcher-maildir.mjs'
 import { acquireJournalWriter, releaseJournalWriter } from '../../../../plugin/bin/lib/host/launcher-reader.mjs'
@@ -293,10 +294,10 @@ test('reservation watchdog spawn explicitly strips identity without mutating its
   const url = pathToFileURL(path.join(plugin, 'bin/lib/host/suite-lock-reservations.mjs')).href
   let captured
   const runtime = { env: { ...f.env, WT_SUITE_LEASE: 'synthetic-parent-lease' }, pid: 41, execPath: '/fixture/node',
-    platform: 'linux', getuid: () => fs.statSync(root).uid, cwd: () => f.root, stderr: { on() {}, write() {} } }
+    ...hostProcessFields(runnerHost(), () => fs.statSync(root).uid), cwd: () => f.root, stderr: { on() {}, write() {} } }
   const cp = { spawn(exe, args, options) { captured = { exe, args, env: options.env }; return { pid: 41, on() {}, unref() {} } } }
   const loaded = moduleSandbox({ 'node:fs': fs, 'node:child_process': cp },
-    { process: runtime, Date: class extends Date { static now() { return 1000 } } }).load(new URL(url).pathname)
+    { process: runtime, Date: class extends Date { static now() { return 1000 } } }).load(fileURLToPath(url))
   loaded.maintainReservationWatchdog({ root })
   const parent = runtime.env.WT_LAUNCHER_AGENT
   assert.equal(captured.exe, '/fixture/node')

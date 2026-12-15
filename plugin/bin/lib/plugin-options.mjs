@@ -2,12 +2,16 @@ import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { resolveConsent } from './lane-consent-check-core.mjs'
-import { DEFAULT_LANE_MODELS, EXECUTOR_DEFAULTS, EXECUTOR_VARIANT_BASES } from './executor-defaults.mjs'
+import { COMPONENT_MODEL_DEFAULTS, DEFAULT_LANE_MODELS, EXECUTOR_DEFAULTS, EXECUTOR_VARIANT_BASES, PILOT_MODEL_DEFAULTS } from './executor-defaults.mjs'
 import { ADMISSION_OPTIONS, resolveAdmissionModule } from './host/admission-options.mjs'
+import { resolveModelSetting } from './model-setting-value.mjs'
 
 const PLUGIN_CONFIG_PREFIX = 'workflow-toolbox@'
 
 const DEFINITIONS = Object.freeze({
+  ...Object.fromEntries(Object.entries(COMPONENT_MODEL_DEFAULTS).map(([key, defaultValue]) => [key, {
+    envKey: `WT_${key.toUpperCase()}`, type: 'string', defaultValue,
+  }])),
   executor_lane_consent: { envKey: 'WT_EXECUTOR_LANE_CONSENT', type: 'boolean', defaultValue: false },
   adopt_refresh: { envKey: 'WT_ADOPT_REFRESH', type: 'string', defaultValue: 'session' },
   lane_skills: { envKey: 'WT_LANE_SKILLS', type: 'string', defaultValue: '' },
@@ -30,12 +34,12 @@ const DEFINITIONS = Object.freeze({
   grounding_prompt_cooldown: { envKey: null, type: 'number', defaultValue: 5 },
   grounding_pre_send: { envKey: null, type: 'string', defaultValue: 'observe' },
   grounding_outbound_tools: { envKey: null, type: 'string', defaultValue: '' },
-  pilot_model: { envKey: 'WT_PILOT_MODEL', type: 'string', defaultValue: 'opus' },
-  pilot_hard_model: { envKey: 'WT_PILOT_HARD_MODEL', type: 'string', defaultValue: 'opus' },
-  orchestrator_model: { envKey: 'WT_ORCHESTRATOR_MODEL', type: 'string', defaultValue: 'opus' },
-  sdk_pilot_model: { envKey: 'WT_SDK_PILOT_MODEL', type: 'string', defaultValue: 'opus' },
-  sdk_pilot_hard_model: { envKey: 'WT_SDK_PILOT_HARD_MODEL', type: 'string', defaultValue: 'opus' },
-  sdk_orchestrator_model: { envKey: 'WT_SDK_ORCHESTRATOR_MODEL', type: 'string', defaultValue: 'opus' },
+  pilot_model: { envKey: 'WT_PILOT_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.pilot },
+  pilot_hard_model: { envKey: 'WT_PILOT_HARD_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.pilotHard },
+  orchestrator_model: { envKey: 'WT_ORCHESTRATOR_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.orchestrator },
+  sdk_pilot_model: { envKey: 'WT_SDK_PILOT_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.sdkPilot },
+  sdk_pilot_hard_model: { envKey: 'WT_SDK_PILOT_HARD_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.sdkPilotHard },
+  sdk_orchestrator_model: { envKey: 'WT_SDK_ORCHESTRATOR_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.sdkOrchestrator },
   pilot_variant: { envKey: 'WT_PILOT_VARIANT', type: 'string', defaultValue: 'medium' },
   pilot_hard_variant: { envKey: 'WT_PILOT_HARD_VARIANT', type: 'string', defaultValue: 'high' },
   orchestrator_variant: { envKey: 'WT_ORCHESTRATOR_VARIANT', type: 'string', defaultValue: 'high' },
@@ -96,6 +100,16 @@ export function hasModelPluginValue(plugin) {
   return plugin.present && typeof plugin.value === 'string' && plugin.value.trim() !== ''
 }
 
+export function readWorkflowToolboxSettingsEnv(env) {
+  return readSettings(env)?.env ?? {}
+}
+
+function modelResolution(key, definition, option, env, explicit, settingsEnv) {
+  return resolveModelSetting({ explicit, plugin: option, env, key: definition.envKey,
+    settingsEnv: settingsEnv ?? readWorkflowToolboxSettingsEnv(env), fallback: definition.defaultValue,
+    legacyKey: key === 'opencode_verify_model' ? 'OPENCODE_MODEL' : key === 'observer_model' ? definition.envKey : undefined })
+}
+
 function envValue(definition, env) {
   if (!definition.envKey) return { present: false }
   const raw = env[definition.envKey]
@@ -105,11 +119,12 @@ function envValue(definition, env) {
   return { present: true, value: raw }
 }
 
-export function resolveWorkflowToolboxOption(key, { env = process.env } = {}) {
+export function resolveWorkflowToolboxOption(key, { env = process.env, explicit, settingsEnv } = {}) {
   const definition = DEFINITIONS[key]
   if (!definition) throw new Error(`unknown workflow-toolbox plugin option: ${key}`)
   if (ADMISSION_OPTIONS[definition.envKey]) return admissionResolution(definition, env)
   const option = readWorkflowToolboxPluginOption(key, { env })
+  if (key.endsWith('_model')) return modelResolution(key, definition, option, env, explicit, settingsEnv)
   if (option.present && (!key.endsWith('_model') || hasModelPluginValue(option))) return { value: option.value, source: 'plugin option' }
   const fallback = envValue(definition, env)
   if (fallback.present) return { value: fallback.value, source: 'env' }
@@ -171,6 +186,10 @@ function admissionResolution(definition, env) {
 }
 
 function describedOption(option, definition, env, settings) {
+  if (option.endsWith('_model')) {
+    const resolved = resolveWorkflowToolboxOption(option, { env, settingsEnv: settings?.env ?? {} })
+    return resolved.source === 'default' ? { ...resolved, value: EXECUTOR_DEFAULT_DESCRIPTIONS[option] ?? resolved.value } : resolved
+  }
   return ADMISSION_OPTIONS[definition.envKey]
     ? admissionResolution(definition, env)
     : describedResolution(option, definition, env, settings)

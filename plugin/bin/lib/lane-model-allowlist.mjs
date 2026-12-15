@@ -1,11 +1,10 @@
 import { readWorkflowToolboxPluginOption, resolveWorkflowToolboxOption } from './plugin-options.mjs'
-import { DEFAULT_LANE_MODELS, EXECUTOR_VARIANT_BASES } from './executor-defaults.mjs'
+import { CODE_MODEL_VARIANT_PROFILE, DEFAULT_LANE_MODELS, EXECUTOR_VARIANT_BASES, MODEL_VARIANT_CEILINGS } from './executor-defaults.mjs'
 
 export { DEFAULT_LANE_MODELS }
 
 // Aide-memoire kept up to date with variants we have verified; never an authority on what providers expose.
 const KNOWN_VARIANTS = Object.freeze(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
-const MODEL_VARIANT_CEILINGS = Object.freeze({ 'openai/gpt-5.6-luna': 'xhigh' })
 const CLAUDE_MODEL = /^(?:opus|sonnet|haiku|fable|claude-)/i
 
 // Owner decision 2026-09-24 (wt-suite #4039): pilots and implementation run at medium. Hard pilots
@@ -43,8 +42,18 @@ export function resolveRoleVariant(role, model, { env = process.env, settingsEnv
   if (!definition) throw new Error(`unknown variant role: ${String(role)}`)
   if (typeof model !== 'string' || !model.trim()) throw new Error(`executor role ${role}: model is required`)
   const [option, envKey, pilotBase] = definition
-  const base = pilotBase ?? EXECUTOR_VARIANT_BASES[/^openai\//i.test(model) ? 'openai' : 'claude'][role]
+  const base = roleVariantBase(pilotBase, role, model)
   const plugin = readPluginOption(option, { env })
+  const override = roleVariantOverride(plugin, envKey, env, settingsEnv, model)
+  if (override) return override
+  return roleVariantDefault(role, model, base)
+}
+
+function roleVariantBase(pilotBase, role, model) {
+  return pilotBase ?? EXECUTOR_VARIANT_BASES[/^openai\//i.test(model) ? 'openai' : 'claude'][role]
+}
+
+function roleVariantOverride(plugin, envKey, env, settingsEnv, model) {
   for (const [bag, source] of [[plugin.present && plugin.value ? { [envKey]: plugin.value } : {}, 'plugin option'], [env, 'env'], [settingsEnv, 'settings']]) {
     if (!Object.prototype.hasOwnProperty.call(bag, envKey)) continue
     const value = bag[envKey]
@@ -54,9 +63,13 @@ export function resolveRoleVariant(role, model, { env = process.env, settingsEnv
     if (refusal) throw new Error(refusal)
     return { value: variant, origin: 'override', source, forced: false }
   }
+  return null
+}
+
+function roleVariantDefault(role, model, base) {
   // Forced xhigh is kept ONLY for gpt-5.6-sol, where it was measured; gpt-6-sol code now falls
   // through to the role base ('high', owner table 2026-09-26).
-  if (role === 'code' && /gpt-5\.6-sol/i.test(model)) return { value: 'xhigh', origin: 'model profile', source: 'profile', forced: false }
+  if (role === 'code' && CODE_MODEL_VARIANT_PROFILE.test(model)) return { value: 'xhigh', origin: 'model profile', source: 'profile', forced: false }
   const ceiling = MODEL_VARIANT_CEILINGS[model.toLowerCase()]
   if (ceiling && KNOWN_VARIANTS.indexOf(base) > KNOWN_VARIANTS.indexOf(ceiling)) {
     return { value: ceiling, origin: `role base (clamped from ${base})`, source: 'profile', forced: false }

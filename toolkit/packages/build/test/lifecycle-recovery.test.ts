@@ -6,20 +6,22 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { hostProcessFields, runnerHost, windowsHost, type HostModel } from './helpers/host-model.mjs'
 
 const selftest = fileURLToPath(new URL('./lifecycle-recovery.selftest.mjs', import.meta.url))
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 
-function recoveryRuntime() {
+// The fake process and its files come from one host model, so platform, getuid and stats agree.
+function recoveryRuntime(model: HostModel = runnerHost()) {
   const root = fs.mkdtempSync(join(tmpdir(), 'recovery-unit-'))
   roots.push(root)
   const process = { env: { HOME: root, WT_LANE_HOST_STATE: join(root, 'host'), WT_LANE_SANDBOX: 'off' },
-    pid: 42, execPath: '/fixture/node', platform: 'linux', getuid: () => fs.statSync(root).uid,
+    pid: 42, execPath: '/fixture/node', ...hostProcessFields(model, () => model.fs.statSync(root).uid),
     argv: ['node', 'test'], cwd: () => root, stderr: { on() {}, write() {} }, stdout: { write() {} },
     kill(pid: number) { if (pid !== 42) throw Object.assign(new Error('gone'), { code: 'ESRCH' }) } }
-  const io = { ...fs, readFileSync: ((file: fs.PathOrFileDescriptor, options?: BufferEncoding) =>
-    file === '/proc/self/uid_map' ? '0 0 4294967295' : fs.readFileSync(file, options)) as typeof fs.readFileSync }
+  const io = { ...model.fs, readFileSync: ((file: fs.PathOrFileDescriptor, options?: BufferEncoding) =>
+    file === '/proc/self/uid_map' ? '0 0 4294967295' : model.fs.readFileSync(file, options)) as typeof fs.readFileSync }
   let instant = 1_797_120_000_000
   class Clock extends Date {
     constructor(value?: string | number) { super(value ?? instant); if (value === undefined) instant += 1000 }
@@ -87,4 +89,7 @@ function fakeGit(command: string, args: string[], options: { cwd: string }) {
 const names = Object.keys(recoveryRuntime())
 it.each(names)('recovery regression %s', async (name) => {
   await expect(recoveryRuntime()[name]!()).resolves.toBeUndefined()
+})
+it.each(names)('recovery regression %s on a modelled Windows host', async (name) => {
+  await expect(recoveryRuntime(windowsHost())[name]!()).resolves.toBeUndefined()
 })

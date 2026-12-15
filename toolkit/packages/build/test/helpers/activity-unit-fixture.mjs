@@ -8,6 +8,7 @@ import { memoryFiles } from './memory-files.mjs'
 
 const entry = new URL('../../../../../plugin/bin/wt-lane-activity.mjs', import.meta.url)
 const log = readFileSync(new URL('../fixtures/lane-activity/real-log-tail.txt', import.meta.url), 'utf8')
+const model = readFileSync(new URL('../fixtures/lane-activity/model.json', import.meta.url), 'utf8').trim()
 export function activityFixture(paths = path) {
   const path = paths, files = memoryFiles(paths), stores = new Map()
   let serial = 0
@@ -16,7 +17,7 @@ export function activityFixture(paths = path) {
     const dir = directory()
     if (withStore) {
       files.writeFileSync(path.join(dir, 'opencode.db'), 'store')
-      stores.set(path.join(dir, 'opencode.db'), [{ id: 'session', directory: worktreePath, model: '{"id":"gpt-5.4","providerID":"openai","variant":"default"}', tokens_input: 4016, tokens_output: 12, tokens_reasoning: 11, tokens_cache_read: 3584, tokens_cache_write: 0, time_updated: 1786130915755 }])
+      stores.set(path.join(dir, 'opencode.db'), [{ id: 'session', directory: worktreePath, model, tokens_input: 4016, tokens_output: 12, tokens_reasoning: 11, tokens_cache_read: 3584, tokens_cache_write: 0, time_updated: 1786130915755 }])
     }
     if (withLog) { files.mkdirSync(path.join(dir, 'log')); files.writeFileSync(path.join(dir, 'log/opencode.log'), log.replaceAll('/tmp/fixture-worktree', worktreePath)) }
     return dir

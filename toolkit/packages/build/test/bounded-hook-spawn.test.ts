@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 import { expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
@@ -29,7 +30,7 @@ it.each(['spawnSync', 'execFileSync'] as const)('%s turns native timeout into a 
   const result = { error, signal: 'SIGKILL', stdout: 'partial' }
   const host = bounded(() => { if (method === 'execFileSync') throw error; return result })
   let failure: unknown
-  try { host[method]('node', ['--import', 'guard-preload.mjs', 'wt-example-hook.mjs'], { timeout: 17 }) }
+  try { host[method]('node', ['--import', pathToFileURL('guard-preload.mjs').href, 'wt-example-hook.mjs'], { timeout: 17 }) }
   catch (caught) { failure = caught }
   expect(failure).toMatchObject({ message: 'stalled hook child: wt-example-hook.mjs exceeded 17 ms',
     cause: error, result: method === 'execFileSync' ? error : result })

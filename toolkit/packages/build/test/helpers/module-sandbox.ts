@@ -24,8 +24,8 @@ function compile(absolute: string, readSource: (file: string) => string) {
 // Only source loading reads the checkout. Application reads go to the supplied fs.
 export function moduleSandbox(modules: Modules, globals: Record<string, unknown>, readSource = defaultSource) {
   const cache = new Map<string, { exports: Record<string, unknown> }>()
-  function load(file: string): Record<string, unknown> {
-    const absolute = resolve(file)
+  function load(file: string | URL): Record<string, unknown> {
+    const absolute = resolve(modulePath(file))
     const cached = cache.get(absolute)
     if (cached) return cached.exports
     const module = { exports: {} }
@@ -43,6 +43,18 @@ export function moduleSandbox(modules: Modules, globals: Record<string, unknown>
     return module.exports
   }
   return { load }
+}
+
+// A file URL's `pathname` keeps the drive of a Windows path behind a slash ('/D:/a/x.mjs'), which `resolve` on Windows
+// turns into 'D:\D:\a\x.mjs'. Take a URL as a URL, and refuse that spelling on every host so the mistake shows on Linux too.
+const URL_PATHNAME_OF_DRIVE = /^\/[A-Za-z]:[\\/]/
+
+function modulePath(file: string | URL) {
+  if (file instanceof URL) return fileURLToPath(file)
+  if (URL_PATHNAME_OF_DRIVE.test(file)) {
+    throw new Error(`module path is a file URL pathname with a drive letter: ${file}; pass the URL or fileURLToPath(url)`)
+  }
+  return file
 }
 
 function defaultSource(file: string) {

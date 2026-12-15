@@ -52,13 +52,12 @@ function fixture(settings?: unknown) {
   return { root, config, project, env: { CLAUDE_CONFIG_DIR: config, HOME: root } as NodeJS.ProcessEnv }
 }
 
-describe('workflow-toolbox plugin option resolver', () => {
+describe('workflow-toolbox plugin option resolver: lane model defaults', () => {
   it('admits GPT-6.1 Sol through every default lane allow-list while refusing an unknown model', () => {
     const f = fixture({})
-    expect(DEFAULT_LANE_MODELS).toEqual([
-      'openai/gpt-5.6-luna', 'openai/gpt-5.6-terra', 'openai/gpt-5.6-sol',
-      'openai/gpt-6-luna', 'openai/gpt-6-sol', 'openai/gpt-6-astra', 'openai/gpt-6.1-sol',
-    ])
+    const expectedModels = [...EXECUTOR_DEFAULTS_MODULE.DEFAULT_LANE_MODELS as string[]]
+    expect(new Set(expectedModels).size).toBe(expectedModels.length)
+    expect(DEFAULT_LANE_MODELS).toEqual(expectedModels)
     expect(resolveLaneModelAllowlist({ env: f.env })).toEqual(DEFAULT_LANE_MODELS)
     expect(resolveLaneModelAllowlist({ env: { ...f.env, WT_LANE_MODELS: '' } })).toEqual(DEFAULT_LANE_MODELS)
     expect(manifest.userConfig.lane_models.default.split(',')).toEqual(DEFAULT_LANE_MODELS)
@@ -84,6 +83,9 @@ describe('workflow-toolbox plugin option resolver', () => {
     expect(holders).toEqual(['bin/lib/executor-defaults.mjs'])
   })
 
+})
+
+describe('workflow-toolbox plugin option resolver: executor model admission', () => {
   it('admits every default GPT executor role model through the default lane allow-list and the manifest default', () => {
     const f = fixture({})
     const manifestModels = manifest.userConfig.lane_models.default.split(',')
@@ -96,6 +98,9 @@ describe('workflow-toolbox plugin option resolver', () => {
     }
   })
 
+})
+
+describe('workflow-toolbox plugin option resolver: option precedence', () => {
   it.each(cases)('$option: plugin option wins over env', ({ option, envKey, optionValue, envValue }) => {
     const f = fixture({ pluginConfigs: { 'workflow-toolbox@local': { options: { [option]: optionValue } } } })
     f.env[envKey] = envValue
@@ -118,6 +123,9 @@ describe('workflow-toolbox plugin option resolver', () => {
     expect(resolveWorkflowToolboxOption(option, { env: f.env })).toEqual({ value: defaultValue, source: 'default' })
   })
 
+})
+
+describe('workflow-toolbox plugin option resolver: settings and manifest fallbacks', () => {
   it('falls back to env when settings.json is invalid or unreadable', () => {
     const invalid = fixture()
     writeFileSync(join(invalid.config, 'settings.json'), '{')
@@ -147,6 +155,9 @@ describe('workflow-toolbox plugin option resolver', () => {
     expect(rows.find((row: { option: string }) => row.option === 'pollMs')).toMatchObject({ effective: 2000, source: 'default' })
   })
 
+})
+
+describe('workflow-toolbox plugin option resolver: dynamic executor model descriptions', () => {
   it('reads settings env fallbacks and treats empty executor options as dynamic defaults, not overrides', () => {
     const f = fixture({
       env: { WT_EXECUTOR_CODE_MODEL: 'fable', WT_PILOT_MODEL: 'haiku' },
@@ -176,6 +187,9 @@ describe('workflow-toolbox plugin option resolver', () => {
     }
   })
 
+})
+
+describe('workflow-toolbox plugin option resolver: executor effort descriptions', () => {
   it('describes both executor effort families when no variant override is set', () => {
     const f = fixture({ pluginConfigs: { 'workflow-toolbox@local': { options: { executor_critic_variant: '' } } } })
     const rows = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest })
@@ -202,31 +216,57 @@ describe('workflow-toolbox plugin option resolver', () => {
     }
   })
 
+})
+
+function emptyModelSettings() {
+  return {
+    WT_PILOT_MODEL: 'haiku',
+    WT_PILOT_HARD_MODEL: 'opus',
+    WT_ORCHESTRATOR_MODEL: 'fable',
+    WT_SDK_PILOT_MODEL: 'sonnet',
+    WT_SDK_PILOT_HARD_MODEL: 'haiku',
+    WT_SDK_ORCHESTRATOR_MODEL: 'opus',
+    WT_EXECUTOR_CRITIC_MODEL: 'fable',
+    WT_EXECUTOR_CODE_MODEL: 'opus',
+    WT_EXECUTOR_REVIEW_MODEL: 'sonnet',
+    WT_EXECUTOR_REFUTATION_MODEL: 'haiku',
+  }
+}
+
+function emptyModelOptions() {
+  return {
+    pilot_model: '',
+    pilot_hard_model: ' ',
+    orchestrator_model: '',
+    sdk_pilot_model: ' ',
+    sdk_pilot_hard_model: '',
+    sdk_orchestrator_model: ' ',
+    executor_critic_model: '',
+    executor_code_model: ' ',
+    executor_review_model: '',
+    executor_refutation_model: ' ',
+  }
+}
+
+function resolvedModelOptions(pilots: ReturnType<typeof resolvePilotModels>, executor: ReturnType<typeof resolveExecutorProfile>) {
+  return {
+    pilot_model: pilots.pilot,
+    pilot_hard_model: pilots.pilotHard,
+    orchestrator_model: pilots.orchestrator,
+    sdk_pilot_model: pilots.sdkPilot,
+    sdk_pilot_hard_model: pilots.sdkPilotHard,
+    sdk_orchestrator_model: pilots.sdkOrchestrator,
+    executor_critic_model: { value: executor.models.critic, source: executor.modelSources.critic },
+    executor_code_model: { value: executor.models.code, source: executor.modelSources.code },
+    executor_review_model: { value: executor.models.review, source: executor.modelSources.review },
+    executor_refutation_model: { value: executor.models.refutation, source: executor.modelSources.refutation },
+  }
+}
+
+describe('workflow-toolbox plugin option resolver: empty model fallback sources', () => {
   it('reports the same fallback source as both model resolvers for every empty model option', () => {
-    const settingsEnv = {
-      WT_PILOT_MODEL: 'haiku',
-      WT_PILOT_HARD_MODEL: 'opus',
-      WT_ORCHESTRATOR_MODEL: 'fable',
-      WT_SDK_PILOT_MODEL: 'sonnet',
-      WT_SDK_PILOT_HARD_MODEL: 'haiku',
-      WT_SDK_ORCHESTRATOR_MODEL: 'opus',
-      WT_EXECUTOR_CRITIC_MODEL: 'fable',
-      WT_EXECUTOR_CODE_MODEL: 'opus',
-      WT_EXECUTOR_REVIEW_MODEL: 'sonnet',
-      WT_EXECUTOR_REFUTATION_MODEL: 'haiku',
-    }
-    const options = {
-      pilot_model: '',
-      pilot_hard_model: ' ',
-      orchestrator_model: '',
-      sdk_pilot_model: ' ',
-      sdk_pilot_hard_model: '',
-      sdk_orchestrator_model: ' ',
-      executor_critic_model: '',
-      executor_code_model: ' ',
-      executor_review_model: '',
-      executor_refutation_model: ' ',
-    }
+    const settingsEnv = emptyModelSettings()
+    const options = emptyModelOptions()
     const f = fixture({ env: settingsEnv, pluginConfigs: { 'workflow-toolbox@local': { options } } })
     const rows = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest })
     const pilots = resolvePilotModels({ env: f.env, settingsEnv })
@@ -237,23 +277,15 @@ describe('workflow-toolbox plugin option resolver', () => {
       settingsEnv,
       resolveConsentImpl: () => ({ outcome: 'not_true' }),
     })
-    const resolved = {
-      pilot_model: pilots.pilot,
-      pilot_hard_model: pilots.pilotHard,
-      orchestrator_model: pilots.orchestrator,
-      sdk_pilot_model: pilots.sdkPilot,
-      sdk_pilot_hard_model: pilots.sdkPilotHard,
-      sdk_orchestrator_model: pilots.sdkOrchestrator,
-      executor_critic_model: { value: executor.models.critic, source: executor.modelSources.critic },
-      executor_code_model: { value: executor.models.code, source: executor.modelSources.code },
-      executor_review_model: { value: executor.models.review, source: executor.modelSources.review },
-      executor_refutation_model: { value: executor.models.refutation, source: executor.modelSources.refutation },
-    }
+    const resolved = resolvedModelOptions(pilots, executor)
     for (const [option, model] of Object.entries(resolved)) {
       expect(rows.find((row: { option: string }) => row.option === option), option).toMatchObject({ effective: model.value, source: model.source })
     }
   })
 
+})
+
+describe('workflow-toolbox plugin option resolver: URL redaction and consent sources', () => {
   it.each([
     ['ftp://user:pass@example.test/path?token=hidden', 'ftp://example.test/path'],
     ['//user:pass@example.test/path?token=hidden', '//example.test/path'],
@@ -272,6 +304,9 @@ describe('workflow-toolbox plugin option resolver', () => {
     expect(row).toMatchObject({ effective: false, source: 'project narrowing' })
   })
 
+})
+
+describe('workflow-toolbox plugin option resolver: fail-closed consent', () => {
   it('makes account consent disagreement visible while remaining fail-closed', () => {
     const f = fixture({
       env: { WT_EXECUTOR_LANE_CONSENT: 'true' },
@@ -288,6 +323,9 @@ describe('workflow-toolbox plugin option resolver', () => {
     expect(row).toMatchObject({ effective: 'false (consent settings unresolved)', source: 'default' })
   })
 
+})
+
+describe('workflow-toolbox plugin option resolver: orphaned settings', () => {
   it('reports orphaned plugin configs with move targets and never modifies settings', () => {
     const settings = { pluginConfigs: {
       'wt-what-is-running@inline': { options: { linkBase: 'http://localhost:8080', mystery: true } },

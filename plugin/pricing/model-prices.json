@@ -6,7 +6,8 @@
   "notes": {
     "reasoning": "Reasoning tokens are billed as output and are not added separately because reported OpenAI output already includes reasoning; Anthropic reasoning is not measured and is part of output.",
     "anthropic_cache_write": "cache_write uses the standard 5-minute prompt-cache write rate.",
-    "openai_context": "OpenAI rows use Standard short-context pricing; cache_read is the cached-input rate. cache_write is null because OpenAI cache writes are not reported as a separately billable class by this integration."
+    "openai_context": "OpenAI rows use Standard short-context pricing; cache_read is the cached-input rate. cache_write is null because OpenAI cache writes are not reported as a separately billable class by this integration.",
+    "astra_successor": "The GPT-6.3 Astra shipped fallback carries the last recorded Astra rates and retrieval date; it is an estimate until a current catalogue or user override supplies its rates."
   },
   "models": {
     "claude-opus-5": {
@@ -98,6 +99,15 @@
       "output": 0.5,
       "source_url": "https://developers.openai.com/api/docs/pricing#standard",
       "retrieved": "2026-09-26"
+    },
+    "openai/gpt-6.3-astra": {
+      "family": "openai",
+      "input": 10,
+      "cache_write": null,
+      "cache_read": 1,
+      "output": 50,
+      "source_url": "https://developers.openai.com/api/docs/pricing#standard",
+      "retrieved": "2026-09-19"
     },
     "openai/gpt-6-astra": {
       "family": "openai",

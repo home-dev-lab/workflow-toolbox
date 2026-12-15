@@ -4,10 +4,13 @@ import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi, type TestContext } from 'vitest'
 import { lanePrivateHost } from './helpers/lane-private-host.mjs'
+import { windowsHost } from './helpers/host-model.mjs'
 import { laneWaitResult } from './helpers/lane-wait-unit.mjs'
 import { advanceVirtualTime, installVirtualTime } from './helpers/virtual-time.js'
 let host: ReturnType<typeof lanePrivateHost>
-const process = { env: {} as NodeJS.ProcessEnv, pid: 4242, platform: 'linux' }
+// The fake carries no platform: skip predicates read the runner's own, so the POSIX-only cases skip on a Windows runner.
+const runnerPlatform = globalThis.process.platform
+const process = { env: {} as NodeJS.ProcessEnv, pid: 4242 }
 // @ts-expect-error runtime JavaScript APIs retain their original heterogeneous result shapes
 const call = (module: string, name: string, args: unknown[]) => host.load(module)[name](...args)
 const main = (...args: unknown[]) => call('wt-lane.mjs', 'main', args)
@@ -209,7 +212,7 @@ function fixture() {
   return { dir, worktree }
 }
 
-it.skipIf(process.platform === 'win32')('keys canonical worktrees identically and stores supervision outside the worktree', () => {
+it.skipIf(runnerPlatform === 'win32')('keys canonical worktrees identically and stores supervision outside the worktree', () => {
   const { dir, worktree } = fixture()
   const alias = join(dir, 'alias')
   symlinkSync(worktree, alias)
@@ -218,7 +221,7 @@ it.skipIf(process.platform === 'win32')('keys canonical worktrees identically an
   expect(supervisionPaths(worktree, '1-1').record).not.toContain(join(worktree, '.lane'))
 })
 
-it.skipIf(process.platform === 'win32')('keeps the host-state key when a worktree disappears beneath an aliased parent', () => {
+it.skipIf(runnerPlatform === 'win32')('keeps the host-state key when a worktree disappears beneath an aliased parent', () => {
   const { dir, worktree } = fixture()
   const alias = join(dir, 'parent-alias')
   symlinkSync(dir, alias, 'dir')
@@ -236,6 +239,20 @@ it('reads an existing terminal host record after the worktree is removed', () =>
   writeFileSync(paths.pointer, JSON.stringify({ runId: '1-1' }))
   writeFileSync(paths.record, JSON.stringify({ runId: '1-1', state: 'exited', exit: 7 }))
   rmSync(worktree, { recursive: true })
+  expect(readCurrentSupervision(worktree)).toMatchObject({ runId: '1-1', exit: 7 })
+})
+
+// Node on Windows reports uid 0, mode 0o666 and no getuid: the host directory is ensured and read without POSIX ownership.
+it('ensures and reads a terminal host record on a modelled Windows host', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lane-host-module-')); dirs.push(root)
+  host = lanePrivateHost(root, {}, windowsHost())
+  process.env = host.process.env
+  const { worktree } = fixture()
+  expect(() => ensureLaneHostDir(worktree)).not.toThrow()
+  const paths = supervisionPaths(worktree, '1-1')
+  mkdirSync(paths.dir, { recursive: true })
+  writeFileSync(paths.pointer, JSON.stringify({ runId: '1-1' }))
+  writeFileSync(paths.record, JSON.stringify({ runId: '1-1', state: 'exited', exit: 7 }))
   expect(readCurrentSupervision(worktree)).toMatchObject({ runId: '1-1', exit: 7 })
 })
 
@@ -258,7 +275,7 @@ it('never uses a lane-writable default log or accepts an explicit one', () => {
   expect(parse([...args, '--log', log]).error).toMatch(/log.*worktree|worktree.*log/i)
 })
 
-it.skipIf(process.platform === 'win32')('refuses explicit logs and cleanup roots in operator writable binds (POSIX sandbox planner)', () => {
+it.skipIf(runnerPlatform === 'win32')('refuses explicit logs and cleanup roots in operator writable binds (POSIX sandbox planner)', () => {
   const { dir, worktree } = fixture()
   const extra = join(dir, 'extra'); mkdirSync(extra)
   const args = ['--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', join(worktree, 'brief.md')]
@@ -273,7 +290,7 @@ it.skipIf(process.platform === 'win32')('refuses explicit logs and cleanup roots
   }
 })
 
-it.skipIf(process.platform === 'win32')('refuses intermediate symlinks for worktree reads', () => {
+it.skipIf(runnerPlatform === 'win32')('refuses intermediate symlinks for worktree reads', () => {
   const { dir, worktree } = fixture()
   const outside = join(dir, 'outside'); mkdirSync(outside)
   writeFileSync(join(outside, 'report.md'), 'HOST-ONLY FIXTURE CONTENT')
@@ -283,7 +300,7 @@ it.skipIf(process.platform === 'win32')('refuses intermediate symlinks for workt
   expect(readLifecycleRegular(join(worktree, '.lane', 'report.md'))).toBeNull()
 })
 
-it.skipIf(process.platform === 'win32')('accepts an operator worktree alias but refuses symlinks below its anchor', () => {
+it.skipIf(runnerPlatform === 'win32')('accepts an operator worktree alias but refuses symlinks below its anchor', () => {
   const { dir, worktree } = fixture()
   const alias = join(dir, 'alias')
   symlinkSync(worktree, alias, 'dir')
@@ -314,14 +331,14 @@ function onSimulatedWindows(check: () => void) {
   } finally { Object.defineProperty(host.process, 'platform', original) }
 }
 
-it.skipIf(process.platform === 'win32')('refuses a symlinked leaf on simulated unsandboxed Windows', () => {
+it.skipIf(runnerPlatform === 'win32')('refuses a symlinked leaf on simulated unsandboxed Windows', () => {
   const { dir, worktree } = fixture()
   const outside = join(dir, 'outside.md'); writeFileSync(outside, 'outside')
   const link = join(worktree, '.lane', 'report.md'); symlinkSync(outside, link)
   onSimulatedWindows(() => expect(readWorktreeRegular(link, 'utf8', worktree)).toBeNull())
 })
 
-it.skipIf(process.platform === 'win32')('refuses a symlinked parent on simulated unsandboxed Windows', () => {
+it.skipIf(runnerPlatform === 'win32')('refuses a symlinked parent on simulated unsandboxed Windows', () => {
   const { dir, worktree } = fixture()
   const outside = join(dir, 'outside'); mkdirSync(outside)
   writeFileSync(join(outside, 'report.md'), 'outside')
@@ -335,11 +352,11 @@ it('refuses a file outside the supplied root on simulated unsandboxed Windows', 
   onSimulatedWindows(() => expect(readWorktreeRegular(outside, 'utf8', worktree)).toBeNull())
 })
 
-it.skipIf(process.platform === 'win32')('refuses a host state root that is not absolute on this host instead of creating it under the working directory', () => {
+it.skipIf(runnerPlatform === 'win32')('refuses a host state root that is not absolute on this host instead of creating it under the working directory', () => {
   expect(() => laneHostStateRoot({ platform: 'win32', env: {}, home: '\\home\\someone', insideSandbox: false })).toThrow(/not an absolute path on this host/)
 })
 
-it.skipIf(process.platform === 'win32')('refuses an explicit log in another worktree’s protected host directory (POSIX sandbox planner)', () => {
+it.skipIf(runnerPlatform === 'win32')('refuses an explicit log in another worktree’s protected host directory (POSIX sandbox planner)', () => {
   const { dir, worktree } = fixture()
   const other = join(dir, 'other-worktree')
   mkdirSync(other)
@@ -354,7 +371,7 @@ it('never places the sandbox-visible brief in a lane-writable temporary director
     .toThrow(/temporary directory.*lane worktree/i)
 })
 
-it.skipIf(process.platform === 'win32')('refuses a symlinked worktree log without modifying its target', async () => {
+it.skipIf(runnerPlatform === 'win32')('refuses a symlinked worktree log without modifying its target', async () => {
   const { dir, worktree } = fixture()
   writeFileSync(join(worktree, 'brief.md'), '# brief\n## Gates\npnpm test\n')
   const target = join(dir, 'target')
@@ -371,7 +388,7 @@ it('hashes case-insensitive platform canonical paths to the same key', () => {
   expect(laneHostDir(worktree, options)).toBe(laneHostDir(worktree.toUpperCase(), options))
 })
 
-it.skipIf(process.platform !== 'linux')('refuses launch while a legacy record names a live worker and child', async () => {
+it.skipIf(runnerPlatform !== 'linux')('refuses launch while a legacy record names a live worker and child', async () => {
   const { dir, worktree } = fixture()
   writeFileSync(join(worktree, 'brief.md'), '# brief\n## Gates\npnpm test\n')
   const legacy = join(worktree, '.lane', 'supervision')
@@ -395,7 +412,7 @@ async function refusedLaunch(dir: string, argv: string[]) {
   } finally { write.mockRestore(); installVirtualTime() }
 }
 
-it.skipIf(process.platform !== 'linux')('waiter ignores a lane-written EXIT=0 while the host record is running', () => {
+it.skipIf(runnerPlatform !== 'linux')('waiter ignores a lane-written EXIT=0 while the host record is running', () => {
   const { dir, worktree } = fixture()
   const stateRoot = join(dir, 'state')
   const host = laneHostDir(worktree, { env: { WT_LANE_HOST_STATE: stateRoot } })

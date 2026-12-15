@@ -1,4 +1,6 @@
-export function lanePrivateHost(root: string, globals?: Record<string, unknown>): {
+import type { HostModel } from './host-model.mjs'
+
+export function lanePrivateHost(root: string, globals?: Record<string, unknown>, model?: HostModel): {
   process: NodeJS.Process
   output: { stdout: string, stderr: string }
   adapter: Record<string, unknown>

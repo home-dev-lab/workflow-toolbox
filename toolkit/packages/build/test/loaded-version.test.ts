@@ -84,9 +84,12 @@ function run(w: ReturnType<typeof world>, processes: Row[], options: Record<stri
   return { result, reads, lookups, text: report!.renderText(result) as string }
 }
 
-const lit = it
+// Live-session inspection is Linux-only in production (plugin/bin/lib/host/loaded-version/census.mjs:41, assertInspectable
+// throws for any other platform), and these cases materialise a Linux /proc tree on the runner's file system. They skip on
+// a Windows runner; the cases that need no /proc tree use `it` and run everywhere, the win32 refusal included.
+const lit = it.skipIf(process.platform === 'win32')
 
-lit('ships the scanner and the report renderer', () => {
+it('ships the scanner and the report renderer', () => {
   expect(scan, 'scan module must ship').not.toBeNull()
   expect(report, 'report module must ship').not.toBeNull()
 })
@@ -207,7 +210,7 @@ lit('exit 2 in a foreign PID namespace', () => {
   expect(result.reason).toMatch(/foreign PID namespace/)
 })
 
-lit.each(['darwin', 'win32'])('exit 2 with a named reason on %s', (platform) => {
+it.each(['darwin', 'win32'])('exit 2 with a named reason on %s', (platform) => {
   const result = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', platform, selfPid: SELF, uid: 1 })
   expect(result.exitCode).toBe(2)
   expect(result.reason).toBe(`live-session inspection needs Linux /proc (platform ${platform})`)
@@ -319,7 +322,7 @@ lit('a requested profile with no session gets its own "no live session" line', (
   expect(text.split('\n')).not.toContain(`no live session profile=${w.home}`)
 })
 
-lit.each(['../x', '..', '.', 'a b'])('refuses the plugin name %j', (plugin) => {
+it.each(['../x', '..', '.', 'a b'])('refuses the plugin name %j', (plugin) => {
   expect(() => scan!.checkLoadedVersions({ plugin, expect: '1', platform: 'linux', selfPid: SELF, uid: 1 })).toThrow(/plugin name/)
 })
 
@@ -476,6 +479,6 @@ lit('a detached reader outside any session ancestry still judges the sessions it
   expect(seen.result.sessions.map((s: { status: string }) => s.status)).toEqual(['current'])
 })
 
-lit('parses a stat line whose command name holds spaces and parentheses', () => {
+it('parses a stat line whose command name holds spaces and parentheses', () => {
   expect(census!.parseStat('42 (a) (b c) S 7 1 1')).toEqual({ comm: 'a) (b c', state: 'S', ppid: '7' })
 })

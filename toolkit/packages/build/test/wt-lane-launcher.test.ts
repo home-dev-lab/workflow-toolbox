@@ -20,6 +20,8 @@ import { claimCurrentSupervision, classifyLane, inspectProcess, sameIdentity, su
 import { assertLaunchMemory, identifySignalCause, inspectStartedProcess, laneOpencodeChildEnv, laneWorkerEnv, parse } from '../../../../plugin/bin/wt-lane.mjs'
 // @ts-expect-error ESM runtime module
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+// @ts-expect-error Standalone plugin defaults have no declaration surface.
+import { DEFAULT_LANE_MODELS } from '../../../../plugin/bin/lib/executor-defaults.mjs'
 // Long-running test: the root performance fix is tracked separately.
 const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
@@ -829,7 +831,7 @@ function registerRoleAndMemoryCases() {
     const f = fixture('printf spawned > "$PWD/spawned"')
     const res = run(f, [], model)
     expect(res.status).toBe(1)
-    expect(res.stderr).toBe('wt-lane: Refused: model ' + model + ' is not in the lane model allow-list (openai/gpt-5.6-luna, openai/gpt-5.6-terra, openai/gpt-5.6-sol, openai/gpt-6-luna, openai/gpt-6-sol, openai/gpt-6-astra, openai/gpt-6.1-sol); set WT_LANE_MODELS to the full list to allow (it replaces the default).\n')
+    expect(res.stderr).toBe('wt-lane: Refused: model ' + model + ` is not in the lane model allow-list (${DEFAULT_LANE_MODELS.join(', ')}); set WT_LANE_MODELS to the full list to allow (it replaces the default).\n`)
     expect(existsSync(join(f.dir, 'spawned'))).toBe(false)
   })
 }

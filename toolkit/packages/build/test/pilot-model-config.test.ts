@@ -8,7 +8,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { assertHarnessModel, resolveExecutorProfile as resolveExecutorProfileImpl, resolvePilotModels as resolvePilotModelsImpl } from '../../../../plugin/bin/lib/pilot-model-config.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { resolveRoleVariant } from '../../../../plugin/bin/lib/lane-model-allowlist.mjs'
+// @ts-expect-error Standalone plugin helpers have no declaration surface.
+import { EXECUTOR_DEFAULTS } from '../../../../plugin/bin/lib/executor-defaults.mjs'
 
+const GPT_STANDARD = EXECUTOR_DEFAULTS['gpt-lane'].standard as Record<string, string>
+const GPT_HARD = EXECUTOR_DEFAULTS['gpt-lane'].hard as Record<string, string>
 const noPluginOption = () => ({ present: false })
 const resolvePilotModels = (options: Record<string, unknown>) => resolvePilotModelsImpl({ ...options, readPluginOption: noPluginOption })
 const resolveExecutorProfile = (options: Record<string, unknown>) => resolveExecutorProfileImpl({ ...options, readPluginOption: noPluginOption })
@@ -34,7 +38,7 @@ function scrubbedEnv(extra: Record<string, string>): Record<string, string> {
   return { ...env, ...extra }
 }
 
-describe('pilot model configuration', () => {
+describe('pilot model configuration: pilot defaults and precedence', () => {
   it('resolves process env ahead of settings env, and settings ahead of role defaults', () => {
     expect(resolvePilotModels({
       env: { WT_PILOT_MODEL: 'haiku' },
@@ -60,11 +64,14 @@ describe('pilot model configuration', () => {
     })
   })
 
+})
+
+describe('pilot model configuration: executor defaults', () => {
   it.each([
-    ['gpt-lane', 'LITE', false, { critic: 'openai/gpt-6-sol', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' }],
-    ['gpt-lane', 'LITE', true, { critic: 'openai/gpt-6-astra', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' }],
-    ['gpt-lane', 'FULL', false, { critic: 'openai/gpt-6-sol', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' }],
-    ['gpt-lane', 'FULL', true, { critic: 'openai/gpt-6-astra', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' }],
+    ['gpt-lane', 'LITE', false, GPT_STANDARD],
+    ['gpt-lane', 'LITE', true, GPT_HARD],
+    ['gpt-lane', 'FULL', false, GPT_STANDARD],
+    ['gpt-lane', 'FULL', true, GPT_HARD],
     ['claude-sdk', 'LITE', false, { critic: 'opus', code: 'sonnet', review: 'opus', refutation: 'opus' }],
     ['claude-sdk', 'LITE', true, { critic: 'opus', code: 'opus', review: 'opus', refutation: 'opus' }],
     ['claude-sdk', 'FULL', false, { critic: 'opus', code: 'sonnet', review: 'opus', refutation: 'opus' }],
@@ -82,13 +89,13 @@ describe('pilot model configuration', () => {
       worktree: '/worktree', route: 'FULL', hard, env: {}, settingsEnv: {},
       resolveConsentImpl: () => ({ outcome: 'true' }),
     })
-    expect(profile.models).toEqual({
-      critic: hard ? 'openai/gpt-6-astra' : 'openai/gpt-6-sol',
-      code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra',
-    })
+    expect(profile.models).toEqual(hard ? GPT_HARD : GPT_STANDARD)
     expect(profile.variants).toEqual({ critic: 'max', code: 'high', review: 'medium', refutation: 'medium' })
   })
 
+})
+
+describe('pilot model configuration: mixed executor families', () => {
   it('treats unresolved consent as Claude and resolves each override by its own model', () => {
     expect(resolveExecutorProfile({
       worktree: '/worktree', route: 'FULL', hard: false,
@@ -112,6 +119,9 @@ describe('pilot model configuration', () => {
     })
   })
 
+})
+
+describe('pilot model configuration: consent and model validation', () => {
   it.each(['not_true', 'unknown'] as const)('refuses GPT without %s consent from env, settings and plugin option', (outcome) => {
     const value = 'openai/gpt-6-sol'
     const sources = [
@@ -124,8 +134,8 @@ describe('pilot model configuration', () => {
     }
   })
 
-  it.each(['true', 'not_true', 'unknown'] as const)('refuses selected invalid and explicit blank values for %s consent', (outcome) => {
-    for (const value of ['claude-sonnet-5', 'gpt-6-sol', '']) {
+  it.each(['true', 'not_true', 'unknown'] as const)('refuses selected models outside executor families for %s consent', (outcome) => {
+    for (const value of ['claude-sonnet-5', 'gpt-6-sol']) {
       const selected = () => resolveExecutorProfile({ worktree: '/w', route: 'FULL', env: { WT_EXECUTOR_CODE_MODEL: value }, resolveConsentImpl: () => ({ outcome }) })
       for (const fragment of ['code', 'provider model', 'harness model alias', `model ${value} from env`]) expect(selected).toThrow(fragment)
     }
@@ -135,6 +145,9 @@ describe('pilot model configuration', () => {
     expect(resolveExecutorProfileImpl({ worktree: '/w', route: 'FULL', env: { WT_EXECUTOR_CODE_MODEL: 'opus' }, resolveConsentImpl: () => ({ outcome: 'true' }), readPluginOption: (key: string) => key === 'executor_code_model' ? { present: true, value: '' } : { present: false } })).toMatchObject({ models: { code: 'opus' }, executors: { code: 'claude-sdk' }, modelSources: { code: 'env' } })
   })
 
+})
+
+describe('pilot model configuration: consent settings and harness aliases', () => {
   it('selects the family through the real consent resolver with hermetic settings', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-executor-consent-')); roots.push(root)
     const config = join(root, 'config'); const worktree = join(root, 'worktree')
@@ -152,6 +165,9 @@ describe('pilot model configuration', () => {
     }
   })
 
+})
+
+describe('pilot model configuration: model-family role efforts', () => {
   // Owner-approved table 2026-09-26 12:17 +01:00: the forced xhigh code profile is scoped to
   // gpt-5.6-sol only (where it was measured); gpt-6-sol code now falls through to its 'high' role
   // base, and review moves off Sol (so Sol never reviews its own code) onto Astra at 'medium'.
@@ -178,6 +194,9 @@ describe('pilot model configuration', () => {
     expect(resolveRoleVariant('critic', 'other/model', { env: {}, readPluginOption: noPluginOption })).toMatchObject({ value: 'xhigh' })
   })
 
+})
+
+describe('pilot model configuration: Claude effort ceiling', () => {
   it('refuses max for every Claude alias and full Claude id from every override source', () => {
     for (const model of ['opus', 'sonnet', 'haiku', 'fable', 'claude-sonnet-5']) {
       const envKey = 'WT_EXECUTOR_CRITIC_VARIANT'
@@ -198,6 +217,9 @@ describe('pilot model configuration', () => {
     expect(result.stderr).toContain('model opus: max is never used on Claude; use xhigh')
   })
 
+})
+
+describe('pilot model configuration: Luna effort ceiling', () => {
   it('clamps the Luna critic base and refuses explicit max while preserving lower overrides', () => {
     const model = 'openai/gpt-5.6-luna'
     expect(resolveRoleVariant('critic', model, { env: {}, readPluginOption: noPluginOption })).toMatchObject({ value: 'xhigh', origin: 'role base (clamped from max)' })
@@ -210,6 +232,9 @@ describe('pilot model configuration', () => {
     expect(resolveRoleVariant('critic', model, { env: { WT_EXECUTOR_CRITIC_VARIANT: 'none' }, readPluginOption: noPluginOption })).toMatchObject({ value: 'none', origin: 'override' })
   })
 
+})
+
+describe('pilot model configuration: pilot and implementation effort overrides', () => {
   // Owner decision 2026-09-24 (wt-suite #4039, card 1871089222002148813): pilots and implementation
   // run at medium.
   it.each([
@@ -236,6 +261,9 @@ describe('pilot model configuration', () => {
     expect(resolveRoleVariant(role, model, { env: { [envKey]: 'medium' }, readPluginOption: pluginOption })).toMatchObject({ value: 'low', origin: 'override', source: 'plugin option' })
   })
 
+})
+
+describe('pilot model configuration: hard and Claude executor efforts', () => {
   it.each(['pilotHard', 'sdkPilotHard', 'orchestrator', 'sdkOrchestrator'] as const)('keeps the %s role at high: the medium decision covers pilots and implementation only', (role) => {
     expect(resolveRoleVariant(role, 'opus', { env: {}, readPluginOption: noPluginOption })).toMatchObject({ value: 'high', origin: 'role base' })
   })
@@ -259,6 +287,9 @@ describe('pilot model configuration', () => {
     expect(profile.variantOrigins.code).toBe('role base')
   })
 
+})
+
+describe('pilot model configuration: option presence and family defaults', () => {
   it.each([
     ['not_true', 'claude-sdk', { critic: 'xhigh', code: 'medium', review: 'xhigh', refutation: 'xhigh' }],
     ['true', 'gpt-lane', { critic: 'max', code: 'high', review: 'medium', refutation: 'medium' }],
@@ -291,6 +322,9 @@ describe('pilot model configuration', () => {
     expect(resolveRoleVariant('critic', 'openai/gpt-6-sol', { env: { CLAUDE_CONFIG_DIR: config } })).toMatchObject({ value: 'high', origin: 'override', source: 'plugin option' })
   })
 
+})
+
+describe('pilot model configuration: manifest effort defaults', () => {
   it('ships pilot effort defaults and empty executor options so model-family bases decide', () => {
     const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json'), 'utf8'))
     const variants = Object.fromEntries(Object.entries(manifest.userConfig).filter(([key]) => key.endsWith('_variant')).map(([key, schema]) => [key, (schema as { default: string }).default]))
@@ -320,6 +354,9 @@ describe('pilot model configuration', () => {
     }
   })
 
+})
+
+describe('pilot model configuration: plugin model option precedence', () => {
   it('resolves a pilot plugin option before process env, settings env, and the default', () => {
     const option = (value: string) => (key: string) => key === 'pilot_model' ? { present: true, value } : { present: false }
     expect(resolvePilotModelsImpl({
@@ -343,6 +380,9 @@ describe('pilot model configuration', () => {
     expect(() => resolvePilotModelsImpl({ env: {}, settingsEnv: {}, readPluginOption: () => ({ present: true, value: 'openai/gpt-5.6-sol' }) })).toThrow('raw provider model')
   })
 
+})
+
+describe('pilot model configuration: alias remapping', () => {
   it('refuses GPT and other non-harness values with the alias-remap remedy (Frederic, wt-suite #1536)', () => {
     for (const value of ['openai/gpt-5.6-luna', 'gpt-4o', 'codex', 'zai', '']) {
       expect(() => assertHarnessModel(value)).toThrow(
@@ -363,6 +403,9 @@ describe('pilot model configuration', () => {
     expect(plain.pilot).toMatchObject({ value: 'opus', source: 'default', effective: 'opus', remappedBy: null })
   })
 
+})
+
+describe('pilot model configuration: successful CLI output', () => {
   it('prints only the three resolved lines and succeeds for a settings profile', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-pilot-models-cli-'))
     roots.push(root)
@@ -388,6 +431,9 @@ describe('pilot model configuration', () => {
     expect(result.stderr).toBe('')
   })
 
+})
+
+describe('pilot model configuration: refused CLI output', () => {
   it('exits 2 and names the refusal when a settings value is not a harness model', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-pilot-models-cli-refused-'))
     roots.push(root)

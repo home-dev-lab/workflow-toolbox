@@ -6,6 +6,7 @@ import path from 'node:path'
 import { handleHelpFlag } from './lib/cli-help.mjs'
 import { createConfiguredObserverPass, observerCliPassInputs } from './lib/host/observer-pass.mjs'
 import { queueSnapshotSlug } from './lib/queue-snapshot-path.mjs'
+import { resolveWorkflowToolboxOption } from './lib/plugin-options.mjs'
 
 const HELP = `wt-observer — watches this session's own transcript, checks for a mechanical
 premature-stop condition, and otherwise asks an external model whether the session's actions match
@@ -146,7 +147,7 @@ const stateDir = queueStateDir()
 const mandatePath = path.join(process.env.WT_AUTONOMY_WATCH_MANDATE_DIR || stateDir, `engine-${projectSlug(projectDir)}.json`)
 const spoolDir = wakeSpool()
 const observerBin = process.env.WT_OBSERVER_BIN || 'opencode'
-const observerModel = process.env.WT_OBSERVER_MODEL || 'openai/gpt-5.4'
+const observerModel = resolveWorkflowToolboxOption('observer_model').value
 const indexPath = lessonIndexPath(args.indexPath, projectDir, configDir)
 const costLog = process.env.WT_OBSERVER_COST_LOG || defaultCostLog()
 const observerStateDir = process.env.WT_OBSERVER_STATE_DIR || defaultObserverStateDir()
