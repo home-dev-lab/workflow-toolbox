@@ -56,6 +56,11 @@ it('names a malformed explicit value and its type', () => {
     .toThrow('invalid model value for explicit WT_OPENCODE_VERIFY_MODEL: number 7')
 })
 
+it.each(['openai/gpt-6\n--help', 'openai/gpt-6\u0000', 'a\tb', 'x\u007f'])('refuses an explicit value holding a control character: %j', value => {
+  expect(() => resolveModelSetting({ key: 'WT_OPENCODE_VERIFY_MODEL', explicit: value, env: { WT_OPENCODE_VERIFY_MODEL: 'synthetic/environment' } }))
+    .toThrow('invalid model value for explicit WT_OPENCODE_VERIFY_MODEL: control character')
+})
+
 it('lets a blank explicit value fall through to the settings', () => {
   expect(resolveModelSetting({ key: 'WT_OPENCODE_VERIFY_MODEL', explicit: '  ', env: { WT_OPENCODE_VERIFY_MODEL: 'synthetic/environment' } }))
     .toEqual({ value: 'synthetic/environment', source: 'env' })

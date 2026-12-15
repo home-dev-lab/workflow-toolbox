@@ -17,8 +17,12 @@ export function modelSettingValue(value, setting) {
 // checked, since the provider owns which names exist and bare names stay runnable.
 export function explicitModelValue(value, setting) {
   if (value === undefined || value === null) return undefined
-  if (typeof value !== 'string') throw new Error(`invalid model value${setting ? ` for ${setting}` : ''}: ${typeof value} ${String(value)}`)
-  return value.trim() || undefined
+  const invalid = `invalid model value${setting ? ` for ${setting}` : ''}`
+  if (typeof value !== 'string') throw new Error(`${invalid}: ${typeof value} ${String(value)}`)
+  const trimmed = value.trim()
+  // eslint-disable-next-line no-control-regex -- the point is to refuse control characters inside a model name.
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) throw new Error(`${invalid}: control character in ${JSON.stringify(value)}`)
+  return trimmed || undefined
 }
 
 export function resolveModelSetting({ explicit, plugin, env = {}, key, settingsEnv = {}, fallback, legacyKey }) {
