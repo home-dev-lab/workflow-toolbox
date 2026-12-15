@@ -44,6 +44,23 @@ it.each(['env', 'settings'] as const)('names a malformed %s setting and its type
   })).toThrow(`invalid model value for ${source} WT_PILOT_MODEL: boolean false`)
 })
 
+// An explicit choice (a CLI flag, a task's own model) goes to the provider as given: the provider owns
+// which names exist, and bare names stay runnable. Only its type is checked here.
+it.each(['primary', 'does-not-exist', ' ollama/llama3.2:latest '])('passes an explicit model choice through to the provider: %s', value => {
+  expect(resolveModelSetting({ key: 'WT_OPENCODE_VERIFY_MODEL', explicit: value, env: { WT_OPENCODE_VERIFY_MODEL: 'synthetic/environment' } }))
+    .toEqual({ value: value.trim(), source: 'explicit' })
+})
+
+it('names a malformed explicit value and its type', () => {
+  expect(() => resolveModelSetting({ key: 'WT_OPENCODE_VERIFY_MODEL', explicit: 7 }))
+    .toThrow('invalid model value for explicit WT_OPENCODE_VERIFY_MODEL: number 7')
+})
+
+it('lets a blank explicit value fall through to the settings', () => {
+  expect(resolveModelSetting({ key: 'WT_OPENCODE_VERIFY_MODEL', explicit: '  ', env: { WT_OPENCODE_VERIFY_MODEL: 'synthetic/environment' } }))
+    .toEqual({ value: 'synthetic/environment', source: 'env' })
+})
+
 it.each(['ollama/llama3.2:latest', 'openrouter/anthropic/claude-opus-5'])('documents rejection by the existing identifier grammar: %s', value => {
   expect(() => modelSettingValue(value)).toThrow('invalid model value')
 })

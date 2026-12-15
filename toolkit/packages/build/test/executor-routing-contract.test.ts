@@ -4,15 +4,31 @@ import { expect, it } from 'vitest'
 
 const repo = (path: string) => readFileSync(fileURLToPath(new URL(`../../../../${path}`, import.meta.url)), 'utf8')
 
-it('keeps the volume envelope on Luna and the verifier on Sol, including both agent copies', () => {
+type Resolve = (key: string, options: { env: Record<string, string>; settingsEnv: Record<string, string> }) => { value: string; source: string }
+
+// The default of each model option with no plugin option, environment or settings value set.
+async function unsetModelDefault(key: string) {
+  const options = new URL('../../../../plugin/bin/lib/plugin-options.mjs', import.meta.url)
+  const { resolveWorkflowToolboxOption } = (await import(options.href)) as { resolveWorkflowToolboxOption: Resolve }
+  const env = { CLAUDE_CONFIG_DIR: fileURLToPath(new URL('./fixtures/no-such-config-dir', import.meta.url)) }
+  return resolveWorkflowToolboxOption(key, { env, settingsEnv: {} })
+}
+
+it('keeps the volume envelope on Luna and the verifier on Sol, including both agent copies', async () => {
+  const envelope = await unsetModelDefault('opencode_envelope_model')
+  const fallback = await unsetModelDefault('opencode_envelope_fallback_model')
+  const verifier = await unsetModelDefault('opencode_verify_model')
+  expect(envelope).toEqual({ value: expect.stringMatching(/^openai\/gpt-[\d.]+-luna$/), source: 'default' })
+  expect(fallback).toEqual(envelope)
+  expect(verifier).toEqual({ value: expect.stringMatching(/^openai\/gpt-[\d.]+-sol$/), source: 'default' })
   const bridge = repo('plugin/bin/wt-opencode-envelope.mjs')
-  expect(bridge).toContain("const DEFAULT_MODEL = resolveWorkflowToolboxOption('opencode_envelope_model').value")
-  expect(bridge).toContain('fallbackModel: DEFAULT_MODEL')
-  expect(repo('plugin/bin/wt-opencode-verify.mjs')).toContain("resolveWorkflowToolboxOption('opencode_verify_model', { env }).value")
+  expect(bridge).toContain("resolveWorkflowToolboxOption('opencode_envelope_model', { explicit: opts.model }).value")
+  expect(bridge).toContain("resolveWorkflowToolboxOption('opencode_envelope_fallback_model', { explicit: opts.fallbackModel }).value")
+  expect(repo('plugin/bin/wt-opencode-verify.mjs')).toContain("resolveWorkflowToolboxOption('opencode_verify_model', { env, explicit: options.model }).value")
   const canonical = repo('plugin/agents/opencode-envelope.md')
   expect(repo('plugin/launch-agents/agents/opencode-envelope.md')).toBe(canonical)
-  expect(canonical).toContain('default model `openai/gpt-6-luna`')
-  expect(canonical).toContain('script defaults to `openai/gpt-6-luna`')
+  expect(canonical).toContain(`default model \`${envelope.value}\``)
+  expect(canonical).toContain(`script defaults to \`${envelope.value}\``)
 })
 
 it('documents override precedence, hard routing and per-model efforts without unsupported version attribution', () => {

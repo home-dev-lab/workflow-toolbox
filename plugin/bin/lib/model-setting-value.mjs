@@ -13,15 +13,24 @@ export function modelSettingValue(value, setting) {
   throw new Error(`${invalid}; set a harness alias, full model id or provider/model`)
 }
 
+// An explicit choice (CLI flag, a task's own model) reaches the provider as given: only its type is
+// checked, since the provider owns which names exist and bare names stay runnable.
+export function explicitModelValue(value, setting) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') throw new Error(`invalid model value${setting ? ` for ${setting}` : ''}: ${typeof value} ${String(value)}`)
+  return value.trim() || undefined
+}
+
 export function resolveModelSetting({ explicit, plugin, env = {}, key, settingsEnv = {}, fallback, legacyKey }) {
+  const setting = modelSettingValue
   const sources = [
-    [explicit, 'explicit', key], [legacyKey ? env[legacyKey] : undefined, 'env', legacyKey],
-    [plugin?.present ? plugin.value : undefined, 'plugin option', key?.replace(/^WT_/, '').toLowerCase()],
-    [env[key], 'env', key], [settingsEnv[key], 'settings', key],
-    [legacyKey ? settingsEnv[legacyKey] : undefined, 'settings', legacyKey],
+    [explicit, 'explicit', key, explicitModelValue], [legacyKey ? env[legacyKey] : undefined, 'env', legacyKey, setting],
+    [plugin?.present ? plugin.value : undefined, 'plugin option', key?.replace(/^WT_/, '').toLowerCase(), setting],
+    [env[key], 'env', key, setting], [settingsEnv[key], 'settings', key, setting],
+    [legacyKey ? settingsEnv[legacyKey] : undefined, 'settings', legacyKey, setting],
   ]
-  for (const [candidate, source, name] of sources) {
-    const value = modelSettingValue(candidate, `${source} ${name}`)
+  for (const [candidate, source, name, read] of sources) {
+    const value = read(candidate, `${source} ${name}`)
     if (value !== undefined) return { value, source }
   }
   return { value: fallback, source: 'default' }
