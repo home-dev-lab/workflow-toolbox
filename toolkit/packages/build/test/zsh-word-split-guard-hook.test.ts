@@ -1,11 +1,13 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error runtime .mjs hook under plugin/bin/
 import { analyze } from '../../../../plugin/bin/wt-zsh-word-split-guard-hook.mjs'
+// @ts-expect-error The existing in-process loader supplies isolated process and clock doubles.
+import { pluginContext } from '../../../test-support/in-process-plugin.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-zsh-word-split-guard-hook.mjs')
@@ -20,14 +22,34 @@ const FIELD_CASE_ARRAYS =
 
 type Payload = Record<string, unknown>
 
-function run(payload: Payload, env: NodeJS.ProcessEnv = {}) {
-  const result = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify(payload),
-    encoding: 'utf8',
-    env: { ...process.env, HOME: tmpdir(), SHELL: '/bin/zsh', WT_GUARD_MODE: '', ...env },
+function runInput(input: string, env: NodeJS.ProcessEnv = {}, entry = HOOK) {
+  const root = mkdtempSync(join(tmpdir(), 'wt-zsh-word-split-')); roots.push(root)
+  const context = pluginContext({ entry, input, cwd: root, env: {
+    HOME: join(root, 'home'), TMPDIR: root, CLAUDE_CONFIG_DIR: join(root, 'config'),
+    WT_GUARD_JOURNAL_DIR: join(root, 'journal'), SHELL: '/bin/zsh', WT_GUARD_MODE: '', ...env,
+  } })
+  const write = context.fs.writeSync
+  Object.assign(context.fs, fs, {
+    readFileSync: (file: fs.PathOrFileDescriptor, ...args: unknown[]) => file === 0
+      ? input : Reflect.apply(fs.readFileSync, fs, [file, ...args]),
+    writeSync: write,
   })
+  context.load(pathToFileURL(HOOK).href)
+  return { ...context.output, status: context.process.exitCode }
+}
+
+function run(payload: Payload, env: NodeJS.ProcessEnv = {}) {
+  const result = runInput(JSON.stringify(payload), env)
   return { ...result, context: result.stdout ? JSON.parse(result.stdout).hookSpecificOutput?.additionalContext ?? '' : '' }
 }
+
+it('keeps an imported hook inert even with a risky payload waiting on stdin', () => {
+  const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: FIELD_CASE } })
+  const context = pluginContext({ entry: '/fixture/importer.mjs', input, env: { SHELL: '/bin/zsh' } })
+  context.load(pathToFileURL(HOOK).href)
+  expect(context.output).toEqual({ status: 0, stdout: '', stderr: '' })
+  expect(context.process.exitCode).toBe(0)
+})
 
 function bash(command: string, env: NodeJS.ProcessEnv = {}) {
   return run({
@@ -142,11 +164,7 @@ function registerBasicNoticeCases() {
     const dir = mkdtempSync(join(tmpdir(), 'wt-zsh-word-split-link-')); roots.push(dir)
     const link = join(dir, 'hook.mjs')
     symlinkSync(HOOK, link)
-    const result = spawnSync(process.execPath, [link], {
-      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: FIELD_CASE } }),
-      encoding: 'utf8',
-      env: { ...process.env, HOME: tmpdir(), SHELL: '/bin/zsh', WT_GUARD_MODE: '' },
-    })
+    const result = runInput(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: FIELD_CASE } }), {}, link)
     expect(result.stdout).toContain('zsh does not word-split')
   })
 
@@ -174,7 +192,7 @@ function registerSubagentAndInputCases() {
   })
 
   it('fails open on malformed stdin', () => {
-    const result = spawnSync(process.execPath, [HOOK], { input: 'not json', encoding: 'utf8', env: { ...process.env, HOME: tmpdir(), SHELL: '/bin/zsh' } })
+    const result = runInput('not json')
     expect(result.status).toBe(0)
     expect(result.stdout).toBe('')
   })
@@ -363,5 +381,24 @@ describe('wt-zsh-word-split-guard-hook exact notice and journal characterization
       decision: mode === 'observe' ? 'silent' : 'warned', mode: mode || 'enforce', origin: 'test',
       class: 'zsh-unquoted-scalar-split', session: 'vitest', evidence: { vars: 'L' }, ...(agent ? { agent } : {}),
     })
+  })
+})
+
+describe('zsh entry shell and payload boundaries', () => {
+  it.each([undefined, '', '/bin/bash', '/bin/zsh-suffix', '/bin/prefixzsh'])('ignores SHELL=%j (?? preserves empty)', (SHELL) => {
+    expect(bash(FIELD_CASE, { SHELL }).stdout).toBe('')
+  })
+
+  it.each(['zsh', '/bin/zsh'])('accepts SHELL=%j', (SHELL) => {
+    expect(bash(FIELD_CASE, { SHELL }).context).toContain('zsh does not word-split')
+  })
+
+  it.each([{ hook_event_name: 'PostToolUse' }, { tool_name: 'BashSuffix' },
+    { tool_input: {} }, { tool_input: { command: '' } }, { tool_input: { command: 42 } }])('ignores payload %j', (patch) => {
+    expect(run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: FIELD_CASE }, ...patch }).stdout).toBe('')
+  })
+
+  it.each([undefined, '', 'enforce', ' observe '])('retains the mode contract for %j', (WT_GUARD_MODE) => {
+    expect(Boolean(bash(FIELD_CASE, { WT_GUARD_MODE }).stdout)).toBe(WT_GUARD_MODE !== ' observe ')
   })
 })
