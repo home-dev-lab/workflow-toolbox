@@ -14,8 +14,14 @@ import { competitorArgs, competitorWaitEnv } from './helpers/suite-lock-platform
 
 // Four sequential readiness/command phases; the package-manager chain needs five.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 5 + 5000
+// A real nested Vitest publishes its queue ticket from its global setup, after loading its config and collecting
+// files: 8.6 s measured on a loaded Linux host, 23 to 29 s when it inherits the enclosing run's V8 coverage
+// (child-process-coverage.setup.ts hands NODE_V8_COVERAGE to every child, as on the covered CI shards). So the wait for
+// that ticket also ends when the child exits: a run that never queues fails on its own output, never on the clock, and
+// this bound only catches a hang.
+const NESTED_VITEST_SETUP_WAIT_MS = HOOK_SPAWN_TIMEOUT_MS * 2
 // Queue publication, then the nested Vitest exit, followed by teardown.
-const NESTED_VITEST_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + 5000
+const NESTED_VITEST_TEST_BUDGET_MS = NESTED_VITEST_SETUP_WAIT_MS + HOOK_SPAWN_TIMEOUT_MS + 5000
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(ROOT, 'plugin/bin/wt-suite-lock.mjs')
@@ -269,7 +275,7 @@ it.each(['ci', 'non-tty'])('waits for the holder on a real non-run Vitest entry 
   child.stderr!.on('data', (data) => { output += String(data) })
   const done = new Promise<number | null>((resolve) => child.once('exit', resolve))
   try {
-    await waitFor(() => output.includes('Test Files') || (existsSync(join(directory, 'queue.d')) && readdirSync(join(directory, 'queue.d')).some((entry) => entry.endsWith('.json'))), 8000)
+    await waitFor(() => hasExited(child) || output.includes('Test Files') || (existsSync(join(directory, 'queue.d')) && readdirSync(join(directory, 'queue.d')).some((entry) => entry.endsWith('.json'))), NESTED_VITEST_SETUP_WAIT_MS)
     expect(existsSync(join(directory, 'queue.d')) && readdirSync(join(directory, 'queue.d')).some((entry) => entry.endsWith('.json')), 'non-watch Vitest never queued behind certification').toBe(true)
     expect(child.exitCode, 'Vitest completed before certification released its lease').toBeNull()
     expect(output, 'Vitest executed tests before certification released its lease').not.toContain('Test Files')
@@ -301,7 +307,8 @@ it.each([
     cwd: join(ROOT, 'toolkit'), env: { ...envFor(directory), CI: '1', WT_VITEST_MAX_WORKERS: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
   })
   try {
-    await waitFor(() => queued().length === 1 && readQueuedTicket(directory) !== null, 15_000)
+    await waitFor(() => hasExited(child) || (queued().length === 1 && readQueuedTicket(directory) !== null), NESTED_VITEST_SETUP_WAIT_MS)
+    expect(hasExited(child), 'the nested Vitest exited before its global setup queued').toBe(false)
     const record = readQueuedTicket(directory)!
     expect(record.light === true, 'the queue ticket of the Vitest global setup').toBe(light)
     expect(existsSync(sentinel), 'the nested run left the enclosing coverage directory alone').toBe(true)
