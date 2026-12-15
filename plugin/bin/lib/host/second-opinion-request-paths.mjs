@@ -1,6 +1,6 @@
 import { quoteRemedyWord } from '../remedy-quote.mjs'
 import { laneSandboxReadRemedyAllowed } from './lane-sandbox.mjs'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 // `~/x` becomes `<home>/x` by concatenation: path.join would fold a `..` that the kernel resolves
@@ -72,17 +72,28 @@ function nativeSnapshotPath(named) {
   return WINDOWS_PATHS ? named.replaceAll('/', '\\') : named
 }
 
+function requestPathSpellings(named) {
+  if (!WINDOWS_PATHS) return [named]
+  // Native realpath expands Windows short names to the spelling used by originalRepo.
+  // Keep the lexical spelling too: resolving a junction must not hide its omitted path.
+  try { return [named, realpathSync.native(named)] } catch { return [named] }
+}
+
 export function snapshotRequestPathRefusal(snapshot, text, home = '') {
   const missing = []
   for (const variants of requestNamedPaths(text, home, snapshot.originalRepo)) {
     const named = variants.find((value) => existsSync(value))
     if (!named) continue
-    const relative = path.relative(snapshot.originalRepo, named)
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue
-    if (statSync(named).isFile() && !existsSync(snapshot.rewrite(nativeSnapshotPath(named)))) missing.push(named)
+    if (requestPathSpellings(named).some((spelling) => missingSnapshotSpelling(snapshot, named, spelling))) missing.push(named)
   }
   if (!missing.length) return null
   return `SNAPSHOT_REQUEST_PATH: the request names ${[...new Set(missing)].join(', ')} absent from snapshot. Only Git-tracked files travel; add the required files with git add -- <path> and re-run, or change the request to name tracked inputs.`
+}
+
+function missingSnapshotSpelling(snapshot, named, spelling) {
+  const relative = path.relative(snapshot.originalRepo, spelling)
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return false
+  return statSync(named).isFile() && !existsSync(snapshot.rewrite(nativeSnapshotPath(spelling)))
 }
 
 export function unreadEscape(value, home) {

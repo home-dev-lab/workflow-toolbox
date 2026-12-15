@@ -101,13 +101,15 @@ it('admits tracked inputs, including zero-byte files and names containing spaces
   expect(f.run).toHaveBeenCalledOnce()
 })
 
-function windowsRequestFixture(originalRepo = 'C:\\review\\repo') {
-  const named = win32.join(originalRepo, 'reports', 'two words.md')
-  const tracked = win32.join(originalRepo, 'source.txt')
-  const files = new Set([named, tracked, 'C:\\snapshot\\source.txt'].map(file => win32.normalize(file)))
+function windowsRequestFixture(originalRepo = 'C:\\review\\repo', requestRepo = originalRepo, links: Record<string, string> = {}) {
+  const named = win32.join(requestRepo, 'reports', 'two words.md')
+  const tracked = win32.join(requestRepo, 'source.txt')
+  const canonical = (file: string) => win32.normalize(file).replace(requestRepo, originalRepo)
+  const files = new Set([named, tracked, 'C:\\snapshot\\source.txt', ...Object.keys(links)].map(canonical))
   const filesystem = {
-    existsSync: (file: string) => files.has(win32.normalize(file)),
+    existsSync: (file: string) => files.has(canonical(file)),
     statSync: () => ({ isFile: () => true }),
+    realpathSync: Object.assign((file: string) => file, { native: (file: string) => links[canonical(file)] ?? canonical(file) }),
   }
   const sandbox = moduleSandbox({ 'node:path': win32, 'node:fs': filesystem }, { process: { platform: 'win32' } })
   const { snapshotRequestPathRefusal } = sandbox.load(join(snapshotBoundsFixture().root, 'second-opinion-request-paths.mjs')) as {
@@ -135,4 +137,20 @@ it.each(['absolute-backslash', 'absolute-slash', 'relative-backslash', 'dot-rela
 it('admits tracked Windows inputs and ignores URLs, prose and nonexistent source paths', () => {
   const f = windowsRequestFixture()
   expect(f.refuse(`Review \`${f.tracked}\`, \`${f.tracked.replaceAll('\\', '/')}\` and ./source.txt; read/write and https://example.com/a/b and ./missing.md.`)).toBeNull()
+})
+
+it('refuses an omitted Windows short-name input while admitting a tracked short-name input', () => {
+  const f = windowsRequestFixture('C:\\Users\\longname\\Temp\\x\\repo', 'C:\\Users\\LONGNA~1\\Temp\\x\\repo')
+  expect(f.refuse(`Review \`${f.named}\`.`)).toContain('SNAPSHOT_REQUEST_PATH:')
+  expect(f.refuse(`Review \`${f.named}\`.`)).toContain(`${f.named} absent from snapshot`)
+  expect(f.refuse(`Review \`${f.tracked}\`.`)).toBeNull()
+})
+
+it('refuses omitted Windows junction spellings even when the target is outside or tracked', () => {
+  const links = { 'C:\\repo\\out\\secret.md': 'C:\\outside\\secret.md', 'C:\\repo\\alias\\source.txt': 'C:\\repo\\source.txt' }
+  const f = windowsRequestFixture('C:\\repo', 'C:\\repo', links)
+  for (const named of Object.keys(links)) {
+    expect(f.refuse(`Review \`${named}\`.`)).toContain('SNAPSHOT_REQUEST_PATH:')
+    expect(f.refuse(`Review \`${named}\`.`)).toContain(`${named} absent from snapshot`)
+  }
 })
