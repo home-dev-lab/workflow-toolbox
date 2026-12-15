@@ -20,7 +20,7 @@ export function snapshotBoundsFixture() {
   }
   const modules = { 'node:fs': fs, 'node:fs/promises': memory.promises, 'node:child_process': { spawn },
     'node:os': { tmpdir: () => fixtureRoot, homedir: () => join(fixtureRoot, 'home') }, 'node:perf_hooks': { performance: { now: () => 0 } } }
-  const process = { env: {}, platform: 'linux', cwd: () => fixtureRoot, on: () => {}, once: () => {}, removeListener: () => {} }
+  const process = { env: {}, platform: globalThis.process.platform, cwd: () => fixtureRoot, on: () => {}, once: () => {}, removeListener: () => {} }
   const globals = { process, console, AbortController, AbortSignal, queueMicrotask,
     setTimeout: (fn: () => void) => { timers.set(++serial, fn); return serial }, clearTimeout: (id: number) => timers.delete(id) }
   const sandbox = moduleSandbox(modules, globals)

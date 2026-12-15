@@ -10,7 +10,7 @@ const readFileSync = (file: string, encoding: string) => String(fs.readFileSync(
 const realpathSync = fs.realpathSync, rmSync = fs.rmSync, symlinkSync = fs.symlinkSync, writeFileSync = fs.writeFileSync
 const tmpdir = () => sandbox.rootDirectory
 afterAll(() => sandbox.dispose())
-const process = { platform: 'linux' }
+const process = { platform: globalThis.process.platform }
 
 const withSecondOpinionSnapshot = (options: unknown, run: unknown) => (sandbox.snapshot.withSecondOpinionSnapshot as (options: unknown, run: unknown) => Promise<unknown>)(options, run)
 const snapshotBudget = (options: unknown) => (sandbox.budget.snapshotBudget as (options: unknown) => { dispose: () => void; limits: { maxMs: number } })(options)

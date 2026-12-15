@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('node:os', async (original) => {
   const os = await original<typeof import('node:os')>()
@@ -18,7 +18,10 @@ beforeEach(() => {
   vi.useFakeTimers({ now: Date.UTC(2026, 5, 2, 12), toFake: ['Date', 'performance'] })
   vi.spyOn(io, 'hostname').mockReturnValue('fixture.invalid')
   vi.spyOn(io, 'insideRepository').mockImplementation((file: string) => {
-    expect(fixtures.some((f) => file.startsWith(`${f.root}/`))).toBe(true)
+    expect(fixtures.some((f) => {
+      const tail = relative(f.root, file)
+      return tail !== '' && tail !== '..' && !tail.startsWith(`..${sep}`) && !isAbsolute(tail)
+    })).toBe(true)
     return false
   })
   vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
@@ -38,7 +41,7 @@ function utcCalendar() {
   vi.spyOn(Date.prototype, 'setDate').mockImplementation(function (this: Date, day: number) { return this.setUTCDate(day) })
 }
 function journalFixture() {
-  const root = fs.mkdtempSync(join(tmpdir(), 'journal-review-'))
+  const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'journal-review-')))
   const project = join(root, 'project'); const config = join(root, 'config')
   for (const dir of [project, config, join(root, 'home')]) fs.mkdirSync(dir, { recursive: true })
   const env = { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: project,

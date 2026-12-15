@@ -19,7 +19,7 @@ beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_80
 afterEach(() => vi.useRealTimers())
 function computeRunCost(options: object): ReturnType<typeof nativeCompute> {
   const home = lookupHome ?? mkdtempSync(join(tmpdir(), 'wt-cost-home-')); roots.push(home)
-  const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host') }, platform: 'linux', cwd: () => home }
+  const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host') }, platform: globalThis.process.platform, cwd: () => home }
   const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => home, tmpdir, userInfo: () => ({ homedir: home }) },
     'node:child_process': { execFileSync: () => { throw new Error('unexpected process') } },
     // Namespace detection belongs to the host; keep this unit adapter independent of /proc.

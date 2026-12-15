@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +24,7 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 const target = { destination: 'ssh://git@example.invalid/Team/Repo.git', ref: 'refs/heads/main', newSha: 'a'.repeat(40) }
 const statement = `workflow-toolbox signature exception v1: allow updating ${target.destination} ${target.ref} to ${target.newSha} once, although it carries commits without an acceptable signature`
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'wt-exception-'))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-exception-')))
   roots.push(root)
   const f = exceptionFixture(root)
   const now = Date.now()

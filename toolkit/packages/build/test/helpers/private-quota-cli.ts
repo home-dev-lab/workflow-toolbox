@@ -54,7 +54,7 @@ function childAdapter(options: Options, pending: Array<() => void>) {
 export function quotaCli(name: string, options: Options) {
   const result = { status: 0, stdout: '', stderr: '' }
   const process = fakeProcess(options, result)
-  const entry = name.startsWith('/') ? url.pathToFileURL(name) : new URL(name, plugin)
+  const entry = path.isAbsolute(name) ? url.pathToFileURL(name) : new URL(name, plugin)
   process.argv = ['node', url.fileURLToPath(entry), ...(options.args ?? [])]
   const timers = new Map<number, () => void>()
   const pending: Array<() => void> = []

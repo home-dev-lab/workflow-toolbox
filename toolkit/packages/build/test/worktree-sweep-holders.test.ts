@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it as test } from 'vitest'
@@ -17,7 +17,7 @@ const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function setup() {
-  const root = mkdtempSync(join(tmpdir(), 'sweep-holders-')); roots.push(root)
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'sweep-holders-'))); roots.push(root)
   const project = join(root, 'project'); const source = join(project, '.claude', 'worktrees')
   const procRoot = join(root, 'proc'); mkdirSync(source, { recursive: true }); mkdirSync(join(procRoot, 'self'), { recursive: true })
   writeFileSync(join(procRoot, 'self', 'mountinfo'), '1 0 0:1 / / rw - tmpfs tmpfs rw\n')

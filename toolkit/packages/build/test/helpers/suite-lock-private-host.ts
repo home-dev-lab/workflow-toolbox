@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { runInNewContext } from 'node:vm'
@@ -50,7 +50,7 @@ export function suiteLockPrivateHost(root: string) {
 }
 
 function privateSource(file: string, source = fs.readFileSync(file, 'utf8')) {
-  if (!file.endsWith('/wt-suite-lock.mjs')) return source
+  if (basename(file) !== 'wt-suite-lock.mjs') return source
   const code = ts.transpileModule(source.replaceAll('import.meta.url', JSON.stringify(pathToFileURL(file).href)), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText.replace(/^#![^\n]*\n/, '')
