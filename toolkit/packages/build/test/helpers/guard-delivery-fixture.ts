@@ -4,8 +4,8 @@ import { hookSandbox } from './hook-sandbox.js'
 
 const guards = ['right-sized-spawn', 'plugin-release-record', 'concurrent-test', 'grounding-pre-send', 'release-push-evidence']
 
-export function replayGuardDelivery(mode: string) {
-  const host = hookSandbox(), root = '/fixture/replay', { fs } = host
+export function replayGuardDelivery(mode: string, guard?: string, host = hookSandbox()) {
+  const root = '/fixture/replay', { fs } = host
   function write(file: string, text: string) {
     const target = join(root, file)
     fs.mkdirSync(join(target, '..'), { recursive: true }); fs.writeFileSync(target, text)
@@ -14,7 +14,7 @@ export function replayGuardDelivery(mode: string) {
   write('registry.json', '[]')
   write('config/plugins/store/wt-secret-guard.json', JSON.stringify({ salt: 'fixture', detections: { entries: [] } }))
   write('synthetic.jsonl', `${JSON.stringify({ type: 'user', uuid: 'human-1', message: { role: 'user', content: 'Prepare a claim.' } })}\n`)
-  return guards.flatMap((guard) => [undefined, 'delegate'].map((agent_id) => {
+  return (guard === undefined ? guards : guards.filter((name) => name === guard)).flatMap((guard) => [undefined, 'delegate'].map((agent_id) => {
     const journal = join(root, `${guard}-${agent_id || 'main'}`)
     const env = { HOME: root, CLAUDE_CONFIG_DIR: join(root, 'config'), CLAUDE_PLUGIN_DATA: join(root, 'plugin-data'),
       XDG_STATE_HOME: join(root, 'state'), WT_GUARD_JOURNAL_DIR: journal, WT_GUARD_MODE: mode,

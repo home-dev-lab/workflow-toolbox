@@ -12,17 +12,18 @@ const MAIN_BYTES: Record<string, string> = {
   'release-push-evidence': 'd8253355d5f4aeef2a5e95c8ace0d0b73e2a1401f4673f1f3aacde3c578faeff',
 }
 interface Replay { guard: string; actor: string; status: number; stdout: string; stderr: string; journal: string }
-let enforced: Replay[]
-let observed: Replay[]
+const enforced: Replay[] = []
+const observed: Replay[] = []
 
-function replay(mode: string): Replay[] {
-  return replayGuardDelivery(mode)
+function replay(mode: string, guard: string): Replay[] {
+  return replayGuardDelivery(mode, guard)
 }
 
 describe('complete guard entries: delegate denials and journal truth', () => {
-  beforeAll(() => { enforced = replay('enforce') })
+  describe.each(GUARDS)('%s replay', (selected) => {
+  beforeAll(() => { enforced.push(...replay('enforce', selected)) })
 
-  it.each(GUARDS)('%s delivers a deny only under its explicit delegate policy', (guard) => {
+  it.each([selected])('%s delivers a deny only under its explicit delegate policy', (guard) => {
     const row = enforced.find((row) => row.guard === guard && row.actor === 'delegate')!
     expect(row.status).toBe(0)
     expect(row.stderr).toBe('')
@@ -37,7 +38,7 @@ describe('complete guard entries: delegate denials and journal truth', () => {
     if (guard === 'grounding-pre-send') expect(record.class).toBe('would-refuse')
   })
 
-  it.each(GUARDS)('%s preserves the pristine main-session stdout bytes', (guard) => {
+  it.each([selected])('%s preserves the pristine main-session stdout bytes', (guard) => {
     const row = enforced.find((row) => row.guard === guard && row.actor === 'main')!
     expect(row.status).toBe(0)
     expect(row.stderr).toBe('')
@@ -45,28 +46,31 @@ describe('complete guard entries: delegate denials and journal truth', () => {
     expect(createHash('sha256').update(stdout).digest('hex')).toBe(MAIN_BYTES[guard])
     expect(JSON.parse(row.journal).decision).toBe('blocked')
   })
+  })
 })
 
 describe('complete guard entries: observe mode keeps journal decisions truthful', () => {
-  beforeAll(() => { observed = replay('observe') })
+  describe.each(GUARDS)('%s replay', (selected) => {
+  beforeAll(() => { observed.push(...replay('observe', selected)) })
 
-  it.each(GUARDS)('%s journals muted delegate denials as silent in observe mode', (guard) => {
+  it.each([selected])('%s journals muted delegate denials as silent in observe mode', (guard) => {
     const row = observed.find((row) => row.guard === guard && row.actor === 'delegate')!
     expect(row.status).toBe(0)
     expect(row.stdout).toBe('')
     expect(JSON.parse(row.journal).decision).toBe('silent')
   })
 
-  it.each(GUARDS.filter((guard) => guard !== 'right-sized-spawn'))('%s keeps muted main-session refusals silent in stdout and journal', (guard) => {
+  it.each([selected].filter((guard) => guard !== 'right-sized-spawn'))('%s keeps muted main-session refusals silent in stdout and journal', (guard) => {
     const row = observed.find((row) => row.guard === guard && row.actor === 'main')!
     expect(row.status).toBe(0)
     expect(row.stdout).toBe('')
     expect(JSON.parse(row.journal).decision).toBe('silent')
   })
 
-  it('preserves the existing main-session spawn refusal even in observe mode', () => {
+  if (selected === 'right-sized-spawn') it('preserves the existing main-session spawn refusal even in observe mode', () => {
     const main = observed.find((row) => row.guard === 'right-sized-spawn' && row.actor === 'main')!
     expect(main.stdout).toBe(enforced.find((row) => row.guard === 'right-sized-spawn' && row.actor === 'main')!.stdout)
     expect(JSON.parse(main.journal).decision).toBe('blocked')
+  })
   })
 })
