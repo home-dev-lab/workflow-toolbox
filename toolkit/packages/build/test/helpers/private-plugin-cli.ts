@@ -17,7 +17,7 @@ export class FixtureDate extends Date {
 
 /** Run the unchanged module graph with real private-directory fs and explicit host doubles. */
 export function privatePluginCli(file: string, options: {
-  input?: string | undefined; args?: string[]; env?: NodeJS.ProcessEnv; cwd: string
+  input?: string | undefined; args?: string[]; env?: NodeJS.ProcessEnv; cwd: string; files?: typeof fs
 }) {
   const env = { HOME: path.join(options.cwd, 'home'), CLAUDE_CONFIG_DIR: path.join(options.cwd, 'config'),
     WT_GUARD_JOURNAL_DIR: path.join(options.cwd, 'journal'), WT_GUARD_JOURNAL_TEST_ORIGIN: '1', ...options.env }
@@ -47,11 +47,12 @@ export function privatePluginCli(file: string, options: {
   return { ...result, stdout: result.stdout + output.stdout, stderr: result.stderr + output.stderr }
 }
 
-function hostModules(options: { cwd: string; input?: string | undefined }, env: NodeJS.ProcessEnv, output: { stdout: string; stderr: string }) {
-  const filesystem = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, ...args: unknown[]) =>
-    file === 0 ? options.input ?? '' : Reflect.apply(fs.readFileSync, fs, [file, ...args]),
+function hostModules(options: { cwd: string; input?: string | undefined; files?: typeof fs }, env: NodeJS.ProcessEnv, output: { stdout: string; stderr: string }) {
+  const files = options.files ?? fs
+  const filesystem = { ...files, readFileSync: (file: fs.PathOrFileDescriptor, ...args: unknown[]) =>
+    file === 0 ? options.input ?? '' : Reflect.apply(files.readFileSync, files, [file, ...args]),
   writeSync: (fd: number, text: string) => {
-    if (fd !== 1 && fd !== 2) return fs.writeSync(fd, text)
+    if (fd !== 1 && fd !== 2) return files.writeSync(fd, text)
     output[fd === 1 ? 'stdout' : 'stderr'] += text
     return Buffer.byteLength(text)
   } }

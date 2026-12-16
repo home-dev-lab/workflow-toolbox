@@ -17,7 +17,9 @@
 
 import { spawnSync as realSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync, tmpdir, roots, privatePluginCli } from './helpers/tc-cp-2-cli.js'
+import { readFileSync as readSource } from 'node:fs'
+import * as memory from '../../../test-support/memory-hook-files.js'
+import { privatePluginCli } from './helpers/private-plugin-cli.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
@@ -29,11 +31,25 @@ const BRIEF_INTENT = join(REPO_ROOT, 'plugin/bin/lib/spawn-brief-intent.mjs')
 const PLUGIN_AGENTS = join(REPO_ROOT, 'plugin/agents')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
+const roots: string[] = []
+const tmpdir = () => '/fixture'
+const { mkdtempSync, writeFileSync, mkdirSync, rmSync, readdirSync } = memory
+memory.prepareFiles()
+function readFileSync(file: string, encoding: 'utf8'): string {
+  return file.includes('/plugin/') && !memory.existsSync(file) ? readSource(file, encoding) : memory.readFileSync(file, encoding)
+}
+function directory(file: string) {
+  const names = readdirSync(file)
+  return { readSync: () => names.length ? { name: names.shift()! } : null, closeSync: () => {} }
+}
+const files = { ...memory.memoryFiles, constants: { O_RDONLY: 0, O_NONBLOCK: 2048 }, opendirSync: directory,
+  readFileSync } as unknown as typeof import('node:fs')
+
 function spawnSync(command: string, args: string[], options: { input: string; encoding: 'utf8'; timeout?: number }) {
   if (args[0] !== HOOK) return realSpawnSync(command, args, options)
   expect(command).toBe(process.execPath)
   const cwd = projectWithAgent('unused', 'tools: Read')
-  return privatePluginCli(HOOK, { input: options.input, cwd })
+  return privatePluginCli(HOOK, { input: options.input, cwd, files })
 }
 afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
@@ -53,6 +69,7 @@ function run(payload: unknown, cwd: string, mode = 'enforce') {
   const journal = mkdtempSync(join(tmpdir(), 'wt-capability-journal-'))
   roots.push(journal)
   const res = privatePluginCli(HOOK, {
+    files,
     input: JSON.stringify(payload),
     cwd,
     // Point the user-level resolution root at an empty dir so only the fixture can match.
