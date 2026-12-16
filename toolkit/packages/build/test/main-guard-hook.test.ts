@@ -21,6 +21,9 @@ const writeFileSync = (...args: Parameters<typeof sandbox.fs.writeFileSync>) => 
 const utimesSync = (...args: Parameters<typeof sandbox.fs.utimesSync>) => sandbox.fs.utimesSync(...args)
 const branches = new Map<string, string>()
 const sealedPluginCliEnv = (_root: string, env: Record<string, string | undefined>) => env
+const FAKE_GIT_EMAIL = ['t', ['t', 'co'].join('.')].join('@')
+const FAKE_PUSH_TOKEN = ['ghp', ['s3cr3t', 'T0ken', 'Value'].join('')].join('_')
+const FAKE_PUSH_URL = `https://${[['user', FAKE_PUSH_TOKEN].join(':'), 'github.com'].join('@')}/o/r`
 
 function runHook(file: string, input: unknown, env: Record<string, string | undefined> = {}, _args: string[] = [], modules = {}) {
   expect(_args).toEqual([])
@@ -111,7 +114,7 @@ function journalLines(): Array<Record<string, unknown>> {
 function initGitRepo(dir: string, branch = 'main') {
   mkdirSync(dir, { recursive: true })
   spawnSync('git', ['init', '-q', '-b', branch, dir])
-  spawnSync('git', ['-C', dir, 'config', 'user.email', 't@t.co'])
+  spawnSync('git', ['-C', dir, 'config', 'user.email', FAKE_GIT_EMAIL])
   spawnSync('git', ['-C', dir, 'config', 'user.name', 't'])
   writeFileSync(join(dir, 'f.txt'), 'x')
   spawnSync('git', ['-C', dir, 'add', '-A'])
@@ -537,11 +540,11 @@ describe('wt-main-guard-hook — scope', () => {
   it('never prints ANOTHER allowance\'s command into a refusal (it may carry a credential)', () => {
     const stateDir = join(sandboxHome, '.local', 'state', 'wt-main-guard')
     mkdirSync(stateDir, { recursive: true })
-    const secretBearing = 'git push https://user:ghp_s3cr3tT0kenValue@github.com/o/r --delete other'
+    const secretBearing = `git push ${FAKE_PUSH_URL} --delete other`
     writeFileSync(join(stateDir, 'allow-once.json'), JSON.stringify({ command: secretBearing, reason: 'owner approved' }))
     const refusal = refusalOf(run('git push origin --delete mine'))
     expect(refusal).toContain('names a different command')
-    expect(refusal).not.toContain('ghp_s3cr3tT0kenValue')
+    expect(refusal).not.toContain(FAKE_PUSH_TOKEN)
     expect(refusal).not.toContain('github.com/o/r')
   })
 

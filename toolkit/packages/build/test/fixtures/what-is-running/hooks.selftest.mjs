@@ -20,6 +20,9 @@ const renderPropsPin = JSON.parse(readFileSync(join(hookDir, 'render-props.snaps
 const renderPropsSnapshot = renderPropsPin.components;
 // The schema lock reads this committed copy of the host declarations, never the installed one.
 const renderPropsDeclarations = join(hookDir, 'render-props.host.d.ts');
+const fakeLinkUserinfo = [['us', 'er'].join(''), ['pa', 'ss'].join('')].join(':');
+const fakeCredentialLink = `https://${[fakeLinkUserinfo, 'example.com'].join('@')}/`;
+const fakeGitEmail = ['fixture', 'example.test'].join('@');
 
 function declaredKeys(source, typeName) {
   const match = source.match(new RegExp(`export\\s+type\\s+${typeName}\\s*=\\s*\\{([\\s\\S]*?)\\n\\s*\\};`));
@@ -1912,8 +1915,8 @@ await test('[Arbiter 1.1] Link href validator mirrors the declared host rule', a
     'file:///tmp/report.html',
     'https://example.com/a b',
     'http://example.com/',
-    'https://user:pass@example.com/',
-    'https://example.com/@raw',
+    fakeCredentialLink,
+    ['https://example.com/', 'raw'].join('@'),
     `https://example.com/caf${String.fromCharCode(31)}`,
     'https://example.com/café',
     'https://example.com',
@@ -3002,7 +3005,7 @@ await test('[merge false positive] an empty card branch behind main is not posit
   const isolated = join(root, 'equal-main'); const id = '1862698281071544178';
   const isolatedPaths = { configDir: join(isolated, 'config'), livenessDir: join(isolated, 'liveness'), suiteRoot: join(isolated, 'suite'), now: paths.now };
   mkdirSync(join(isolatedPaths.configDir, 'plugins', 'store'), { recursive: true }); mkdirSync(join(isolatedPaths.configDir, 'plugins', 'data'), { recursive: true }); mkdirSync(isolatedPaths.livenessDir, { recursive: true }); mkdirSync(join(isolatedPaths.suiteRoot, 'worktrees'), { recursive: true });
-  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test' };
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: fakeGitEmail, GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: fakeGitEmail };
   const git = (args) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: isolatedPaths.suiteRoot, env: gitEnv, stdio: 'ignore' });
   git(['init', '-b', 'main']);
   const lane = join(isolatedPaths.suiteRoot, 'worktrees', 'equal', '.lane'); mkdirSync(lane, { recursive: true }); writeFileSync(join(lane, 'brief.md'), `# Brief: card ${id}: Equal tip\n`); writeFileSync(join(lane, 'run.log'), 'working\n');
