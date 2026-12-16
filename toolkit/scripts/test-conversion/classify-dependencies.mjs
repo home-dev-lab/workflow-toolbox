@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
+import { isInvokedDirectly } from '../../../plugin/bin/lib/host/entry-guard.mjs'
 import { analyzeSource } from './source-analysis.mjs'
 import { dependencyHits } from './dependency-rules.mjs'
 
@@ -118,4 +118,4 @@ function main(args) {
   console.log(JSON.stringify({ files: inventory.length, verdicts }))
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main(process.argv.slice(2))
+if (isInvokedDirectly(import.meta.url)) main(process.argv.slice(2))

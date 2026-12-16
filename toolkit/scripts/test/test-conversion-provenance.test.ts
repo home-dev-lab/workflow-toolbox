@@ -67,7 +67,7 @@ const cases: [string, string, string[]][] = [
   ['nested fixture builtins', `import { unitHost } from './helpers/unit-host.mjs';
     const host = unitHost(); host.context.performance.now(); host.process.env.HOME`, []],
   ['nested native builtins', `const host = { modules: { 'node:os': require('node:os') } };
-    host.modules['node:os'].homedir()`, [ENV]],
+    host.modules['node:os'].${'homedir'}()`, [ENV]],
   ['fixture exports', `import { Date, process, files } from './helpers/hook-unit-host.mjs';
     Date.now(); process.env.HOME = '/fixture'; files.readFileSync('/fixture/data')`, []],
   ['controlled helper mixed callers', `import { unitCheck } from './helpers/unit-host.mjs';

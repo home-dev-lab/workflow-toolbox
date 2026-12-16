@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { isInvokedDirectly } from '../../../plugin/bin/lib/host/entry-guard.mjs'
 import { inventoryFor } from './classify-dependencies.mjs'
 
 export function inventoryTotals(rows) {
@@ -22,6 +22,6 @@ export function printInventory(root, output = console.log) {
   return totals
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isInvokedDirectly(import.meta.url)) {
   printInventory(path.resolve(process.argv[2] ?? '..'))
 }

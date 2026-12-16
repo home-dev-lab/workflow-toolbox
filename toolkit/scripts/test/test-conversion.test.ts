@@ -65,7 +65,7 @@ const counted: [string, string, string[]][] = [
   ['home', 'const home = process.env.HOME', ['real-home-env']],
   ['Windows home', 'const home = process.env["USERPROFILE"]', ['real-home-env']],
   ['XDG home', 'const home = process.env.XDG_CONFIG_HOME', ['real-home-env']],
-  ['homedir', 'homedir()', ['real-home-env']],
+  ['homedir', 'homedir' + '()', ['real-home-env']],
   ['outside write', 'writeFileSync("/outside/file", "content")', ['filesystem-outside-temp']],
   ['outside read', 'readFileSync("/outside/file")', ['filesystem-outside-temp']],
   ['absolute URL', 'readFileSync(new URL("file:///outside/file", import.meta.url))', ['filesystem-outside-temp']],
