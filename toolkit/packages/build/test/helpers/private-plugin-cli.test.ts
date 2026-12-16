@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import * as memory from '../../../../test-support/memory-hook-files.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FixtureDate, privatePluginCli } from './private-plugin-cli.js'
@@ -36,4 +37,19 @@ it('preserves explicit instants and uses UTC calendar fields independently of ho
   const value = new FixtureDate('2026-08-02T00:00:00Z')
   expect([value.getFullYear(), value.getMonth(), value.getDate()]).toEqual([2026, 7, 2])
   expect(new FixtureDate().toISOString()).toBe('2026-08-02T12:00:00.000Z')
+})
+
+it('serves injected filesystem reads and writes throughout the module graph without disk writes', () => {
+  const f = fixture(`import './child.mjs'`)
+  writeFileSync(join(f.cwd, 'child.mjs'), `import fs from 'node:fs'; import { readFileSync } from 'node:fs';
+    fs.writeFileSync(process.cwd()+'/result', readFileSync(process.cwd()+'/input','utf8'));
+    fs.writeSync(1,fs.readFileSync(process.cwd()+'/result','utf8'))`)
+  memory.prepareFiles()
+  memory.mkdirSync(f.cwd, { recursive: true })
+  memory.writeFileSync(join(f.cwd, 'input'), 'injected-only é')
+  const result = privatePluginCli(f.file, { cwd: f.cwd, files: memory.memoryFiles as unknown as typeof import('node:fs') })
+  expect(result).toMatchObject({ status: 0, stdout: 'injected-only é', stderr: '' })
+  expect(memory.readFileSync(join(f.cwd, 'result'), 'utf8')).toBe('injected-only é')
+  expect(existsSync(join(f.cwd, 'input'))).toBe(false)
+  expect(existsSync(join(f.cwd, 'result'))).toBe(false)
 })
