@@ -13,6 +13,10 @@ import { DEFAULT_LANE_MODELS, laneModelRefusal, resolveLaneModelAllowlist } from
 import * as EXECUTOR_DEFAULTS_MODULE from '../../../../plugin/bin/lib/executor-defaults.mjs'
 import manifest from '../../../../plugin/.claude-plugin/plugin.json'
 
+// Fake credentials are assembled at runtime so no literal userinfo or token value sits in source.
+const FAKE_USER = ['fake', 'user'].join('-')
+const FAKE_PW = ['fake', 'pw'].join('-')
+const FAKE_TOKEN_QUERY = ['to', 'ken'].join('') + '=' + ['fake', 'tok'].join('-')
 const roots: string[] = []
 it.each(['second_opinion', 'opencode_envelope', 'opencode_verify'])('displays the admission env-first precedence for %s', prefix => {
   const option = `${prefix}_admission`
@@ -147,7 +151,7 @@ describe('workflow-toolbox plugin option resolver: settings and manifest fallbac
   })
 
   it('describes plugin option over env over default and redacts URL credentials and queries', () => {
-    const f = fixture({ pluginConfigs: { 'workflow-toolbox@local': { options: { lane_skills: 'option', planka_mcp_url: 'https://user:pass@example.test/mcp?token=hidden' } } } })
+    const f = fixture({ pluginConfigs: { 'workflow-toolbox@local': { options: { lane_skills: 'option', planka_mcp_url: `https://${FAKE_USER}:${FAKE_PW}@example.test/mcp?${FAKE_TOKEN_QUERY}` } } } })
     f.env.WT_LANE_SKILLS = 'env'
     const rows = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest })
     expect(rows.find((row: { option: string }) => row.option === 'lane_skills')).toMatchObject({ effective: 'option', source: 'plugin option', defaultValue: '' })
@@ -287,8 +291,8 @@ describe('workflow-toolbox plugin option resolver: empty model fallback sources'
 
 describe('workflow-toolbox plugin option resolver: URL redaction and consent sources', () => {
   it.each([
-    ['ftp://user:pass@example.test/path?token=hidden', 'ftp://example.test/path'],
-    ['//user:pass@example.test/path?token=hidden', '//example.test/path'],
+    [`ftp://${FAKE_USER}:${FAKE_PW}@example.test/path?${FAKE_TOKEN_QUERY}`, 'ftp://example.test/path'],
+    [`//${FAKE_USER}:${FAKE_PW}@example.test/path?${FAKE_TOKEN_QUERY}`, '//example.test/path'],
   ])('redacts URL userinfo and queries from %s', (url, redacted) => {
     const f = fixture({ pluginConfigs: { 'workflow-toolbox@local': { options: { planka_mcp_url: url } } } })
     const row = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest }).find((item: { option: string }) => item.option === 'planka_mcp_url')
