@@ -117,7 +117,7 @@ it.each(['idle', 'reused pid', 'counter reset'])('resets consecutive CPU time af
 })
 
 async function monitored() {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ now: 0 })
   let cpuMs = 0, identity = '11:123', status = 'measured'
   const child = Object.assign(new EventEmitter(), { pid: 10, kill: vi.fn(() => true) })
   const readFamily = vi.fn(() => status === 'measured' ? sample(cpuMs, identity) : { status: 'unavailable', reason: 'denied' })

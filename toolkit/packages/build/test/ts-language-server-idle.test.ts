@@ -53,7 +53,7 @@ const disposals: Array<() => void> = []
 afterEach(() => { for (const dispose of disposals.splice(0)) dispose(); vi.restoreAllMocks(); vi.useRealTimers() })
 
 function fixture(overrides: Record<string, unknown> = {}) {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ now: 0 })
   const input = new PassThrough(), output = new PassThrough(), stderr = new PassThrough()
   const received = messages(output), exit = vi.fn(), exitSignal = vi.fn()
   const children: ReturnType<typeof child>[] = []
