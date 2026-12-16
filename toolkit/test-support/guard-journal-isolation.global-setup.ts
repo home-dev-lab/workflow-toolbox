@@ -1,68 +1,19 @@
-// guard-journal-isolation.global-setup.ts — the ONE mechanical guarantee that a `pnpm test` run
-// never writes into the REAL, durable guard journal (every directory the plugin writer can resolve —
-// see watchedJournalDirs() — or wherever WT_GUARD_JOURNAL_DIR pointed for the *outer* process running vitest itself) —
-// AND does so without making the suite's exit code depend on what OTHER processes on the same
-// machine write to that same directory while the run is in flight.
-//
-// WHY A GLOBAL SETUP, NOT A PER-FILE FIX. 17 test files spawn a real guard-hook child process
-// without redirecting WT_GUARD_JOURNAL_DIR — each inherited it by omission, not by choice. Fixing
-// each call site is necessary for the SYMPTOM (see guard-journal-isolation.setup.ts, the sibling
-// per-worker file that does that) but not sufficient for the INVARIANT: a test written next month,
-// by someone who has never read this file, can spawn a guard hook exactly the same way the 17 did
-// and reintroduce the leak with nothing failing. This file is the mechanical backstop for THAT
-// case — it does not rely on every test author remembering to redirect anything.
-//
-// HOW. `globalSetup` runs once, in the vitest *parent* process, before any worker spins up and
-// again (its returned teardown) after every worker has finished. It snapshots the REAL journal
-// directory's file set + byte sizes before the run and re-reads the same snapshot after. Any
-// difference — a new file, or an existing file that grew — means SOMETHING wrote to the real
-// location during this run.
-//
-// THIS IS A DIFFERENT CLAIM FROM THE PER-WORKER REDIRECT. The redirect (guard-journal-isolation.
-// setup.ts) is what makes the invariant TRUE in the common case (env inherited via `...process.env`
-// or `process.env` directly — the overwhelming pattern in this suite, verified by grep before this
-// fix). This file is what makes a VIOLATION OF THE INVARIANT VISIBLE even when a future test
-// bypasses the redirect (e.g. constructs its own `env: {}` from scratch, or unsets the var before
-// spawning) — the two together are belt-and-suspenders, not the same guarantee twice.
-//
-// SOLE-WRITER ASSUMPTION — CONDITIONAL, NOT ASSUMED. Every watched journal directory is
-// MACHINE-GLOBAL, not per-run: every Claude Code session on this machine appends to it whenever
-// a guard hook fires on an ordinary tool call, entirely independent of this test run. Measured:
-// an UNCHANGED tree produced `pnpm test` exit 1 (teardown threw) immediately followed by exit 0
-// on a re-run, identical pass tallies both times — the growth this file detected was real, but it
-// was never THIS run's leak. A THROW is only warranted when this process can reasonably believe
-// it is the journal's only writer for the run's duration; otherwise the observation is genuine
-// but not attributable, and the correct response is a loud warning, not a red exit code.
-//
-// The sole-writer signal is: `process.env.CI` truthy (CI runners are single-tenant per job), OR
-// the opt-in `WT_GUARD_JOURNAL_ISOLATION_STRICT` env var set to a truthy value (for a developer
-// who knows no other session is touching this machine's journal right now and wants the hard
-// guarantee locally). Absent either, growth is reported via `console.warn` and the suite PASSES
-// — the merge-blocking path (`.github/workflows/cross-os.yml`, which runs with `CI` set) keeps
-// full throwing strength; only an uncontrolled local run downgrades to a warning.
-//
-// THE WARNING NAMES ALL THREE CAUSES THAT PRODUCE THE IDENTICAL OBSERVATION — a before/after byte
-// diff cannot itself distinguish them, so the message must not claim more than it knows:
-//   1. a test in THIS run spawned a guard hook without redirecting WT_GUARD_JOURNAL_DIR (the
-//      case this file was originally written to catch);
-//   2. ANOTHER session on this machine fired a guard hook during this run's window — unrelated to
-//      this suite entirely;
-//   3. an ad-hoc `vitest run -t …` invocation ran OUTSIDE the isolation wrapper (e.g. bypassing
-//      globalSetup/setupFiles via a narrower vitest invocation that skips config-level hooks).
-//
-// READABLE IN BOTH OUTCOMES — the trap this file was explicitly designed to avoid, and this fix
-// preserves it. A check that reads "did the journal get new records" only produces a signal when
-// something WENT WRONG; a clean run and a run that silently never executed both read as "no new
-// records" — indistinguishable. The GUARD is on the DIFFERENCE (before-size vs after-size,
-// before-file-set vs after-file-set), not on the presence/absence of the directory — a run with
-// zero pre-existing journal activity and zero new activity still snapshots a real (possibly
-// empty) map both times and compares them, so "the directory doesn't exist yet" and "the
-// directory existed and grew" are structurally distinguishable outcomes, never conflated into the
-// same "nothing to report" reading. What changed is only what happens on a DETECTED difference
-// when the sole-writer signal is absent: warn instead of throw, never silence.
-import { existsSync, readdirSync, statSync } from 'node:fs'
+// Mechanical backstop for the per-worker journal redirect. Snapshot metadata before workers
+// start; at teardown read ONLY appended bytes (all bytes for a new/replaced file), as NDJSON.
+// Attribute records by cwd inside the repository or suite OS temp root, injected session ids,
+// or the existing worker-injected origin=test marker. Foreign sessions/cwds warn, even in CI.
+// Malformed records and records without usable session/cwd are UNATTRIBUTABLE. With CI or
+// WT_GUARD_JOURNAL_ISOLATION_STRICT truthy, run-attributable and unattributable changes fail
+// closed; without either signal every change only warns. Truncation, replacement and deletion
+// are reported as unattributable, never silently skipped. Warnings show counts and at most three
+// identity examples, never full records. A session alone is foreign unless explicitly injected.
+// This is attribution evidence, not proof of process identity: another suite under the same
+// temp root or using origin=test also counts as test activity. Covered destinations and remaining
+// blind spots (same-size in-place rewrites, restored sizes, late writes) are described below.
+import { closeSync, existsSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 
 // @ts-expect-error ESM runtime module
 import { canonicalPluginDataDir, pluginName } from '../../plugin/bin/lib/plugin-data-dir.mjs'
@@ -106,10 +57,8 @@ function defaultHomes(): string[] {
   return [...new Set(homes)]
 }
 
-/** True only when this process can reasonably believe it is the journal's sole writer for the
- *  run's duration: a CI runner (single-tenant per job), or a developer's explicit local opt-in.
- *  Absent either, the machine-global journal may legitimately move for reasons unrelated to this
- *  run, and a detected difference downgrades from a throw to a warning. */
+/** Enables hard failures for run-attributable or unattributable activity. Foreign activity
+ *  remains warning-only even when a caller asserts the historical sole-writer signal. */
 function soleWriterAssumptionHolds(): boolean {
   if (isTruthyEnv(process.env.CI)) return true
   if (isTruthyEnv(process.env.WT_GUARD_JOURNAL_ISOLATION_STRICT)) return true
@@ -121,7 +70,11 @@ function isTruthyEnv(value: string | undefined): boolean {
   return value !== '0' && value.toLowerCase() !== 'false'
 }
 
-type Snapshot = Record<string, number> // absolute journal file path -> byte size
+type FileState = { size: number; ino: number; dev: number }
+type Snapshot = Record<string, FileState>
+type Attribution = 'run' | 'foreign' | 'unattributable'
+type Summary = Record<Attribution, number> & { examples: string[]; changes: string[] }
+type BackstopOptions = { dirs?: string[]; runRoots?: string[]; sessions?: string[] }
 
 function snapshot(dirs: string[]): Snapshot {
   const out: Snapshot = {}
@@ -129,7 +82,8 @@ function snapshot(dirs: string[]): Snapshot {
     if (!existsSync(dir)) continue
     for (const f of readdirSync(dir)) {
       if (!f.endsWith('.ndjson')) continue
-      out[path.join(dir, f)] = statSync(path.join(dir, f)).size
+      const { size, ino, dev } = statSync(path.join(dir, f))
+      out[path.join(dir, f)] = { size, ino, dev }
     }
   }
   return out
@@ -140,43 +94,103 @@ export default function setup(): () => void {
 }
 
 /** The backstop itself; `dirs` is injectable so a test watches only directories it owns. */
-export function setupBackstop({ dirs = watchedJournalDirs() }: { dirs?: string[] } = {}): () => void {
+export function setupBackstop({ dirs = watchedJournalDirs(), runRoots = defaultRunRoots(), sessions = [] }: BackstopOptions = {}): () => void {
   const before = snapshot(dirs)
-  const dir = dirs.join(', ')
-
+  const roots = runRoots.map(canonical)
   return function teardown() {
-    const after = snapshot(dirs)
-    const newFiles = Object.keys(after).filter((f) => !(f in before))
-    const grownFiles = Object.keys(after).filter((f) => f in before && after[f] !== before[f])
-
-    if (newFiles.length === 0 && grownFiles.length === 0) return
-
-    const message =
-      `GUARD JOURNAL CHANGED: a real journal directory (watched: ${dir}) changed during this test run. ` +
-      `New files: ${JSON.stringify(newFiles)}. Grown files (name: before -> after bytes): ` +
-      `${JSON.stringify(grownFiles.map((f) => `${f}: ${before[f]} -> ${after[f]}`))}. ` +
-      `This directory is MACHINE-GLOBAL, not per-run, so this observation has three possible ` +
-      `causes and this check cannot itself distinguish them: ` +
-      `(1) a test in THIS run spawned a guard hook without redirecting WT_GUARD_JOURNAL_DIR — ` +
-      `pass it (or spread it via the shared test env helper) to every spawnSync/execFileSync ` +
-      `call that runs a plugin/bin/*guard*.mjs hook; ` +
-      `(2) another Claude Code session on this machine fired a guard hook during this run's ` +
-      `window, unrelated to this suite; ` +
-      `(3) an ad-hoc vitest invocation ran outside this isolation wrapper (e.g. a narrower ` +
-      `\`vitest run -t …\` that skips this config's globalSetup/setupFiles).`
-
-    if (soleWriterAssumptionHolds()) {
-      throw new Error(
-        `${message} Sole-writer signal was ACTIVE (CI or WT_GUARD_JOURNAL_ISOLATION_STRICT) — ` +
-          `treating this as attributable to case (1) and failing the run.`,
-      )
-    }
-
-    console.warn(
-      `${message} Sole-writer signal was NOT set (no CI, no WT_GUARD_JOURNAL_ISOLATION_STRICT) — ` +
-        `this run cannot tell which cause applies, so it is warning rather than failing. Set ` +
-        `WT_GUARD_JOURNAL_ISOLATION_STRICT=1 locally once you know no other session is touching ` +
-        `this machine's journal, to get the hard failure back.`,
-    )
+    const summary = summarizeChanges(before, snapshot(dirs), roots, sessions)
+    if (summary.changes.length === 0) return
+    const message = `GUARD JOURNAL CHANGED: run=${summary.run} foreign=${summary.foreign} unattributable=${summary.unattributable}. ` +
+      `Changes: ${JSON.stringify(summary.changes)}. Example sessions/cwds: ${JSON.stringify(summary.examples)}. ` +
+      'Run leaks: pass WT_GUARD_JOURNAL_DIR to every guard-hook child. Foreign activity is warning-only.'
+    if (soleWriterAssumptionHolds() && summary.run + summary.unattributable > 0) throw new Error(message)
+    console.warn(message)
   }
+}
+
+function defaultRunRoots(): string[] {
+  return [path.resolve(import.meta.dirname, '../..'), process.cwd(), os.tmpdir()]
+}
+
+function canonical(value: string): string {
+  try { return realpathSync(value) } catch { return path.resolve(value) }
+}
+
+function insideRoot(cwd: string, root: string): boolean {
+  const relative = path.relative(root, canonical(cwd))
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+}
+
+function classify(line: string, roots: string[], sessions: string[]): { attribution: Attribution; example?: string } {
+  let record: { cwd?: unknown; session?: unknown; origin?: unknown } | null
+  try { record = JSON.parse(line) as typeof record } catch { return { attribution: 'unattributable' } }
+  if (!record || typeof record !== 'object') return { attribution: 'unattributable' }
+  const cwd = absoluteCwd(record.cwd)
+  const session = stringValue(record.session)
+  const example = `session=${session.slice(0, 160)} cwd=${cwd.slice(0, 240)}`
+  if (record.origin === 'test' || belongsToRun(cwd, session, roots, sessions)) {
+    return { attribution: 'run', example }
+  }
+  return { attribution: cwd || session ? 'foreign' : 'unattributable', example }
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function absoluteCwd(value: unknown): string {
+  const cwd = stringValue(value)
+  return path.isAbsolute(cwd) ? cwd : ''
+}
+
+function belongsToRun(cwd: string, session: string, roots: string[], sessions: string[]): boolean {
+  if (session && sessions.includes(session)) return true
+  return Boolean(cwd && roots.some((root) => insideRoot(cwd, root)))
+}
+
+function visitAppendedLines(file: string, start: number, end: number, visit: (line: string) => void): void {
+  const fd = openSync(file, 'r')
+  const decoder = new StringDecoder('utf8')
+  const buffer = Buffer.alloc(64 * 1024)
+  let pending = ''
+  try {
+    for (let offset = start; offset < end;) {
+      const count = readSync(fd, buffer, 0, Math.min(buffer.length, end - offset), offset)
+      if (count === 0) break
+      offset += count
+      const lines = (pending + decoder.write(buffer.subarray(0, count))).split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) visit(line)
+    }
+    pending += decoder.end()
+    if (pending) visit(pending)
+  } finally { closeSync(fd) }
+}
+
+function changedRange(before: FileState | undefined, after: FileState | undefined): { start: number; change: string; uncertain: boolean } | null {
+  if (!after) return { start: 0, change: 'deleted', uncertain: true }
+  if (!before) return { start: 0, change: 'new', uncertain: false }
+  if (before.ino !== after.ino || before.dev !== after.dev) return { start: 0, change: 'replaced', uncertain: true }
+  if (after.size < before.size) return { start: 0, change: 'shrunk', uncertain: true }
+  if (after.size === before.size) return null
+  return { start: before.size, change: 'grown', uncertain: false }
+}
+
+function summarizeChanges(before: Snapshot, after: Snapshot, roots: string[], sessions: string[]): Summary {
+  const summary: Summary = { run: 0, foreign: 0, unattributable: 0, examples: [], changes: [] }
+  for (const file of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const range = changedRange(before[file], after[file])
+    if (!range) continue
+    summary.changes.push(`${file}: ${range.change} ${before[file]?.size ?? 0} -> ${after[file]?.size ?? 0} bytes`)
+    if (range.uncertain) summary.unattributable++
+    if (!after[file]) continue
+    try {
+      visitAppendedLines(file, range.start, after[file].size, (line) => {
+        const { attribution, example } = classify(line, roots, sessions)
+        summary[attribution]++
+        if (example && summary.examples.length < 3 && !summary.examples.includes(example)) summary.examples.push(example)
+      })
+    } catch { summary.unattributable++ }
+  }
+  return summary
 }

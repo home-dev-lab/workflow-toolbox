@@ -14,7 +14,7 @@
 // delegates to, with only the home list injected — a direct import, not a subprocess, so a future
 // edit that reintroduces "throw unconditionally" or "never throw" breaks one of these
 // deterministically instead of only showing up as a machine-dependent flake in someone's local run.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,6 +30,56 @@ const { setupBackstop, watchedJournalDirs } = runtime.load(new URL('../../../tes
 const { resolvePluginDataDir } = runtime.load(new URL('../../../../plugin/bin/lib/plugin-data-dir.mjs', import.meta.url)) as {
   resolvePluginDataDir: (options: Record<string, unknown>) => { dir: string }
 }
+
+const attributionCases = [
+  { name: 'foreign appended line under strict', strict: true, kind: 'foreign', existing: true, throws: false, counts: 'run=0 foreign=1 unattributable=0' },
+  { name: 'run cwd under strict', strict: true, kind: 'run', existing: true, throws: true, counts: 'run=1 foreign=0 unattributable=0' },
+  { name: 'unparsable line under strict', strict: true, kind: 'invalid', existing: true, throws: true, counts: 'run=0 foreign=0 unattributable=1' },
+  { name: 'foreign line without strict', strict: false, kind: 'foreign', existing: true, throws: false, counts: 'run=0 foreign=1 unattributable=0' },
+  { name: 'new foreign file under strict', strict: true, kind: 'foreign', existing: false, throws: false, counts: 'run=0 foreign=1 unattributable=0' },
+  { name: 'shrunk file', strict: true, kind: 'shrink', existing: true, throws: true, counts: 'shrunk' },
+  { name: 'replaced file', strict: true, kind: 'replace', existing: true, throws: true, counts: 'replaced' },
+  { name: 'missing identity under strict', strict: true, kind: 'missing', existing: true, throws: true, counts: 'unattributable=1' },
+  { name: 'test origin marker under strict', strict: true, kind: 'marker', existing: true, throws: true, counts: 'run=1' },
+  { name: 'suite session under strict', strict: true, kind: 'session', existing: true, throws: true, counts: 'run=1' },
+  { name: 'temp root under strict', strict: true, kind: 'temp', existing: true, throws: true, counts: 'run=1' },
+  { name: 'run line without strict', strict: false, kind: 'run', existing: true, throws: false, counts: 'run=1' },
+] as const
+
+function appendAttributionFixture(file: string, kind: string, root: string): void {
+  if (kind === 'shrink') { writeFileSync(file, ''); return }
+  if (kind === 'replace') { renameSync(file, `${file}.old`); writeFileSync(file, '{}\n'); return }
+  if (kind === 'invalid') { appendFileSync(file, 'not-json\n'); return }
+  const records: Record<string, object> = {
+    foreign: { session: 'foreign-session', cwd: `${root}-sibling` },
+    run: { session: 'run-session', cwd: join(root, 'child') },
+    missing: { guard: 'fixture' },
+    marker: { origin: 'test', session: 'marked-session' },
+    session: { session: 'suite-session' },
+    temp: { cwd: join(root, 'temp', 'worker') },
+  }
+  appendFileSync(file, `${JSON.stringify(records[kind])}\n`)
+}
+
+describe('guard journal appended-record attribution', () => {
+  it.each(attributionCases)('$name', ({ strict, kind, existing, throws, counts }) => {
+    delete process.env.CI
+    process.env.WT_GUARD_JOURNAL_ISOLATION_STRICT = strict ? '1' : '0'
+    const dir = freshJournalDir()
+    const root = join(dir, 'run')
+    const file = join(dir, 'fixture.ndjson')
+    if (existing) writeFileSync(file, 'old malformed content must not be read\n')
+    const teardown = setupBackstop({ dirs: [dir], runRoots: [root, join(root, 'temp')], sessions: ['suite-session'] })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    appendAttributionFixture(file, kind, root)
+    if (throws) expect(teardown).toThrow(counts)
+    else {
+      expect(teardown).not.toThrow()
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(counts))
+      if (kind === 'foreign') expect(warn.mock.calls[0]?.[0]).toContain('foreign-session')
+    }
+  })
+})
 
 const OWN_PLUGIN_VERSION: string = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', '..', 'plugin', '.claude-plugin', 'plugin.json'), 'utf8')).version
 
