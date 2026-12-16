@@ -19,8 +19,8 @@
 // <configDir>/projects/<slug>/<sessionId>.jsonl) instead of re-deriving it from cwd —
 // a source that cannot drift with the shell's working directory.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { runPrivateCli as spawnSync, mkdtempSync } from './helpers/private-fs-cli.js'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -28,6 +28,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-observer-pairing-guard-hook.mjs')
+const process = { execPath: 'node', env: {} }
 
 const roots: string[] = []
 afterEach(() => {

@@ -17,8 +17,8 @@
 //   4. fiches on disk reachable by NO path           → FLAGGED, exit 1,
 //      even when the line count is low
 //   5. a store with no index at all                  → silent, exit 0
-import { execFileSync, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execPrivateCli as execFileSync, runPrivateCli as spawnSync, mkdtempSync } from './helpers/private-fs-cli.js'
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,6 +30,7 @@ import { checkStore } from '../../../../plugin/bin/lib/memory-index-check-core.m
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(REPO_ROOT, 'plugin/bin/wt-memory-index-check.mjs')
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-memory-index-check-hook.mjs')
+const process = { execPath: 'node', env: {}, platform: 'linux' }
 
 let tmpDirs: string[] = []
 function makeStore() {

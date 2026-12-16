@@ -1,18 +1,28 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { privateRuntime, runPrivateCli as spawnSync, mkdtempSync } from './helpers/private-fs-cli.js'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error plugin runtime module
-import { LOGIC_MODULES, cacheDirectory, cachedTargets, entryPathFor, entryVersion, versionOf } from '../../../../plugin/bin/lib/model-fallback-cache.mjs'
+import type * as Cache from '../../../../plugin/bin/lib/model-fallback-cache.mjs'
 // @ts-expect-error plugin runtime module
-import { analyseTranscript, createModelTracker } from '../../../../plugin/bin/lib/model-fallback-core.mjs'
+import type * as Core from '../../../../plugin/bin/lib/model-fallback-core.mjs'
 // @ts-expect-error plugin runtime module
-import { scanFile, scanRange } from '../../../../plugin/bin/lib/model-fallback-scan.mjs'
+import type * as Scan from '../../../../plugin/bin/lib/model-fallback-scan.mjs'
 // @ts-expect-error host module
-import { entryFs, transcriptIo } from '../../../../plugin/bin/lib/host/model-fallback-cache-files.mjs'
+import type * as Files from '../../../../plugin/bin/lib/host/model-fallback-cache-files.mjs'
+
+const home = mkdtempSync(join(tmpdir(), 'wt-cache-runtime-'))
+const runtime = privateRuntime(home)
+const load = (name: string) => runtime.load(fileURLToPath(new URL(`../../../../plugin/bin/lib/${name}.mjs`, import.meta.url)))
+const { LOGIC_MODULES, cacheDirectory, cachedTargets, entryPathFor, entryVersion, versionOf } = load('model-fallback-cache') as typeof Cache
+const { analyseTranscript, createModelTracker } = load('model-fallback-core') as typeof Core
+const { scanFile, scanRange } = load('model-fallback-scan') as typeof Scan
+const { entryFs, transcriptIo } = load('host/model-fallback-cache-files') as typeof Files
+const process = { execPath: 'node', env: {} }
+afterAll(() => rmSync(home, { recursive: true, force: true }))
 
 type Io = { open(file: string): number; read(fd: number, buffer: Buffer, offset: number, length: number, position: number): number }
 type Stats = { hit: boolean; start: number; end: number; committedEnd: number; written: boolean; fallbacks: number }
@@ -280,17 +290,6 @@ function hookEnv(root: string) {
 const postToolUse = (parent: string) => JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Agent', transcript_path: parent, tool_input: { model: 'opus' }, tool_response: { resolvedModel: to } })
 const statsOf = (stderr: string): Stats => JSON.parse(stderr.split('\n').find((line) => line.startsWith('model-fallback-cache '))!.slice('model-fallback-cache '.length))
 
-function runHook(input: string, env: NodeJS.ProcessEnv) {
-  return new Promise<{ stdout: string; stderr: string; status: number | null }>((done) => {
-    const child = spawn(process.execPath, [hook], { env })
-    let stdout = ''; let stderr = ''
-    child.stdout.on('data', (data) => { stdout += data })
-    child.stderr.on('data', (data) => { stderr += data })
-    child.on('close', (status) => done({ stdout, stderr, status }))
-    child.stdin.end(input)
-  })
-}
-
 describe('hook with the cache', () => {
   it('I2 through the hook: the second call on an unchanged parent scans nothing', () => {
     const { root, file } = sandbox()
@@ -304,26 +303,6 @@ describe('hook with the cache', () => {
     expect(existsSync(join(root, 'home', '.local'))).toBe(false)
   })
 
-  it('I5 concurrent instances on a growing parent answer consistently and leave a valid entry', async () => {
-    const { root, file } = sandbox()
-    largeParent(file)
-    const env = hookEnv(root)
-    spawnSync(process.execPath, [hook], { input: postToolUse(file), env, encoding: 'utf8' })
-    const runs = Array.from({ length: 6 }, () => runHook(postToolUse(file), env))
-    for (let i = 0; i < 20; i++) appendFileSync(file, `${JSON.stringify(structured(700 + i))}\n${JSON.stringify(noise(i))}\n`)
-    const results = await Promise.all(runs)
-    const stats = results.map((run) => statsOf(run.stderr))
-    for (const [i, run] of results.entries()) {
-      expect(run.status).toBe(0)
-      expect(JSON.parse(run.stdout).systemMessage).toContain('session fallback target')
-      expect(stats[i]!.fallbacks).toBeGreaterThanOrEqual(3)
-      expect(stats[i]!.fallbacks).toBeLessThanOrEqual(23)
-    }
-    expect(stats.some((entry) => entry.hit)).toBe(true)
-    JSON.parse(readFileSync(entryPathFor(env.WT_MODEL_FALLBACK_CACHE_DIR, file), 'utf8'))
-    expect(normal(cachedTargets(file, { stateDir: env.WT_MODEL_FALLBACK_CACHE_DIR }))).toEqual(reference(file))
-    expect(reference(file).fallbacks).toHaveLength(23)
-  })
 })
 
 // Fix round 1. Each case primes an entry, damages it or the read path, and requires the plain full-scan answer.

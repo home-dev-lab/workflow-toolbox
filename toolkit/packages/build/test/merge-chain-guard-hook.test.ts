@@ -1,5 +1,5 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { runPrivateCli as spawnSync, mkdtempSync } from './helpers/private-fs-cli.js'
+import { readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,7 @@ import { LEXER_CASES, MERGE_LEXER_CASES } from './helpers/commit-chain-lexer-fix
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-merge-chain-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const process = { execPath: 'node', env: {} }
 
 const REVIEW_CASES = [
   ['E1.1 unrelated condition', 'pnpm test; test -n yes && git commit -m x', 'WARN'],
