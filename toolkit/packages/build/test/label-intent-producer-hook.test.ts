@@ -1,9 +1,7 @@
 // In-process entry and runner contracts with a private toolkit fixture.
 // Both the runner and the unconditional hook entry execute with explicit adapters.
 
-import * as fs from 'node:fs'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { toolkitFilesystem } from './helpers/tc-fs-2-filesystem.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -16,15 +14,12 @@ const HOOK = join(REPO_ROOT, 'plugin/bin/wt-label-intent-producer-hook.mjs')
 const CORE = join(REPO_ROOT, 'plugin/bin/lib/label-intent-runner.mjs')
 const process = { execPath: '/fixture/node', platform: 'linux', env: { PATH: '/fixture/bin' } }
 
-const roots: string[] = []
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
-})
+const fs = toolkitFilesystem()
+const { mkdirSync, readFileSync, writeFileSync } = fs
+afterEach(() => { fs.reset() })
 
 function mkRoot(tag: string): string {
-  const root = mkdtempSync(join(tmpdir(), `wt-label-intent-${tag}-`))
-  roots.push(root)
-  return root
+  return fs.root(tag)
 }
 
 // The original assertion snippets execute in a fresh realm, without a child.
@@ -75,8 +70,8 @@ function spawnSync(command: string, args: string[], options: { input: string; en
     stdout: { write: (text: string) => { output.stdout += text } },
     stderr: { write: (text: string) => { output.stderr += text } },
   }
-  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) =>
-    file === 0 ? options.input : Reflect.apply(fs.readFileSync, fs, [file, ...rest]) }
+  const adapter = { ...fs, readFileSync: (file: string | number, encoding: string) =>
+    file === 0 ? options.input : fs.readFileSync(String(file), encoding) }
   moduleSandbox({ 'node:fs': adapter, 'node:child_process': { execFileSync: lensExecution } }, { process: fakeProcess }).load(HOOK)
   return output
 }
@@ -167,7 +162,6 @@ function makeFakeToolkit(root: string, scriptBody: string): string {
     `#!/usr/bin/env node\nimport { pathToFileURL } from 'node:url';\nconst path = process.argv[2];\nconst rest = process.argv.slice(3);\nprocess.argv = [process.argv[0], path, ...rest];\nawait import(pathToFileURL(path).href);\n`,
     'utf8',
   )
-  if (process.platform !== 'win32') chmodSync(tsxPath, 0o755)
   writeFileSync(join(toolkitDir, 'node_modules', 'tsx', 'dist', 'cli.mjs'), readFileSync(tsxPath, 'utf8'), 'utf8')
 
   return toolkitDir
