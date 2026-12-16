@@ -2,7 +2,7 @@ import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { once } from 'node:events'
 import fs, { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
+import os, { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -251,18 +251,14 @@ it('does not let per-worktree state overrides split the machine-shared lock', as
 it('uses the OS profile home even when a project isolates HOME', async () => {
   const { root } = setup()
   const { laneLaunchAdmissionLockPath } = await load()
-  const expected = laneLaunchAdmissionLockPath({ platform: 'linux', env: {} })
-  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  const env = { HOME: join(root, 'project-home'), USERPROFILE: join(root, 'project-home') }
+  const profile = vi.spyOn(os, 'userInfo').mockReturnValue({ homedir: join(root, 'account-home'),
+    username: 'fixture', uid: 1007, gid: 1007, shell: '/bin/sh' })
   try {
-    process.env.HOME = join(root, 'project-home')
-    process.env.USERPROFILE = join(root, 'project-home')
-    expect(laneLaunchAdmissionLockPath({ platform: 'linux', env: {} })).toBe(expected)
-  } finally {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-  }
+    expect(laneLaunchAdmissionLockPath({ platform: 'linux', env }))
+      .toBe(join(root, 'account-home', '.local', 'state', 'wt-lane-host', 'launch-admission.lock'))
+    expect(profile).toHaveBeenCalledOnce()
+  } finally { profile.mockRestore() }
 })
 
 it.skipIf(process.platform === 'win32').each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('releases a held claim on %s', async (signal) => {
