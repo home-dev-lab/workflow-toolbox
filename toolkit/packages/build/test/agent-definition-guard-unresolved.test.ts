@@ -1,10 +1,43 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const root = path.resolve(import.meta.dirname, '../../../../')
+const process = { env: {}, execPath: '/fixture/node' }
+
+function runHook(hook: string, dir: string, input: Record<string, unknown>, journal?: string) {
+  const result = { status: 0, stdout: '', stderr: '' }
+  let instant = Date.UTC(2026, 0, 15, 12)
+  const process = { env: { HOME: path.join(dir, 'home'), CLAUDE_CONFIG_DIR: path.join(dir, 'config'),
+    WT_GUARD_JOURNAL_DIR: journal ?? path.join(dir, 'journal') }, pid: 41, argv: ['node', hook],
+    cwd: () => dir, exitCode: 0,
+    stdout: { write: (text: string) => { result.stdout += text } },
+    stderr: { write: (text: string) => { result.stderr += text } } }
+  const clock = class extends Date {
+    constructor(value?: string | number) { super(value ?? instant++) }
+    static now() { return instant++ }
+  }
+  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, ...args: unknown[]) =>
+    file === 0 ? JSON.stringify(input) : Reflect.apply(fs.readFileSync, fs, [file, ...args]),
+    writeSync: (fd: number, text: string) => { result[fd === 1 ? 'stdout' : 'stderr'] += text; return Buffer.byteLength(text) } }
+  moduleSandbox({ 'node:fs': adapter, 'node:path': { ...path, dirname: (file: string) => file === dir ? dir : path.dirname(file) },
+    'node:os': { homedir: () => path.join(dir, 'home'), tmpdir: os.tmpdir },
+    'node:child_process': { spawnSync: () => { throw new Error('unexpected pairing checker') } } }, { process, Date: clock })
+    .load(path.join(root, 'plugin/bin', hook))
+  result.status = process.exitCode
+  return result
+}
+
+function spawnSync(binary: string, args: string[], options: { input: string; encoding: string; env: Record<string, string | undefined> }) {
+  expect(binary).toBe('/fixture/node')
+  expect(args).toEqual([path.join(root, 'plugin/bin', path.basename(args[0]!))])
+  expect(options.encoding).toBe('utf8')
+  const input = JSON.parse(options.input) as Record<string, unknown>
+  expect(options.env.CLAUDE_CONFIG_DIR).toBe(path.join(String(input.cwd), 'config'))
+  return runHook(path.basename(args[0]!), String(input.cwd), input, options.env.WT_GUARD_JOURNAL_DIR)
+}
 
 describe('guard unresolved definitions', () => {
   it('journals an opaque observer instead of trying the pairing checker', () => {

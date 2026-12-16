@@ -7,6 +7,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { canonicalPath } from './helpers/canonical-path.js'
 import { prepareContextModeFixture } from './helpers/context-mode-fixture.js'
 import { executorUnitFixture } from './helpers/executor-unit.js'
+// @ts-expect-error shared runtime source-function adapter
+import { sourceFunctions } from '../../../test-support/source-functions.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { executorCanUseTool, parseExecutorArgs } from '../../../../plugin/bin/lib/claude-executor-core.mjs'
 // @ts-expect-error ESM runtime module
@@ -114,41 +119,66 @@ function registerExecutorNoticeCases() {
   })
 }
 function registerExecutorArgumentCases() {
-  it('item 1: rejects a missing --dir before spawning a worker', () => {
-    const f = fixture(); const missing = join(f.root, 'missing'); const brief = join(f.root, 'brief.md'); writeFileSync(brief, 'unused\n')
-    const result = spawnSync(process.execPath, [f.cli, '--dir', missing, '--model', 'sonnet', '--brief', brief, '--role', 'tdd'], { encoding: 'utf8', env: f.env })
+  it('item 1: rejects a missing --dir before spawning a worker', async () => {
+    const f = argumentFixture(); const missing = join(f.root, 'missing'); const brief = join(f.root, 'brief.md'); writeFileSync(brief, 'unused\n')
+    const result = await argumentRun([f.cli, '--dir', missing, '--model', 'sonnet', '--brief', brief, '--role', 'tdd'])
     expect(result.status).toBe(2); expect(result.stderr).toBe(`wt-claude-executor: --dir is not a directory: ${missing}\n`); expect(result.stdout).toBe('')
   })
 
-  it('item 2: rejects a missing --brief before spawning a worker', () => {
-    const f = fixture(); const missing = join(f.root, 'missing.md')
-    const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', missing, '--role', 'tdd'], { encoding: 'utf8', env: f.env })
+  it('item 2: rejects a missing --brief before spawning a worker', async () => {
+    const f = argumentFixture(); const missing = join(f.root, 'missing.md')
+    const result = await argumentRun([f.cli, '--dir', f.worktree, '--model', 'sonnet', '--brief', missing, '--role', 'tdd'])
     expect(result.status).toBe(2); expect(result.stderr).toBe(`wt-claude-executor: --brief does not exist: ${missing}\n`); expect(result.stdout).toBe('')
   })
 
-  it('item 3: rejects an invalid model alias before spawning a worker', () => {
-    const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.model.md'); const brief = join(f.root, 'brief.md'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
-    const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'bogus', '--brief', brief, '--role', 'tdd'], { encoding: 'utf8', env: f.env })
+  it('item 3: rejects an invalid model alias before spawning a worker', async () => {
+    const f = argumentFixture(); const report = join(f.worktree, '.lane', 'tdd-report.model.md'); const brief = join(f.root, 'brief.md'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
+    const result = await argumentRun([f.cli, '--dir', f.worktree, '--model', 'bogus', '--brief', brief, '--role', 'tdd'])
     expect(result.status).toBe(2); expect(result.stderr).toBe('wt-claude-executor: executor Claude override must be a harness model alias (haiku, sonnet, opus, fable); refused model value: bogus\n'); expect(result.stdout).toBe('')
   })
 
-  it('item 4: reports an executorBrief guard failure before spawning a worker', () => {
-    const f = fixture(); const report = join(f.worktree, '.lane', 'review-report.wrong-role.md'); const brief = join(f.root, 'brief.md'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
-    const result = spawnSync(process.execPath, [f.cli, '--dir', f.worktree, '--model', 'opus', '--brief', brief, '--role', 'critic'], { encoding: 'utf8', env: f.env })
+  it('item 4: reports an executorBrief guard failure before spawning a worker', async () => {
+    const f = argumentFixture(); const report = join(f.worktree, '.lane', 'review-report.wrong-role.md'); const brief = join(f.root, 'brief.md'); writeFileSync(brief, `Write the report to \`${report}\`.\n`)
+    const result = await argumentRun([f.cli, '--dir', f.worktree, '--model', 'opus', '--brief', brief, '--role', 'critic'])
     expect(result.status).toBe(2); expect(result.stderr).toBe(`wt-claude-executor: brief report path is not a nonce lane report: ${report}\n`); expect(result.stdout).toBe('')
   })
 
-  it('item 5: prints help without validating launch arguments', () => {
-    const f = fixture(); const result = spawnSync(process.execPath, [f.cli, '--help'], { encoding: 'utf8', env: f.env })
+  it('item 5: prints help without validating launch arguments', async () => {
+    const f = argumentFixture(); const result = await argumentRun([f.cli, '--help'])
     expect(result.status).toBe(0); expect(result.stdout).toMatch(/^Usage: node wt-claude-executor\.mjs /); expect(result.stderr).toBe('')
   })
 
-  it('item 6: reports malformed argv with the CLI prefix and usage', () => {
-    const f = fixture(); const result = spawnSync(process.execPath, [f.cli, '--unknown'], { encoding: 'utf8', env: f.env })
+  it('item 6: reports malformed argv with the CLI prefix and usage', async () => {
+    const f = argumentFixture(); const result = await argumentRun([f.cli, '--unknown'])
     expect(result.status).toBe(2); expect(result.stderr).toMatch(/^wt-claude-executor: unknown argument: --unknown\nUsage: node wt-claude-executor\.mjs /); expect(result.stdout).toBe('')
   })
 
 }
+
+function argumentFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'wt-executor-arguments-')); roots.push(root)
+  const worktree = join(root, 'worktree'); mkdirSync(join(worktree, '.lane'), { recursive: true })
+  return { root, worktree, cli: join(ROOT, 'plugin/bin/wt-claude-executor.mjs') }
+}
+
+async function argumentRun(argv: string[]) {
+  const result = { status: 0, stdout: '', stderr: '' }
+  const process = { argv: ['/fixture/node', ...argv], env: {},
+    stdout: { write: (text: string) => { result.stdout += text } },
+    stderr: { write: (text: string) => { result.stderr += text } } }
+  const sandbox = moduleSandbox({ 'node:fs': fs }, { process })
+  const core = sandbox.load(join(ROOT, 'plugin/bin/lib/claude-executor-core.mjs'))
+  const model = sandbox.load(join(ROOT, 'plugin/bin/lib/pilot-model-config.mjs'))
+  const source = readFileSync(argv[0]!, 'utf8')
+  const usage = () => 'Usage: node wt-claude-executor.mjs --dir <worktree> --model <alias> --brief <file> --role <tdd|critic|review|refutation> [--variant <name>] [--knowledge-base-index <path>] [--log <path>] [--timeout 5400]'
+  const { main } = sourceFunctions(argv[0], ['main'], { ...core, ...model, process, usage, path, Error,
+    existsSync, statSync: fs.statSync, ensureLaneHostDir: () => {},
+    spawn: () => { throw new Error('argument rejection launched a worker') },
+    resolveAgentSdk: () => { throw new Error('argument rejection resolved SDK') } }, source)
+  result.status = await main()
+  return result
+}
+
 function registerExecutorRoleCases() {
   it('derives read-only from the launched role, never from text inside the brief', () => {
     const { root, brief, write, parse, launch } = executorUnitFixture()
