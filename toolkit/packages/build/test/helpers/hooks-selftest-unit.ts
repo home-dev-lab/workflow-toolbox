@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { snapshotCommand, laneHostDir } from './snapshot-unit.js'
+import { canonical } from './what-is-running-path.js'
 // @ts-expect-error Host JavaScript module.
 import * as hooksModule from '../../../../../plugin/hooks/hooks.js'
 // @ts-expect-error Host JavaScript module.
@@ -15,8 +16,9 @@ import { PHASES } from '../../../../../plugin/bin/lib/lifecycle-state-machine.mj
 import { captureHasPane } from '../fixtures/what-is-running/host-capture-match.mjs'
 import { HOST_USER_CONFIG_TYPES } from '../fixtures/what-is-running/host-user-config-types.mjs'
 
-export async function hooksSelftest(file: string, filter?: string, temporaryRoot = tmpdir()) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(temporaryRoot, 'hooks-unit-')))
+export async function hooksSelftest(file: string, filter?: string, temporaryRoot = tmpdir(), makeTemporary = (prefix: string) => fs.mkdtempSync(prefix)) {
+  const mkdtempSync = (prefix: string) => canonical(makeTemporary(prefix))
+  const root = mkdtempSync(path.join(temporaryRoot, 'hooks-unit-'))
   const output = { status: 0, stdout: '', stderr: '', error: undefined }
   const process = { env: { HOME: root, CLAUDE_CONFIG_DIR: root, WT_WIR_HOST_VERSION: 'fixture',
     WT_WIR_HOST_DECLARATIONS: path.join(path.dirname(file), 'render-props.host.d.ts'), WT_WIR_SELFTEST_FILTER: filter },
@@ -27,6 +29,7 @@ export async function hooksSelftest(file: string, filter?: string, temporaryRoot
   const execFileSync = selftestCommands(root, process.env)
   const globals = { assert, ...fs, ...path, fileURLToPath, hooksModule, artifactHelpers, laneHostDir, PHASES, captureHasPane,
     HOST_USER_CONFIG_TYPES, process, Date, URL, structuredClone, tmpdir: () => root, homedir: () => root, execFileSync,
+    mkdtempSync,
     spawnSync: () => { throw new Error('unexpected version probe') },
     console: { log: (text: string) => { output.stdout += `${text}\n` } } }
   try {

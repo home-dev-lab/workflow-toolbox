@@ -52,6 +52,22 @@ function runSelftest(filter?: string) {
   return hooksSelftest(SELFTEST, filter)
 }
 
+it('keeps every hardened selftest identity canonical when temporary creation returns aliases', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hooks-created-alias-'))
+  let sequence = 0
+  const makeTemporary = (prefix: string) => {
+    const target = mkdtempSync(prefix)
+    const alias = join(root, `alias-${sequence++}`)
+    symlinkSync(target, alias, 'junction')
+    return alias
+  }
+  try {
+    const result = await hooksSelftest(SELFTEST, undefined, root, makeTemporary)
+    expect(result.status, result.stdout).toBe(0)
+    expect(result.stdout).toContain('tests: 179/179')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 function collector(root: string, extra: Record<string, unknown> = {}) {
   const paths = {
     configDir: join(root, 'config'),
