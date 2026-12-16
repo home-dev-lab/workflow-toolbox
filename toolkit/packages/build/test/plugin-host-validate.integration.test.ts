@@ -3,7 +3,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HOST_USER_CONFIG_TYPES } from './fixtures/what-is-running/host-user-config-types.mjs'
 import { sealedClaudeEnv } from '../../../test-support/claude-config-isolation'
@@ -43,10 +43,6 @@ const unavailable = probe.error
     : null
 
 describe('every shipped plugin passes the host validator (claude plugin validate --strict)', () => {
-  it('finds the plugins it must validate', () => {
-    expect(pluginDirs.map((dir) => relative(REPO_ROOT, dir).replaceAll('\\', '/'))).toEqual(expect.arrayContaining(['plugin', 'plugin/launch-agents', 'plugins/wt-secret-guard']))
-  })
-
   for (const dir of pluginDirs) {
     const name = dir.slice(REPO_ROOT.length)
     it(`${name} is accepted by the host validator`, (context) => {

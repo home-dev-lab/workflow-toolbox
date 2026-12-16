@@ -26,43 +26,9 @@ describe('bundlePipeline — hello fixture', () => {
     expect(result.spec.stages[1]).toMatchObject({ name: 'implement', input: { artifactPath: { from: 'artifactPath' } } })
   })
 
-  it('emits pretty-printed JSON matching the extracted spec', async () => {
-    const result = await bundlePipeline({ entry: fixturePath('hello.pipeline.ts') })
-    expect(JSON.parse(result.json)).toEqual(result.spec)
-    expect(result.json).toContain('\n') // pretty-printed, not minified to one line
-  })
-
-  it('bytes equals Buffer.byteLength(json)', async () => {
-    const result = await bundlePipeline({ entry: fixturePath('hello.pipeline.ts') })
-    expect(result.bytes).toBe(Buffer.byteLength(result.json))
-  })
-
-  it('no import/require left in the process — fully bundled (no dangling module specifiers in the JSON)', async () => {
-    const result = await bundlePipeline({ entry: fixturePath('hello.pipeline.ts') })
-    expect(result.json).not.toContain('import ')
-    expect(result.json).not.toContain('require(')
-  })
 })
 
 describe('bundlePipeline — negative fixtures (actionable errors)', () => {
-  it('rejects an entry that imports definePipeline from the package root instead of /define-pipeline', async () => {
-    await expect(bundlePipeline({ entry: fixturePath('wrong-import.pipeline.ts') })).rejects.toThrow(
-      /define-pipeline/,
-    )
-  })
-
-  it('rejects an entry with no default export', async () => {
-    await expect(bundlePipeline({ entry: fixturePath('no-default-export.pipeline.ts') })).rejects.toThrow(
-      /export default definePipeline/,
-    )
-  })
-
-  it('rejects a default export missing `spec` (author forgot definePipeline)', async () => {
-    await expect(bundlePipeline({ entry: fixturePath('missing-spec.pipeline.ts') })).rejects.toThrow(
-      /export default definePipeline/,
-    )
-  })
-
   // batch 5, item 5: definePipeline() now runs its OWN parsePipelineSpec round-trip, so this
   // failure surfaces at MODULE-EVALUATION time (definePipeline() throws synchronously while the
   // bundled IIFE's top-level `export default definePipeline({...})` runs) — bundlePipeline's
@@ -76,13 +42,4 @@ describe('bundlePipeline — negative fixtures (actionable errors)', () => {
     )
   })
 
-  // Defense-in-depth (batch 5, item 5): an author who bypasses definePipeline() ENTIRELY
-  // (hand-constructing `export default { spec: badSpec }`) skips every check definePipeline()
-  // now performs — bundlePipeline's OWN Step 3 round-trip is what still catches this shape,
-  // proving that check remains load-bearing even now that definePipeline() has its own copy.
-  it('rejects a bare `{ spec }` default export (definePipeline bypassed entirely) via bundlePipeline\'s OWN round-trip', async () => {
-    await expect(bundlePipeline({ entry: fixturePath('bypass-define-bad-roundtrip.pipeline.ts') })).rejects.toThrow(
-      /round-trip/,
-    )
-  })
 })

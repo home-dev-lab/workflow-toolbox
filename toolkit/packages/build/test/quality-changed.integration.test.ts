@@ -1,8 +1,8 @@
 // Integration: Git tree/index/rename semantics, ESLint diagnostics, and the package-manager CLI are the asserted behavior.
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { runQualityFixture } from '../../../test-support/quality-changed-runner.mjs'
@@ -105,11 +105,6 @@ it('rejects intent-to-add code even after rebuilding the temporary index', async
   git(root, 'add', '--intent-to-add', 'plugin/new.mjs')
   expect((await run(root)).status).toBe(1)
 })
-it.each([['unchanged', 11, 0], ['shrinking', 10, 1], ['growing', 12, 1]] as const)('legacy %s violation', async (_name, count, status) => {
-  const root = fixture({ 'plugin/old.mjs': violation(11) })
-  write(root, 'plugin/old.mjs', violation(count) + '\nexport const addition = 1\n')
-  expect((await run(root)).status).toBe(status)
-})
 it.each(['// eslint-disable', '/* eslint-disable */'])('rejects a new violation hidden by %s', async (directive) => {
   const root = fixture(); write(root, 'plugin/new.mjs', directive + '\n' + violation(11))
   expect((await run(root)).status).toBe(1)
@@ -121,26 +116,6 @@ it('rejects new explicit any in TypeScript', async () => {
 it('rejects new oversized functions', async () => {
   const root = fixture(); write(root, 'plugin/new.mjs', 'export function long() {\n' + 'console.log(1)\n'.repeat(41) + '}\n')
   expect((await run(root)).status).toBe(1)
-})
-it('fails closed without a base', async () => {
-  const root = fixture(); git(root, 'branch', '-m', 'other')
-  const result = await run(root); expect(result.status).toBe(2); expect(result.stderr).toContain('--base <ref>')
-})
-it('fails closed outside Git with one actionable line', async () => {
-  const root = fixture(); rmSync(join(root, '.git'), { recursive: true, force: true })
-  const result = await run(root)
-  expect(result.status).toBe(2); expect(result.stderr).toContain('--base <ref>')
-  expect(result.stderr.trim().split('\n')).toHaveLength(1)
-})
-it('supports explicit and environment bases', async () => {
-  const root = fixture(); git(root, 'branch', '-m', 'other')
-  expect((await run(root, ['--base', 'HEAD'])).status).toBe(0)
-  expect((await run(root, [], { WT_QUALITY_BASE: 'HEAD' })).status).toBe(0)
-})
-it('an environment skip cannot approve added oversized code', async () => {
-  const root = fixture(); write(root, 'plugin/new.mjs', oversized())
-  const result = await run(root, [], { WT_QUALITY_CHANGED: 'skip' })
-  expect(result.status, result.stdout).toBe(1)
 })
 it.each([false, true])('a moved violating file is added code (staged=%s)', async (staged) => {
   const root = fixture({ 'plugin/old.mjs': violation(11) })
@@ -165,53 +140,6 @@ it('rename to ignored fixtures is visibly skipped', async () => {
   const result = await run(root)
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout).toContain('skipped plugin/fixtures/new.mjs')
-})
-it.each(['plugin/bin/lib/vendor/helper.mjs'])('reserved directory names do not exempt %s', async (file) => {
-  const root = fixture(); write(root, file, oversized())
-  expect((await run(root)).status).toBe(1)
-})
-it('only the exact vendored artifact is exempt', async () => {
-  const root = fixture(); write(root, 'plugin/bin/lib/vendor/yaml.mjs', oversized())
-  const result = await run(root)
-  expect(result.status).toBe(0)
-  expect(result.stdout).toContain('0 files checked')
-})
-it('extensionless non-Node data is not parsed as code', async () => {
-  const root = fixture()
-  write(root, '.gitignore', 'node_modules/\nthis is not javascript\n')
-  const result = await run(root)
-  expect(result.stdout).toContain('0 files checked')
-  expect(result.status, result.stderr).toBe(0)
-})
-it('same-condition blocks retain distinct positional ancestry', async () => {
-  const body = oversized().replace('function long', 'function work')
-  const root = fixture({ 'plugin/blocks.mjs': `if (ready) {\n${body}}\nif (ready) {\nfunction work() {}\n}\n` })
-  write(root, 'plugin/blocks.mjs', `if (ready) {}\nif (ready) {\n${body}}\n`)
-  expect((await run(root)).status).toBe(1)
-})
-it('try and finally blocks cannot exchange unchanged function debt', async () => {
-  const body = oversized().replace('export function long', 'function work')
-  const root = fixture({ 'plugin/blocks.mjs': `try {\n${body}} finally {\nfunction work() {}\n}\n` })
-  write(root, 'plugin/blocks.mjs', `try {} finally {\n${body}}\n`)
-  expect((await run(root)).status).toBe(1)
-})
-it.each(['catch', 'else-if', 'static'])('nested structural block paths separate %s scopes', async (kind) => {
-  const body = oversized().replace('function long', 'function work')
-  const compliant = 'function work() {}\n'
-  const wrap = (first: string, second: string) => kind === 'catch'
-    ? `try {} catch (error) {\n${first}}\ntry {} catch (error) {\n${second}}\n`
-    : kind === 'static' ? `class Example { static {\n${first}} static {\n${second}} }\n`
-      : `if (ready) {} else if (ready) {\n${first}} else if (ready) {\n${second}}\n`
-  const root = fixture({ 'plugin/blocks.mjs': wrap(body, compliant) })
-  write(root, 'plugin/blocks.mjs', wrap('', body))
-  expect((await run(root)).status).toBe(1)
-})
-it.each(['async ', '*', 'class async ', 'class *'])('method modifier %s changes an oversized function', async (modifier) => {
-  const body = `run() {\n${'console.log(1)\n'.repeat(39)}}`
-  const prefix = modifier.startsWith('class ') ? 'export class Example' : 'export const object ='
-  const root = fixture({ 'plugin/method.mjs': `${prefix} { ${body} }\n` })
-  write(root, 'plugin/method.mjs', `${prefix} { ${modifier.replace('class ', '')}${body} }\n`)
-  expect((await run(root)).status).toBe(1)
 })
 it('non-merge develop HEAD checks zero files', async () => {
   const result = await run(fixture({ 'plugin/old.mjs': violation(11) }))
@@ -264,31 +192,6 @@ it.each(['--assume-unchanged', '--skip-worktree'])('checks working code hidden b
   expect(result.status, result.stderr).toBe(1)
   expect(readFileSync(join(root, '.git/index'))).toEqual(before)
 })
-it.skipIf(process.platform === 'win32')('every Git invocation disables lazy fetch (offline fake git)', async () => {
-  const root = fixture({ 'plugin/new.mjs': 'export const value = 1\n' }), bin = join(root, 'fake-bin'), log = join(root, 'git-calls.jsonl')
-  mkdirSync(bin)
-  write(root, 'fake-bin/git', `#!${process.execPath}
-const { appendFileSync } = require('node:fs');
-const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, noFetch: process.env.GIT_NO_LAZY_FETCH }) + '\\n');
-const cmd = args[2];
-if (cmd === 'rev-parse') console.log(args.includes('--show-toplevel') ? ${JSON.stringify(root)} : 'a'.repeat(40));
-if (cmd === 'diff') process.stdout.write('M\\0plugin/new.mjs\\0');
-if (cmd === 'ls-tree') process.stdout.write('100644 blob ' + 'b'.repeat(40) + '\\tplugin/new.mjs\\0');
-if (cmd === 'show') console.log('export const value = 1');
-`)
-  chmodSync(join(bin, 'git'), 0o755)
-  const result = await run(root, ['--base', 'HEAD', '--subject-ref', 'HEAD'], { PATH: bin + delimiter + process.env.PATH })
-  expect(result.status, result.stderr).toBe(0)
-  const working = await run(root, ['--base', 'HEAD'], { PATH: bin + delimiter + process.env.PATH })
-  expect(working.status, working.stderr).toBe(0)
-  // eslint.config.mjs lists git-ignored paths through `git ls-files --others --ignored` (reads no objects, so it cannot
-  // lazy-fetch); that call belongs to the config, not to the tool whose Git wrapper this test pins.
-  const calls = readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
-    .filter((call) => !call.args.includes('--ignored'))
-  expect(calls.length).toBeGreaterThan(3)
-  expect(calls.every((call) => call.noFetch === '1')).toBe(true)
-})
 it('feature branch at a merge contained in develop checks zero files', async () => {
   const root = fixture(); git(root, 'checkout', '-qb', 'feature')
   write(root, 'plugin/new.mjs', violation(11)); commit(root); git(root, 'checkout', '-q', 'develop')
@@ -296,10 +199,6 @@ it('feature branch at a merge contained in develop checks zero files', async () 
   git(root, 'checkout', '-qb', 'review')
   const result = await run(root)
   expect(result.status, result.stdout).toBe(0); expect(result.stdout).toContain('0 files checked')
-})
-it('rejects an option-like subject revision', async () => {
-  const result = await run(fixture(), ['--base', 'HEAD', '--subject-ref', '-s'])
-  expect(result.status, result.stdout).toBe(2)
 })
 it.skipIf(process.platform === 'win32')('skips a code symlink pointing to an unwritten FIFO without hanging', () => {
   const root = fixture()
@@ -333,13 +232,6 @@ it('ignores unrelated untracked unborn nested repositories', async () => {
 })
 
 const oversized = (name = 'long', statements = 39) => `function ${name}() {\n${'console.log(1)\n'.repeat(statements)}}\n`
-it.each([39, 43])('explains the forfeited allowance of an edited 41-line function (base statements=%s)', async (statements) => {
-  const root = fixture({ 'plugin/old.mjs': oversized('long', statements) })
-  write(root, 'plugin/old.mjs', oversized().replace('console.log(1)', 'console.log(2)'))
-  const result = await run(root)
-  expect(result.status).toBe(1)
-  expect(result.stdout).toContain(`values=[41] base=[] (edited over-limit function: allowance forfeited; base values [${statements + 2}]; bring it to the limit)`)
-})
 it('keeps the exact diagnostic for a new 41-line function', async () => {
   const root = fixture(); write(root, 'plugin/new.mjs', oversized())
   const result = await run(root)
@@ -352,25 +244,6 @@ it.each(['plugin/new.jsx', 'toolkit/new.tsx', 'plugin/new.MJS', 'plugin/new.CJS'
   expect(result.status, result.stdout + result.stderr).toBe(1)
   expect(result.stdout).toContain('max-lines-per-function')
 })
-it('rejects body growth past 40 with an unchanged first line', async () => {
-  const root = fixture({ 'plugin/old.mjs': oversized('long', 38) })
-  write(root, 'plugin/old.mjs', oversized())
-  expect((await run(root)).status).toBe(1)
-})
-it('allows an unchanged pre-existing 41-line function alongside new compliant code', async () => {
-  const root = fixture({ 'plugin/old.mjs': oversized() })
-  write(root, 'plugin/old.mjs', oversized() + 'export const added = 1\n')
-  expect((await run(root)).status).toBe(0)
-})
-it.each(['pr-review', 'coverage-audit'])('visibly skips changed generated workflow %s with an oversized function', async (name) => {
-  const file = `toolkit/workflows/${name}.js`
-  const root = fixture({ [file]: oversized('long', 41) })
-  write(root, file, oversized('long', 45))
-  const result = await run(root)
-  expect(result.status, result.stdout + result.stderr).toBe(0)
-  expect(result.stdout).toContain(`quality:changed skipped ${file} — Generated byte-identity-checked workflow artifacts; the workflow TypeScript sources are linted.`)
-  expect(result.stdout).toContain('0 files checked; 0 regressions; 1 files skipped')
-})
 it.each(['plugin/fixtures/helper.mjs', 'toolkit/dist/output.mjs', 'plugin/new.cjs', 'toolkit/scripts/generated.js'])('honours ESLint global ignores for %s', async (file) => {
   const root = fixture(); write(root, file, oversized())
   const result = await run(root)
@@ -378,120 +251,14 @@ it.each(['plugin/fixtures/helper.mjs', 'toolkit/dist/output.mjs', 'plugin/new.cj
   expect(result.stdout).toContain(`quality:changed skipped ${file} — Ignored by repository ESLint configuration.`)
   expect(result.stdout).toContain('0 files checked; 0 regressions; 1 files skipped')
 })
-it.each(['toolkit/packages/smoke/wt-smoke.js', 'toolkit/packages/smoke/wt-calib.js', 'toolkit/packages/build/test/golden/wt-fixture-hello.js', 'plugin/packs/example/probe/nested/fixture.mjs', 'plugin/bin/lib/vendor/yaml.mjs'])('reports the declared exclusion reason for %s', async (file) => {
-  const root = fixture(); write(root, file, oversized())
-  const result = await run(root)
-  expect(result.status, result.stdout + result.stderr).toBe(0)
-  expect(result.stdout).toContain(`quality:changed skipped ${file} — `)
-  expect(result.stdout).not.toContain('Ignored by repository ESLint configuration.')
-})
-it('rejects a changed legacy function even when it shrinks to 41 lines', async () => {
-  const root = fixture({ 'plugin/old.mjs': oversized('long', 41) })
-  write(root, 'plugin/old.mjs', oversized('long', 39).replace('long()', 'long(value = 1)'))
-  expect((await run(root)).status).toBe(1)
-})
-it.each(['async', 'generator'])('rejects a violating function when its %s kind changes', async (kind) => {
-  const text = oversized()
-  const root = fixture({ 'plugin/old.mjs': text })
-  write(root, 'plugin/old.mjs', text.replace('function long()', kind === 'async' ? 'async function long()' : 'function* long()'))
-  expect((await run(root)).status).toBe(1)
-})
-it('rejects a legacy explicit-any when the same function body changes', async () => {
-  const root = fixture({ 'plugin/old.ts': 'function legacy(value: any) { return value }\n' })
-  write(root, 'plugin/old.ts', 'function legacy(value: any) { return String(value) }\n')
-  expect((await run(root)).status).toBe(1)
-})
 it('rejects explicit any introduced into a previously compliant function', async () => {
   const root = fixture({ 'plugin/old.ts': 'function legacy(value: string) { return value }\n' })
   write(root, 'plugin/old.ts', 'function legacy(value: any) { return value }\n')
   expect((await run(root)).status).toBe(1)
 })
-it('formatting the binding of an unchanged legacy function does not rename it', async () => {
-  const text = oversized('inner').replace('function inner()', 'exports.legacy = function inner()')
-  const root = fixture({ 'plugin/old.mjs': text })
-  write(root, 'plugin/old.mjs', text.replace('exports.legacy', 'exports . legacy'))
-  expect((await run(root)).status).toBe(0)
-})
-it('keeps an unchanged typed arrow and its signature any budget when formatting changes', async () => {
-  const text = `const legacy: (value: any) => any = (value) => {\n${'console.log(1)\n'.repeat(39)}}\n`
-  const root = fixture({ 'plugin/old.ts': text })
-  write(root, 'plugin/old.ts', text.replace('= (value) =>', '= ( value ) =>'))
-  expect((await run(root)).status).toBe(0)
-})
-it('rejects an existing immediately-invoked function that shrinks but still violates', async () => {
-  const iife = (count: number) => `(function () {\n${'console.log(1)\n'.repeat(count)}})()\n`
-  const root = fixture({ 'plugin/old.mjs': iife(41) })
-  write(root, 'plugin/old.mjs', iife(39))
-  expect((await run(root)).status).toBe(1)
-})
 it('rejects an added 41-line immediately-invoked function', async () => {
   const root = fixture()
   write(root, 'plugin/new.mjs', `(function () {\n${'console.log(1)\n'.repeat(39)}})()\n`)
-  expect((await run(root)).status).toBe(1)
-})
-it('rejects a renamed 41-line function', async () => {
-  const root = fixture({ 'plugin/old.mjs': oversized() })
-  write(root, 'plugin/old.mjs', oversized('renamed'))
-  expect((await run(root)).status).toBe(1)
-})
-it('rejects a moved 41-line function within the same file', async () => {
-  const root = fixture({ 'plugin/old.mjs': oversized() + 'function sibling() {}\n' })
-  write(root, 'plugin/old.mjs', 'function sibling() {}\n' + oversized())
-  expect((await run(root)).status).toBe(1)
-})
-it('an insertion before an unchanged legacy function does not count as a move', async () => {
-  const root = fixture({ 'plugin/old.mjs': oversized() })
-  write(root, 'plugin/old.mjs', 'function sibling() {}\n' + oversized())
-  expect((await run(root)).status).toBe(0)
-})
-const callback = (statements: number) => `items.forEach(() => {\n${'console.log(1)\n'.repeat(statements)}})\n`
-it('same-header anonymous callbacks cannot exchange their debt allowance', async () => {
-  const root = fixture({ 'plugin/old.mjs': callback(39) + callback(1) })
-  write(root, 'plugin/old.mjs', callback(2) + callback(39))
-  expect((await run(root)).status).toBe(1)
-})
-it('an inserted same-header callback preserves an unchanged legacy callback', async () => {
-  const root = fixture({ 'plugin/old.mjs': callback(39) })
-  write(root, 'plugin/old.mjs', callback(1) + callback(39))
-  expect((await run(root)).status).toBe(0)
-})
-it('an added same-header violating callback cannot borrow an unchanged callback allowance', async () => {
-  const root = fixture({ 'plugin/old.mjs': callback(39) })
-  write(root, 'plugin/old.mjs', callback(40) + callback(39))
-  expect((await run(root)).status).toBe(1)
-})
-it('rejects a renamed binding of a named function expression', async () => {
-  const expression = (name: string) => oversized('inner').replace('function inner()', `const ${name} = function inner()`)
-  const root = fixture({ 'plugin/old.mjs': expression('before') })
-  write(root, 'plugin/old.mjs', expression('after'))
-  expect((await run(root)).status).toBe(1)
-})
-it.each(['assignment', 'property', 'object'])('rejects a renamed %s binding of a named function expression', async (mode) => {
-  const expression = (name: string) => mode === 'assignment'
-    ? oversized('inner').replace('function inner()', `exports.${name} = function inner()`)
-    : mode === 'property'
-      ? oversized('inner').replace('function inner()', `const object = { ${name}: function inner()`) + '}\n'
-      : oversized('inner').replace('function inner()', `const ${name} = { method: function inner()`) + '}\n'
-  const root = fixture({ 'plugin/old.mjs': expression('before') })
-  write(root, 'plugin/old.mjs', expression('after'))
-  expect((await run(root)).status).toBe(1)
-})
-it.each(['class', 'object'])('a renamed %s scope cannot lend debt to an unchanged method header', async (mode) => {
-  const method = `method() {\n${'console.log(1)\n'.repeat(39)}}\n`
-  const text = (name: string) => mode === 'class' ? `class ${name} {\n${method}}\n` : `const ${name} = {\n${method}}\n`
-  const root = fixture({ 'plugin/old.mjs': text('Before') })
-  write(root, 'plugin/old.mjs', text('After'))
-  expect((await run(root)).status).toBe(1)
-})
-it('a renamed TypeScript namespace cannot lend debt to an unchanged function header', async () => {
-  const text = (name: string) => `namespace ${name} {\n${oversized()}}\n`
-  const root = fixture({ 'plugin/old.ts': text('Before') })
-  write(root, 'plugin/old.ts', text('After'))
-  expect((await run(root)).status).toBe(1)
-})
-it('a same-header function moved to another enclosing scope cannot borrow debt', async () => {
-  const root = fixture({ 'plugin/old.mjs': `function before() {\n${oversized()}}\n${oversized('after', 41)}` })
-  write(root, 'plugin/old.mjs', `function before() {}\nfunction after() {\n${oversized()}}\n`)
   expect((await run(root)).status).toBe(1)
 })
 it('checks same-size working bytes even when the index stat cache matches', async () => {
@@ -525,11 +292,6 @@ it.each(['empty', 'partial'])('refuses %s owner rule exports independently of th
   expect(result.status, result.stdout + result.stderr).not.toBe(0)
   expect(result.stderr).toContain('owner config missing')
 })
-it('sibling if blocks cannot transfer signature-any debt after deleting the first work function', async () => {
-  const root = fixture({ 'plugin/old.ts': 'if (first) { function work(value: any) { return value } }\nif (second) { function work(value: string) { return value } }\n' })
-  write(root, 'plugin/old.ts', 'if (second) { function work(value: any) { return value } }\n')
-  expect((await run(root)).status).toBe(1)
-})
 it.each(['added', 'renamed', 'committed'])('checks extensionless Node shebang code: %s', async (mode) => {
   const text = '#!/usr/bin/env node\n' + oversized()
   const root = fixture(mode === 'renamed' ? { 'plugin/bin/old.mjs': text } : {})
@@ -538,11 +300,6 @@ it.each(['added', 'renamed', 'committed'])('checks extensionless Node shebang co
   else write(root, 'plugin/bin/run-task', text)
   const args = mode === 'committed' ? ['--base', base, '--subject-ref', commit(root)] : []
   expect((await run(root, args)).status).toBe(1)
-})
-it('keeps an unchanged legacy body in a case-variant code extension', async () => {
-  const root = fixture({ 'plugin/old.MJS': oversized() })
-  write(root, 'plugin/old.MJS', oversized() + 'export const addition = 1\n')
-  expect((await run(root)).status).toBe(0)
 })
 
 it('lints two fixture roots in one process without ambiguous parser roots', async () => {

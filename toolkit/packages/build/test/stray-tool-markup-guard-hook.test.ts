@@ -4,10 +4,21 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { hookSandbox } from './helpers/hook-sandbox.js'
 
 const HOOK_SPAWN_TIMEOUT_MS = 30_000
 const process: { execPath: string; env: Record<string, string | undefined> } = { execPath: 'node', env: {} }
 const messages = new Map<string, string | null>()
+it('delivers the exact Write warning and receipt through a virtual stdin entry', () => {
+  const f = hookSandbox()
+  const result = f.run('wt-stray-tool-markup-guard-hook.mjs', {
+    hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { content: '</content>', file_path: 'fixture.md' },
+  }, { WT_GUARD_MODE: 'enforce', WT_GUARD_JOURNAL_TEST_ORIGIN: '1' })
+  expect(result.status).toBe(0)
+  expect(JSON.parse(result.stdout).hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', additionalContext: expect.stringContaining('line 1 of the file (content-close)') })
+  const entries = f.fs.readdirSync('/fixture/journal').flatMap(name => String(f.fs.readFileSync(join('/fixture/journal', String(name)), 'utf8')).trim().split('\n').map(line => JSON.parse(line)))
+  expect(entries).toEqual([expect.objectContaining({ decision: 'warned', class: 'stray-tool-markup', evidence: expect.objectContaining({ lines: '1' }) })])
+})
 beforeEach(() => { messages.clear() })
 
 class HookDate extends Date {

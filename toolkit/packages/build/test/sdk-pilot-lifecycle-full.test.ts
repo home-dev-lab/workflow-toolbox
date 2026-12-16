@@ -2,6 +2,10 @@ import { readFileSync as readCommittedFile } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { fullLifecycleFixture } from './helpers/full-lifecycle-fixture.js'
+import { memoryFiles } from './helpers/memory-files.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { lifecycleSdkFixture } from './helpers/lifecycle-sdk-fixture.js'
+import { createRequire } from 'node:module'
 const fixture = fullLifecycleFixture(), { fs, process, Date, createLifecycleServer } = fixture
 const execFileSync = fixture.execFileSync, spawnSync = fixture.spawnSync
 const appendFileSync = fs.appendFileSync, existsSync = fs.existsSync, mkdtempSync = fs.mkdtempSync, mkdirSync = fs.mkdirSync
@@ -24,6 +28,30 @@ const DISCOVERY_RECORD = 'test discovery\n\n## External-source ledger\n- Claim: 
 const pytestFailure = readFileSync(new URL('./fixtures/failed-test-output/pytest.txt', import.meta.url), 'utf8')
 const gradleJunitFailure = readFileSync(new URL('./fixtures/failed-test-output/gradle-junit.txt', import.meta.url), 'utf8')
 const roots: string[] = []
+
+it('registers the routing handler and persists its complete receipt in memory', async () => {
+  const { fs } = memoryFiles(), worktree = '/fixture/worktree', archiveRoot = '/fixture/archive'
+  fs.mkdirSync(worktree, { recursive: true }); fs.mkdirSync(archiveRoot, { recursive: true })
+  const require = createRequire(import.meta.url)
+  const git = () => 'fixture-head'
+  const sandbox = moduleSandbox({ 'node:fs': fs, 'node:child_process': { execFileSync: git },
+    'node:os': { homedir: () => '/fixture/home', tmpdir: () => '/fixture' } },
+  { process: { env: {}, platform: 'linux', pid: 42, cwd: () => worktree, getuid: () => 1000, stderr: { on() {}, write() {} } },
+    Date: class extends globalThis.Date {
+      constructor(value: string | number = 1_800_000_000_000) { super(value) }
+      static now() { return 1_800_000_000_000 }
+    }, console, queueMicrotask })
+  const create = sandbox.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs')).createLifecycleServer as typeof createLifecycleServer
+  const server = create({ worktree, archiveRoot, route: 'FULL', models: {}, cardId: 'fixture', sessionTag: 'fixture', rules: [],
+    sdk: lifecycleSdkFixture, sdkRequire: Object.assign(require, { resolve: require.resolve }), git, testFramework: 'vitest',
+    boardContract: { boardId: 'fixture-board' }, routeFinding: async () => ({ id: 'fixture-routed', title: 'Fixture follow-up', dependencyVerified: true }) })
+  const result = await server.instance._registeredTools.route_finding!.handler({ title: 'Fixture follow-up', l4Reason: 'different subsystem: fixture reporting', risk: 'P1', effort: 'S' })
+  expect(result.content[0]!.text).toBe('routed card fixture-routed — Fixture follow-up')
+  expect(server.state()).toMatchObject({ phase: 'discovery', partial: null })
+  expect(JSON.parse(String(fs.readFileSync(join(worktree, '.lane/lifecycle.json'), 'utf8'))).routed_cards).toEqual([
+    { id: 'fixture-routed', title: 'Fixture follow-up', l4Reason: 'different subsystem: fixture reporting', dependencyVerified: true },
+  ])
+})
 const numberedAnchorPlan = plan.replace(/^## Tasks\b[\s\S]*?(?=\n## Quality coverage)/m, `## Tasks
 1. baseline. DoD: locked.
 2. regression. DoD: red first.

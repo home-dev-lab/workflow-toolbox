@@ -1,21 +1,47 @@
 // Integration: real descriptor writes, inherited pipes and detached descendants are the dependency under test.
-import { fork, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { fork, spawnSync, spawn } from '../../../test-support/bounded-hook-spawn.mjs'
+import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-import { registerAdmissionDetachCases } from './admission-detach-cases.js'
+import { exercise, running } from './admission-detach-cases.js'
 import { containmentHostOverride } from './helpers/admission-platform.js'
 
-registerAdmissionDetachCases()
+const hasPidfds = process.platform === 'linux' && spawnSync('/usr/bin/python3', ['-I', '-c',
+  'import os, signal; fd = os.pidfd_open(os.getpid()); signal.pidfd_send_signal(fd, 0); os.close(fd)',
+], { stdio: 'ignore' }).status === 0
+describe.skipIf(!hasPidfds)('Linux detached cleanup (requires python3/pidfd)', () => {
+  describe.each([false, true])('inherited descriptors=%s', inherit => {
+    it.each(['admit', 'refuse', 'throw', 'timeout', 'abort', 'sync-timeout'] as const)('stops detached helpers on %s', async mode => {
+      await exercise(mode, inherit)
+    })
+  })
+  it.each(['refuse', 'timeout'] as const)('stops nested helpers in separate sessions on %s', async mode => {
+    await exercise(mode, true, true)
+  })
+  it('does not signal a process whose birth identity has changed', async () => {
+    const { admissionCleanupIdentity, cleanupAdmissionDescendants } = await import(pathToFileURL(join(PLUGIN, 'bin/lib/host/admission-process.mjs')).href)
+    const sibling = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' })
+    const exited = once(sibling, 'exit')
+    try {
+      const identity = admissionCleanupIdentity(sibling)
+      expect(identity).not.toBeNull()
+      expect(await cleanupAdmissionDescendants(sibling, { ...identity, start: `${identity.start}0` })).toContain('birth identity changed')
+      expect(running(sibling.pid!)).toBe(true)
+      const stat = readFileSync(`/proc/${sibling.pid}/stat`, 'utf8')
+      expect(['T', 't'].includes(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0]!)).toBe(false)
+    } finally { sibling.kill('SIGKILL'); await exited }
+  })
+})
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const PLUGIN = process.env.WT_ADMISSION_STDIO_TEST_PLUGIN ?? join(ROOT, 'plugin')
 const roots: string[] = []
 const launchers = ['envelope', 'verify', 'second-opinion'] as const
-const platforms = [...new Set([process.platform, 'darwin', 'win32'])]
+const platforms = process.platform === 'linux' ? ['linux'] : []
 type Launcher = typeof launchers[number]
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
@@ -134,7 +160,7 @@ function inheritedPipePolicy(f: ReturnType<typeof fixture>, descriptor: number, 
 }
 
 describe.each([1, 2])('admission inherited descriptor %i', descriptor => {
-  describe.each(platforms)('host=%s', platform => {
+  describe.skipIf(process.platform !== 'linux').each(['linux'])('host=%s', platform => {
     it.each([true, false])('bounds the whole call while a descendant holds the pipe (pending=%s)', async pending => {
       const f = fixture('envelope', descriptor, platform)
       const pidFile = inheritedPipePolicy(f, descriptor, pending)

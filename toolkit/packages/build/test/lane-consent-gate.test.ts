@@ -13,6 +13,8 @@ import { hookSandbox } from './helpers/hook-sandbox.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { posix, win32 } from 'node:path'
+import { consentIntegrationFixture } from './helpers/consent-integration-fixture.js'
 
 let sandbox = hookSandbox()
 const { mkdirSync, writeFileSync } = {
@@ -79,6 +81,25 @@ it('loads the core graph once per test while reading each consent change', () =>
   } finally {
     run.mockRestore()
   }
+})
+it.each([['posix', posix], ['win32', win32]] as const)('refuses a non-repository before consent unless explicitly allowed (%s)', async (_name, paths) => {
+  const f = consentIntegrationFixture(paths)
+  const rejected = await f.run()
+  expect(rejected.status).toBe(2)
+  expect(rejected.stderr).toContain(`--dir is not inside a git work tree: ${f.project}`)
+  expect(rejected.stderr).toContain(`git worktree add ${f.project}`)
+  expect(f.calls.some(([name]) => name === 'inspect')).toBe(false)
+  const allowed = await f.run(['--allow-no-git'])
+  expect(allowed.status).toBe(1)
+  expect(allowed.stderr).toContain('Refused:')
+  expect(allowed.stderr).toContain('account has not opted in')
+})
+it('reaches the consent gate for a committed virtual git fixture', async () => {
+  const f = consentIntegrationFixture()
+  f.commit()
+  const result = await f.run()
+  expect(result.status).toBe(1)
+  expect(result.stderr).toContain('Refused:')
 })
 
 describe('evaluateConsentGate (core decision)', () => {
