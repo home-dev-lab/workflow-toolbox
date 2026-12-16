@@ -1,19 +1,27 @@
 // plugin-hooks.test.ts — behavior gates for the two HAND-WRITTEN plugin hooks
 // (plugin/bin/*.mjs) and the observer pairing they ship with. Like the Stop-hook
-// integration test, each case drives the REAL hook script as a child process with a
-// crafted stdin payload and asserts stdout/exit — the "closest to real" option, where
+// integration test, each case drives the complete hook entry in-process with a
+// crafted stdin payload and asserts stdout/exit. Host adapters own private roots; the
 // a wiring regression hides. The payload shapes are the ones the live harness actually
 // sends (verified on Claude Code 2.1.215: a SUBAGENT's PreToolUse stdin carries
 // top-level agent_type + agent_id; a main-session call carries neither).
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as privateFs from 'node:fs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
 import { DELEGATION_EXPECTATIONS } from '@workflow-toolbox/debugger/external-delegation'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { unitHost } from './helpers/unit-host.mjs'
+// @ts-expect-error the JavaScript entry runner has no declaration
+import { runEntry } from './helpers/unit-host.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { runInNewContext } from 'node:vm'
+import { createContext, runInContext } from 'node:vm'
+import ts from 'typescript'
+import * as paths from 'node:path'
+import * as crypto from 'node:crypto'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const LADDER_HOOK = join(REPO_ROOT, 'plugin/bin/wt-delegation-ladder-hook.mjs')
@@ -29,6 +37,89 @@ const AGENTS_DIR = join(REPO_ROOT, 'plugin/agents')
 // copy under a bare name (adopt). Keeping the pilots out of AGENTS_DIR removes
 // the unwatched path entirely, rather than merely warning about it.
 const AGENT_TEMPLATES_DIR = join(REPO_ROOT, 'plugin/agent-templates')
+
+const process = { execPath: '/node', platform: 'linux', env: {} as NodeJS.ProcessEnv,
+  cwd: () => join(REPO_ROOT, 'toolkit') }
+
+type HookHost = {
+  process: { cwd: () => string; argv: string[]; env: NodeJS.ProcessEnv }
+  spawn: (binary: string, args: string[], options: Record<string, unknown>) => unknown
+  load: (file: string) => Record<string, unknown>
+  run: (source: string, globals?: Record<string, unknown>) => unknown
+}
+
+function spawnSync(binary: string, args: string[], options: { input?: string; encoding: string; env?: NodeJS.ProcessEnv }) {
+  expect(binary).toBe('/node')
+  expect(options.encoding).toBe('utf8')
+  const root = mkRoot('private-host')
+  const env = { HOME: root, CLAUDE_CONFIG_DIR: join(root, 'config'), WT_VERIFIER_MARKER_DIR: join(root, 'markers'),
+    WT_GUARD_JOURNAL_DIR: join(root, 'journal'), ...options.env }
+  const host = (unitHost as unknown as (options: unknown) => HookHost)({ fs: rootedFiles(), env })
+  host.process.cwd = () => root
+  host.spawn = (command, argv, settings) => {
+    expect(command).toBe('/node')
+    expect(argv[0]).toBe(join(REPO_ROOT, 'plugin/bin/wt-check-observer-pairing.mjs'))
+    expect(settings).toEqual({ encoding: 'utf8', timeout: 5_000 })
+    return runEntry(hostForChild(env, root), argv[0], '', argv.slice(1))
+  }
+  if (args[0] === '--input-type=module') return evaluateHook(args[2]!, root)
+  if (args[0] === ENVELOPE_INTERCEPT_HOOK) return interceptHook(env, root, options.input ?? '')
+  return runEntry(host, args[0], options.input ?? '', args.slice(1)) as { stdout: string; stderr: string; status: number }
+}
+
+function hostForChild(env: NodeJS.ProcessEnv, cwd: string) {
+  const host = (unitHost as unknown as (options: unknown) => HookHost)({ fs: rootedFiles(), env })
+  host.process.cwd = () => cwd
+  return host
+}
+
+function rootedFiles() {
+  const api = { ...privateFs }
+  for (const name of ['readFileSync', 'existsSync', 'statSync', 'lstatSync', 'readdirSync', 'realpathSync'] as const) {
+    const operation = privateFs[name]
+    Object.assign(api, { [name]: (file: unknown, ...args: unknown[]) => {
+      if (typeof file === 'string' && !file.startsWith(`${REPO_ROOT}${paths.sep}`)
+        && !roots.some(root => file === root || file.startsWith(`${root}${paths.sep}`))) {
+        if (name === 'existsSync') return false
+        throw Object.assign(new Error('outside fixture root'), { code: 'ENOENT' })
+      }
+      return Reflect.apply(operation, privateFs, [file, ...args])
+    } })
+  }
+  return api
+}
+
+function evaluateHook(script: string, root: string) {
+  const result = { stdout: '', stderr: '', status: 0 }
+  const os = { tmpdir, homedir: () => root }
+  const fakeProcess = { ...process, argv: ['node'], cwd: () => root,
+    stdout: { write: (text: string) => { result.stdout += text } } }
+  const mod = moduleSandbox({ 'node:fs': privateFs, 'node:os': os }, { process: fakeProcess })
+    .load(VERIFIER_GUARD_HOOK)
+  runInNewContext(script.replace(/import \* as mod from [^\n]+/, '').replace("import os from 'node:os'", ''),
+    { mod, os, process: fakeProcess })
+  return result
+}
+
+function interceptHook(env: NodeJS.ProcessEnv, root: string, input: string) {
+  const result = { stdout: '', stderr: '', status: 0 }
+  const fakeProcess = { env, argv: ['node', ENVELOPE_INTERCEPT_HOOK], platform: 'linux', pid: 41, cwd: () => root,
+    stdout: { write: (value: string) => { result.stdout += value } }, stderr: { write: (value: string) => { result.stderr += value } } }
+  const fs = { ...privateFs, readFileSync: (file: privateFs.PathOrFileDescriptor, ...args: unknown[]) =>
+    file === 0 ? input : Reflect.apply(privateFs.readFileSync, privateFs, [file, ...args]) }
+  const modules = { 'node:fs': fs, 'node:path': paths, 'node:crypto': crypto, 'node:os': { homedir: () => root }, 'node:process': { platform: 'linux' },
+    'node:child_process': { spawnSync: () => { throw new Error('unexpected process') } } },
+    globals = { process: fakeProcess, console: { error: (text: string) => { result.stderr += text } },
+      Date: class extends Date { constructor(value: string | number = 1785672000000) { super(value) }; static now() { return 1785672000000 } } }
+  const loader = moduleSandbox(modules, globals)
+  const realm = createContext({ ...globals, Buffer, Error }, { microtaskMode: 'afterEvaluate' })
+  const source = readFileSync(ENVELOPE_INTERCEPT_HOOK, 'utf8').replace(/^#![^\n]*\n/, '')
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  realm.require = (name: string) => name in modules ? modules[name as keyof typeof modules] : loader.load(join(REPO_ROOT, 'plugin/bin', name))
+  realm.exports = {}
+  runInContext(`globalThis.done = (async () => { ${code} })(); done.catch(error => { throw error })`, realm)
+  return result
+}
 
 /** Text STRICTLY between the matchesOpencodeRun drift-lock markers of a source file (FILE TEXT,
  *  not `.toString()`, so it is immune to transpiler formatting). The three copies — debugger
@@ -64,7 +155,7 @@ function runHook(hookPath: string, payload: unknown, env?: NodeJS.ProcessEnv): R
   const res = spawnSync(process.execPath, [hookPath], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
-    env: sealedPluginCliEnv(root, { WT_GUARD_JOURNAL_DIR: mkRoot('guard-journal'), ...(env ?? {}) }),
+    env: { HOME: root, WT_GUARD_JOURNAL_DIR: mkRoot('guard-journal'), ...(env ?? {}) },
   })
   const stdout = (res.stdout ?? '').trim()
   const stderr = (res.stderr ?? '').trim()

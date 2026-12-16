@@ -1,9 +1,16 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as privateFs from 'node:fs'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { unitHost } from './helpers/unit-host.mjs'
+// @ts-expect-error the JavaScript entry runner has no declaration
+import { runEntry } from './helpers/unit-host.mjs'
+
+let work = 0
+// Deterministic scanner budget: one cost unit per thousand prefix comparisons.
+const performance = { now: () => work / 1000 }
 // @ts-expect-error the dependency-free production parser is JavaScript
 import { settingsHookScripts } from '../../../../plugin/bin/lib/settings-hook-command.mjs'
 // @ts-expect-error the dependency-free production classifier is JavaScript
@@ -70,19 +77,29 @@ const hookEntry = (event = 'SessionStart') => ({ [event]: [{ hooks: [{ type: 'co
 // there when the session later changes directory; the payload's cwd follows the directory.
 function run(configDir: string, pluginRoot: string | undefined, root: string, pluginId?: string,
   { hook = HOOK, event = 'SessionStart' as string | null, cwd = projectOf(root), projectDir = projectOf(root) as string | undefined } = {}) {
-  return spawnSync(process.execPath, [hook], {
-    input: JSON.stringify({ ...(event ? { hook_event_name: event } : {}), session_id: 'session-double', cwd }),
-    encoding: 'utf8',
-    env: {
-      ...process.env,
+  const host = (unitHost as unknown as (options: unknown) => {
+    process: { cwd: () => string }
+    run: (source: string, globals?: Record<string, unknown>) => unknown
+    spawn: (binary: string, args: string[], options: { encoding: string; timeout: number }) => unknown
+  })({ fs: privateFs, env: {
       CLAUDE_CONFIG_DIR: configDir,
       CLAUDE_PROJECT_DIR: projectDir,
       CLAUDE_PLUGIN_ROOT: pluginRoot,
       CLAUDE_PLUGIN_DATA: pluginId ? join(configDir, 'plugins', 'data', pluginId.replace(/[^A-Za-z0-9_-]/g, '-')) : undefined,
       HOME: root,
       WT_OUTBOUND_GUARD_DIR: join(root, 'outbound'),
-    },
-  })
+    } })
+  host.process.cwd = () => root
+  host.run('const startsWith = String.prototype.startsWith; String.prototype.startsWith = function(...args) { countPrefix(); return startsWith.apply(this, args) }',
+    { countPrefix: () => { work++ } })
+  host.spawn = (binary: string, args: string[], options: { encoding: string; timeout: number }) => {
+    expect(binary).toBe('/node')
+    expect(args).toEqual([join(hook, '..', 'wt-spawn-registry-scan.mjs'), '--session', 'session-double', '--quiet-min', '20'])
+    expect(options).toEqual({ encoding: 'utf8', timeout: 10_000 })
+    return { status: 2, stdout: '', stderr: 'fixture has no spawn registry' }
+  }
+  return (runEntry as (host: unknown, hook: string, input: string) => { status: number; stdout: string; stderr: string })(host, hook,
+    JSON.stringify({ ...(event ? { hook_event_name: event } : {}), session_id: 'session-double', cwd }))
 }
 
 describe('SessionStart plugin-root state', () => {

@@ -9,25 +9,26 @@
 // advertised commit for every push, which let `git push public card/x:main` land a live card
 // branch's history on main with an empty scope (review, round 2). Both directions are locked here.
 //
-// Every case builds REAL throwaway repositories with local bare repositories as fake remotes: the
-// guard's whole job is asking git what the remote holds, so a stubbed git would test the mock.
-// Hermetic: `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, so no machine signing setting
-// reaches these repositories, and HOME / state / config dirs sealed under a throwaway root.
+// Each case owns its filesystem root. The complete CLI entry receives an explicit Git
+// adapter with distinct commit graphs and advertised refs; no executable or machine
+// configuration participates in the scope decision.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+import { pathToFileURL } from 'node:url'
+import { createHash } from 'node:crypto'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const GUARD = join(REPO_ROOT, 'plugin/bin/wt-push-scope-check.mjs')
 const ZERO = '0'.repeat(40)
 
 const SEAL_ROOT = mkdtempSync(join(tmpdir(), 'wt-push-scope-seal-'))
-const SEALED = sealedPluginCliEnv(SEAL_ROOT, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' })
+const SEALED: NodeJS.ProcessEnv = {}
 afterAll(() => rmSync(SEAL_ROOT, { recursive: true, force: true }))
 
 const made: string[] = []
@@ -36,9 +37,119 @@ afterEach(() => {
 })
 
 function git(cwd: string, ...args: string[]): string {
-  const res = spawnSync('git', args, { cwd, encoding: 'utf8', env: SEALED })
-  if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`)
-  return res.stdout.trim()
+  return fixtureCommand(cwd, args)
+}
+
+type Repository = { branch: string; refs: Map<string, string>; remotes: Map<string, string>; pushUrl?: string }
+const repositories = new Map<string, Repository>()
+const parents = new Map<string, string[]>()
+let serial = 0
+
+function repository(cwd: string) {
+  const repo = repositories.get(cwd)
+  if (!repo) throw new Error('repository unavailable')
+  return repo
+}
+
+function objectId(repo: Repository, ref: string): string {
+  if (ref.endsWith('^{tree}')) return 'f'.repeat(40)
+  const name = ref.replace(/\^\{commit\}$/, '')
+  const sha = repo.refs.get(name === 'HEAD' ? repo.branch : name) ?? name
+  if (!parents.has(sha)) throw new Error('not a local commit')
+  return sha
+}
+
+function fixtureCommand(cwd: string, raw: string[]): string {
+  const args = [...raw]
+  while (args[0] === '-c') args.splice(0, 2)
+  if (args[0] === 'init') {
+    fs.mkdirSync(args.at(-1)!, { recursive: true })
+    repositories.set(args.at(-1)!, { branch: 'main', refs: new Map(), remotes: new Map() }); return ''
+  }
+  if (args[0] === 'clone') return cloneRepository(args)
+  const repo = repository(cwd)
+  if (args[0] === 'remote') { repo.remotes.set(args[2]!, args[3]!); return '' }
+  if (args[0] === 'config') { repo.pushUrl = args.at(-1)!; return '' }
+  if (['add', 'fetch', 'replace'].includes(args[0]!)) return ''
+  return mutateRepository(repo, args)
+}
+
+function mutateRepository(repo: Repository, args: string[]) {
+  if (args[0] === 'update-ref') { repo.refs.delete(args[2]!.replace('refs/heads/', '')); return '' }
+  if (args[0] === 'checkout') {
+    const branch = args[args.indexOf('-b') + 1]!
+    repo.refs.set(branch, objectId(repo, args.at(-1) === branch ? 'HEAD' : args.at(-1)!)); repo.branch = branch; return ''
+  }
+  if (args[0] === 'commit') return commitObject(repo, args.at(-1)!)
+  if (args[0] === 'push') {
+    const index = args.indexOf('-q') + 1
+    const target = repository(repo.remotes.get(args[index]!)!)
+    const [from, to = from] = args[index + 1]!.split(':')
+    target.refs.set(to!, objectId(repo, from!)); return ''
+  }
+  if (args[0] === 'rev-parse') return args[1]!.endsWith('^{tree}') ? 'f'.repeat(40) : objectId(repo, args[1]!)
+  throw new Error(`unscripted fixture command: ${JSON.stringify(args)}`)
+}
+
+function commitObject(repo: Repository, name: string) {
+  const sha = createHash('sha1').update(String(++serial)).digest('hex').slice(0, 39) + (name === 'E' ? 'e' : 'a')
+  const before = repo.refs.get(repo.branch)
+  parents.set(sha, before ? [before] : [])
+  repo.refs.set(repo.branch, sha)
+  return ''
+}
+
+function cloneRepository(args: string[]) {
+  fs.mkdirSync(args.at(-1)!, { recursive: true })
+  const source = repository(args.at(-2)!)
+  const refs = args.includes('--single-branch') ? new Map([['main', source.refs.get('main')!]]) : new Map(source.refs)
+  repositories.set(args.at(-1)!, { branch: 'main', refs, remotes: new Map([['origin', args.at(-2)!]]) })
+  return ''
+}
+
+function reachable(roots: string[]) {
+  const seen = new Set<string>(), queue = [...roots]
+  while (queue.length) {
+    const sha = queue.pop()!
+    if (seen.has(sha)) continue
+    seen.add(sha); queue.push(...(parents.get(sha) ?? []))
+  }
+  return seen
+}
+
+function guardGit(cwd: string, program: string, args: string[], options: { input: string; encoding: string; maxBuffer: number; stdio: string[] }, failCat: boolean) {
+  expect(program).toBe('git')
+  expect(args.shift()).toBe('--no-replace-objects')
+  expect(options.encoding).toBe('utf8')
+  expect(options.maxBuffer).toBe(268435456)
+  expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe'])
+  const repo = repository(cwd)
+  if (args[0] === 'rev-parse') {
+    const sha = objectId(repo, args.at(-1)!)
+    if (sha.endsWith('e')) throw new Error('not a local commit')
+    return sha + '\n'
+  }
+  if (args[0] === 'remote') return (repo.pushUrl ?? repo.remotes.get(args.at(-1)!)!) + '\n'
+  if (args[0] === 'ls-remote') {
+    const remote = repository(args.at(-1)!)
+    return [...remote.refs].filter(([name]) => !name.startsWith('refs/pull/'))
+      .map(([name, sha]) => `${sha}\t${name.startsWith('refs/') ? name : `refs/heads/${name}`}\n`).join('')
+  }
+  if (args[0] === 'cat-file') {
+    if (failCat) throw new Error('shim: cat-file refused')
+    return options.input.trim().split('\n').map(sha => `${sha} ${sha.endsWith('e') ? 'missing' : 'commit'}\n`).join('')
+  }
+  return graphRead(args, options)
+}
+
+function graphRead(args: string[], options: { input: string }) {
+  if (args[0] === 'rev-list') {
+    const local = args.includes('--stdin') ? args[2]! : args[1]!
+    const excluded = reachable(args.includes('--stdin') ? options.input.split('\n').filter(Boolean).map(s => s.slice(1)) : [args[2]!.slice(1)])
+    return [...reachable([local])].filter(sha => !excluded.has(sha)).join('\n') + '\n'
+  }
+  if (args[0] === 'log') return options.input.trim().split('\n').map(sha => `${sha}\tfixture subject\n`).join('')
+  throw new Error(`unscripted production git: ${JSON.stringify(args)}`)
 }
 
 function commit(cwd: string, name: string): string {
@@ -87,14 +198,19 @@ function fixture() {
 type Opts = { remote?: string; remoteSha?: string; url?: string; branch?: string; env?: NodeJS.ProcessEnv }
 
 function run(f: { root: string; local: string }, scope: unknown, ref: string, o: Opts = {}) {
-  const auth = join(f.root, `auth-${Math.random().toString(36).slice(2)}.json`)
+  const auth = join(f.root, 'scope.json')
   writeFileSync(auth, JSON.stringify(scope))
   const args = [GUARD, '--remote', o.remote ?? 'fake', '--ref', ref, '--authorized', auth]
   if (o.branch !== undefined && o.remoteSha === undefined) args.push('--branch', o.branch)
   if (o.remoteSha !== undefined) args.push('--remote-sha', o.remoteSha)
   if (o.url !== undefined) args.push('--url', o.url)
-  const res = spawnSync(process.execPath, args, { cwd: f.local, encoding: 'utf8', env: o.env ?? SEALED })
-  return { status: res.status, out: `${res.stdout}\n${res.stderr}` }
+  let stdout = '', stderr = ''
+  const res = inProcessCli(pathToFileURL(GUARD), { args: args.slice(1), cwd: f.local, env: o.env ?? SEALED,
+    modules: { 'node:fs': fs, 'node:child_process': { execFileSync: (program: string, argv: string[], options: Parameters<typeof guardGit>[3]) =>
+      guardGit(f.local, program, argv, options, Boolean(o.env?.NODE_OPTIONS)) },
+    './lib/host/push-guard-runtime.mjs': { runPrePush: () => { throw new Error('unexpected pre-push route') } } },
+    globals: { console: { log: (text: string) => { stdout += `${text}\n` }, error: (text: string) => { stderr += `${text}\n` } } } })
+  return { status: res.status, out: `${stdout}\n${stderr}` }
 }
 
 describe('wt-push-scope-check: a NEW destination ref carries what the remote does not already hold', () => {
