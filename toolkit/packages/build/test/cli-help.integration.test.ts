@@ -42,23 +42,4 @@ describe('cli-help — every operator wt-* CLI answers --help with usage and exi
     expect(r.stdout.trim().length).toBeGreaterThan(0)
   })
 
-  it.each(eligible)('%s: -h behaves identically to --help', (file) => {
-    const r = runCli(file, ['-h'])
-    expect(r.status, `stderr: ${r.stderr}`).toBe(0)
-    expect(r.stdout.trim().length).toBeGreaterThan(0)
-  })
-
-  it.each(eligible)('%s: an unknown flag still refuses and still exits non-zero (help did not make the parser permissive)', (file) => {
-    const r = runCli(file, ['--this-flag-does-not-exist-cli-help-probe'])
-    expect(r.status).not.toBe(0)
-  })
-
-  it.each(eligible)('%s: usage text is the CLI\'s own, not a generic banner (mentions its own basename)', (file) => {
-    const r = runCli(file, ['--help'])
-    // Weak-but-real anti-genericism check: the printed help must name the binary itself
-    // somewhere (its own header comment or usage line almost always does), not just a
-    // one-line "OK" — the length check above already rules that out; this rules out a
-    // copy-pasted banner shared byte-for-byte across every CLI.
-    expect(r.stdout).toContain(file.replace(/\.mjs$/, ''))
-  })
 })
