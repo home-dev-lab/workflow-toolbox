@@ -2,10 +2,16 @@ import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { parse } from 'yaml'
+import { RELEASED_EDITS } from './released-edits-fixture.js'
 // @ts-expect-error shared release-policy module
 import { releasedBlockIssue, releasedEditIssue, releasedByteBlocks } from '../../../test-support/changelog-policy.mjs'
 
 const committedChangelog = readFileSync(new URL('../../../../plugin/CHANGELOG.md', import.meta.url), 'utf8')
+for (const [version, edit] of RELEASED_EDITS) {
+  it(`keeps the reasoned exception for [${version}] pinned to an existing current block`, () => {
+    expect(releasedEditIssue(version, edit, releasedByteBlocks(Buffer.from(committedChangelog)))).toBeNull()
+  })
+}
 const releasedHeadings = (markdown: string) => [...markdown.matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map(match => match[1]!)
 it('finds released headings in the committed changelog', () => {
   expect(releasedHeadings(committedChangelog).length).toBeGreaterThan(5)

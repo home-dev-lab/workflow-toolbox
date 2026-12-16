@@ -2,6 +2,20 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
+import { hookSandbox } from './helpers/hook-sandbox.js'
+
+it('denies a root target while the real journal warns fail-open about an unavailable store', () => {
+  const host = hookSandbox()
+  const result = host.run('wt-rm-critical-path-guard-hook.mjs', {
+    hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf /' }, cwd: '/fixture',
+  })
+  expect(result.status).toBe(0)
+  expect(result.stderr).toBe('wt-guard-journal: secret guard store unavailable; writing unmasked\n')
+  expect(JSON.parse(result.stdout).hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' })
+  const journal = host.fs.readdirSync('/fixture/journal') as string[]
+  expect(journal).toHaveLength(1)
+  expect(JSON.parse(host.fs.readFileSync(`/fixture/journal/${journal[0]}`, 'utf8'))).toMatchObject({ decision: 'blocked' })
+})
 
 const hook = vi.hoisted(() => ({ main: undefined as undefined | (() => void), input: {} as Record<string, unknown>, events: [] as unknown[] }))
 vi.mock('../../../../plugin/bin/lib/fail-open-trace.mjs', () => ({

@@ -36,8 +36,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, describe, it, expect } from 'vitest'
 import { parse } from 'yaml'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { RELEASED_EDITS } from './released-edits-fixture.js'
 // @ts-expect-error shared release-policy module
-import { blockSha256, releasedByteBlocks, releasedEditIssue, releasedBlockIssue as checkReleasedBlock } from '../../../test-support/changelog-policy.mjs'
+import { blockSha256, releasedByteBlocks, releasedBlockIssue as checkReleasedBlock } from '../../../test-support/changelog-policy.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CHANGELOG = join(REPO_ROOT, 'plugin/CHANGELOG.md')
@@ -126,21 +127,6 @@ type ByteBlock = { version: string; bytes: Buffer }
 type ReleasedEdit = { tagSha256: string; currentSha256: string; reason: string }
 type ReleasedEdits = ReadonlyMap<string, ReleasedEdit>
 
-// These are exact historical corrections, not permission to edit either version again.
-// Pin the historical side by digest only: it can contain text deliberately removed from publication.
-const RELEASED_EDITS: ReleasedEdits = new Map([
-  ['0.171.0', {
-    tagSha256: 'f246abf9a527646b8a32a4b64c112bf43588e4b7f5bcf5ae78b5914160b81d5f',
-    currentSha256: 'e7e10f7ab897a0c5dcd8d38faad0e76c18506bb4ea7ca7f57288b2936ef815a2',
-    reason: 'Historical whitespace cleanup removed exactly seven empty lines from the released block.',
-  }],
-  ['0.174.0', {
-    tagSha256: '877f285e2b1e9a04bbd0707b60f8a0a0064d486d3702c9f209d9ace8c2a2e6e2',
-    currentSha256: '966727fae9119a730e98b4da7d2be6d6ba974016bd090af65c2ee3eae3978809',
-    reason: 'A deliberate correction removed a private default and documented the empty default.',
-  }],
-])
-
 function releasedBlockIssue(root: string, block: ByteBlock, edits: ReleasedEdits): string | null {
   return checkReleasedBlock(root, block, edits, changelogGit)
 }
@@ -154,12 +140,6 @@ const unavailableGit = tagListing.error
   : tagListing.status !== 0 ? `Git tag refs unavailable (exit ${tagListing.status}, signal ${tagListing.signal})` : null
 
 describe('released changelog blocks equal their release tags', () => {
-  for (const [version, edit] of RELEASED_EDITS) {
-    it(`keeps the reasoned exception for [${version}] pinned to an existing current block`, () => {
-      expect(releasedEditIssue(version, edit, byteBlocks)).toBeNull()
-    })
-  }
-
   for (const { version, bytes } of byteBlocks) {
     const tag = `workflow-toolbox--v${version}`
     it(`keeps [${version}] byte-identical to ${tag}`, (context) => {

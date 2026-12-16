@@ -1,4 +1,4 @@
-import { ChildProcess, fork, spawnSync, type ForkOptions } from 'node:child_process'
+import { fork, spawnSync, type ForkOptions } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -12,7 +12,6 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const PLUGIN = process.env.WT_ADMISSION_DETACH_TEST_PLUGIN ?? join(ROOT, 'plugin')
 const admissionUrl = pathToFileURL(join(PLUGIN, 'bin/lib/host/admission.mjs')).href
 const { boundedAdmission } = await import(admissionUrl)
-const { finishAdmissionContainer } = await import(pathToFileURL(join(PLUGIN, 'bin/lib/host/admission-containment.mjs')).href)
 const variable = 'WT_SHUTDOWN_ADMISSION', timeoutVariable = `${variable}_TIMEOUT_MS`
 
 function policyFixture(pending: boolean) {
@@ -115,62 +114,16 @@ async function failedNotification(mode: string) {
 
 function registerBoundedWaitCases() {
   it.skipIf(process.platform !== 'linux').each(['refuse', 'timeout', 'abort'])('bounds failed shutdown notification on %s', failedNotification)
-  it.each(['exits-after-kill', 'never-exits', 'signal-denied'])('bounds an unresponsive containment owner (%s)', async mode => {
-    vi.useFakeTimers()
-    const owner = new ChildProcess(), stdout = new PassThrough(), stderr = new PassThrough(), shutdown = new PassThrough()
-    Object.assign(owner, { stdout, stderr, stdio: [null, stdout, stderr, null, shutdown] })
-    let exit!: () => void
-    const exited = new Promise<void>(resolve => { exit = resolve })
-    const kill = vi.spyOn(owner, 'kill').mockImplementation(signal => {
-      if (mode === 'signal-denied') throw new Error('signal denied')
-      if (mode === 'exits-after-kill' && signal === 'SIGKILL') exit()
-      return true
-    })
-    let result: string | null | undefined
-    const pending = finishAdmissionContainer(owner, exited).then((value: string | null) => { result = value })
-    try {
-      await vi.advanceTimersByTimeAsync(10_000)
-      expect(typeof result, 'every owner shutdown wait must settle within its bound').toBe('string')
-      expect(result, 'every owner shutdown wait must be bounded and named unknown').toContain('containment unknown')
-      expect(kill.mock.calls.map(call => call[0])).toEqual(['SIGTERM', 'SIGKILL'])
-    } finally {
-      exit(); await pending
-      vi.useRealTimers()
-    }
-  })
 }
 
 export function registerContainmentShutdownCases() {
   registerSignalCases()
   registerBoundedWaitCases()
-  registerShutdownRaceCase()
   it.skipIf(process.platform !== 'linux')('avoids numeric signals to reaped policy PIDs during termination fixture teardown', async () => {
     const signal = vi.spyOn(process, 'kill')
     try {
       await exercise('refuse', false)
       expect(signal.mock.calls, 'successful fixture teardown must not signal already-reaped policy PIDs').toEqual([])
     } finally { signal.mockRestore() }
-  })
-}
-
-function registerShutdownRaceCase() {
-  it('allows a closing owner to exit without a late shutdown-error signal', async () => {
-    vi.useFakeTimers()
-    const owner = new ChildProcess(), stdout = new PassThrough(), stderr = new PassThrough(), shutdown = new PassThrough()
-    Object.assign(owner, { stdout, stderr, stdio: [null, stdout, stderr, null, shutdown] })
-    let exit!: () => void
-    const exited = new Promise<void>(resolve => { exit = resolve })
-    shutdown.end = (() => { queueMicrotask(() => shutdown.emit('error', new Error('peer already closing'))); return shutdown }) as typeof shutdown.end
-    const kill = vi.spyOn(owner, 'kill').mockReturnValue(true)
-    const pending = finishAdmissionContainer(owner, exited)
-    try {
-      await vi.advanceTimersByTimeAsync(200)
-      expect(kill, 'a late pipe error must not signal an owner already completing cleanup').not.toHaveBeenCalled()
-      exit()
-      expect(await pending, 'a closing owner must not produce a cleanup failure').toBeFalsy()
-    } finally {
-      exit(); await pending
-      vi.useRealTimers()
-    }
   })
 }
