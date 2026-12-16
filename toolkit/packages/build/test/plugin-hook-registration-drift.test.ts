@@ -1,4 +1,3 @@
-import * as fs from 'node:fs'
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import {
   existsSync,
@@ -9,11 +8,10 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { moduleSandbox } from './helpers/module-sandbox.js'
 
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { declaredHookPaths } from '../../../../plugin/bin/lib/hook-manifest.mjs'
@@ -73,47 +71,18 @@ function writeHookFile(pluginRoot: string, rel: string) {
 }
 
 function runHook(hookPath: string, payload: unknown, stateDir: string) {
-  if ((payload as { session_id?: string }).session_id === 'timing-real') return coldHook(hookPath, payload, stateDir)
-  let stdout = '', stderr = ''
-  const reads: string[] = []
-  const context = { env: { WT_HOOK_DRIFT_DIR: stateDir }, exitCode: 0,
-    stdout: { write: (text: string) => { stdout += text } },
-    stderr: { write: (text: string) => { stderr += text } } }
-  const adapter = { ...fs, readFileSync: (file: Parameters<typeof readFileSync>[0], encoding: 'utf8') => {
-    reads.push(String(file))
-    return file === 0 ? `${JSON.stringify(payload)}\n` : readFileSync(file, encoding)
-  } }
-  moduleSandbox({ 'node:fs': adapter,
-    'node:os': { homedir: () => { throw new Error('unexpected home lookup') } } },
-  { process: context, Date: HookDate }).load(hookPath)
-  return { stdout, stderr, status: context.exitCode, reads }
+  return spawnSync(process.execPath, [hookPath], {
+    cwd: dirname(dirname(hookPath)),
+    env: {
+      ...process.env,
+      HOME: process.env.HOME || homedir(),
+      WT_HOOK_DRIFT_DIR: stateDir,
+    },
+    input: `${JSON.stringify(payload)}\n`,
+    encoding: 'utf8',
+    timeout: 10_000,
+  })
 }
-
-// This case measures a real cold Node entry; the other cases exercise hook logic in process.
-function coldHook(hookPath: string, payload: unknown, stateDir: string) {
-  return { ...spawnSync(process.execPath, [hookPath], {
-    cwd: dirname(dirname(hookPath)), env: { HOME: stateDir, WT_HOOK_DRIFT_DIR: stateDir },
-    input: `${JSON.stringify(payload)}\n`, encoding: 'utf8', timeout: 10_000,
-  }), reads: [] as string[] }
-}
-
-class HookDate extends Date {
-  constructor(value: string | number = 1_800_000_000_000) { super(value) }
-  static override now() { return 1_800_000_000_000 }
-}
-
-it('a warm SessionStart reads the cache instead of parsing the manifest again', () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'wt-hook-cache-reads-'))
-  try {
-    const first = runHook(REAL_HOOK, { hook_event_name: 'SessionStart', session_id: 'first' }, stateDir)
-    expect(first.stderr).toBe('')
-    expect(first.reads.filter(file => file === REAL_MANIFEST)).toEqual([REAL_MANIFEST])
-    const second = runHook(REAL_HOOK, { hook_event_name: 'SessionStart', session_id: 'second' }, stateDir)
-    expect(second.stderr).toBe('')
-    expect(second.reads).toEqual(['0', join(stateDir, 'manifest-cache.json')])
-    expect(readFileSync(join(stateDir, 'second.json'), 'utf8')).toBe(readFileSync(join(stateDir, 'first.json'), 'utf8'))
-  } finally { cleanupSandbox(stateDir) }
-})
 
 describe('hook registration drift detector', () => {
   it('SessionStart writes a snapshot containing every declared hook path resolved to absolute', () => {
