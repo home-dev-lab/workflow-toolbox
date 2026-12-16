@@ -1,5 +1,9 @@
 import { expect } from 'vitest'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import ts from 'typescript'
 import { moduleSandbox } from './module-sandbox.js'
 import { hookSandbox } from './hook-sandbox.js'
 import { inProcessCli } from './in-process-cli.mjs'
@@ -11,10 +15,32 @@ export async function standaloneLocks(script: string, count: number) {
     names.push(name)
     pending.push(run)
   }
-  const assertions = { ...assert, deepEqual: (actual: unknown, expected: unknown) => expect(actual).toEqual(expected) }
-  moduleSandbox({ 'node:test': { test }, 'node:assert/strict': assertions }, { setImmediate, process: { env: {}, argv: ['node', '/fixture/not-an-entry.mjs'] } }).load(script)
+  // Keep the sandbox's import graph and private process, but evaluate every body in
+  // the assert module's realm. Native prototypes and reference identity then agree
+  // without cloning values or weakening any of node:assert/strict's methods.
+  moduleSandbox({ 'node:test': { test }, 'node:assert/strict': assert }, {
+    setImmediate, process: { env: {}, argv: ['node', '/fixture/not-an-entry.mjs'] },
+    __standaloneEvaluate: evaluateStandalone,
+  }, standaloneSource).load(script)
   for (const run of pending) await run()
   expect(names).toHaveLength(count)
+}
+
+function standaloneSource(file: string) {
+  const meta = JSON.stringify({ url: pathToFileURL(file).href, filename: file, dirname: dirname(file) })
+  const code = ts.transpileModule(readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    transformers: { before: [(context) => {
+      const visit: ts.Visitor = (node) => ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword
+        ? context.factory.createIdentifier(`(${meta})`) : ts.visitEachChild(node, visit, context)
+      return (source) => ts.visitNode(source, visit) as ts.SourceFile
+    }] },
+  }).outputText.replace(/^#![^\n]*\n/, '')
+  return `__standaloneEvaluate(${JSON.stringify(code)}, require, module, exports, process, setImmediate, __filename, __dirname)`
+}
+
+function evaluateStandalone(code: string, ...bindings: unknown[]) {
+  return new Function('require', 'module', 'exports', 'process', 'setImmediate', '__filename', '__dirname', code)(...bindings)
 }
 
 export function serializedHook(script: string, input?: unknown) {
