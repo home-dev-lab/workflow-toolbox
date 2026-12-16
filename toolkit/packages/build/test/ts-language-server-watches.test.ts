@@ -95,7 +95,7 @@ it('rejects an invalid kernel budget rather than returning a plausible measured 
   for (const max of [0, -1, 0.5, NaN]) expect(counts.readTsserverWatchCount(123, proc(1, max))).toEqual({ status: 'unavailable' })
 })
 it('monitors only its own TLS tsserver children, warns once, and stops on close', () => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ now: 0 })
   const child = Object.assign(new EventEmitter(), { pid: 10 }), write = vi.fn()
   const read = vi.fn((file: string) => {
     if (file === '/proc/10/task/10/children') return '11 12'
