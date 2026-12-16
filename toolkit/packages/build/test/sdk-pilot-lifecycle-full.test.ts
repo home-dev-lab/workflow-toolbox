@@ -29,6 +29,17 @@ const pytestFailure = readFileSync(new URL('./fixtures/failed-test-output/pytest
 const gradleJunitFailure = readFileSync(new URL('./fixtures/failed-test-output/gradle-junit.txt', import.meta.url), 'utf8')
 const roots: string[] = []
 
+it('initial fixture commit fails immediately with Git stderr', () => {
+  const calls: string[][] = []
+  const stderr = 'fatal: invalid date format: not-a-git-date'
+  const git = (_program: string, args: string[]) => {
+    calls.push(args)
+    return { status: args.includes('commit') ? 128 : 0, stdout: '', stderr }
+  }
+  expect(() => root(git)).toThrow(stderr)
+  expect(calls.map(args => args[0])).toEqual(['init', 'add', '-c'])
+})
+
 it('registers the routing handler and persists its complete receipt in memory', async () => {
   const { fs } = memoryFiles(), worktree = '/fixture/worktree', archiveRoot = '/fixture/archive'
   fs.mkdirSync(worktree, { recursive: true }); fs.mkdirSync(archiveRoot, { recursive: true })
@@ -1250,19 +1261,19 @@ function assertFullRouteLaunches(lifecycle: ReturnType<typeof fullLifecycle>) {
   expect(calls.filter((call) => call.phase === 'tdd').every((call) => call.briefText.includes('# Write release records'))).toBe(true)
 }
 
-function root() {
+function root(git = spawnSync) {
   const value = mkdtempSync(join(tmpdir(), 'wt-lifecycle-full-')); roots.push(value)
   mkdirSync(join(value, '.lane')); mkdirSync(join(value, '.claude', 'reports'), { recursive: true })
   writeFileSync(join(value, '.gitignore'), '.lane/\n.claude/reports/\n')
-  spawnSync('git', ['init', '-q'], { cwd: value })
+  git('git', ['init', '-q'], { cwd: value })
   writeFileSync(join(value, 'tracked.txt'), 'base\n')
   writeFileSync(join(value, 'mode.txt'), 'mode fixture\n')
   writeFileSync(join(value, 'renamed.txt'), 'distinctive renamed fixture\n')
   writeFileSync(join(value, 'doomed.txt'), 'delete this fixture\n')
-  spawnSync('git', ['add', '.'], { cwd: value })
-  const commit = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base'], { cwd: value, encoding: 'utf8' })
+  git('git', ['add', '.'], { cwd: value })
+  const commit = git('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base'], { cwd: value, encoding: 'utf8' })
   expect(commit.status, commit.stderr).toBe(0)
-  spawnSync('git', ['config', 'user.email', 't@t'], { cwd: value }); spawnSync('git', ['config', 'user.name', 't'], { cwd: value })
+  git('git', ['config', 'user.email', 't@t'], { cwd: value }); git('git', ['config', 'user.name', 't'], { cwd: value })
   return value
 }
 function findingBody(finding: string) { return finding.replace(/^\[(?:blocking|non-blocking|critical|high|medium|low)\]\s*/i, '').replace(/^(?:\[(?:anchor|location):[^\]]*\]\s*)+/i, '') }

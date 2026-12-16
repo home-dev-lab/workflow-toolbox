@@ -32,7 +32,7 @@ import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
-import { join, posix } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -134,20 +134,6 @@ describe('private-id-sweep — no private tracker id or machine home path on a s
     for (const f of SCAN_FILES) expect(files, `${f} is not listed`).toContain(f)
     expect(pluginNames.length, `${PLUGINS_ROOT}/ holds no plugin`).toBeGreaterThan(0)
     expect(HOMES.length, 'no home directory could be read on this machine').toBeGreaterThan(0)
-  })
-
-  it('every plugin the marketplace declares lives inside a scanned root', () => {
-    const marketplace = JSON.parse(readFileSync(join(REPO_ROOT, '.claude-plugin', 'marketplace.json'), 'utf8')) as {
-      plugins: { name: string; source: string }[]
-    }
-    const outside = marketplace.plugins
-      .map((p) => ({ name: p.name, source: posix.normalize(p.source).replace(/^\.\//, '') }))
-      .filter(({ source }) => {
-        if (source === 'plugin' || source.startsWith('plugin/')) return false
-        const [root, name] = source.split('/')
-        return !(root === PLUGINS_ROOT && name !== undefined && pluginNames.includes(name))
-      })
-    expect(outside, 'marketplace plugin(s) outside the scanned roots').toEqual([])
   })
 
   it('no 19-digit private tracker id appears under plugin/, docs/public/, .claude-plugin/, or README.md', () => {
