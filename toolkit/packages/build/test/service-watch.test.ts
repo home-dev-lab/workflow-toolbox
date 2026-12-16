@@ -12,9 +12,8 @@
 // failure never writes/deletes the flag" gets as much coverage below as the
 // happy path.
 //
-// Service-status cases execute the complete entry in-process with private files
-// and a fixture clock. The remaining quota/arc cases still use child processes.
-// Payloads are injected via `--fixture <path>` (wt-service-watch.mjs
+// Every case drives the REAL scripts as child processes (spawnSync), never
+// the network — payloads are injected via `--fixture <path>` (wt-service-watch.mjs
 // reads a local JSON file instead of fetching). `--once` runs a single poll
 // iteration and exits, so transitions are tested by chaining several `--once`
 // invocations against the same `--flag` path, exactly the way the real
@@ -28,10 +27,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
-import { quotaCli } from './helpers/private-quota-cli.js'
-import { FixtureDate, fixtureInstant } from './helpers/private-plugin-cli.js'
-import { moduleSandbox } from './helpers/module-sandbox.js'
-import * as fileApi from 'node:fs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SERVICE_WATCH = join(REPO_ROOT, 'plugin/bin/wt-service-watch.mjs')
@@ -94,16 +89,25 @@ function runQuotaUntilArmed(cfg: string) {
   return res
 }
 
-// Keep the existing call sites while running the real reader with explicit
-// private-directory filesystem and clock adapters.
+// Vite's own module resolution intercepts a direct dynamic `import()` of a
+// path outside the toolkit project root (it tries to resolve it as a
+// project-relative id and fails, file:// URL or not). Driving a real `node`
+// child process sidesteps Vite entirely — and matches this file's own
+// house rule of exercising the REAL script, not a bundler's view of it.
 function readDegradedViaChildProcess(flagPath: string): unknown {
-  const { isServiceDegraded } = moduleSandbox({ 'node:fs/promises': {
-    readFile: (file: string, encoding: BufferEncoding) => readFileSync(file, encoding),
-  }, 'node:os': { homedir: () => join(flagPath, '..', 'home') } },
-  { process: { env: {} }, Date: FixtureDate }).load(SERVICE_FLAG_LIB) as {
-    isServiceDegraded: (file: string) => Promise<unknown>
-  }
-  return isServiceDegraded(flagPath)
+  const res = boundedSpawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { isServiceDegraded } from ${JSON.stringify(pathToFileURL(SERVICE_FLAG_LIB).href)};
+       const r = await isServiceDegraded(${JSON.stringify(flagPath)});
+       process.stdout.write(JSON.stringify(r === false ? false : r));`,
+    ],
+    { encoding: 'utf8' },
+  )
+  if (res.status !== 0) throw new Error(`probe child failed: ${res.stderr}`)
+  return JSON.parse(res.stdout)
 }
 
 // A stand-in "own config dir" for every test in this file's quota-cache describe block —
@@ -344,9 +348,10 @@ function missingGatedComponentsPayload() {
 }
 
 function runOnce(args: string[], env: Record<string, string | undefined> = {}) {
-  const root = tmpRoot('wt-service-entry-')
-  const res = quotaCli(SERVICE_WATCH, { home: root, cwd: root, args: ['--once', ...args], env,
-    now: () => fixtureInstant, promises: { unlink: fileApi.unlinkSync as unknown as typeof import('node:fs/promises').unlink } })
+  const res = boundedSpawnSync(process.execPath, [SERVICE_WATCH, '--once', ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  })
   return { stdout: res.stdout, stderr: res.stderr, status: res.status }
 }
 
@@ -460,7 +465,6 @@ describe('wt-service-watch: invariant 1 — a failed probe is never an outage', 
 
 describe('wt-service-watch: invariant 3 — the flag fails open and expires', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('an EXPIRED flag reads as not-degraded via the shared reader', async () => {
-    const Date = FixtureDate
     const dir = tmpRoot('wt-service-watch-')
     const flagPath = join(dir, 'flag.json')
     writeFileSync(
@@ -475,19 +479,19 @@ describe('wt-service-watch: invariant 3 — the flag fails open and expires', { 
         writtenAt: new Date(Date.now() - 60_000).toISOString(),
       }),
     )
-    expect(await readDegradedViaChildProcess(flagPath)).toBe(false)
+    expect(readDegradedViaChildProcess(flagPath)).toBe(false)
   })
 
   it('a malformed / truncated flag file reads as not-degraded', async () => {
     const dir = tmpRoot('wt-service-watch-')
     const flagPath = join(dir, 'flag.json')
     writeFileSync(flagPath, '{ "since": "2026-01-01T00:00:00Z", "expi')
-    expect(await readDegradedViaChildProcess(flagPath)).toBe(false)
+    expect(readDegradedViaChildProcess(flagPath)).toBe(false)
   })
 
   it('a missing flag file reads as not-degraded', async () => {
     const dir = tmpRoot('wt-service-watch-')
-    expect(await readDegradedViaChildProcess(join(dir, 'nope.json'))).toBe(false)
+    expect(readDegradedViaChildProcess(join(dir, 'nope.json'))).toBe(false)
   })
 
   registerLiveServiceFlag.call(this)
@@ -495,7 +499,6 @@ describe('wt-service-watch: invariant 3 — the flag fails open and expires', { 
 
 function registerLiveServiceFlag() {
   it('a live (non-expired) flag reads as degraded and carries its payload', async () => {
-    const Date = FixtureDate
     const dir = tmpRoot('wt-service-watch-')
     const flagPath = join(dir, 'flag.json')
     writeFileSync(
@@ -510,7 +513,7 @@ function registerLiveServiceFlag() {
         writtenAt: new Date().toISOString(),
       }),
     )
-    const flag = await readDegradedViaChildProcess(flagPath)
+    const flag = readDegradedViaChildProcess(flagPath)
     expect(flag).not.toBe(false)
     expect((flag as { components: string[] }).components).toEqual(['Claude Code'])
   })
