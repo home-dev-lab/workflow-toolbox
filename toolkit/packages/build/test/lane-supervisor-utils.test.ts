@@ -1,11 +1,11 @@
-import * as fs from 'node:fs'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import type * as fs from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './helpers/module-sandbox.js'
-import { hostProcessFields, runnerHost, windowsHost, type HostModel } from './helpers/host-model.mjs'
+import { hostProcessFields, windowsHost, type HostModel } from './helpers/host-model.mjs'
+// @ts-expect-error Test-only memory host has no declaration surface.
+import { memoryHost, fixtureCrypto } from './helpers/tc-fs-3-memory.mjs'
 // @ts-expect-error Shared standalone clock helper has no declaration surface.
 import { fixedDate } from './helpers/unit-host-clock.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -14,14 +14,26 @@ import type * as Core from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import type * as Host from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
 let home = '', now = 1_800_000_000_000
+let storage = memoryHost().fs
+const writeFileSync = (file: string, text: string) => storage.writeFileSync(file, text)
+const readFileSync = (file: string, encoding: string) => storage.readFileSync(file, encoding)
+const virtualHost = (): HostModel => ({ platform: 'linux', getuid: () => 1000,
+  fs: new Proxy({} as typeof fs, { get: (_target, key) => {
+    if (key === 'realpathSync') return Object.assign((...args: unknown[]) => storage.realpathSync(...args),
+      { native: (...args: unknown[]) => storage.realpathSync.native(...args) })
+    return typeof storage[key] === 'function' ? (...args: unknown[]) => storage[key](...args) : storage[key]
+  } }) })
 // The fake process takes platform and getuid from the host model: Node on Windows has no getuid.
-function supervisorRuntime(model: HostModel = runnerHost(), env: Record<string, string> = {}) {
-  const privateFs = { ...model.fs, readFileSync: ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+function supervisorRuntime(model: HostModel = virtualHost(), env: Record<string, string> = {}) {
+  const privateFs = new Proxy(model.fs, { get(target, key) {
+    if (key !== 'readFileSync') return target[key as keyof typeof fs]
+    return ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
     if (file === '/proc/self/uid_map') throw Object.assign(new Error('fixture has no procfs'), { code: 'ENOENT' })
     return Reflect.apply(model.fs.readFileSync, model.fs, [file, ...args])
-  }) as typeof fs.readFileSync }
+    }) as typeof fs.readFileSync
+  } })
   const isolated = moduleSandbox({ 'node:fs': privateFs, 'node:os': { userInfo: () => ({ homedir: home }) },
-    'node:child_process': { spawnSync: () => { throw new Error('unexpected child') } } },
+    'node:crypto': fixtureCrypto(), 'node:child_process': { spawnSync: () => { throw new Error('unexpected child') } } },
   { process: { env, pid: 4242, ...hostProcessFields(model), stderr: { on() {}, write() {} } }, Date: fixedDate(() => now++), console })
   const core = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/lane-supervisor-core.mjs', import.meta.url))) as typeof Core
   const hostDir = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url))) as typeof Host
@@ -31,14 +43,16 @@ const { core: { argvSummary, laneHardBoundAt, readCurrentSupervision, readCurren
 
 const roots: string[] = []
 const tempRoot = () => {
-  const root = mkdtempSync(join(tmpdir(), 'wt-supervisor-utils-')); roots.push(root)
-  home = join(root, 'home'); mkdirSync(home)
-  const worktree = join(root, 'worktree'); mkdirSync(worktree)
+  storage = memoryHost().fs
+  const root = '/supervisor-fixture'; roots.push(root)
+  storage.mkdirSync(root)
+  home = join(root, 'home'); storage.mkdirSync(home)
+  const worktree = join(root, 'worktree'); storage.mkdirSync(worktree)
   return worktree
 }
 
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0)) storage.rmSync(root, { recursive: true, force: true })
 })
 
 describe('lane supervisor utilities', () => {
@@ -160,7 +174,7 @@ describe('lane supervisor utilities', () => {
 it('builds supervision paths on a modelled Windows host', () => {
   const root = tempRoot()
   // The runner's paths are POSIX, so the state root comes from the documented override, not a win32 AppData spelling.
-  const windows = supervisorRuntime(windowsHost(), { WT_LANE_HOST_STATE: join(home, 'state') })
+  const windows = supervisorRuntime(windowsHost(storage), { WT_LANE_HOST_STATE: join(home, 'state') })
   const dir = join(windows.hostDir.laneHostDir(root), 'supervision')
   expect(windows.core.supervisionPaths(root, '10-20')).toMatchObject({ dir, record: join(dir, '10-20.json') })
 })

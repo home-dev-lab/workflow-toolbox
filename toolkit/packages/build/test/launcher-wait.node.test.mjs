@@ -1,19 +1,17 @@
 import assert from 'node:assert/strict'
-import fs, { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, test } from 'node:test'
+import { test } from 'node:test'
 import { moduleSandbox } from './helpers/module-sandbox.ts'
-import { hostProcessFields, runnerHost, windowsHost } from './helpers/host-model.mjs'
+import { hostProcessFields, windowsHost } from './helpers/host-model.mjs'
+import { memoryHost, fixtureCrypto } from './helpers/tc-fs-3-memory.mjs'
 import { deadlineCases, runDeadlineCase } from './helpers/lane-wait-deadline-cases.mjs'
 
-const roots = []
 const appendLauncherEvent = (id, event, f) => f.api.appendLauncherEvent(id, event, f)
 const takeLauncherEvent = (id, f) => f.api.takeLauncherEvent(id, { ...f, deliver() {} })
 const waitForLauncher = (id, f) => f.wait.waitForLauncher(id, f)
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 for (const scenario of deadlineCases) {
   test(`existing deadline harness: ${scenario.title}`, () => {
@@ -22,9 +20,10 @@ for (const scenario of deadlineCases) {
     assert.deepEqual(result, { status: scenario.status, stdout: scenario.output }, scenario.title)
   })
 }
-function fixture(model = runnerHost()) {
-  const root = mkdtempSync(path.join(tmpdir(), 'launcher-wait-')); roots.push(root)
-  const f = { root, stateRoot: path.join(root, 'host'), poll: 1, timeout: 10, opened: [], stdout: '', stderr: '', status: 0 }
+function fixture(model = memoryHost()) {
+  const root = '/launcher-wait'
+  model.fs.mkdirSync(root)
+  const f = { root, fs: model.fs, platform: model.platform, stateRoot: path.join(root, 'host'), poll: 1, timeout: 10, opened: [], stdout: '', stderr: '', status: 0 }
   return waiterRuntime(f, model)
 }
 
@@ -45,7 +44,7 @@ function waiterRuntime(f, model) {
   } }
   const hostAdapter = { platform: model.platform, readProcessIdentity: () => ({ status: 'known', startIdentity: 'linux:11111111-2222-3333-4444-555555555555:41' }),
     readProcessExecutionState: () => ({ status: 'alive' }) }
-  const sandbox = moduleSandbox({ 'node:fs': io, './adapter.mjs': { hostAdapter },
+  const sandbox = moduleSandbox({ 'node:fs': io, 'node:crypto': fixtureCrypto(), './adapter.mjs': { hostAdapter },
     './lane-host-dir.mjs': { laneHostStateRoot: () => f.stateRoot } },
   { process, Date: class extends Date { constructor(value = 1000) { super(value) } static now() { return 1000 } }, performance: { now: () => 0 } })
   f.load = sandbox.load
@@ -85,7 +84,7 @@ test('persistent acknowledgement does not reannounce an event on the next waiter
   assert.deepEqual(lines, ['first event', 'second event'])
   const done = path.join(f.root, 'wt-launcher-events/first/done')
   // Windows file modes carry only the read-only bit (Node fs.chmod: "on Windows only the write permission can be changed").
-  if (process.platform !== 'win32') assert.equal(statSync(path.join(done, readdirSync(done)[0])).mode & 0o777, 0o600)
+  if (f.platform !== 'win32') assert.equal(f.fs.statSync(path.join(done, f.fs.readdirSync(done)[0])).mode & 0o777, 0o600)
 })
 
 test('wait budget expires with 125 and no invented completion', async () => {
@@ -111,7 +110,7 @@ test('launcher waiter CLI returns its pending event on stdout', async () => {
 })
 
 test('launcher waiter CLI returns its pending event on a modelled Windows host', async () => {
-  const f = fixture(windowsHost())
+  const f = fixture(windowsHost(memoryHost().fs))
   appendLauncherEvent('first', { key: 'one', line: 'LANE exited: runId=fake launcher-agent=first' }, f)
   const result = await runWaiter(f)
   assert.equal(result.stderr, '', 'the Windows branch must not refuse its own event storage')
@@ -188,7 +187,7 @@ test('event staging is unique, exclusive and nofollow where available', () => {
     appendLauncherEvent('first', { key, line: key }, f)
     f.api.takeLauncherEvent('first', { ...f, deliver: event => delivered.push(event.line) })
   }
-  const { opened } = f, exclusive = fs.constants.O_EXCL, nofollow = fs.constants.O_NOFOLLOW ?? 0
+  const { opened } = f, exclusive = f.fs.constants.O_EXCL, nofollow = f.fs.constants.O_NOFOLLOW ?? 0
   assert.deepEqual(delivered, ['one', 'two'], 'fixture delivery must be captured separately from its JSON diagnostic')
   assert.equal(opened.length, 4, 'each publication must create both its retained staging file and its ready source')
   assert.equal(new Set(opened.map(({ file }) => file)).size, 4, 'all staging and ready names must be unique even in one process')
