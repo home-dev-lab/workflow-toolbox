@@ -1,25 +1,26 @@
 // In-process entry and runner contracts with a private toolkit fixture.
 // Both the runner and the unconditional hook entry execute with explicit adapters.
 
-import { toolkitFilesystem } from './helpers/tc-fs-2-filesystem.js'
+import { memoryFiles } from './helpers/memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-label-intent-producer-hook.mjs')
 const CORE = join(REPO_ROOT, 'plugin/bin/lib/label-intent-runner.mjs')
 const process = { execPath: '/fixture/node', platform: 'linux', env: { PATH: '/fixture/bin' } }
 
-const fs = toolkitFilesystem()
-const { mkdirSync, readFileSync, writeFileSync } = fs
-afterEach(() => { fs.reset() })
+let fs: ReturnType<typeof memoryFiles>['fs']
+beforeEach(() => { fs = memoryFiles().fs })
 
 function mkRoot(tag: string): string {
-  return fs.root(tag)
+  const root = join('/fixture', tag)
+  fs.mkdirSync(root, { recursive: true })
+  return root
 }
 
 // The original assertion snippets execute in a fresh realm, without a child.
@@ -52,7 +53,7 @@ function lensExecution(command: string, args: string[], options: { timeout: numb
   const stop = new Error('fixture exit')
   let status = 0
   try {
-    runInNewContext(readFileSync(script, 'utf8'), {
+    runInNewContext(fs.readFileSync(script, 'utf8'), {
       console: { log: (text: string) => { stdout += `${text}\n` } },
       process: { exit: (code: number) => { status = code; throw stop } },
     })
@@ -143,26 +144,45 @@ describe('label-intent-runner core', () => {
 
 // The hook's real entry resolves private toolkit files and calls a checked runner.
 
+it('runLabelIntentLens: tsx present but lens script absent reports ran:false, never calls execFile', () => {
+  const toolkitDir = join(mkRoot('missing-script'), 'toolkit')
+  const tsxPath = join(toolkitDir, 'node_modules', '.bin', 'tsx')
+  fs.mkdirSync(join(toolkitDir, 'node_modules', '.bin'), { recursive: true })
+  fs.writeFileSync(tsxPath, '#!/usr/bin/env node\n', 'utf8')
+  expect(fs.existsSync(tsxPath)).toBe(true)
+  expect(fs.existsSync(join(toolkitDir, 'scripts', 'label-intent-lens.ts'))).toBe(false)
+  const core = moduleSandbox({ 'node:fs': fs }, { process }).load(CORE)
+  const run = core.runLabelIntentLens as (input: Record<string, unknown>) => unknown
+  let called = false
+  const result = run({ toolkitDir, boardId: 'b1', execFileImpl: () => {
+    called = true
+    return 'TOTAL: 0 finding(s), 0 advisory/advisories, 5 card(s)\n'
+  } })
+  expect(result).toEqual({ ran: false, reason: 'toolkit/scripts/label-intent-lens.ts not found — toolkit not vendored here' })
+  expect(called).toBe(false)
+})
+
 function makeFakeToolkit(root: string, scriptBody: string): string {
   const toolkitDir = join(root, 'toolkit')
-  mkdirSync(join(toolkitDir, 'node_modules', '.bin'), { recursive: true })
-  mkdirSync(join(toolkitDir, 'node_modules', 'tsx', 'dist'), { recursive: true })
-  mkdirSync(join(toolkitDir, 'scripts'), { recursive: true })
+  fs.mkdirSync(join(toolkitDir, 'node_modules', '.bin'), { recursive: true })
+  fs.mkdirSync(join(toolkitDir, 'node_modules', 'tsx', 'dist'), { recursive: true })
+  fs.mkdirSync(join(toolkitDir, 'scripts'), { recursive: true })
 
   const scriptPath = join(toolkitDir, 'scripts', 'label-intent-lens.ts')
-  writeFileSync(scriptPath, scriptBody, 'utf8')
+  fs.writeFileSync(scriptPath, scriptBody, 'utf8')
 
   // A fake tsx binary: a plain node script (registered as the "tsx" the hook
   // resolves) that just runs whatever .ts path it's given as plain JS —
   // fine here because the fixture "script" is deliberately plain JS syntax,
   // not real TypeScript.
   const tsxPath = join(toolkitDir, 'node_modules', '.bin', 'tsx')
-  writeFileSync(
+  fs.writeFileSync(
     tsxPath,
     `#!/usr/bin/env node\nimport { pathToFileURL } from 'node:url';\nconst path = process.argv[2];\nconst rest = process.argv.slice(3);\nprocess.argv = [process.argv[0], path, ...rest];\nawait import(pathToFileURL(path).href);\n`,
     'utf8',
   )
-  writeFileSync(join(toolkitDir, 'node_modules', 'tsx', 'dist', 'cli.mjs'), readFileSync(tsxPath, 'utf8'), 'utf8')
+  if (process.platform !== 'win32') fs.chmodSync(tsxPath, 0o755)
+  fs.writeFileSync(join(toolkitDir, 'node_modules', 'tsx', 'dist', 'cli.mjs'), fs.readFileSync(tsxPath, 'utf8'), 'utf8')
 
   return toolkitDir
 }
