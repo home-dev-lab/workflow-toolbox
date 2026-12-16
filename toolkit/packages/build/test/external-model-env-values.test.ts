@@ -35,7 +35,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused OTEL_EXPORTER_OTLP_HEADERS (header-carrier); its value is not passed'])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['OPENAI_BASE_URL', 'https://api.openai.com/v1', undefined, 'linux'],
     ['HTTPS_PROXY', 'http://127.0.0.1:8080', undefined, 'linux'],
@@ -57,7 +59,9 @@ describe('external model environment value filtering', () => {
     expect(child[name]).toBe(value)
     expect(warnings).toEqual([])
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['HTTPS_PROXY', `http://user:pass${AT}proxy.corp:3128`, undefined, 'user:pass', 'url-userinfo'],
     ['OPENAI_BASE_URL', `https://tok${AT}gateway.example/v1`, undefined, 'tok', 'url-userinfo'],
@@ -89,7 +93,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused configured extra GITHUB_TOKEN (credential-name)'])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['1INVALID', 'invalid-name'],
     ['NODE_OPTIONS', 'execution-hook'],
@@ -114,7 +120,9 @@ describe('external model environment value filtering', () => {
     expect(child).toEqual({ OPENAI_API_KEY: 'Basic dXNlcjpwYXNzd29yZA==' })
     expect(warnings).toEqual([expect.stringContaining('AZURE_RESOURCE_NAME (url-userinfo)')])
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     [`https://user${AT}example.test`, 'url-userinfo'],
     ['https://example.test/path#authorization=value', 'url-token-parameter'],
@@ -149,7 +157,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused OTEL_EXPORTER_OTLP_HEADERS (header-carrier); its value is not passed'])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['HTTPS_PROXY', 'auth-proxy.corp:3128', undefined, 'linux'],
     ['NO_PROXY', 'localhost,.oauth.corp:443', undefined, 'linux'],
@@ -168,7 +178,9 @@ describe('external model environment value filtering', () => {
     expect(child[name]).toBe(value)
     expect(warnings).toEqual([])
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['X_CFG', 'x-functions-key=abc', 'X_CFG', 'abc', 'header-credential'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?subscription-key=abc', undefined, 'abc', 'url-token-parameter'],
@@ -192,7 +204,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual([`workflow-toolbox: external-model child environment refused ${name} (${reason}); its value is not passed`])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   // Review round 2: harmless shapes the round-1 rules refused, and neighbours the new rules must not catch.
   it.each([
     ['OTEL_EXPORTER_OTLP_HEADERS', 'content-type=application/json;charset=utf-8', 'OTEL_EXPORTER_OTLP_HEADERS'],
@@ -211,7 +225,9 @@ describe('external model environment value filtering', () => {
     expect(child[name]).toBe(value)
     expect(warnings).toEqual([])
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['OTEL_EXPORTER_OTLP_HEADERS', 'x-tenant=public', 'OTEL_EXPORTER_OTLP_HEADERS', 'public', 'header-carrier'],
     ['CODEX_EXTRA', 'Bearer abc', undefined, 'abc', 'bearer-token'],
@@ -238,7 +254,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual([`workflow-toolbox: external-model child environment refused ${name} (${reason}); its value is not passed`])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   it('treats PASS as a credential name segment, not by prefix and not as a configured extra', () => {
     const warnings: string[] = []
     const child = externalModelEnv({
@@ -274,7 +292,9 @@ describe('external model environment value filtering', () => {
     expect(providerCredentialNames('google-generative-ai/x', { definitions: {}, warn: () => {} })).not.toContain('GOOGLE_GENERATIVE_AI_API_KEY')
     expect(providerCredentialNames('google-generative-ai/x', { definitions: null, warn: () => {} })).not.toContain('GOOGLE_GENERATIVE_AI_API_KEY')
   })
+})
 
+describe('external model environment value filtering', () => {
   it('prints each distinct default-path refusal once per process, and every refusal to a supplied warn', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const env = { OPENAI_BASE_URL: `https://round1-dedup:synthetic${AT}gw.example/v1` }
