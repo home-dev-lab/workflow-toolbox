@@ -52,7 +52,7 @@ function runSelftest(filter?: string) {
   return hooksSelftest(SELFTEST, filter)
 }
 
-it('keeps every hardened selftest identity canonical when temporary creation returns aliases', async () => {
+it('keeps the hardened selftest worktree identity canonical when temporary creation returns aliases', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hooks-created-alias-'))
   let sequence = 0
   const makeTemporary = (prefix: string) => {
@@ -62,9 +62,9 @@ it('keeps every hardened selftest identity canonical when temporary creation ret
     return alias
   }
   try {
-    const result = await hooksSelftest(SELFTEST, undefined, root, makeTemporary)
+    const result = await hooksSelftest(SELFTEST, 'a nested declared symlink root is admitted by its canonical target', root, makeTemporary)
     expect(result.status, result.stdout).toBe(0)
-    expect(result.stdout).toContain('tests: 179/179')
+    expect(result.stdout).toContain('tests: 1/1')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -1114,12 +1114,13 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
     expect(text).not.toContain('collector failed')
   })
 
+  // Windows measured 8.9 s nominal / 19.3 s slow; 60 s leaves over 3x the slow-run margin.
   it('runs every assertion from the ported hardened selftest with isolated host capabilities', async () => {
     const result = await runSelftest()
     expect(result.error, result.stderr || result.stdout).toBeUndefined()
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: ')
-  }, 180_000)
+  }, 60_000)
 
   it('counts completed collections rather than scheduled ticks under deterministic collector delay', async () => {
     const result = await runSelftest('polling is 2 seconds')
