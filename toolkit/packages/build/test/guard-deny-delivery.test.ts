@@ -19,9 +19,9 @@ function replay(mode: string): Replay[] {
   return replayGuardDelivery(mode)
 }
 
-beforeAll(() => { enforced = replay('enforce'); observed = replay('observe') })
-
 describe('complete guard entries: delegate denials and journal truth', () => {
+  beforeAll(() => { enforced = replay('enforce') })
+
   it.each(GUARDS)('%s delivers a deny only under its explicit delegate policy', (guard) => {
     const row = enforced.find((row) => row.guard === guard && row.actor === 'delegate')!
     expect(row.status).toBe(0)
@@ -48,6 +48,8 @@ describe('complete guard entries: delegate denials and journal truth', () => {
 })
 
 describe('complete guard entries: observe mode keeps journal decisions truthful', () => {
+  beforeAll(() => { observed = replay('observe') })
+
   it.each(GUARDS)('%s journals muted delegate denials as silent in observe mode', (guard) => {
     const row = observed.find((row) => row.guard === guard && row.actor === 'delegate')!
     expect(row.status).toBe(0)
