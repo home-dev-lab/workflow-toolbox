@@ -1,9 +1,7 @@
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
+import { chmodSync, mkdtempSync, mkdirSync, readFixture as readFileSync, rmSync, writeFileSync, createRequire, tmpdir } from './helpers/tc-fs-5-role-profile.js'
 import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
-import { roleProfileFixture } from './helpers/role-profile-fixture.js'
+import { roleProfileFixture } from './helpers/tc-fs-5-role-profile.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import type * as RoleModule from '../../../../plugin/bin/lib/sdk-role-profile.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -413,4 +411,11 @@ describe('context-mode root resolution follows the installed plugin, not a pinne
     // explicit override always wins
     expect(resolveContextModeRoot({ WT_CONTEXT_MODE_ROOT: '/pinned' }, { readFile: () => registry, exists: () => true, readDir: () => ['9.9.9'] })).toBe('/pinned')
   })
+})
+
+it('prefers a recorded context-mode install even when the cache contains a newer version', () => {
+  const registry = JSON.stringify({ plugins: { 'context-mode@context-mode': [{ installPath: '/recorded/context' }] } })
+  expect(resolveContextModeRoot({ CLAUDE_CONFIG_DIR: '/cfg' }, {
+    readFile: () => registry, exists: (file: string) => file === '/recorded/context', readDir: () => ['9.0.0'],
+  })).toBe('/recorded/context')
 })
