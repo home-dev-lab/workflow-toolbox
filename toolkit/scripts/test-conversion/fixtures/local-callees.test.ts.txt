@@ -1,0 +1,9 @@
+import { spawnSync as nativeSpawn } from 'node:child_process'
+const spawnSync = () => ({ status: 0 })
+function execFileSync() { return '' }
+function invoke(spawnSync: () => unknown) { return spawnSync() }
+spawnSync('git', [])
+execFileSync('git', [])
+invoke(() => null)
+// Native calls inside local wrappers must still count when enabled.
+const launch = () => nativeSpawn(process.execPath, [])
