@@ -15,8 +15,8 @@ import { PHASES } from '../../../../../plugin/bin/lib/lifecycle-state-machine.mj
 import { captureHasPane } from '../fixtures/what-is-running/host-capture-match.mjs'
 import { HOST_USER_CONFIG_TYPES } from '../fixtures/what-is-running/host-user-config-types.mjs'
 
-export async function hooksSelftest(file: string, filter?: string) {
-  const root = fs.mkdtempSync(path.join(tmpdir(), 'hooks-unit-'))
+export async function hooksSelftest(file: string, filter?: string, temporaryRoot = tmpdir()) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(temporaryRoot, 'hooks-unit-')))
   const output = { status: 0, stdout: '', stderr: '', error: undefined }
   const process = { env: { HOME: root, CLAUDE_CONFIG_DIR: root, WT_WIR_HOST_VERSION: 'fixture',
     WT_WIR_HOST_DECLARATIONS: path.join(path.dirname(file), 'render-props.host.d.ts'), WT_WIR_SELFTEST_FILTER: filter },

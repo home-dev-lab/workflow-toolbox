@@ -334,15 +334,28 @@ it('cleanup reports a surviving child instead of removing its directory', async 
 })
 
 it('Windows tree cleanup targets the recorded PID before its cold descendants can be orphaned', async () => {
-  const f = stub("console.error('REFUSED: holding'); setInterval(() => {}, 1000)")
-  await documentedLaunch(f)
-  const pid = Number(readFileSync(`${f.out}.child.pid`, 'utf8'))
-  const run = vi.fn(() => { process.kill(pid, 'SIGKILL'); return { status: 0 } })
-  terminatePid(pid, { tree: true, run })
-  expect(run).toHaveBeenCalledWith('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
-    stdio: 'ignore', windowsHide: true, timeout: 10_000,
-  })
-  await cleanupLaunch(f)
+  vi.useFakeTimers()
+  try {
+    const f = fixture()
+    const pid = 4242
+    const children = new Set([pid, 4343])
+    writeFileSync(`${f.out}.child.pid`, String(pid))
+    const run = vi.fn((_command: string, argv: string[]) => {
+      children.delete(Number(argv[1]))
+      if (argv.includes('/T')) children.delete(4343)
+      return { status: 0 }
+    })
+    const cleaning = cleanupLaunch(f, { graceMs: 40, killWaitMs: 40,
+      sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
+      alive: (candidate: number) => children.has(candidate),
+      terminate: (candidate: number) => terminatePid(candidate, { tree: true, run }) })
+    await vi.runAllTimersAsync()
+    expect(await cleaning).toEqual({ killed: 1 })
+    expect(run).toHaveBeenCalledWith('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+      stdio: 'ignore', windowsHide: true, timeout: 10_000,
+    })
+    expect(children, 'cold descendants must release the fixture before removal').toEqual(new Set())
+  } finally { vi.useRealTimers() }
 })
 
 it('failed Windows tree termination retains the fixture with a named failure', async () => {

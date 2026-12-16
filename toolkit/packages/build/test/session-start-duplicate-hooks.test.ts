@@ -378,7 +378,7 @@ function nestingEvidence() {
 }
 
 /**
- * A plugin root on a short path, so each of the 150k registered paths costs the classifier as few
+ * A plugin root on a short path, so each registered path costs the classifier as few
  * path components to resolve as possible. Its manifest is the real one, so it declares the same hooks.
  */
 function shortOwnRoot() {
@@ -395,7 +395,10 @@ function shortOwnRoot() {
 function expectWideDuplicate(wrap: (body: string) => string) {
   const { configDir, root } = fixture()
   const ownRoot = shortOwnRoot()
-  const command = wrap(`node "${join(ownRoot, 'bin/wt-session-start-registry-hook.mjs')}" ;`.repeat(150_000))
+  // 16,384 siblings still exceed a typical recursive walker stack. The separate collector
+  // locks below retain 150,000 nodes; classification need not repeat 150,000 realpath walks.
+  const classificationWidth = 16_384
+  const command = wrap(`node "${join(ownRoot, 'bin/wt-session-start-registry-hook.mjs')}" ;`.repeat(classificationWidth))
   writeJson(join(configDir, 'settings.json'), {
     enabledPlugins: { [KEY]: true },
     hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] },

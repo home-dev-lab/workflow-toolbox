@@ -95,11 +95,13 @@ function privateModules(root: string, identity: object, adapter: object, globals
 
 function privatePosixFiles() {
   const modes = new Map<string, number>()
-  const stat = (file: fs.PathLike, follow: boolean) => {
-    const info = follow ? fs.statSync(file) : fs.lstatSync(file)
-    return Object.assign(info, { mode: (info.mode & ~0o7777) | (modes.get(String(file)) ?? (info.isDirectory() ? 0o700 : 0o600)) })
+  const stat = (file: fs.PathLike, follow: boolean, options?: fs.StatOptions) => {
+    const info = follow ? fs.statSync(file, options) : fs.lstatSync(file, options)
+    if (!info) return info
+    const mode = (Number(info.mode) & ~0o7777) | (modes.get(String(file)) ?? (info.isDirectory() ? 0o700 : 0o600))
+    return Object.assign(info, { mode: typeof info.mode === 'bigint' ? BigInt(mode) : mode })
   }
-  return { ...fs, statSync: (file: fs.PathLike) => stat(file, true), lstatSync: (file: fs.PathLike) => stat(file, false),
+  return { ...fs, statSync: (file: fs.PathLike, options?: fs.StatOptions) => stat(file, true, options), lstatSync: (file: fs.PathLike, options?: fs.StatOptions) => stat(file, false, options),
     chmodSync: (file: fs.PathLike, mode: number) => { fs.chmodSync(file, mode); modes.set(String(file), mode) } }
 }
 

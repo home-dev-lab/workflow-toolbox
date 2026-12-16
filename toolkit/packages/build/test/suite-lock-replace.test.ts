@@ -27,6 +27,13 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
+it('preserves optional missing-file probes in the private filesystem', () => {
+  const missing = join(root, 'not-created')
+  expect(host.files.statSync(missing, { throwIfNoEntry: false })).toBeUndefined()
+  expect(host.files.lstatSync(missing, { throwIfNoEntry: false })).toBeUndefined()
+  expect(() => host.files.statSync(missing)).toThrow(/ENOENT/)
+})
+
 it('CLI help documents queued replacement through the public wrapper', async () => {
   const cli = host.load('wt-suite-lock.mjs')
   expect(await (cli.runSuiteLockCli as (argv: string[]) => Promise<number>)(['--help'])).toBe(0)

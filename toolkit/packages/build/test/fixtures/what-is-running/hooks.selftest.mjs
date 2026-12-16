@@ -1371,8 +1371,8 @@ await test('[WIR5-04 changed][Step 5 DoD 6] failed tmux creation never kills a f
 });
 
 await test('[blank pane fix host matcher] blank capture fails and rendered pane capture passes', async () => {
-  const blank = new URL('./fixtures/host-capture-blank.txt', import.meta.url).pathname;
-  const good = new URL('./fixtures/host-capture-rendered.txt', import.meta.url).pathname;
+  const blank = fileURLToPath(new URL('./fixtures/host-capture-blank.txt', import.meta.url));
+  const good = fileURLToPath(new URL('./fixtures/host-capture-rendered.txt', import.meta.url));
   assert.equal(captureHasPane(readFileSync(blank, 'utf8')), false);
   assert.equal(captureHasPane(readFileSync(good, 'utf8')), true);
   const matcher = join(hookDir, 'host-capture-match.mjs');

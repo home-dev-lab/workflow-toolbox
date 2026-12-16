@@ -16,6 +16,18 @@ const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SELFTEST = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'hooks.selftest.mjs')
 const PHASE_COST_FIXTURE = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'phase-cost.json')
 
+it('collects an admitted synthetic runner through an aliased temporary root', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hooks-alias-'))
+  try {
+    const target = join(root, 'target'), alias = join(root, 'alias')
+    mkdirSync(target)
+    symlinkSync(target, alias, 'junction')
+    const result = await hooksSelftest(SELFTEST, 'an admitted runner with no phase yet', alias)
+    expect(result.status, result.stdout).toBe(0)
+    expect(result.stdout).toContain('tests: 1/1')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 it('matches a short-name fixture expectation to the collector canonical worktree', () => {
   const short = 'C:\\Users\\EXAMPL~1\\suite\\worktrees\\lane'
   const long = 'C:\\Users\\Example User\\suite\\worktrees\\lane'

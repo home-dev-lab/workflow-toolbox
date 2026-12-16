@@ -149,20 +149,20 @@ function recordedPid(path) {
   }
 }
 
-function liveChildren(f) {
+function liveChildren(f, alive) {
   const pids = new Set()
   if (f.shellChild?.pid && f.shellChild.exitCode === null && f.shellChild.signalCode === null) pids.add(f.shellChild.pid)
   for (const suffix of ['launch.pid', 'child.pid']) {
     const pid = recordedPid(`${f.out}.${suffix}`)
     if (pid) pids.add(pid)
   }
-  return [...pids].filter((pid) => isAlive(pid))
+  return [...pids].filter((pid) => alive(pid))
 }
 
-async function waitForChildren(f, timeoutMs) {
+async function waitForChildren(f, timeoutMs, alive, sleep) {
   const deadline = performance.now() + timeoutMs
   let pids
-  while ((pids = liveChildren(f)).length && performance.now() < deadline) await delay(POLL_MS)
+  while ((pids = liveChildren(f, alive)).length && performance.now() < deadline) await sleep(POLL_MS)
   return pids
 }
 
@@ -183,10 +183,11 @@ export function terminatePid(pid, { tree = process.platform === 'win32', run = s
 }
 
 // The fixture runs only a bootstrap and a sealed refusal/stub: no model descendants.
-export async function cleanupLaunch(f, { graceMs = 5_000, killWaitMs = 5_000, terminate = terminatePid } = {}) {
-  const remaining = await waitForChildren(f, graceMs)
+export async function cleanupLaunch(f, { graceMs = 5_000, killWaitMs = 5_000, terminate = terminatePid,
+  alive = isAlive, sleep = delay } = {}) {
+  const remaining = await waitForChildren(f, graceMs, alive, sleep)
   for (const pid of remaining) terminate(pid)
-  const survivors = await waitForChildren(f, killWaitMs)
+  const survivors = await waitForChildren(f, killWaitMs, alive, sleep)
   assert.equal(survivors.length, 0, `fixture children still alive (${survivors.join(',')}); ${launchDiagnostics(f)}`)
   return { killed: remaining.length }
 }
