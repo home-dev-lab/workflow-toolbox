@@ -17,13 +17,11 @@
 
 import { spawnSync as realSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync, tmpdir, roots, privatePluginCli } from './helpers/tc-cp-2-cli.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
-import { privatePluginCli } from './helpers/private-plugin-cli.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-spawn-capability-guard-hook.mjs')
@@ -31,7 +29,6 @@ const BRIEF_INTENT = join(REPO_ROOT, 'plugin/bin/lib/spawn-brief-intent.mjs')
 const PLUGIN_AGENTS = join(REPO_ROOT, 'plugin/agents')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
-const roots: string[] = []
 function spawnSync(command: string, args: string[], options: { input: string; encoding: 'utf8'; timeout?: number }) {
   if (args[0] !== HOOK) return realSpawnSync(command, args, options)
   expect(command).toBe(process.execPath)
