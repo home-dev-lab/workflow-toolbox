@@ -1,6 +1,4 @@
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
+import { readFileSync as readCommittedSkill } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { roleProfileFixture } from './helpers/role-profile-fixture.js'
@@ -12,6 +10,10 @@ import type * as PilotModule from '../../../../plugin/bin/lib/pilot-runner-core.
 import type * as ExecutorModule from '../../../../plugin/bin/lib/claude-executor-core.mjs'
 
 const fixture = roleProfileFixture(), { process } = fixture
+// Local fixture bindings preserve the existing, oversized describe callbacks verbatim.
+const { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = fixture.fs
+const tmpdir = () => fixture.root
+const createRequire = fixture.sdkResolver
 // Array literals created by the isolated VM keep its realm's Array prototype.
 const Array = class extends globalThis.Array {
   static [Symbol.hasInstance](value: unknown) { return globalThis.Array.isArray(value) }
@@ -413,4 +415,24 @@ describe('context-mode root resolution follows the installed plugin, not a pinne
     // explicit override always wins
     expect(resolveContextModeRoot({ WT_CONTEXT_MODE_ROOT: '/pinned' }, { readFile: () => registry, exists: () => true, readDir: () => ['9.9.9'] })).toBe('/pinned')
   })
+})
+
+it('prefers a recorded context-mode install even when the cache contains a newer version', () => {
+  const registry = JSON.stringify({ plugins: { 'context-mode@context-mode': [{ installPath: '/recorded/context' }] } })
+  expect(resolveContextModeRoot({ CLAUDE_CONFIG_DIR: '/cfg' }, {
+    readFile: () => registry, exists: (file: string) => file === '/recorded/context', readDir: () => ['9.0.0'],
+  })).toBe('/recorded/context')
+})
+
+it('copies every selected skill into the prepared plugin with its committed Markdown', () => {
+  for (const role of ['pilot', 'tdd']) {
+    const { prepared } = preparedRole(role)
+    const skills = role === 'pilot' ? ['stale-card-sweep', 'lesson-harvest', 'deep-grounding'] : ['changelog']
+    expect(prepared.profile.skills).toEqual(skills)
+    expect(prepared.skillPlugin).toEqual(expect.any(String))
+    for (const skill of skills) {
+      const committed = readCommittedSkill(join(fixture.pluginRoot, 'skills', skill, 'SKILL.md'), 'utf8')
+      expect(fixture.fs.readFileSync(join(prepared.skillPlugin, 'skills', skill, 'SKILL.md'), 'utf8')).toBe(committed)
+    }
+  }
 })

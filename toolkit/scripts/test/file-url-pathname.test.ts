@@ -1,22 +1,27 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync as readSource, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import ts from 'typescript'
 import { afterEach, expect, it, vi } from 'vitest'
 
 const TOOLKIT = join(import.meta.dirname, '../..')
-const temporaryDirectories: string[] = []
+const sources = new Map<string, string>()
+let sequence = 0
+
+function readFileSync(file: string, encoding: 'utf8'): string {
+  if (!file.startsWith('/fixture/')) return readSource(file, encoding)
+  const text = sources.get(file)
+  if (text === undefined) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' })
+  return text
+}
 
 function fixtureSource(text: string): string {
-  const root = mkdtempSync(join(tmpdir(), 'file-url-pathname-'))
-  temporaryDirectories.push(root)
-  const file = join(root, 'probe.test.ts')
-  writeFileSync(file, text)
+  const file = `/fixture/file-url-${++sequence}/probe.test.ts`
+  sources.set(file, text)
   return file
 }
 
 afterEach(() => {
-  for (const root of temporaryDirectories.splice(0)) rmSync(root, { recursive: true, force: true })
+  sources.clear()
 })
 
 function testFiles(dir: string, scripts = false): string[] {
