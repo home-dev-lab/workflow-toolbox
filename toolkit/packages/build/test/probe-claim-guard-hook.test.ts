@@ -1,7 +1,8 @@
 // @ts-expect-error shared JavaScript module loader has no declaration
 import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
-import * as fs from 'node:fs'
-import { tmpdir } from 'node:os'
+import { files as fs } from '../../../test-support/virtual-file-operations.mjs'
+// @ts-expect-error shared virtual filesystem has no declaration
+import { resetFiles } from '../../../test-support/virtual-files.mjs'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +12,7 @@ const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-probe-claim-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 let root: string
-beforeEach(() => { root = fs.mkdtempSync(join(tmpdir(), 'wt-probe-claim-')) })
+beforeEach(() => { resetFiles(); root = fs.mkdtempSync('/virtual/tmp/wt-probe-claim-') })
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }) })
 
 function run(message: unknown) {
@@ -21,7 +22,7 @@ function run(message: unknown) {
       tool_name: 'SendMessage',
       tool_input: { to: 'main', message },
     }),
-    realFilesystem: true, fs, cwd: root,
+    cwd: root,
     env: { HOME: root, CLAUDE_CONFIG_DIR: root, WT_GUARD_JOURNAL_DIR: root, TMPDIR: root },
   })
   return {

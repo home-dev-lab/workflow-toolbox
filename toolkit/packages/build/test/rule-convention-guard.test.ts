@@ -1,19 +1,26 @@
-import fs from 'node:fs'
+import { files as virtualFiles } from '../../../test-support/virtual-file-operations.mjs'
+// @ts-expect-error shared virtual filesystem has no declaration
+import { resetFiles } from '../../../test-support/virtual-files.mjs'
 import path from 'node:path'
 import { isolatedModule } from './helpers/isolated-module.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
 import { addedLines, detectNarrative } from '../../../../plugin/bin/lib/rule-narrative-detect.mjs'
 import { renderNarrativeMessage, splitTimeoutMs } from '../../../../plugin/bin/lib/rule-narrative-split.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-rule-convention-guard-hook.mjs')
 const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const fs = { ...virtualFiles,
+  realpathSync: (file: string) => file === HOOK ? HOOK : virtualFiles.realpathSync(file) }
 const FIX_SENTENCE = 'A rule states what to DO plus the invariant that makes it right. Move the date, the name and the story to a note, and keep the directive.'
+
+const { mkdtempSync, mkdirSync, rmSync } = fs
+const tmpdir = () => '/virtual/tmp'
+beforeEach(() => resetFiles())
 
 const roots: string[] = []
 afterEach(() => {
