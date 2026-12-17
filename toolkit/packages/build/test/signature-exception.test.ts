@@ -2,10 +2,10 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FixtureDate, privatePluginCli } from './helpers/private-plugin-cli.js'
 // @ts-expect-error plain ESM fixture also used by node end-to-end probes
-import { attestation, exceptionFixture, signingOwner } from './helpers/atrium-attestation-fixture.mjs'
+import type * as Attestation from './helpers/atrium-attestation-fixture.mjs'
 // @ts-expect-error plugin runtime module
 import type * as Signature from '../../../../plugin/bin/lib/signature-exception.mjs'
 // @ts-expect-error plugin runtime module
@@ -15,9 +15,11 @@ const { authorizationDestination, exceptionStatement, findOwnerException, pinOwn
   fileURLToPath(new URL('../../../../plugin/bin/lib/signature-exception.mjs', import.meta.url)),
   { cwd: '/fixture' },
 ).exports as typeof Signature
+const { attestation, exceptionFixture, signingOwner } = privatePluginCli(
+  fileURLToPath(new URL('./helpers/atrium-attestation-fixture.mjs', import.meta.url)),
+  { cwd: '/fixture' },
+).exports as typeof Attestation
 const PIN_STATEMENT = 'workflow-toolbox: pin the signing key of this answer as the owner key for signature exceptions'
-beforeEach(() => { vi.stubGlobal('Date', FixtureDate) })
-afterEach(() => { vi.unstubAllGlobals() })
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -27,7 +29,7 @@ function fixture() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-exception-')))
   roots.push(root)
   const f = exceptionFixture(root)
-  const now = Date.now()
+  const now = FixtureDate.now()
   const answer = attestation(statement, f.owner, { context: { expires_at: now + 480_000 } })
   const check = (consume = false) => findOwnerException({ statement, config: f.config, now, consume })
   return { ...f, root, now, answer, check }
@@ -132,7 +134,7 @@ describe('signed owner signature exception test fixture', () => {
   it('accepts the default fixture answer when the verifier clock reads 5 s behind its producer', () => {
     const f = fixture()
     const produced = f.now
-    vi.spyOn(Date, 'now').mockReturnValue(produced)
+    vi.spyOn(FixtureDate, 'now').mockReturnValue(produced)
     let answer
     try { answer = attestation(statement, f.owner) } finally { vi.restoreAllMocks() }
     f.relay(answer)
@@ -215,4 +217,16 @@ describe('signature exception production defaults under explicit host inputs', (
     const module = privatePluginCli(fileURLToPath(new URL('../../../../plugin/bin/lib/signature-exception.mjs', import.meta.url)), { cwd: f.root }).exports as typeof Signature
     expect(module.authorizationDestination('.')).toBe(f.root)
   })
+})
+
+it('constructs and verifies fixture grants without reading the ambient clock', () => {
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => { throw new Error('ambient clock read') })
+  try {
+    const f = fixture()
+    const answer = attestation(statement, f.owner)
+    expect(answer.attestation.context.expires_at).toBe(1785672240000)
+    expect(JSON.parse(readFileSync(f.config.ownerKeysFile, 'utf8')).pinnedAt).toBe('2026-08-02T12:00:00.000Z')
+    f.relay(answer)
+    expect(f.check().opened).toBeTruthy()
+  } finally { clock.mockRestore() }
 })
