@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, prepareFiles, tempRoot as tmpdir } from '../../../test-support/memory-hook-files.js'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-vi.mock('node:fs', async (original) => ({ ...await original<typeof import('node:fs')>(), ...(await import('../../../test-support/memory-hook-files.js')).memoryFiles }))
-beforeEach(prepareFiles)
+import { afterEach, describe, expect, it } from 'vitest'
 import { fixtureGit as git, readFixtureGit, registerRepository, stageLink } from '../../../test-support/repository-instructions-fixture.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { withRepositoryInstructions } from '../../../../plugin/bin/lib/sdk-role-profile.mjs'
@@ -15,8 +14,8 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 
 type Entry = string | { link: string }
 
-// Builds a committed repository in a temp directory. A `{ link }` entry is a symlink the commit stores as mode 120000,
-// written straight into the index so the fixture is the same on a host that cannot create symlinks (Windows).
+// Own the filesystem directory; Git's committed trees and index remain an explicit double.
+// A `{ link }` entry is stored as mode 120000 without asking the host to create a symlink.
 function repo(files: Record<string, Entry>, { commit = true } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'wt-repo-instructions-')); roots.push(base)
   const root = join(base, 'repo'); mkdirSync(root)
@@ -308,4 +307,12 @@ describe('repository guide marker identity and nested entry types', () => {
     expect(out).not.toContain(join(root, 'linked', 'CLAUDE.md'))
     expect(out).not.toContain(join(root, 'mod', 'CLAUDE.md'))
   })
+})
+
+it('follows a root guide link when its target is not another root guide', () => {
+  const { root } = repo({ 'CLAUDE.md': { link: 'docs/contributor.md' }, 'docs/contributor.md': 'LINK-TARGET-ONLY\n' })
+  const out = build(root)
+  expect(out).toContain('LINK-TARGET-ONLY')
+  expect(count(out, 'BEGIN repository guide ')).toBe(1)
+  expect(out).toContain(`${join(root, 'docs', 'contributor.md')} -->`)
 })

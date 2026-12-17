@@ -90,3 +90,15 @@ it('uses explicit real filesystem operations without changing stdin, output or f
     files.rmSync(file)
   } finally { fs.rmSync(privateRoot, { recursive: true, force: true }) }
 })
+
+it('does not let loader output interception swallow writes to an owned descriptor', () => {
+  const privateRoot = fs.mkdtempSync(join(tmpdir(), 'wt-loader-descriptor-'))
+  try {
+    const file = `${root}/descriptor.mjs`, data = join(privateRoot, 'data')
+    files.mkdirSync(root)
+    files.writeFileSync(file, `import fs from 'node:fs';
+      const fd = fs.openSync(process.argv[2], 'w'); fs.writeSync(fd, 'é'); fs.closeSync(fd);`)
+    expect(runPlugin(file, { realFilesystem: true, fs, args: [data] })).toEqual({ status: 0, stdout: '', stderr: '' })
+    expect(fs.readFileSync(data, 'utf8')).toBe('é')
+  } finally { fs.rmSync(privateRoot, { recursive: true, force: true }) }
+})
