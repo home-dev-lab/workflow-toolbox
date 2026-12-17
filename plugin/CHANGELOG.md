@@ -5,6 +5,12 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Added
+
+- Lane suite-lock brokers support an optional external light admitter with a
+  versioned stdin/stdout protocol, bounded resource holds and per-broker journals;
+  missing configuration and non-admissions retain the existing queue path.
+
 ## [0.206.0] - 2026-12-15
 
 ### Added

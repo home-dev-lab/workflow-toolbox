@@ -15,6 +15,8 @@ const CHILD_PROCESS_MODULES = new Set([
   './helpers/producer-completion.js',
   './helpers/journal-family-fixture.js',
   './helpers/launcher-fixtures.mjs',
+  // Broker protocol integration tests spawn the configured admitter through this entry point.
+  '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs',
 ])
 const PROCESS_FUNCTIONS = new Set([
   'exec',
@@ -32,6 +34,7 @@ const PROCESS_FUNCTIONS = new Set([
   'producerCompletion',
   'journalFamilyFixture',
   'held', 'fresh', 'integrationCases',
+  'createSuiteLockBroker',
 ])
 
 // Audited subprocess targets include symlinks, copied scripts, preloads and generated launchers.

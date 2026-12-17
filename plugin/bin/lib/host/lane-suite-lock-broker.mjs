@@ -10,6 +10,8 @@ import { suiteOffloadConfig } from './suite-lock-offload-config.mjs'
 import { acquireOffloadRace } from './suite-lock-offload-race.mjs'
 import { parseOffloadRequest } from './suite-lock-offload-request.mjs'
 import { createBrokerQueueState } from './lane-suite-queue.mjs'
+import { createLightAdmitter } from './lane-light-admitter.mjs'
+import { suiteLockDir } from './suite-lock-dir.mjs'
 
 const REQUEST_LIMIT = 4096
 const TRANSPORT_LIMIT = REQUEST_LIMIT + 32 * 1024
@@ -123,12 +125,13 @@ function brokerWaitCallbacks(socket) {
   })
 }
 
-export function createSuiteLockBroker({ label = '', maxHoldS = DEFAULT_LANE_SUITE_LOCK_MAX_HOLD_S, stopGraceS = DEFAULT_LANE_SUITE_LOCK_STOP_GRACE_S, env = process.env, priority, root, runId } = {}) {
+export function createSuiteLockBroker({ label = '', maxHoldS = DEFAULT_LANE_SUITE_LOCK_MAX_HOLD_S, stopGraceS = DEFAULT_LANE_SUITE_LOCK_STOP_GRACE_S, env = process.env, priority, root, runId, lightAdmitterDeps } = {}) {
   if (!validMaxHold(maxHoldS)) throw new Error(`maxHoldS must be a finite number of seconds above 0 and at most ${MAX_HOLD_CEILING_S} (got ${String(maxHoldS)})`)
   if (!validMaxHold(stopGraceS)) throw new Error(`stopGraceS must be a finite number of seconds above 0 and at most ${MAX_HOLD_CEILING_S} (got ${String(stopGraceS)})`)
   const lockOptions = { ...hostLockOptions(env, priority, root), offload: suiteOffloadConfig(root, env) }
   const queue = createBrokerQueueState(runId)
-  const broker = { active: 0, releases: new Set(), lockOptions, label, maxHoldS, stopGraceS, queue }
+  const lightAdmitter = createLightAdmitter({ root: suiteLockDir(env), label, deps: lightAdmitterDeps })
+  const broker = { active: 0, releases: new Set(), lockOptions, label, maxHoldS, stopGraceS, queue, lightAdmitter }
   const server = net.createServer((socket) => serveBrokerConnection(socket, broker))
   server.maxConnections = MAX_OPEN_SOCKETS
   // Releases every lock this broker holds (its lease on exit must not wait for its pid to read dead).
@@ -163,13 +166,17 @@ export function releaseConnection(state, release = releaseSuiteLock) {
   state.queue?.releasing()
   state.controller.abort()
   try {
-    if (state.lease && release(state.lease) !== true) return reportReleaseFailure()
+    if (state.lease && releaseBrokerLease(state.lease, release) !== true) return reportReleaseFailure()
   } catch (error) { return reportReleaseFailure(error) }
   finally { state.releasing = false }
   state.released = true
   state.broker.releases.delete(state.release)
   if (!state.acquiring) state.queue?.done()
   return true
+}
+
+function releaseBrokerLease(lease, release) {
+  return lease.resourceHold ? lease.resourceHold.release() : release(lease)
 }
 
 function reportReleaseFailure(error) {
@@ -221,6 +228,7 @@ async function handleBrokerRequest(state, chunk) {
     const { socket, broker, controller } = state
     state.queue = broker.queue.track()
     state.acquiring = true
+    if (await admitBrokerLightRequest(state, request)) return
     const acquired = await acquireOffloadRace(acquireSuiteLock, releaseSuiteLock, {
       ...broker.lockOptions, argv: ['wt-lane-sandbox', broker.label, ...request.argv], waitS: request.waitS,
       ...(request.light ? { light: true } : {}), signal: controller.signal, ...brokerWaitCallbacks(socket),
@@ -237,8 +245,27 @@ async function handleBrokerRequest(state, chunk) {
   } catch (cause) { reportBrokerRequestError(state, cause, request) }
   finally {
     state.acquiring = false
-    if (state.closed && state.released) state.queue?.done()
+    finishClosedBrokerAcquisition(state)
   }
+}
+
+function finishClosedBrokerAcquisition(state) {
+  if (state.closed && state.released) state.queue?.done()
+}
+
+async function admitBrokerLightRequest(state, request) {
+  if (request.light !== true || request.offload) return false
+  const result = await state.broker.lightAdmitter(request)
+  if (!result.admitted) return false
+  state.lease = { resourceHold: result.hold }
+  state.released = false
+  state.broker.releases.add(state.release)
+  if (state.closed || state.controller.signal.aborted) { state.release(); return true }
+  state.queue.holding()
+  state.socket.write(`granted ${result.id}\n`)
+  state.holdTimer = setTimeout(() => expireBrokerLease(state, request), state.broker.maxHoldS * 1000)
+  state.holdTimer.unref?.()
+  return true
 }
 
 function brokerFailureText(cause) {
