@@ -41,7 +41,6 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const PLUGIN = process.env.WT_ADMISSION_STDIO_TEST_PLUGIN ?? join(ROOT, 'plugin')
 const roots: string[] = []
 const launchers = ['envelope', 'verify', 'second-opinion'] as const
-const platforms = process.platform === 'linux' ? ['linux'] : []
 type Launcher = typeof launchers[number]
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
@@ -119,7 +118,7 @@ function platformRefusal(variable: string, platform: string) {
 }
 
 describe.each(launchers)('admission descriptor isolation: %s', launcher => {
-  describe.each(platforms)('host=%s', platform => {
+  describe.skipIf(process.platform !== 'linux').each(['linux'])('host=%s', platform => {
     it.each([1, 2])('captures descriptor %i writes at import, call and callback drain before refusal', descriptor => {
       const f = fixture(launcher, descriptor, platform)
       const result = launch(f)

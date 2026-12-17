@@ -121,7 +121,7 @@ it('emits the cleanup limitation even for a silent admitting call', async () => 
   const f = request(), pending = boundedAdmission(f.options, f.env, { moduleVariable: variable, timeoutVariable, host: f.host, silent: true })
   f.child.emit('message', { refusal: null }); f.exit()
   expect(await pending).toBeNull()
-  expect(f.diagnostic.mock.calls.map(call => String(call[0])).join('')).toContain('cleanup limitation (linux)')
+  expect(f.diagnostic.mock.calls.map(call => String(call[0])).join('')).toContain(`cleanup limitation (${process.platform})`)
 })
 it.each(['linux', 'darwin', 'win32'])('states the %s containment limitation explicitly', platform => {
   expect(admissionCleanupLimitation(platform)).toContain(`cleanup limitation (${platform})`)
