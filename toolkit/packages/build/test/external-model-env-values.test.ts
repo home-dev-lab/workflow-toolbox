@@ -129,7 +129,7 @@ describe('external model environment value filtering', () => {
     ['Cookie: synthetic-cookie', 'header-credential'],
     ['Bearer abcdefghijk', 'bearer-token'],
     ['https://example.test?api-version=2026-09-01', null],
-  ])('classifies credential shape %s', (value, reason) => {
+  ])('classifies credential shape row %#', (value, reason) => {
     const warnings: string[] = []
     const child = externalModelEnv({ OPENAI_BASE_URL: value }, [], 'linux', { warn: (message: string) => warnings.push(message) })
     if (reason === null) {
@@ -170,7 +170,7 @@ describe('external model environment value filtering', () => {
     ['USER', `alice${AT}corp.example`, undefined, 'linux'],
     ['Path', 'C:\\Tools\\Basic PowerPacks\\bin', undefined, 'win32'],
     ['APPDATA', 'C:\\Users\\a\\AppData\\Roaming', undefined, 'win32'],
-  ])('passes the round-1 harmless shape %s=%s', (name, value, configuredName, platform) => {
+  ])('passes the round-1 harmless shape %s (row %#)', (name, value, configuredName, platform) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
     const child = externalModelEnv(env, [], platform, { warn: (message: string) => warnings.push(message) })
@@ -195,7 +195,7 @@ describe('external model environment value filtering', () => {
     ['OPENAI_BASE_URL', `http://u:p${AT}[::1]:8080`, undefined, 'u:p', 'url-userinfo'],
     ['CODEX_EXTRA', 'first line\nAuthorization: Bearer abcdefghij', undefined, 'abcdefghij', 'header-credential'],
     ['CODEX_EXTRA', '{"x-api-key":"sk-synthetic"}', undefined, 'sk-synthetic', 'header-credential'],
-  ])('refuses the round-1 credential shape %s=%s', (name, value, configuredName, secret, reason) => {
+  ])('refuses the round-1 credential shape %s (row %#)', (name, value, configuredName, secret, reason) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
     const child = externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })
@@ -217,7 +217,7 @@ describe('external model environment value filtering', () => {
     ['CODEX_EXTRA', '{"theme":"dark"}', undefined],
     ['CODEX_BYPASS_CACHE', '1', undefined],
     ['COMPASS_DIR', '/opt/compass', 'COMPASS_DIR'],
-  ])('passes the round-2 harmless shape %s=%s', (name, value, configuredName) => {
+  ])('passes the round-2 harmless shape %s (row %#)', (name, value, configuredName) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
     const child = externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })
@@ -245,7 +245,7 @@ describe('external model environment value filtering', () => {
     ['OPENAI_BASE_URL', 'https://gw.example/?access_token=synthetic-q', undefined, 'synthetic-q', 'url-token-parameter'],
     ['OPENAI_BASE_URL', 'https://gw.example/?secret=synthetic-q', undefined, 'synthetic-q', 'url-token-parameter'],
     ['CODEX_EXTRA', '{"headers":{"x-api-key":"synthetic-json"}}', undefined, 'synthetic-json', 'header-credential'],
-  ])('refuses the round-2 credential shape %s=%s', (name, value, configuredName, secret, reason) => {
+  ])('refuses the round-2 credential shape %s (row %#)', (name, value, configuredName, secret, reason) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
     const child = externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })

@@ -299,7 +299,7 @@ describe('workflow-toolbox plugin option resolver: URL redaction and consent sou
   it.each([
     [`ftp://${FAKE_URL_AUTHORITY}/path?${FAKE_TOKEN_QUERY}`, 'ftp://example.test/path'],
     [`//${FAKE_URL_AUTHORITY}/path?${FAKE_TOKEN_QUERY}`, '//example.test/path'],
-  ])('redacts URL userinfo and queries from %s', (url, redacted) => {
+  ])('redacts URL userinfo and queries (row %#)', (url, redacted) => {
     const f = fixture({ pluginConfigs: { [LOCAL_PLUGIN]: { options: { planka_mcp_url: url } } } })
     const row = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest }).find((item: { option: string }) => item.option === 'planka_mcp_url')
     expect(row?.effective).toBe(redacted)
