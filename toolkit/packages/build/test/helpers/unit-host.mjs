@@ -60,7 +60,9 @@ function consoleFor(process) {
 function builtins(host, name) {
   const standard = { fs: host.fs, path: virtualPath(host.process.cwd, root), url, crypto: host.crypto, util, assert, 'assert/strict': assert,
     os: { homedir: () => host.process.env.HOME || '/fixture/home', tmpdir: () => '/tmp' },
-    module: { syncBuiltinESMExports: () => {} }, child_process: { spawnSync: (...args) => host.spawn(...args) } }
+    module: { syncBuiltinESMExports: () => {} }, child_process: {
+      spawn: (...args) => host.spawn(...args), spawnSync: (...args) => host.spawn(...args),
+    } }
   return standard[name.replace(/^node:/, '')]
 }
 

@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import { memoryFiles } from './unit-memory-files.mjs'
 import { fixedDate, NOW } from './unit-host-clock.mjs'
 import { fixture, events, fresh } from './launcher-unit-fixtures.mjs'
+import { unitHost, replaceSource } from './unit-host.mjs'
+import { fileURLToPath } from 'node:url'
 
 test('memory writes and renames require an existing parent', () => {
   const fs = memoryFiles(() => 100)
@@ -53,4 +55,17 @@ test('memory hard links share bytes, exclusive opens reject collisions, and appe
   fs.appendFileSync('/owned/a', 'B')
   assert.equal(fs.readFileSync('/owned/b', 'utf8'), 'AB')
   fs.unlinkSync('/owned/a'); assert.equal(fs.statSync('/owned/b').nlink, 1)
+})
+
+test('asynchronous process imports forward exact arguments through the declared host double', () => {
+  const file = fileURLToPath(new URL('./transport-fixture.mjs', import.meta.url))
+  replaceSource(file, "import { spawn } from 'node:child_process'; export const launch = (...args) => spawn(...args)")
+  const host = unitHost()
+  const calls = [], child = { pid: 73 }
+  host.spawn = (...args) => { calls.push(args); return child }
+  try {
+    const result = host.load(file).launch('fixture', ['run', '--model', 'fixture/model'], { cwd: '/owned', stdio: ['ignore', 'pipe', 'pipe'] })
+    assert.equal(result, child)
+    assert.deepEqual(calls, [['fixture', ['run', '--model', 'fixture/model'], { cwd: '/owned', stdio: ['ignore', 'pipe', 'pipe'] }]])
+  } finally { replaceSource(file, '') }
 })

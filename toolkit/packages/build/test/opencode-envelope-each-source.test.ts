@@ -1,52 +1,27 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync, process, Date } from './helpers/envelope-private-host.mjs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 // @ts-expect-error -- runtime .mjs helper intentionally has no declaration file.
-import { DEFAULT_MAX_TASKS, applyItemTemplate, generateEachTasks, parseEachSource } from '../../../../plugin/bin/lib/opencode-envelope-tasks.mjs'
-
-isolateOpencodeAdmission()
+import { applyItemTemplate, generateEachTasks, parseEachSource } from '../../../../plugin/bin/lib/opencode-envelope-tasks.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/bin/wt-opencode-envelope.mjs')
 const roots: string[] = []
 const previousExtraEnv = process.env.WT_EXTERNAL_MODEL_ENV_ALLOW
 
-// Hold each wave until all its fake processes have entered. The deadline is only
-// a deadlock safeguard; overlap is established by arrivals, never elapsed time.
-const concurrencyBarrier = [
-  'if (process.env.WT_FAKE_CONCURRENCY_LOG) {',
-  '  const log = process.env.WT_FAKE_CONCURRENCY_LOG',
-  "  const index = Number(/Answer q([0-9]+)/.exec(fs.readFileSync(taskFile, 'utf8'))[1])",
-  '  const first = index < 8 ? 0 : 8',
-  '  const count = index < 8 ? 8 : 2',
-  "  fs.appendFileSync(log, 'enter\\n')",
-  "  fs.writeFileSync(log + '.ready-' + index, '')",
-  '  const arrivals = Array.from({ length: count }, (_, i) => log + ".ready-" + (first + i))',
-  '  const pause = new Int32Array(new SharedArrayBuffer(4))',
-  '  const deadline = Date.now() + 20_000',
-  '  while (!arrivals.every(file => fs.existsSync(file))) {',
-  "    if (Date.now() >= deadline) throw new Error('concurrency barrier did not fill')",
-  '    Atomics.wait(pause, 0, 0, 10)',
-  '  }',
-  "  fs.appendFileSync(log, 'leave\\n')",
-  '}',
-]
-
-// Launcher mechanics are exercised with a fake opencode the lane sandbox cannot see (by design);
-// the sandbox itself is locked in lane-sandbox.test.ts.
+// The in-process transport holds each wave until every task has entered. Its completion
+// queue establishes overlap without a real child, busy wait, or wall-clock deadline.
 beforeEach(() => {
-  vi.stubEnv('WT_LANE_SANDBOX', 'off')
-  vi.stubEnv('CLAUDE_CONFIG_DIR', makeRoot())
-  vi.stubEnv('WT_OPENCODE_ENVELOPE_ADMISSION', undefined)
+  process.env.WT_LANE_SANDBOX = 'off'
+  process.env.CLAUDE_CONFIG_DIR = makeRoot()
+  delete process.env.WT_OPENCODE_ENVELOPE_ADMISSION
   process.env.WT_EXTERNAL_MODEL_ENV_ALLOW = 'WT_FAKE_CONCURRENCY_LOG,WT_FAKE_PROMPT_CAPTURE,WT_FAKE_MODEL_CAPTURE,WT_FAKE_EXIT_CODE,WT_FAKE_ANSWER'
 })
 
 afterEach(() => {
-  vi.unstubAllEnvs()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
   if (previousExtraEnv === undefined) delete process.env.WT_EXTERNAL_MODEL_ENV_ALLOW
   else process.env.WT_EXTERNAL_MODEL_ENV_ALLOW = previousExtraEnv
@@ -59,7 +34,7 @@ function makeRoot() {
   return root
 }
 
-function generated(items: unknown[], maxTasks = DEFAULT_MAX_TASKS) {
+function generated(items: unknown[], maxTasks: number | undefined = undefined) {
   return generateEachTasks({
     items,
     promptTemplate: 'Review {{item}}',
@@ -99,28 +74,8 @@ function clearFixtureTrace(root: string) {
 
 function installFakeOpencode(root: string) {
   const bin = join(root, 'opencode')
-  const script = `${bin}.cjs`
-  writeFileSync(script, [
-    "if (process.argv[2] === '--version') { console.log('fixture-1'); process.exit(0) }",
-    "if (process.argv[2] === '--pure') { console.log('[]'); process.exit(0) }",
-    "if (process.argv[2] === 'debug' && process.argv[3] === 'skill') { console.log('[]'); process.exit(0) }",
-    "if (process.argv[2] === 'providers') process.exit(0)",
-    "const fs = require('node:fs')",
-    "fs.writeFileSync(__dirname + '/ran.txt', 'task child started\\n')",
-    "fs.writeFileSync(__dirname + '/argv.json', JSON.stringify(process.argv.slice(2)))",
-    "const taskFile = process.argv[process.argv.indexOf('-f') + 1]",
-    ...concurrencyBarrier,
-    "if (process.env.WT_FAKE_PROMPT_CAPTURE) require('node:fs').writeFileSync(process.env.WT_FAKE_PROMPT_CAPTURE, require('node:fs').readFileSync(taskFile, 'utf8'))",
-    "const model = process.argv[process.argv.indexOf('--model') + 1]",
-    "if (process.env.WT_FAKE_MODEL_CAPTURE) require('node:fs').writeFileSync(process.env.WT_FAKE_MODEL_CAPTURE, model)",
-    "if (process.env.WT_FAKE_EXIT_CODE) { process.stderr.write('requested model ' + model); process.exit(Number(process.env.WT_FAKE_EXIT_CODE)) }",
-    "process.stdout.write(JSON.stringify({ part: { type: 'text', text: process.env.WT_FAKE_ANSWER ?? 'answer' } }) + '\\n')",
-    '',
-  ].join('\n'))
-  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`)
+  writeFileSync(bin, 'in-process transport fixture\n')
   chmodSync(bin, 0o755)
-  // Match npm's command shim contract: a shim-relative target and direct `%*` forwarding.
-  writeFileSync(`${bin}.cmd`, `@echo off\r\n@"${process.execPath}" "%~dp0opencode.cjs" %*\r\n`)
 }
 
 describe('wt-opencode-envelope generated task sources', () => {
@@ -617,3 +572,56 @@ describe('wt-opencode-envelope concurrency batches under the start barrier', () 
     expect(live).toBe(0)
   })
 })
+
+describe('envelope in-process transport evidence', () => {
+  it.each([undefined, '', 'chosen-output'])('keeps the output override default for %j', (value) => {
+    const root = makeRoot()
+    const source = join(root, 'items.json')
+    writeFileSync(source, '[]')
+    const env = { HOME: root, XDG_STATE_HOME: root, WT_ENVELOPE_WORKDIR: value ? join(root, value) : value }
+    const result = spawnSync(process.execPath, [SCRIPT, '--each-json', source,
+      '--prompt-template', '{{item}}', '--id-template', '{{item}}', '--dir', root], { encoding: 'utf8', env })
+    expect(result.status, result.stdout).toBe(0)
+    const manifest = manifestPathFromStdout(result.stdout)!
+    if (value) expect(manifest).toBe(join(root, 'chosen-output', 'envelope.manifest.json'))
+    else expect(dirname(dirname(manifest))).toBe(join(root, 'wt-envelope'))
+  })
+
+  it.each([undefined, ''])('uses the isolated HOME fallback for empty XDG state %j', (value) => {
+    const root = makeRoot()
+    const source = join(root, 'items.json')
+    writeFileSync(source, '[]')
+    const result = spawnSync(process.execPath, [SCRIPT, '--each-json', source,
+      '--prompt-template', '{{item}}', '--id-template', '{{item}}', '--dir', root], {
+      encoding: 'utf8', env: { HOME: root, XDG_STATE_HOME: value },
+    })
+    expect(result.status, result.stdout).toBe(0)
+    expect(dirname(dirname(manifestPathFromStdout(result.stdout)!))).toBe(join(root, '.local', 'state', 'wt-envelope'))
+  })
+})
+
+describe('envelope recorded model call', () => {
+  it.each([undefined, '7'])('records elapsed time and exact argv for model status %j', (exit) => {
+    const root = makeRoot(), source = join(root, 'tasks.json')
+    writeFileSync(source, JSON.stringify([{ id: 'only', prompt: 'render é' }]))
+    const result = spawnSync(process.execPath, [SCRIPT, source, '--dir', root, '--model', 'fixture/chosen'], {
+      encoding: 'utf8', env: { XDG_STATE_HOME: root, WT_FAKE_ANSWER: 'é\nanswer', WT_FAKE_EXIT_CODE: exit },
+    })
+    expect(result.status, result.stdout).toBe(0)
+    const manifest = JSON.parse(readFileSync(manifestPathFromStdout(result.stdout)!, 'utf8'))
+    const task = manifest.tasks[0]
+    expect(task.durationMs).toBe(17)
+    expect(task.exitStatus).toBe(exit ? 7 : 0)
+    if (exit) expect(task.reason).toBe('opencode exited 7 (model fixture/chosen)')
+    else expect(readFileSync(task.answerFile, 'utf8')).toBe('é\nanswer')
+    expect(JSON.parse(readFileSync(join(root, 'argv.json'), 'utf8'))).toEqual([
+      'run', 'Follow the instructions in the attached file and output ONLY what it asks for. Do not add commentary.',
+      '--agent', 'plan', '--model', 'fixture/chosen', '--auto', '--dir', root, '--format', 'json',
+      '-f', join(manifest.outDir, readdirRequest(manifest.outDir), '0-only.task.md'),
+    ])
+  })
+})
+
+function readdirRequest(out: string) {
+  return readdirSync(out).find((name) => name.startsWith('requests-'))!
+}
