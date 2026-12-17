@@ -5,6 +5,12 @@ import {
   proveMutationDiscriminates,
 } from '../prove-discriminates.ts'
 
+// Only asynchronous completion matters here: the comparator never observes elapsed time.
+function setTimeout(callback: (value?: unknown) => void, _delay: number) {
+  expect(_delay).toBe(1)
+  queueMicrotask(callback)
+}
+
 describe('prove-discriminates', () => {
   it('resolves with both outputs when the baseline and mutated runs differ', async () => {
     await expect(
