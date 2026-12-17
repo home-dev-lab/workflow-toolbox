@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { withoutRealDepsAsync } from './helpers/no-real-deps.js'
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
@@ -27,17 +28,20 @@ function fixture(bypass: string | undefined, failure?: Error) {
   const modules = { 'node:fs': fs, 'node:os': { tmpdir: () => root },
     '../../plugin/bin/lib/suite-lock.mjs': lock }
   const entry = fileURLToPath(new URL('../../../test-support/suite-lease.global-setup.mjs', import.meta.url))
-  const subject = moduleSandbox(modules, { process: runtime, performance: { now: () => 25 } }).load(entry)
-  return { root, env, calls, runtime, setup: subject.default as (project: unknown) => Promise<(() => void) | undefined> }
+  let elapsed = 25
+  const subject = moduleSandbox(modules, { process: runtime, performance: { now: () => elapsed } }).load(entry)
+  return { root, env, calls, runtime, advance: () => { elapsed += 100 },
+    setup: subject.default as (project: unknown) => Promise<(() => void) | undefined> }
 }
 
 it('a bypassed setup publishes a private lease and releases before removing its directory', async () => {
   const f = fixture('0')
-  await f.setup({ config: { watch: false } })
+  await withoutRealDepsAsync(() => f.setup({ config: { watch: false } }))
   const directory = f.env.WT_SUITE_LOCK_DIR!
   expect(directory).not.toBe(join(f.root, 'host'))
   expect(fs.existsSync(directory)).toBe(true)
   expect(f.env).toEqual({ WT_SUITE_LOCK_DIR: directory, WT_SUITE_LEASE: `${directory}|fixture-lease` })
+  f.advance()
   f.runtime.emit('exit', 7)
   expect(f.calls).toEqual([
     ['acquire', { argv: ['vitest', 'run'], onWait: expect.any(Function) }],

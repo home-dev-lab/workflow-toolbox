@@ -1,13 +1,14 @@
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url))
 const forbidden = () => { throw new Error('unexpected external dependency') }
-const runtime = { execPath: '/runtime/node', platform: process.platform, env: {}, cwd: () => root,
+const runtime = { execPath: '/runtime/node', platform: 'linux', env: {}, cwd: () => root,
   stderr: { write: forbidden } }
 const modules = { 'node:fs': fs, 'node:os': { tmpdir }, 'node:assert/strict': assert,
   'node:child_process': { spawn: forbidden }, 'node:timers/promises': { setTimeout: forbidden } }
@@ -22,10 +23,14 @@ function parser() {
 afterEach(() => vi.useRealTimers())
 
 it('L4: accepts only the closed argv, filename and environment shapes', () => {
-  const sandbox = moduleSandbox(modules, { process: runtime })
-  const scenarios = sandbox.load(`${root}/toolkit/packages/build/test/helpers/suite-lock-direct-scenarios.mjs`)
-  const subject = sandbox.load(`${root}/plugin/bin/lib/suite-lock-direct-run.mjs`)
-  ;(scenarios.assertParser as (subject: unknown) => void)(subject)
+  const work = fs.mkdtempSync(join(tmpdir(), 'wt-direct-parser-'))
+  try {
+    const sandbox = moduleSandbox({ ...modules, 'node:os': { tmpdir: () => work } },
+      { process: { ...runtime, cwd: () => work } })
+    const scenarios = sandbox.load(`${root}/toolkit/packages/build/test/helpers/suite-lock-direct-scenarios.mjs`)
+    const subject = sandbox.load(`${root}/plugin/bin/lib/suite-lock-direct-run.mjs`)
+    ;(scenarios.assertParser as (subject: unknown) => void)(subject)
+  } finally { fs.rmSync(work, { recursive: true, force: true }) }
 })
 
 it('cancels the overrun timer when a direct run ends', async () => {
