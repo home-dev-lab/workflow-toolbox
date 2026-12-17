@@ -101,6 +101,12 @@ describe('public launcher helper wiring', () => {
     expect(delegate).toHaveBeenCalledExactlyOnceWith('/requested', { spawnSync: run, process })
   })
 
+  it.each([true, false])('returns the Git delegate verdict %s unchanged', verdict => {
+    const delegate = vi.fn(() => verdict)
+    const wrapper = launcherWrapper('checkGitWorktree', { checkWorktree: delegate, spawnSync: run, process })
+    expect(wrapper('/requested')).toBe(verdict)
+  })
+
   it('forwards stage effects and preserves its two-argument arity', () => {
     const result = Symbol('stage delegate result')
     const delegate = vi.fn(() => result)
