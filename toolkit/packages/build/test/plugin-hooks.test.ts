@@ -982,12 +982,15 @@ describe('plugin agent observer pairings resolve to a sibling def', () => {
 // which a genuine system temp dir never is. See also
 // toolkit/scripts/test/wt-suite-root-hygiene.test.ts (the whitelist sweep on the real root).
 // --------------------------------------------------------------------------
+// The evaluator's `os.tmpdir()` reads TMPDIR from the subprocess env, so an `os.tmpdir = ...` assignment
+// in the evaluated expression never reaches the hook: the test pins TMPDIR to the project root instead,
+// whatever the ambient TMPDIR is.
 describe('wt-verifier-cli-guard-hook — safeTmpDir rejects a project-rooted os.tmpdir()', () => {
   // A plain `node` subprocess (not vite's module runner, which refuses to serve a dynamic
   // import outside its configured root) that imports the real hook file by its file:// URL
   // and drives the exported pure functions — same "closest to real" spirit as `runHook`
   // above, just for functions instead of the hook's stdin/stdout contract.
-  function evalInHook(expr: string): unknown {
+  function evalInHook(expr: string, env: NodeJS.ProcessEnv = {}): unknown {
     const hookUrl = pathToFileURL(VERIFIER_GUARD_HOOK).href
     const script = `
       import * as mod from ${JSON.stringify(hookUrl)}
@@ -997,7 +1000,7 @@ describe('wt-verifier-cli-guard-hook — safeTmpDir rejects a project-rooted os.
     `
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
       encoding: 'utf8',
-      env: { ...process.env, WT_GUARD_JOURNAL_DIR: mkRoot('guard-journal-eval') },
+      env: { ...process.env, WT_GUARD_JOURNAL_DIR: mkRoot('guard-journal-eval'), ...env },
     })
     if (res.status !== 0) throw new Error(`subprocess failed: ${res.stderr}`)
     return JSON.parse(res.stdout)
@@ -1007,16 +1010,12 @@ describe('wt-verifier-cli-guard-hook — safeTmpDir rejects a project-rooted os.
     const parent = process.platform === 'win32' ? 'C:\\projects\\wt-suite' : '/home/x/projects/wt-suite'
     const child = join(parent, 'workflow-toolbox')
     expect(evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(parent)})`)).toBe(true)
-    expect(
-      evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(child)})`)
-    ).toBe(true)
+    expect(evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(child)})`)).toBe(true)
   })
 
   it('looksLikeProjectDir: false for a real temp dir unrelated to cwd', () => {
     expect(evalInHook("mod.looksLikeProjectDir('/tmp', '/home/x/projects/wt-suite/workflow-toolbox')")).toBe(false)
-    // A cwd that merely SHARES A PREFIX with the candidate (sibling dir, not a descendant)
-    // must not false-positive — this is the case a naive `startsWith` (no separator) would
-    // wrongly flag: /tmp/wt-suite-other is NOT inside /tmp/wt-suite.
+    // A sibling dir sharing a PREFIX with the candidate must not false-positive (a naive `startsWith` would).
     expect(evalInHook("mod.looksLikeProjectDir('/tmp/wt-suite', '/tmp/wt-suite-other/sub')")).toBe(false)
   })
 
@@ -1026,7 +1025,7 @@ describe('wt-verifier-cli-guard-hook — safeTmpDir rejects a project-rooted os.
       : '/tmp'
     const projectRoot = process.platform === 'win32' ? 'C:\\projects\\wt-suite' : '/home/x/projects/wt-suite'
     const cwd = join(projectRoot, 'workflow-toolbox')
-    const result = evalInHook(`(() => { process.cwd = () => ${JSON.stringify(cwd)}; os.tmpdir = () => ${JSON.stringify(projectRoot)}; return mod.safeTmpDir() })()`)
+    const result = evalInHook(`(() => { process.cwd = () => ${JSON.stringify(cwd)}; return mod.safeTmpDir() })()`, { TMPDIR: projectRoot })
     expect(result).not.toBe(projectRoot)
     expect(result).toBe(expected)
   })
