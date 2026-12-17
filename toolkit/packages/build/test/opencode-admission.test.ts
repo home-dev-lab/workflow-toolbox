@@ -7,6 +7,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { admittingImportPolicy, admissionTestPlatform, containmentLoader, platformRefusal, policyCause, refusingImportPolicy } from './helpers/admission-platform.js'
 import { admissionWorkerUnit } from './helpers/admission-worker-unit.mjs'
+import * as realFs from 'node:fs'
+import * as realPath from 'node:path'
+import { privateModule } from '../../../test-support/private-module.mjs'
 
 it.each([
   { verdict: null, expected: null },
@@ -381,27 +384,23 @@ it.each(['fan-out', 'verifier'] as const)('keeps lexical --dir resolution for %s
 })
 
 it('returns absolute fallback request paths with a relative TMPDIR after an output permission denial', () => {
-  const f = fixture('fan-out')
-  mkdirSync(join(f.root, 'relative-temp'))
-  const preload = join(f.root, 'fallback-preload.mjs')
-  writeFileSync(preload, `import fs from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
-    const create = fs.mkdtempSync;
-    fs.mkdtempSync = (prefix, ...args) => {
-      if (prefix.startsWith(${JSON.stringify(f.out)})) throw Object.assign(new Error('output denied'), { code: 'EACCES' });
-      return create(prefix, ...args);
-    };
-    syncBuiltinESMExports();`)
-  const module = pathToFileURL(join(ROOT, 'plugin/bin/lib/host/opencode-request-files.mjs')).href
-  const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, '--input-type=module', '-e', `
-    import { renderEnvelopeRequests } from ${JSON.stringify(module)};
-    process.stdout.write(JSON.stringify(renderEnvelopeRequests([{ id: 'task', prompt: 'fallback prompt' }], ${JSON.stringify(f.out)})));`], {
-    cwd: f.root, env: sealedPluginCliEnv(f.root, { TMPDIR: 'relative-temp', TMP: 'relative-temp', TEMP: 'relative-temp' }), encoding: 'utf8', timeout: 15_000,
-  })
-  expect(result.status, result.stderr).toBe(0)
-  const rendered = JSON.parse(result.stdout)
+  const root = mkdtempSync(join(tmpdir(), 'request-fallback-')); roots.push(root)
+  mkdirSync(join(root, 'relative-temp'))
+  const out = join(root, 'output')
+  const calls: string[] = []
+  const fs = { ...realFs, mkdtempSync(prefix: string) {
+    calls.push(prefix)
+    if (prefix.startsWith(out)) throw Object.assign(Error('output denied'), { code: 'EACCES' })
+    return realFs.mkdtempSync(prefix)
+  } }
+  const module = privateModule(new URL('../../../../plugin/bin/lib/host/opencode-request-files.mjs', import.meta.url), root, {}, undefined, {
+    'node:fs': fs, 'node:os': { tmpdir: () => 'relative-temp' },
+    'node:path': { ...realPath, resolve: (...args: string[]) => resolve(root, ...args) },
+  }) as { renderEnvelopeRequests: (tasks: object[], out: string) => { request: string; taskfiles: { taskfile: string }[] } }
+  const rendered = module.renderEnvelopeRequests([{ id: 'task', prompt: 'fallback prompt' }], out)
+  expect(calls).toEqual([join(out, 'requests-'), join(root, 'relative-temp', 'opencode-requests-')])
   expect(isAbsolute(rendered.request)).toBe(true)
-  expect(dirname(rendered.request)).toBe(join(f.root, 'relative-temp'))
+  expect(dirname(rendered.request)).toBe(join(root, 'relative-temp'))
   expect(rendered.taskfiles).toHaveLength(1)
   for (const { taskfile } of rendered.taskfiles) {
     expect(isAbsolute(taskfile)).toBe(true)

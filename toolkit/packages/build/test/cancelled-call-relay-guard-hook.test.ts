@@ -8,12 +8,15 @@
 // written in the exact record shape the harness produces (assistant tool_use, `hook_cancelled`
 // attachment, user tool_result with `toolDenialKind`), and asserts exit code and stderr.
 
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { spawn } from '../../../test-support/bounded-hook-spawn.mjs'
+import fs from 'node:fs'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-cancelled-call-relay-guard-hook.mjs')
@@ -53,7 +56,6 @@ function fixture(tag: string): Fixture {
   const home = join(root, 'home')
   mkdirSync(home, { recursive: true })
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
     HOME: home,
     CLAUDE_CONFIG_DIR: join(root, 'config'),
     XDG_STATE_HOME: join(root, 'xdg'),
@@ -160,8 +162,23 @@ interface Run {
   stdout: string
 }
 function run(f: Fixture, p: Record<string, unknown>): Run {
-  const res = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(p), encoding: 'utf8', env: f.env })
-  return { code: res.status, stderr: (res.stderr ?? '').trim(), stdout: (res.stdout ?? '').trim() }
+  const result = { code: 0, stderr: '', stdout: '' }
+  let instant = Date.UTC(2026, 0, 15, 12)
+  const host = { env: f.env, argv: ['/fixture/node', HOOK], pid: 41, ppid: 7, platform: 'linux',
+    cwd: () => f.root, exitCode: 0,
+    stdout: { write: (text: string) => { result.stdout += text } },
+    stderr: { write: (text: string) => { result.stderr += text } } }
+  const clock = class extends Date {
+    constructor(value?: string | number) { super(value ?? instant++) }
+    static now() { return instant++ }
+  }
+  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, ...args: unknown[]) =>
+    file === 0 ? JSON.stringify(p) : Reflect.apply(fs.readFileSync, fs, [file, ...args]),
+    writeSync: (fd: number, text: string) => { result[fd === 1 ? 'stdout' : 'stderr'] += text; return Buffer.byteLength(text) } }
+  moduleSandbox({ 'node:fs': adapter, 'node:path': { ...path, dirname: (file: string) => file === f.root ? f.root : path.dirname(file) },
+    'node:os': { homedir: () => f.env.HOME, tmpdir },
+    'node:child_process': { spawnSync: () => { throw new Error('unexpected child') } } }, { process: host, Date: clock }).load(HOOK)
+  return { code: host.exitCode, stderr: result.stderr.trim(), stdout: result.stdout.trim() }
 }
 function runAsync(f: Fixture, p: Record<string, unknown>): Promise<Run> {
   return new Promise((resolve) => {

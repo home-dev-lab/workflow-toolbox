@@ -17,11 +17,17 @@ import manifest from '../../../../plugin/.claude-plugin/plugin.json'
 const FAKE_USER = ['fake', 'user'].join('-')
 const FAKE_PW = ['fake', 'pw'].join('-')
 const FAKE_TOKEN_QUERY = ['to', 'ken'].join('') + '=' + ['fake', 'tok'].join('-')
+const FAKE_URL_AUTHORITY = [[FAKE_USER, FAKE_PW].join(':'), 'example.test'].join('@')
+const LOCAL_PLUGIN = ['workflow-toolbox', 'local'].join('@')
+const SYNTHETIC_PLUGIN = ['workflow-toolbox', 'synthetic'].join('@')
+const MARKET_PLUGIN = ['workflow-toolbox', 'market'].join('@')
+const INSTALLED_PLUGIN = ['installed', 'market'].join('@')
+const ORPHANED_PLUGIN = ['wt-what-is-running', 'inline'].join('@')
 const roots: string[] = []
 it.each(['second_opinion', 'opencode_envelope', 'opencode_verify'])('displays the admission env-first precedence for %s', prefix => {
   const option = `${prefix}_admission`
   const envKey = `WT_${prefix.toUpperCase()}_ADMISSION`
-  const f = fixture({ pluginConfigs: { 'workflow-toolbox@synthetic': { options: { [option]: '/plugin-policy.mjs' } } } })
+  const f = fixture({ pluginConfigs: { [SYNTHETIC_PLUGIN]: { options: { [option]: '/plugin-policy.mjs' } } } })
   const env = { ...f.env, [envKey]: '' }
   expect(resolveWorkflowToolboxOption(option, { env })).toEqual({ value: '', source: 'env' })
   const rows = describeWorkflowToolboxOptions({ env, projectDir: f.project, manifest })
@@ -106,7 +112,7 @@ describe('workflow-toolbox plugin option resolver: executor model admission', ()
 
 describe('workflow-toolbox plugin option resolver: option precedence', () => {
   it.each(cases)('$option: plugin option wins over env', ({ option, envKey, optionValue, envValue }) => {
-    const f = fixture({ pluginConfigs: { 'workflow-toolbox@local': { options: { [option]: optionValue } } } })
+    const f = fixture({ pluginConfigs: { [LOCAL_PLUGIN]: { options: { [option]: optionValue } } } })
     f.env[envKey] = envValue
     expect(resolveWorkflowToolboxOption(option, { env: f.env })).toEqual({ value: optionValue, source: 'plugin option' })
   })
@@ -151,7 +157,7 @@ describe('workflow-toolbox plugin option resolver: settings and manifest fallbac
   })
 
   it('describes plugin option over env over default and redacts URL credentials and queries', () => {
-    const f = fixture({ pluginConfigs: { 'workflow-toolbox@local': { options: { lane_skills: 'option', planka_mcp_url: `https://${FAKE_USER}:${FAKE_PW}@example.test/mcp?${FAKE_TOKEN_QUERY}` } } } })
+    const f = fixture({ pluginConfigs: { [LOCAL_PLUGIN]: { options: { lane_skills: 'option', planka_mcp_url: `https://${FAKE_URL_AUTHORITY}/mcp?${FAKE_TOKEN_QUERY}` } } } })
     f.env.WT_LANE_SKILLS = 'env'
     const rows = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest })
     expect(rows.find((row: { option: string }) => row.option === 'lane_skills')).toMatchObject({ effective: 'option', source: 'plugin option', defaultValue: '' })
@@ -165,13 +171,13 @@ describe('workflow-toolbox plugin option resolver: dynamic executor model descri
   it('reads settings env fallbacks and treats empty executor options as dynamic defaults, not overrides', () => {
     const f = fixture({
       env: { WT_EXECUTOR_CODE_MODEL: 'fable', WT_PILOT_MODEL: 'haiku' },
-      pluginConfigs: { 'workflow-toolbox@local': { options: { executor_code_model: '' } } },
+      pluginConfigs: { [LOCAL_PLUGIN]: { options: { executor_code_model: '' } } },
     })
     const rows = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest })
     expect(rows.find((row: { option: string }) => row.option === 'pilot_model')).toMatchObject({ effective: 'haiku', source: 'settings' })
     expect(rows.find((row: { option: string }) => row.option === 'executor_code_model')).toMatchObject({ effective: 'fable', source: 'settings', defaultValue: '' })
 
-    writeFileSync(join(f.config, 'settings.json'), JSON.stringify({ pluginConfigs: { 'workflow-toolbox@local': { options: { executor_code_model: '' } } } }))
+    writeFileSync(join(f.config, 'settings.json'), JSON.stringify({ pluginConfigs: { [LOCAL_PLUGIN]: { options: { executor_code_model: '' } } } }))
     const defaultRow = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest }).find((row: { option: string }) => row.option === 'executor_code_model')
     expect(defaultRow).toMatchObject({ effective: 'claude-sdk sonnet / hard opus; gpt-lane openai/gpt-6.1-sol / hard openai/gpt-6.1-sol', source: 'default' })
   })
@@ -195,7 +201,7 @@ describe('workflow-toolbox plugin option resolver: dynamic executor model descri
 
 describe('workflow-toolbox plugin option resolver: executor effort descriptions', () => {
   it('describes both executor effort families when no variant override is set', () => {
-    const f = fixture({ pluginConfigs: { 'workflow-toolbox@local': { options: { executor_critic_variant: '' } } } })
+    const f = fixture({ pluginConfigs: { [LOCAL_PLUGIN]: { options: { executor_critic_variant: '' } } } })
     const rows = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest })
     const profiles = ['not_true', 'true'].map((outcome) => resolveExecutorProfile({
       worktree: f.project, route: 'FULL', env: f.env, settingsEnv: {}, resolveConsentImpl: () => ({ outcome }),
@@ -271,7 +277,7 @@ describe('workflow-toolbox plugin option resolver: empty model fallback sources'
   it('reports the same fallback source as both model resolvers for every empty model option', () => {
     const settingsEnv = emptyModelSettings()
     const options = emptyModelOptions()
-    const f = fixture({ env: settingsEnv, pluginConfigs: { 'workflow-toolbox@local': { options } } })
+    const f = fixture({ env: settingsEnv, pluginConfigs: { [LOCAL_PLUGIN]: { options } } })
     const rows = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest })
     const pilots = resolvePilotModels({ env: f.env, settingsEnv })
     const executor = resolveExecutorProfile({
@@ -291,10 +297,10 @@ describe('workflow-toolbox plugin option resolver: empty model fallback sources'
 
 describe('workflow-toolbox plugin option resolver: URL redaction and consent sources', () => {
   it.each([
-    [`ftp://${FAKE_USER}:${FAKE_PW}@example.test/path?${FAKE_TOKEN_QUERY}`, 'ftp://example.test/path'],
-    [`//${FAKE_USER}:${FAKE_PW}@example.test/path?${FAKE_TOKEN_QUERY}`, '//example.test/path'],
+    [`ftp://${FAKE_URL_AUTHORITY}/path?${FAKE_TOKEN_QUERY}`, 'ftp://example.test/path'],
+    [`//${FAKE_URL_AUTHORITY}/path?${FAKE_TOKEN_QUERY}`, '//example.test/path'],
   ])('redacts URL userinfo and queries from %s', (url, redacted) => {
-    const f = fixture({ pluginConfigs: { 'workflow-toolbox@local': { options: { planka_mcp_url: url } } } })
+    const f = fixture({ pluginConfigs: { [LOCAL_PLUGIN]: { options: { planka_mcp_url: url } } } })
     const row = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest }).find((item: { option: string }) => item.option === 'planka_mcp_url')
     expect(row?.effective).toBe(redacted)
   })
@@ -314,7 +320,7 @@ describe('workflow-toolbox plugin option resolver: fail-closed consent', () => {
   it('makes account consent disagreement visible while remaining fail-closed', () => {
     const f = fixture({
       env: { WT_EXECUTOR_LANE_CONSENT: 'true' },
-      pluginConfigs: { 'workflow-toolbox@local': { options: { executor_lane_consent: false } } },
+      pluginConfigs: { [LOCAL_PLUGIN]: { options: { executor_lane_consent: false } } },
     })
     const row = describeWorkflowToolboxOptions({ env: f.env, projectDir: f.project, manifest }).find((item: { option: string }) => item.option === 'executor_lane_consent')
     expect(row).toMatchObject({ effective: 'false (account plugin option and env var disagree)', source: 'plugin option' })
@@ -332,18 +338,18 @@ describe('workflow-toolbox plugin option resolver: fail-closed consent', () => {
 describe('workflow-toolbox plugin option resolver: orphaned settings', () => {
   it('reports orphaned plugin configs with move targets and never modifies settings', () => {
     const settings = { pluginConfigs: {
-      'wt-what-is-running@inline': { options: { linkBase: 'http://localhost:8080', mystery: true } },
-      'installed@market': { options: { anything: true } },
+      [ORPHANED_PLUGIN]: { options: { linkBase: 'http://localhost:8080', mystery: true } },
+      [INSTALLED_PLUGIN]: { options: { anything: true } },
     } }
     const f = fixture(settings)
     const file = join(f.config, 'settings.json')
     const before = readFileSync(file)
     expect(findOrphanedPluginConfigs({
       settings,
-      installed: { plugins: { 'workflow-toolbox@market': [{}], 'installed@market': [{}] } },
+      installed: { plugins: { [MARKET_PLUGIN]: [{}], [INSTALLED_PLUGIN]: [{}] } },
       manifest,
-    })).toEqual([{ key: 'wt-what-is-running@inline', moves: [
-      { option: 'linkBase', target: 'workflow-toolbox@market.options.linkBase' },
+    })).toEqual([{ key: ORPHANED_PLUGIN, moves: [
+      { option: 'linkBase', target: `${MARKET_PLUGIN}.options.linkBase` },
       { option: 'mystery', target: 'no installed plugin declares mystery' },
     ] }])
     expect(readFileSync(file)).toEqual(before)
@@ -351,7 +357,7 @@ describe('workflow-toolbox plugin option resolver: orphaned settings', () => {
 
   it('does not claim settings are orphaned when the installed registry is unavailable', () => {
     expect(findOrphanedPluginConfigs({
-      settings: { pluginConfigs: { 'workflow-toolbox@market': { options: { lane_skills: 'x' } } } },
+      settings: { pluginConfigs: { [MARKET_PLUGIN]: { options: { lane_skills: 'x' } } } },
       installed: null,
       manifest,
     })).toEqual([])

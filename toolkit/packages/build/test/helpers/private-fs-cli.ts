@@ -1,0 +1,79 @@
+import * as fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './module-sandbox.js'
+// @ts-expect-error shared runtime clock has no declarations
+import { fixedDate } from './unit-host-clock.mjs'
+
+type Environment = Record<string, string | undefined>
+type Options = { input?: string; env?: Environment; encoding?: string }
+const instant = 1_797_120_000_000
+const roots = new Set<string>()
+const repository = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/[\\/]$/, '')
+
+export function mkdtempSync(prefix: string) {
+  const root = fs.mkdtempSync(prefix)
+  roots.add(root)
+  return root
+}
+
+function privateFilesystem() {
+  const adapter = { ...fs }
+  for (const method of ['readFileSync', 'writeFileSync', 'appendFileSync', 'existsSync', 'statSync', 'lstatSync', 'readdirSync', 'realpathSync', 'openSync', 'mkdirSync', 'rmSync', 'copyFileSync', 'renameSync'] as const) {
+    const operation = fs[method]
+    Object.assign(adapter, { [method]: (file: unknown, ...args: unknown[]) => {
+      const path = typeof file === 'string' ? resolve(file) : ''
+      if (path && ![repository, ...roots].some((root) => path === root || path.startsWith(`${root}${sep}`))) {
+        if (method === 'existsSync') return false
+        throw Object.assign(new Error(`ENOENT: private fixture has no ${String(file)}`), { code: 'ENOENT' })
+      }
+      return Reflect.apply(operation, fs, [file, ...args])
+    } })
+  }
+  return adapter
+}
+
+/** Execute the original entry and all its imports, with real files in caller-owned roots. */
+export function privateRuntime(home: string, env: Environment = {}, input = '', args: string[] = []) {
+  let stdout = '', stderr = '', status = 0
+  let now = instant
+  const exit = new Error('private CLI exit')
+  const process = { env, argv: ['node', ...args], execPath: 'node', pid: 42, ppid: 1, platform: 'linux',
+    cwd: () => home, getuid: () => 1000, on: () => {},
+    stdout: { write: (text: string) => { stdout += text; return true } },
+    stderr: { write: (text: string) => { stderr += text; return true } },
+    get exitCode() { return status }, set exitCode(value: number) { status = value },
+    exit: (code: number) => { status = code; throw exit } }
+  const unavailable = () => { throw new Error('unexpected external dependency') }
+  const spawnSync = (binary: string, argv: string[], options: Options) => {
+    if (binary !== 'node' || !['wt-memory-index-check.mjs', 'wt-check-observer-pairing.mjs'].includes(basename(argv[0]!))) unavailable()
+    return runPrivateCli(binary, argv, { ...options, env })
+  }
+  const files = privateFilesystem()
+  const sandbox = moduleSandbox({ 'node:fs': { ...files, readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) =>
+    file === 0 ? input : Reflect.apply(files.readFileSync, files, [file, ...rest]),
+  writeSync: (fd: number, text: string) => { if (fd === 1) stdout += text; else if (fd === 2) stderr += text; else throw new Error('unexpected output descriptor'); return Buffer.byteLength(text) } },
+  'node:os': { homedir: () => env.HOME || home, tmpdir },
+  'node:child_process': { spawnSync, spawn: unavailable, exec: unavailable, execSync: unavailable, execFile: unavailable, execFileSync: unavailable, fork: unavailable } },
+  { process, JSON, Date: fixedDate(() => now), performance: { now: () => now },
+    Atomics: { wait: (_array: unknown, _index: number, _value: number, ms: number) => { now += ms; return 'timed-out' } }, SharedArrayBuffer, Int32Array,
+    console: { log: (...text: unknown[]) => { stdout += `${text.join(' ')}\n` }, error: (...text: unknown[]) => { stderr += `${text.join(' ')}\n` } } })
+  return { load: sandbox.load, execute(file: string) {
+    try { sandbox.load(file) } catch (error) { if (error !== exit) throw error }
+    return { stdout, stderr, status, signal: null }
+  } }
+}
+
+export function runPrivateCli(binary: string, argv: string[], options: Options = {}) {
+  if (binary !== 'node' || options.encoding !== 'utf8') throw new Error('expected node entry with utf8 output')
+  const home = mkdtempSync(join(tmpdir(), 'wt-private-cli-'))
+  try { return privateRuntime(home, options.env, options.input, argv).execute(argv[0]!) }
+  finally { fs.rmSync(home, { recursive: true, force: true }) }
+}
+
+export function execPrivateCli(binary: string, argv: string[], options: Options) {
+  const result = runPrivateCli(binary, argv, options)
+  if (result.status) throw Object.assign(new Error(`CLI exited ${result.status}`), result)
+  return result.stdout
+}

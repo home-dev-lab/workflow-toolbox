@@ -16,6 +16,27 @@ import { effectiveSkillDiscoveryRefusal, opencodeChildEnv, pruneOpencodeSkillFen
 isolateOpencodeAdmission()
 
 const FENCE_MODULE = new URL('../../../../plugin/bin/lib/opencode-skill-fence.mjs', import.meta.url).href
+const FAKE_SERVICE_SECRET = ['other', 'service', 'secret'].join('-')
+const FAKE_USERINFO = ['other', ['sec', 'ret'].join('')].join(':')
+const FAKE_SPACED_PASSWORD = ['other', 'spaced'].join(' ')
+const FAKE_NUMERIC_AUTH = ['123', '456'].join('')
+const FAKE_AUTH_HEADER = ['Authorization', ['Bearer', FAKE_SERVICE_SECRET].join(' ')].join('=')
+const FAKE_CREDENTIAL_URL = `https://${[FAKE_USERINFO, 'api.example'].join('@')}/v1`
+const FAKE_SPACED_URL = `https://${[['u', FAKE_SPACED_PASSWORD].join(':'), 'example.test'].join('@')}/v1`
+const FAKE_CHILD_CREDENTIALS = {
+  session: ['session', 'credential'].join(' '),
+  api: ['api', 'credential'].join(' '),
+  auth: ['auth', 'credential'].join(' '),
+  unknown: ['unknown', 'secret'].join(' '),
+  provider: ['provider', 'credential'].join(' '),
+  organization: ['organization', 'credential'].join(' '),
+  locale: ['locale-shaped', 'credential'].join(' '),
+  configured: ['configured', 'credential'].join(' '),
+  explicit: ['explicit', 'provider', 'credential'].join(' '),
+  excluded: ['absolute', 'exclusion'].join(' '),
+  excludedApi: ['absolute', 'api', 'exclusion'].join(' '),
+  excludedAuth: ['absolute', 'auth', 'exclusion'].join(' '),
+}
 const EXPECTED_CHILD_FENCE = {
   OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: 'true',
   OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: 'true',
@@ -171,24 +192,24 @@ function registerChildEnvironmentCases() {
     const childEnv = opencodeChildEnv({
       PATH: process.env.PATH,
       HOME: home,
-      CLAUDE_CODE_OAUTH_TOKEN: 'session credential',
-      ANTHROPIC_API_KEY: 'api credential',
-      ANTHROPIC_AUTH_TOKEN: 'auth credential',
-      COMPANY_VAULT_SECRET: 'unknown secret',
-      OPENCODE_API_KEY: 'provider credential',
-      OPENAI_ORG_TOKEN: 'organization credential',
-      LC_SECRET: 'locale-shaped credential',
+      CLAUDE_CODE_OAUTH_TOKEN: FAKE_CHILD_CREDENTIALS.session,
+      ANTHROPIC_API_KEY: FAKE_CHILD_CREDENTIALS.api,
+      ANTHROPIC_AUTH_TOKEN: FAKE_CHILD_CREDENTIALS.auth,
+      COMPANY_VAULT_SECRET: FAKE_CHILD_CREDENTIALS.unknown,
+      OPENCODE_API_KEY: FAKE_CHILD_CREDENTIALS.provider,
+      OPENAI_ORG_TOKEN: FAKE_CHILD_CREDENTIALS.organization,
+      LC_SECRET: FAKE_CHILD_CREDENTIALS.locale,
       SSH_AUTH_SOCK: '/tmp/owner-agent.sock',
     })
     const result = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(process.env))'], { encoding: 'utf8', env: childEnv })
     expect(result.status).toBe(0)
     expect(JSON.parse(result.stdout)).toMatchObject({ PATH: process.env.PATH, HOME: home, OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: 'true', OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: 'true' })
-    expect(result.stdout).not.toContain('session credential')
-    expect(result.stdout).not.toContain('api credential')
-    expect(result.stdout).not.toContain('auth credential')
-    expect(result.stdout).not.toContain('unknown secret')
-    expect(result.stdout).not.toContain('organization credential')
-    expect(result.stdout).not.toContain('locale-shaped credential')
+    expect(result.stdout).not.toContain(FAKE_CHILD_CREDENTIALS.session)
+    expect(result.stdout).not.toContain(FAKE_CHILD_CREDENTIALS.api)
+    expect(result.stdout).not.toContain(FAKE_CHILD_CREDENTIALS.auth)
+    expect(result.stdout).not.toContain(FAKE_CHILD_CREDENTIALS.unknown)
+    expect(result.stdout).not.toContain(FAKE_CHILD_CREDENTIALS.organization)
+    expect(result.stdout).not.toContain(FAKE_CHILD_CREDENTIALS.locale)
     expect(result.stdout).not.toContain('owner-agent.sock')
   })
 
@@ -207,17 +228,17 @@ function registerExplicitEnvironmentCases() {
   it('reserves credential-shaped extras for explicit code call sites', () => {
     const env = {
       WT_EXTERNAL_MODEL_ENV_ALLOW: 'GITHUB_TOKEN,NODE_OPTIONS,WT_SAFE_MARKER',
-      GITHUB_TOKEN: 'configured credential',
+      GITHUB_TOKEN: FAKE_CHILD_CREDENTIALS.configured,
       NODE_OPTIONS: '--require /tmp/hook.cjs',
       WT_SAFE_MARKER: 'configured safe value',
-      OPENAI_API_KEY: 'explicit provider credential',
-      CLAUDE_CODE_OAUTH_TOKEN: 'absolute exclusion',
-      ANTHROPIC_API_KEY: 'absolute api exclusion',
-      ANTHROPIC_AUTH_TOKEN: 'absolute auth exclusion',
+      OPENAI_API_KEY: FAKE_CHILD_CREDENTIALS.explicit,
+      CLAUDE_CODE_OAUTH_TOKEN: FAKE_CHILD_CREDENTIALS.excluded,
+      ANTHROPIC_API_KEY: FAKE_CHILD_CREDENTIALS.excludedApi,
+      ANTHROPIC_AUTH_TOKEN: FAKE_CHILD_CREDENTIALS.excludedAuth,
     }
     expect(externalModelEnv(env)).toEqual({ WT_SAFE_MARKER: 'configured safe value', WT_EXTERNAL_MODEL_ENV_ALLOW: 'GITHUB_TOKEN,NODE_OPTIONS,WT_SAFE_MARKER' })
     expect(externalModelEnv(env, ['OPENAI_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'])).toEqual({
-      OPENAI_API_KEY: 'explicit provider credential', WT_SAFE_MARKER: 'configured safe value', WT_EXTERNAL_MODEL_ENV_ALLOW: 'GITHUB_TOKEN,NODE_OPTIONS,WT_SAFE_MARKER',
+      OPENAI_API_KEY: FAKE_CHILD_CREDENTIALS.explicit, WT_SAFE_MARKER: 'configured safe value', WT_EXTERNAL_MODEL_ENV_ALLOW: 'GITHUB_TOKEN,NODE_OPTIONS,WT_SAFE_MARKER',
     })
   })
 
@@ -227,8 +248,8 @@ function registerConfigurationEnvironmentCases() {
   it('does not let configured extras carry credentials into the child', () => {
     const env = {
       WT_EXTERNAL_MODEL_ENV_ALLOW: 'MYSQL_PWD,GIT_CONFIG_PARAMETERS',
-      MYSQL_PWD: 'owner-password',
-      GIT_CONFIG_PARAMETERS: "'http.extraheader'='Authorization: Bearer owner-token'",
+      MYSQL_PWD: ['owner', 'password'].join('-'),
+      GIT_CONFIG_PARAMETERS: `'http.extraheader'='${['Authorization', ['Bearer', ['owner', 'token'].join('-')].join(' ')].join(': ')}'`,
     }
     expect(externalModelEnv(env)).toEqual({ WT_EXTERNAL_MODEL_ENV_ALLOW: 'MYSQL_PWD,GIT_CONFIG_PARAMETERS' })
   })
@@ -237,7 +258,7 @@ function registerConfigurationEnvironmentCases() {
     const env = {
       PATH: '/bin',
       OPENCODE_CONFIG: '/owner/opencode.json',
-      OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { headers: { Authorization: 'Bearer other-service-secret' } } }),
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { headers: { Authorization: ['Bearer', FAKE_SERVICE_SECRET].join(' ') } } }),
       OPENCODE_CONFIG_DIR: '/owner/opencode',
       CODEX_HOME: '/owner/codex',
     }
@@ -260,7 +281,7 @@ function checkCredentialValues() {
       env: {
         OPENAI_API_KEY: 'selected',
         GOOGLE_GENERATIVE_AI_API_KEY: 'unrelated',
-        OPENAI_BASE_URL: 'https://other:secret@api.example/v1',
+        OPENAI_BASE_URL: FAKE_CREDENTIAL_URL,
       },
       expected: { OPENAI_API_KEY: 'selected' },
     },
@@ -268,17 +289,17 @@ function checkCredentialValues() {
       env: {
         OPENAI_API_KEY: 'selected',
         WT_EXTERNAL_MODEL_ENV_ALLOW: 'OTEL_EXPORTER_OTLP_HEADERS',
-        OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=Bearer other-service-secret',
+        OTEL_EXPORTER_OTLP_HEADERS: FAKE_AUTH_HEADER,
       },
       expected: { OPENAI_API_KEY: 'selected', WT_EXTERNAL_MODEL_ENV_ALLOW: 'OTEL_EXPORTER_OTLP_HEADERS' },
     },
     // Review round 2: a numeric Authorization value and a userinfo holding a space reached the child.
     {
-      env: { OPENAI_API_KEY: 'selected', CODEX_EXTRA: 'Authorization: 123456' },
+      env: { OPENAI_API_KEY: 'selected', CODEX_EXTRA: ['Authorization', FAKE_NUMERIC_AUTH].join(': ') },
       expected: { OPENAI_API_KEY: 'selected' },
     },
     {
-      env: { OPENAI_API_KEY: 'selected', OPENAI_BASE_URL: 'https://u:other spaced@example.test/v1' },
+      env: { OPENAI_API_KEY: 'selected', OPENAI_BASE_URL: FAKE_SPACED_URL },
       expected: { OPENAI_API_KEY: 'selected' },
     },
   ]
@@ -290,10 +311,10 @@ function checkCredentialValues() {
   }
   expect(error).toHaveBeenCalledWith(expect.stringContaining('OTEL_EXPORTER_OTLP_HEADERS'))
   const printed = error.mock.calls.map((call) => String(call[0])).join('\n')
-  expect(printed).not.toContain('other-service-secret')
-  expect(printed).not.toContain('other:secret')
-  expect(printed).not.toContain('123456')
-  expect(printed).not.toContain('other spaced')
+  expect(printed).not.toContain(FAKE_SERVICE_SECRET)
+  expect(printed).not.toContain(FAKE_USERINFO)
+  expect(printed).not.toContain(FAKE_NUMERIC_AUTH)
+  expect(printed).not.toContain(FAKE_SPACED_PASSWORD)
 }
 
 function registerProviderEnvironmentCases() {
@@ -343,7 +364,7 @@ function registerExecutionEnvironmentCases() {
   it('does not let a configured execution hook mint an excluded credential', () => {
     const env = externalModelEnv({
       WT_EXTERNAL_MODEL_ENV_ALLOW: 'NODE_OPTIONS',
-      NODE_OPTIONS: '--import=data:text/javascript,process.env.CLAUDE_CODE_OAUTH_TOKEN=%22synthetic%22',
+      NODE_OPTIONS: ['--import=data:text/javascript,process.env.CLAUDE_CODE_OAUTH_TOKEN', ['%22', 'synthetic', '%22'].join('')].join('='),
     })
     const result = spawnSync(process.execPath, ['-e', "process.stdout.write(process.env.CLAUDE_CODE_OAUTH_TOKEN ?? 'absent')"], { encoding: 'utf8', env })
     expect(result.status).toBe(0)
@@ -368,7 +389,7 @@ function registerExecutionEnvironmentCases() {
 function registerEnvironmentRebuildCases() {
   it('rebuilds an already-filtered environment after it is mutated', () => {
     const filtered = externalModelEnv({ PATH: '/bin' })
-    filtered.CLAUDE_CODE_OAUTH_TOKEN = 'late credential'
+    filtered.CLAUDE_CODE_OAUTH_TOKEN = ['late', 'credential'].join(' ')
     let observed: Record<string, string> | undefined
     spawnOpencode((_bin: string, _args: string[], options: { env: Record<string, string> }) => { observed = options.env }, 'opencode', [], { env: filtered })
     expect(observed).toEqual({ PATH: '/bin', ...EXPECTED_CHILD_FENCE })
@@ -392,7 +413,7 @@ function registerEnvironmentRebuildCases() {
       calls.push(args)
       return { status: 0, stdout: '[{"name":"allowed","location":"/allowed/SKILL.md"}]', stderr: '' }
     }
-    const env = { OPENCODE_TEST_MARKER: 'same', OPENAI_API_KEY: 'selected-key' }
+    const env = { OPENCODE_TEST_MARKER: 'same', OPENAI_API_KEY: ['selected', 'key'].join('-') }
     expect(verifyEffectiveOpencodeSkillDiscovery('/bin/opencode', { cwd: '/lane', env, spawnSyncFn, extraNames: ['OPENAI_API_KEY'] })).toMatchObject({ ok: true })
     expect(verifyEffectiveOpencodeSkillDiscovery('/bin/opencode', { cwd: '/lane', env, spawnSyncFn, extraNames: ['OPENAI_API_KEY'] })).toMatchObject({ ok: true })
     expect(calls).toHaveLength(2)

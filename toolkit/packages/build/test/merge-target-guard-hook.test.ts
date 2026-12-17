@@ -1,5 +1,5 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { runPrivateCli as spawnSync, mkdtempSync } from './helpers/private-fs-cli.js'
+import { readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-merge-target-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const process = { execPath: 'node', env: {} }
 
 function run(command: string, extraEnv: NodeJS.ProcessEnv = {}) {
   const journalDir = mkdtempSync(join(tmpdir(), 'wt-merge-target-journal-'))

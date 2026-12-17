@@ -1,5 +1,5 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
+import { runPrivateCli as spawnSync, mkdtempSync } from './helpers/private-fs-cli.js'
+import { mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-missing-package-script-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const process = { execPath: 'node', env: {} }
 
 function run(command: string, cwd: string, extraEnv: Record<string, string> = {}, agentId?: string) {
   const journalDir = mkdtempSync(join(tmpdir(), 'wt-missing-script-journal-'))
