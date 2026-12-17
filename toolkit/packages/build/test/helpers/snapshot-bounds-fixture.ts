@@ -20,6 +20,12 @@ export function snapshotBoundsFixture() {
   }
   const modules = { 'node:fs': fs, 'node:fs/promises': memory.promises, 'node:child_process': { spawn },
     'node:os': { tmpdir: () => fixtureRoot, homedir: () => join(fixtureRoot, 'home') }, 'node:perf_hooks': { performance: { now: () => 0 } } }
+  modules['node:fs/promises'] = { ...memory.promises, lstat: (async (file, ...args) => {
+    if (basename(String(file)) === '.git' && !fixtureKey(String(file)).startsWith(`${fixtureKey(fixtureRoot)}/`)) {
+      throw Object.assign(new Error('fixture ancestor has no Git marker'), { code: 'ENOENT' })
+    }
+    return memory.promises.lstat(file, ...args)
+  }) as typeof memory.promises.lstat }
   const process = { env: {}, platform: globalThis.process.platform, cwd: () => fixtureRoot, on: () => {}, once: () => {}, removeListener: () => {} }
   const globals = { process, console, AbortController, AbortSignal, queueMicrotask,
     setTimeout: (fn: () => void) => { timers.set(++serial, fn); return serial }, clearTimeout: (id: number) => timers.delete(id) }

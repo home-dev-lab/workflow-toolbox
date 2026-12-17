@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import * as fs from 'node:fs'
-import { join, resolve } from 'node:path'
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { join, relative, resolve } from 'node:path'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { privateFiles } from './helpers/private-files.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const storage = privateFiles('broker-ownership')
 let ticks = 100_000
 const clock = { now: () => ticks++ }
+beforeEach(() => { ticks = 100_000 })
 const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { tmpdir: () => storage.root } }, {
   process: { env: {}, platform: 'linux' }, Date: clock,
   Atomics: { wait: (_array: unknown, _index: number, _value: number, milliseconds: number) => { ticks += milliseconds } },
@@ -550,4 +551,38 @@ describe('second-opinion Codex broker ownership', () => {
     ownership.capture(2125)
     expect(ownership.stop()).toEqual(['app-server cleanup unavailable: broker not captured; process discovery unavailable on this platform'])
   })
+})
+
+it('keeps the default clock, pause and removal inside the private ownership fixture', () => {
+  const calls: string[] = []
+  let processes = [companion(2125), broker(2132, 2125)]
+  const ownership = createCodexBrokerOwnership({
+    readProcessSnapshot: () => ({ supported: true, processes }),
+    endProcessFamily: (pid: number) => { calls.push(`term:${pid}`); return { status: 'ended' } },
+    forceEndProcessFamily: (pid: number) => { calls.push(`kill:${pid}`); processes = []; return { status: 'ended' } },
+  }, {})
+  const root = ownership.env.CLAUDE_PLUGIN_DATA
+  roots.push(root)
+  expect(relative(storage.root, root)).toMatch(/^wt-second-opinion-codex-[A-Za-z0-9]+$/)
+  expect(ownership.capture(2125)).toBe(2132)
+  const beforeStop = ticks
+  expect(ownership.stop()).toEqual(['force-stopped broker/app-server process family pid 2132 started by this call'])
+  expect(ticks - beforeStop).toBeGreaterThanOrEqual(750)
+  expect(calls).toEqual(['term:2132', 'kill:2132'])
+  expect(existsSync(root)).toBe(false)
+})
+
+it('orders private state using the default clock when no companion snapshot exists', () => {
+  let processes = [broker(2132, 1)]
+  const ownership = createCodexBrokerOwnership({
+    readProcessSnapshot: () => ({ supported: true, processes }),
+    endProcessFamily: () => { processes = []; return { status: 'ended' } },
+    forceEndProcessFamily: vi.fn(),
+  }, {})
+  const root = ownership.env.CLAUDE_PLUGIN_DATA
+  roots.push(root)
+  mkdirSync(join(root, 'state', 'workspace'), { recursive: true })
+  writeFileSync(join(root, 'state', 'workspace', 'broker.json'), '{"pid":2132}')
+  expect(ownership.stop()).toEqual(['stopped broker/app-server process family pid 2132 started by this call'])
+  expect(existsSync(root)).toBe(false)
 })

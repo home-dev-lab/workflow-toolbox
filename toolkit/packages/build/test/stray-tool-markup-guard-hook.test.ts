@@ -4,20 +4,17 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
-import { hookSandbox } from './helpers/hook-sandbox.js'
 
 const HOOK_SPAWN_TIMEOUT_MS = 30_000
 const process: { execPath: string; env: Record<string, string | undefined> } = { execPath: 'node', env: {} }
 const messages = new Map<string, string | null>()
 it('delivers the exact Write warning and receipt through a virtual stdin entry', () => {
-  const f = hookSandbox()
-  const result = f.run('wt-stray-tool-markup-guard-hook.mjs', {
+  const result = run({
     hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { content: '</content>', file_path: 'fixture.md' },
-  }, { WT_GUARD_MODE: 'enforce', WT_GUARD_JOURNAL_TEST_ORIGIN: '1' })
+  })
   expect(result.status).toBe(0)
   expect(JSON.parse(result.stdout).hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', additionalContext: expect.stringContaining('line 1 of the file (content-close)') })
-  const entries = f.fs.readdirSync('/fixture/journal').flatMap(name => String(f.fs.readFileSync(join('/fixture/journal', String(name)), 'utf8')).trim().split('\n').map(line => JSON.parse(line)))
-  expect(entries).toEqual([expect.objectContaining({ decision: 'warned', class: 'stray-tool-markup', evidence: expect.objectContaining({ lines: '1' }) })])
+  expect(result.entries).toEqual([expect.objectContaining({ decision: 'warned', class: 'stray-tool-markup', evidence: expect.objectContaining({ lines: '1' }) })])
 })
 beforeEach(() => { messages.clear() })
 
@@ -336,4 +333,22 @@ it('registers both events with bounded timeouts and stays out of fail-closed SDK
     expect(entries[0]).toMatchObject({ matcher, hooks: [{ type: 'command', timeout: 5 }] })
   }
   expect(readFileSync(join(ROOT, 'plugin/bin/lib/sdk-role-profile.mjs'), 'utf8')).not.toContain('wt-stray-tool-markup-guard-hook.mjs')
+})
+
+it.each([119, 120, 121])('checks a dirty stored message at the exact age boundary %i', age => {
+  const dir = scratch()
+  const journal = join(scratch(), 'journal')
+  const runner = (command: string, args: string[], options: unknown) => {
+    expect(command).toBe('git')
+    expect(args).toEqual(['-C', dir, 'log', '-1', '--format=%ct%x00%B'])
+    expect(options).toEqual({ encoding: 'utf8', timeout: 3000 })
+    return { status: 0, stdout: `${1797120000 - age}\0</content>` }
+  }
+  const result = executeHook(JSON.stringify(bash(dir, 'git commit -m text')), {
+    HOME: dir, CLAUDE_CONFIG_DIR: dir, WT_GUARD_JOURNAL_DIR: journal,
+    WT_GUARD_MODE: 'enforce', WT_GUARD_JOURNAL_NOW: '2026-12-12T00:00:00.000Z',
+  }, runner)
+  expect(result.status).toBe(0)
+  if (age === 121) expect(result.stdout).toBe('')
+  else expect(context(result.stdout)).toContain(`the HEAD commit in ${dir} (committed within the last 120 s)`)
 })

@@ -362,3 +362,26 @@ it('waits for Git close, rather than exit, on the successful collection path', a
     vi.useRealTimers()
   }
 })
+
+it.each([19, 20, 21])('counts UTF-8 bytes at the exact private-file limit %i', async maxBytes => {
+  const f = fixture()
+  writeFileSync(join(f.repo, 'source.txt'), 'λ'.repeat(10))
+  const operation = withSecondOpinionSnapshot({ ...f, snapshotOptions: { limits: { maxBytes } } }, async ({ repo }: { repo: string }) => {
+    expect(readFileSync(join(repo, 'source.txt'), 'utf8')).toBe('λλλλλλλλλλ')
+  })
+  if (maxBytes === 19) await expect(operation).rejects.toThrow('SNAPSHOT_BYTE_LIMIT: 19 bytes')
+  else await expect(operation).resolves.toBeUndefined()
+})
+
+it('uses native filesystem errors rather than inventing a missing-parent write result', () => {
+  const f = fixture()
+  expect(() => writeFileSync(join(f.repo, 'missing', 'child'), 'data')).toThrow(expect.objectContaining({ code: 'ENOENT' }))
+  expect(readFileSync(join(f.repo, 'source.txt'), 'utf8')).toBe('synthetic source')
+})
+
+it('refuses ancestor Git-marker reads outside the private fixture before native IO', async () => {
+  const f = fixture()
+  writeFileSync(join(f.repo, '.git'), 'gitdir: missing-private-worktree')
+  await expect(withSecondOpinionSnapshot(f, () => {})).rejects.toThrow('SNAPSHOT_GIT_FAILED:')
+  await expect(withSecondOpinionSnapshot(fixture(), () => {})).resolves.toBeUndefined()
+})
