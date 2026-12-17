@@ -1,10 +1,9 @@
-import { spawnSync } from 'node:child_process'
+import { privateAdoptCli as spawnSync, privateAdoptEnv as sealedPluginCliEnv } from './helpers/private-adopt-cli.js'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SOURCE_SCRIPT = join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')

@@ -1,8 +1,11 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
+// @ts-expect-error Existing loader runs unchanged plugin entries with explicit host doubles.
+import { pluginContext } from '../../../test-support/in-process-plugin.mjs'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { checkSignatures } from '../../../../plugin/bin/lib/commit-signature-core.mjs'
@@ -13,6 +16,7 @@ const HOOK = join(REPO_ROOT, 'plugin/bin/wt-check-commit-signatures-hook.mjs')
 const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 const PILOT_TEMPLATE = join(REPO_ROOT, 'plugin/agent-templates/pilot.md')
 const PILOT_LAUNCH = join(REPO_ROOT, 'plugin/launch-agents/agents/pilot.md')
+const process = { platform: 'linux', execPath: '/virtual/node' }
 
 const roots: string[] = []
 afterEach(() => {
@@ -105,15 +109,50 @@ function makeFakeGitEnv(tag: string, vars: Record<string, string | undefined> = 
   return {
     repo,
     env: {
-      ...process.env,
-      PATH: `${bin}${delimiter}${process.env.PATH || ''}`,
+      HOME: join(root, 'home'),
+      CLAUDE_CONFIG_DIR: join(root, 'config'),
       ...vars,
     },
   }
 }
 
 function runCli(args: string[], env: NodeJS.ProcessEnv) {
-  return spawnSync('node', [CLI, ...args], { encoding: 'utf8', env })
+  return executeEntry(CLI, args, env)
+}
+
+function fakeGit(args: string[], env: NodeJS.ProcessEnv) {
+  expect(args[0]).toBe('-C')
+  expect(typeof args[1]).toBe('string')
+  return inProcessCli(pathToFileURL(join(env.HOME!, '..', 'bin/git')), {
+    source: FAKE_GIT_SHIM, args, env, modules: { 'node:fs': fs },
+  })
+}
+
+function executeEntry(entry: string, args: string[], env: NodeJS.ProcessEnv, input = ''): { status: number; stdout: string; stderr: string } {
+  const context = pluginContext({ entry, args, env, input, cwd: join(env.HOME!, '..'), realFilesystem: true, fs })
+  context.globals.console.error = (line: string) => context.process.stderr.write(line + '\n')
+  context.cache.set(join(REPO_ROOT, 'plugin/bin/lib/host/signature-exception-io.mjs'), {
+    signatureCommand: (command: string, argv: string[]) => {
+      expect(command).toBe('git')
+      return fakeGit(argv, env)
+    },
+  })
+  context.spawn = (command: string, argv: string[], options: { encoding: string; timeout?: number }) => {
+    if (command === 'git') {
+      expect(options).toEqual(options.timeout === undefined ? { encoding: 'utf8' } : { encoding: 'utf8', timeout: 5000 })
+      return fakeGit(argv, env)
+    }
+    expect(command).toBe('/virtual/node')
+    expect(argv[0]).toBe(CLI)
+    expect(options).toEqual({ encoding: 'utf8', timeout: 15000 })
+    return executeEntry(CLI, argv.slice(1), env)
+  }
+  try { context.load(pathToFileURL(entry).href) }
+  catch (error) {
+    if (!(error && typeof error === 'object' && 'virtualExit' in error)) throw error
+    context.process.exitCode = error.virtualExit
+  }
+  return { ...context.output, status: context.process.exitCode }
 }
 
 // The traced `git log` excludes only the target remote, and the range sits after `--end-of-options`.
@@ -128,11 +167,7 @@ function expectPublicScopedLog(trace: string) {
 }
 
 function runHook(payload: unknown, env: NodeJS.ProcessEnv) {
-  return spawnSync('node', [HOOK], {
-    input: JSON.stringify(payload),
-    encoding: 'utf8',
-    env,
-  })
+  return executeEntry(HOOK, [], env, JSON.stringify(payload))
 }
 
 describe('commit-signature-core', () => {

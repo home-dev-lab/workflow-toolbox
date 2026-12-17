@@ -1,16 +1,13 @@
-// adopt-changelog-span-cli.test.ts — CLI-level lock for the `adopt --check` changelog
-// span (card 1836356654). Drives the REAL install.mjs as a child process, the same
-// technique as adopt-installer.test.ts, so this exercises the wiring — not just the pure
-// changelogSpan() function adopt-changelog-span.test.ts already locks.
+// Execute the complete installer entry with private process and clock inputs,
+// retaining real filesystem semantics and committed changelog content.
 
-import { spawnSync } from 'node:child_process'
+import { privateAdoptCli as spawnSync, privateAdoptEnv as sealedPluginCliEnv } from './helpers/private-adopt-cli.js'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')
