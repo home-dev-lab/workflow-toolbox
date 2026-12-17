@@ -14,6 +14,12 @@ export function briefEvidenceLines(receipt, upper = false, noGateSectionReason =
   ]
 }
 
+// A child that printed `true` and then timed out, was killed or exited non-zero did not confirm anything.
+// A signalled child always reports `status: null`, so the status check covers signals too.
+function gitConfirmedWorktree(result) {
+  return !result.error && result.status === 0 && result.stdout.trim() === 'true'
+}
+
 export function checkGitWorktree(dir, effects) {
   const result = effects.spawnSync('git', [...HARDENED_GIT_CONFIG, '-C', dir, 'rev-parse', '--is-inside-work-tree'], {
     encoding: 'utf8',
@@ -23,7 +29,7 @@ export function checkGitWorktree(dir, effects) {
     effects.process.stderr.write(`wt-lane: git is unavailable; cannot verify --dir: ${dir}\n`)
     return false
   }
-  if (result.stdout.trim() !== 'true') {
+  if (!gitConfirmedWorktree(result)) {
     effects.process.stderr.write(`wt-lane: --dir is not inside a git work tree: ${dir}\n`)
     effects.process.stderr.write('wt-lane: expected a directory inside a git work tree.\n')
     effects.process.stderr.write(`wt-lane: remedy: git worktree add ${dir} <branch>, or pass --allow-no-git for a deliberate non-repo lane.\n`)

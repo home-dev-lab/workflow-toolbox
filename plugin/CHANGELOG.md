@@ -5,6 +5,12 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Fixed
+
+- The lane launcher's `--dir` check no longer accepts a Git child that printed `true` but then
+  timed out, was killed or exited non-zero: only a clean exit with status 0 confirms a work tree,
+  and the failure prints the usual "not inside a git work tree" remedy.
+
 ## [0.206.0] - 2026-12-15
 
 ### Added

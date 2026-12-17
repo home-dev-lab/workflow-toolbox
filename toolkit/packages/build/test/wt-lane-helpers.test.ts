@@ -91,6 +91,50 @@ function launcherWrapper(name: string, effects: Record<string, unknown>) {
   expect(declaration).toBeDefined()
   return runInNewContext(`(${declaration!.getText(launcherSource).replace(/^export /, '')})`, effects)
 }
+function launcherBindings() {
+  return launcherSource.statements.filter(ts.isImportDeclaration).flatMap(statement => {
+    const named = statement.importClause?.namedBindings
+    const module = (statement.moduleSpecifier as ts.StringLiteral).text
+    return named && ts.isNamedImports(named)
+      ? named.elements.map(element => ({ module, original: (element.propertyName ?? element.name).text, local: element.name.text })) : []
+  })
+}
+function launcherImports(module: string) {
+  return launcherBindings().filter(binding => binding.module === module).map(binding => [binding.original, binding.local])
+}
+function importsOfLocal(local: string) {
+  return launcherBindings().filter(binding => binding.local === local).map(binding => [binding.module, binding.original])
+}
+function launcherReexports() {
+  return launcherSource.statements.filter(ts.isExportDeclaration).flatMap(statement => {
+    if (!statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)) return []
+    if (!statement.exportClause || !ts.isNamedExports(statement.exportClause)) return []
+    const from = statement.moduleSpecifier.text
+    return statement.exportClause.elements.map(element => ({ name: element.name.text, original: (element.propertyName ?? element.name).text, from }))
+  })
+}
+function referencedOutsideModuleSyntax(name: string) {
+  let found = false
+  const visit = (node: ts.Node): void => {
+    if (found || ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return
+    if (ts.isIdentifier(node) && node.text === name) { found = true; return }
+    ts.forEachChild(node, visit)
+  }
+  visit(launcherSource)
+  return found
+}
+function forwardedEffects(wrapper: string) {
+  const delegate = launcherImports('./lib/lane-helpers.mjs').find(([original]) => original === wrapper)![1]
+  const names: string[] = []
+  const visit = (node: ts.Node): void => {
+    const call = ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === delegate
+    const effects = call ? node.arguments[node.arguments.length - 1] : undefined
+    if (effects && ts.isObjectLiteralExpression(effects)) names.push(...effects.properties.filter(ts.isShorthandPropertyAssignment).map(property => property.name.text))
+    ts.forEachChild(node, visit)
+  }
+  visit(launcherSource.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === wrapper)!)
+  return names
+}
 
 describe('public launcher helper wiring', () => {
   it('forwards Git effects and the requested directory', () => {
@@ -133,13 +177,7 @@ describe('public launcher helper namespace', () => {
     ['writeLaneStage', 'writeStage'],
     ['fallbackLauncherIdentity', 'launcherFallback'],
   ])('imports and exports the real %s binding', (name, local) => {
-    const bindings = launcherSource.statements.filter(ts.isImportDeclaration).flatMap(statement => {
-      if (!ts.isStringLiteral(statement.moduleSpecifier) || statement.moduleSpecifier.text !== './lib/lane-helpers.mjs') return []
-      const named = statement.importClause?.namedBindings
-      return named && ts.isNamedImports(named)
-        ? named.elements.map(element => [(element.propertyName ?? element.name).text, element.name.text]) : []
-    })
-    expect(bindings).toContainEqual([name, local])
+    expect(launcherImports('./lib/lane-helpers.mjs')).toContainEqual([name, local])
     const declaration = launcherSource.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name)
     expect(declaration && ts.isFunctionDeclaration(declaration) && declaration.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)).toBe(true)
   })
@@ -162,9 +200,50 @@ describe('public launcher identity and stderr wiring', () => {
   it('keeps successful Git checks silent on host stderr as well as injected stderr', () => {
     const host = vi.spyOn(globalThis.process.stderr, 'write').mockImplementation(() => true)
     const injected = vi.fn()
-    expect(checkWorktree('/requested', { spawnSync: () => ({ stdout: 'true\n' }), process: { env: {}, stderr: { write: injected } } })).toBe(true)
+    expect(checkWorktree('/requested', { spawnSync: () => ({ status: 0, signal: null, stdout: 'true\n' }), process: { env: {}, stderr: { write: injected } } })).toBe(true)
     expect(injected).not.toHaveBeenCalled()
     expect(host).not.toHaveBeenCalled()
+  })
+})
+
+describe('public launcher local bindings', () => {
+  it('binds locally every re-exported helper the launcher also calls', () => {
+    const called = launcherReexports().filter(entry => referencedOutsideModuleSyntax(entry.name))
+    expect(called.map(entry => entry.name)).toContain('briefEvidenceLines')
+    for (const entry of called) expect(launcherImports(entry.from)).toContainEqual([entry.original, entry.name])
+  })
+
+  it.each(['checkGitWorktree', 'writeLaneStage'])('binds each host effect %s forwards to the same-named Node export', wrapper => {
+    const effects = forwardedEffects(wrapper).filter(name => !(name in globalThis))
+    expect(effects.length).toBeGreaterThan(0)
+    for (const effect of effects) expect(importsOfLocal(effect)).toEqual([[expect.stringMatching(/^node:/), effect]])
+  })
+
+  it('forwards ordinary-write defaults when called without options', () => {
+    const delegate = vi.fn()
+    const effects = { mkdirSync: files.mkdirSync, appendFileSync: files.appendFileSync, readFileSync, writeFileSync, Date: Clock }
+    const wrapper = launcherWrapper('writeLaneStage', { writeStage: delegate, ...effects })
+    wrapper('/log', 'running')
+    expect(delegate).toHaveBeenCalledExactlyOnceWith('/log', 'running', { reset: false, runId: null, header: [] }, effects)
+  })
+})
+
+describe('Git worktree verdict from a child that did not succeed', () => {
+  const failure = (code: string) => Object.assign(new Error(`spawnSync git ${code}`), { code })
+  it.each([
+    ['timed out and was killed', { status: null, signal: 'SIGKILL', error: failure('ETIMEDOUT') }],
+    ['exited non-zero', { status: 1, signal: null }],
+    ['was killed by a signal', { status: null, signal: 'SIGTERM' }],
+    ['reported a non-ENOENT error', { status: 0, signal: null, error: failure('EPERM') }],
+  ])('refuses a child that printed true but %s, with the remedy', (_case, outcome) => {
+    const errors: string[] = []
+    const effects = { spawnSync: () => ({ stdout: 'true\n', stderr: '', ...outcome }), process: { env: {}, stderr: { write: (text: string) => errors.push(text) } } }
+    expect(checkWorktree('/requested', effects)).toBe(false)
+    expect(errors).toEqual([
+      'wt-lane: --dir is not inside a git work tree: /requested\n',
+      'wt-lane: expected a directory inside a git work tree.\n',
+      'wt-lane: remedy: git worktree add /requested <branch>, or pass --allow-no-git for a deliberate non-repo lane.\n',
+    ])
   })
 })
 
