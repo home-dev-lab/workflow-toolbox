@@ -1,17 +1,19 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
+// @ts-expect-error Existing loader supplies process, clock and process-enumeration doubles.
+import { pluginContext } from '../../../test-support/in-process-plugin.mjs'
+// @ts-expect-error Source evaluator preserves the exact lock-reader functions without loading unrelated host services.
+import { sourceFunctions } from '../../../test-support/source-functions.mjs'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-// @ts-expect-error -- plain ESM module without type declarations
-import { currentPidNamespace } from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
-// @ts-expect-error -- plain ESM module without type declarations
-import { lockParticipants } from '../../../../plugin/bin/lib/host/test-run-lock-host.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-concurrent-test-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const process = { pid: 4242, execPath: '/virtual/node', platform: 'linux', env: {} }
+const currentPidNamespace = () => 'pid:[1]'
 
 let journalDir: string
 let sandbox: string
@@ -21,6 +23,8 @@ beforeEach(() => {
   journalDir = mkdtempSync(join(tmpdir(), 'wt-concurrent-test-journal-'))
   sandbox = mkdtempSync(join(tmpdir(), 'wt-concurrent-test-sandbox-'))
   journalSeen = 0
+  writeFileSync(join(sandbox, 'package.json'), JSON.stringify({ scripts: { test: 'node scripts/with-suite-lease.mjs -- vitest run' } }))
+  injectedProcessListing('4242 1 sh sh\n999999 1 vitest vitest run\n999998 1 jest jest run\n')
 })
 
 afterEach(() => {
@@ -28,8 +32,7 @@ afterEach(() => {
   rmSync(sandbox, { recursive: true, force: true })
 })
 
-// This suite runs under the suite lease, which exports WT_SUITE_LEASE to every worker: a spawned hook
-// would otherwise read every start as an inherited lease.
+// Lease inheritance is a fixture input; it never comes from the test runner's environment.
 function hookEnv(env: NodeJS.ProcessEnv, keepLease = false) {
   const copy: NodeJS.ProcessEnv = { ...env, WT_GUARD_JOURNAL_DIR: journalDir }
   if (!keepLease) delete copy.WT_SUITE_LEASE
@@ -37,7 +40,8 @@ function hookEnv(env: NodeJS.ProcessEnv, keepLease = false) {
 }
 
 function run(command: string, env: NodeJS.ProcessEnv = process.env, executable = process.execPath, payload: Record<string, unknown> = {}, keepLease = false) {
-  const result = spawnSync(executable, [HOOK], {
+  expect(executable).toBe('/virtual/node')
+  const context = guardContext({
     input: JSON.stringify({
       hook_event_name: 'PreToolUse',
       tool_name: 'Bash',
@@ -45,9 +49,10 @@ function run(command: string, env: NodeJS.ProcessEnv = process.env, executable =
       tool_input: { command },
       ...payload,
     }),
-    encoding: 'utf8',
     env: hookEnv(env, keepLease),
   })
+  context.load(pathToFileURL(HOOK).href)
+  const result = { ...context.output, status: context.process.exitCode }
   const all = readdirSync(journalDir)
     .filter((file) => file.endsWith('.ndjson'))
     .flatMap((file) => readFileSync(join(journalDir, file), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)))
@@ -59,9 +64,59 @@ function run(command: string, env: NodeJS.ProcessEnv = process.env, executable =
 
 function injectedProcessListing(listing: string): NodeJS.ProcessEnv {
   const ps = join(journalDir, 'ps')
-  writeFileSync(ps, `#!/bin/sh\n${listing}\n`)
+  writeFileSync(ps, '#!/bin/sh\nexit 99\n')
   chmodSync(ps, 0o755)
-  return { ...process.env, PATH: journalDir }
+  return { PATH: journalDir, FIXTURE_PS: listing }
+}
+
+function guardContext(options: { input?: string; env: NodeJS.ProcessEnv }) {
+  const context = pluginContext({ ...options, entry: HOOK, realFilesystem: true, fs, cwd: sandbox,
+    env: { HOME: join(sandbox, 'home'), PATH: journalDir, WT_SUITE_LOCK_DIR: join(sandbox, 'unused-lock'), ...options.env } })
+  context.process.pid = 4242
+  context.process.ppid = 7
+  context.cache.set(join(REPO_ROOT, 'plugin/bin/lib/artifact-server.mjs'), { pidAlive: (pid: number) => pid === 4242 })
+  context.cache.set(join(REPO_ROOT, 'plugin/bin/lib/host/lane-sandbox.mjs'), { insideChildUserNamespace: () => false })
+  context.cache.set(join(REPO_ROOT, 'plugin/bin/lib/host/pid-namespace.mjs'), {
+    currentPidNamespace, processStartTime: () => 100, pidNamespaceHasProcesses: () => true,
+  })
+  context.cache.set(join(REPO_ROOT, 'plugin/bin/lib/host/suite-lock-saved-identity.mjs'), {
+    savedIdentitySuffix: () => { throw new Error('unexpected saved lock write') },
+  })
+  context.cache.set(join(REPO_ROOT, 'plugin/bin/lib/suite-lock.mjs'), lockReaders(context))
+  context.exec = (program: string, args: string[], settings: object) => {
+    expect(program).toBe(join(journalDir, 'ps'))
+    expect(args).toEqual(['-eo', 'pid=,ppid=,comm=,args='])
+    expect(settings).toEqual({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 8388608 })
+    return snapshot(options.env.FIXTURE_PS ?? '4242 1 sh sh\n999999 1 vitest vitest run\n999998 1 jest jest run\n')
+  }
+  return context
+}
+
+function lockReaders(context: { process: { env: NodeJS.ProcessEnv }; load: (name: string) => Record<string, unknown> }) {
+  const liveness = context.load(pathToFileURL(join(REPO_ROOT, 'plugin/bin/lib/host/suite-lock-liveness.mjs')).href)
+  return sourceFunctions(pathToFileURL(join(REPO_ROOT, 'plugin/bin/lib/suite-lock.mjs')), ['readSuiteLock', 'holderIsStale', 'positiveSeconds'], {
+    ...fs, path: { join }, ...liveness, DEFAULT_SUITE_LOCK_STALE_S: 10800, HALF_CREATED_LOCK_MS: 60000,
+    suiteLockDir: (env: NodeJS.ProcessEnv) => env.WT_SUITE_LOCK_DIR,
+    suiteLockNow: () => 1800000000000, windowsHolderReused: () => false,
+  })
+}
+
+function snapshot(text: string) {
+  if (!text.startsWith('printf')) return text
+  return text.split('\n').map(line => {
+    if (line.includes('$PPID')) return line.includes('vitest') ? '4242 1 vitest vitest run' : '4242 1 sh sh'
+    const literal = /^printf '([^']*)'$/.exec(line)
+    if (literal) return literal[1]!.replaceAll('\\n', '\n')
+    const values = /^printf '[^']*' (\d+) (\d+) (\w+) (\w+)$/.exec(line)
+    if (!values) throw new Error(`unmodelled process fixture: ${line}`)
+    return values.slice(1).join(' ') + ' run'
+  }).join('\n')
+}
+
+function lockParticipants(env: NodeJS.ProcessEnv, probes = {}) {
+  const context = guardContext({ env })
+  context.realm.Set = Set
+  return context.load(pathToFileURL(join(REPO_ROOT, 'plugin/bin/lib/host/test-run-lock-host.mjs')).href).lockParticipants(env, probes)
 }
 
 // A project directory whose vitest config takes the suite lease, or does not.

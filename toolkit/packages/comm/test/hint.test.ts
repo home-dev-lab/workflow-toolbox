@@ -4,7 +4,7 @@
 // the deterministic hint mint, and the unchanged read-settlement lifecycle applied
 // to hints. Design source: docs/internal/custom-observers-design.md §4.1 (v2).
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +12,13 @@ import { parseMessage } from '../src/validate.js'
 import { writeMessage, listMessages, claimSettlement, readSettlementFor } from '../src/fs.js'
 import { mintHintId } from '../src/ids.js'
 import { BASE_ID_PATTERN, HINT_ID_PATTERN, HINT_MESSAGE_SCHEMA, WT_COMM_SCHEMAS, type HintMessage } from '../src/schemas.js'
+
+// Record real calls rather than inventing filesystem success or metadata.
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return { ...actual, writeFileSync: vi.fn(actual.writeFileSync), readFileSync: vi.fn(actual.readFileSync),
+    mkdirSync: vi.fn(actual.mkdirSync), readdirSync: vi.fn(actual.readdirSync), rmSync: vi.fn(actual.rmSync) }
+})
 
 const AT = '2026-07-17T10:00:00Z'
 

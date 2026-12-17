@@ -13,6 +13,18 @@ const moduleUrl = new URL('../../../../plugin/bin/lib/suite-lock-journal.mjs', i
 const appendUrl = new URL('../../../../plugin/bin/lib/host/suite-lock-journal-append.mjs', import.meta.url).href
 const lockUrl = new URL('../../../../plugin/bin/lib/suite-lock.mjs', import.meta.url).href
 
+function readSuiteLockJournal(root: string, options = {}) {
+  const subject = moduleSandbox({ 'node:fs': fs }, {
+    process: { env: {}, pid: 4242, platform: 'linux', cwd: () => root,
+      stderr: Object.assign(new EventEmitter(), { write: () => true }) },
+  }).load(fileURLToPath(moduleUrl))
+  return (subject.readSuiteLockJournal as (root: string, options: object) => {
+    precedence: object[]; invalidLines: number; tickets: { holdS: number | null; timeout?: object }[];
+    censored: number; grantsWithoutRequest: number;
+    summary: Record<string, { hold: { count: number; p50: number }; wait: { p90: number } }>;
+  })(root, options)
+}
+
 function runtime(root: string) {
   const process = { pid: 4242, platform: 'linux', argv: ['node', 'fixture'], env: {},
     cwd: () => root, stderr: Object.assign(new EventEmitter(), { write: () => true }) }
@@ -22,6 +34,7 @@ function runtime(root: string) {
   const platform = { hostPlatform: 'linux', readHostPlatform: () => 'linux',
     suiteLockBootClock: () => ({ uptimeMs: 1000, bootId: 'fixture-boot' }) }
   const sandbox = moduleSandbox({ 'node:fs': fs,
+    'node:os': { homedir: () => root, userInfo: () => ({ homedir: root }), tmpdir: () => root },
     './pid-namespace.mjs': identity, './host/pid-namespace.mjs': identity,
     './adapter.mjs': { hostAdapter }, './host/adapter.mjs': { hostAdapter },
     './platform.mjs': platform, './host/platform.mjs': platform,
@@ -38,7 +51,6 @@ function runtime(root: string) {
   }
 }
 it('keeps precedence changes as replay events without counting them as leases', async () => {
-  const { readSuiteLockJournal } = await import(moduleUrl)
   const root = scratch()
   writeFileSync(join(root, 'journal.jsonl'), JSON.stringify({ event: 'precedence', action: 'set', project: 'alpha', until: '2027-01-01T00:00:00Z', source: 'operator', ts: '2026-01-01T00:00:00Z' }) + '\n')
   const result = readSuiteLockJournal(root)
@@ -61,7 +73,6 @@ it('journals request grant release with one leaseId and the command exit', async
 })
 
 it('counts unfinished grants as censored and skips torn lines at full precision', async () => {
-  const { readSuiteLockJournal } = await import(moduleUrl)
   const root = scratch()
   const event = (leaseId: string, event: string, ts: string) => JSON.stringify({ leaseId, event, ts, kind: 'light', pid: 4242 })
   writeFileSync(join(root, 'journal.1.jsonl'), event('done', 'request', '2026-01-01T00:00:00.000Z') + '\n')
@@ -70,18 +81,17 @@ it('counts unfinished grants as censored and skips torn lines at full precision'
   expect(result.censored).toBe(1)
   expect(result.grantsWithoutRequest).toBe(1)
   expect(result.invalidLines).toBe(1)
-  expect(result.summary.light.hold.p50).toBe(0.333)
-  expect(result.summary.light.wait.p90).toBe(0.123)
+  expect(result.summary.light!.hold.p50).toBe(0.333)
+  expect(result.summary.light!.wait.p90).toBe(0.123)
 })
 
 it('until censors a hold whose release is outside the requested window', async () => {
-  const { readSuiteLockJournal } = await import(moduleUrl)
   const root = scratch()
   const events = ['request', 'grant', 'release'].map((event, index) => ({ event, leaseId: 'window', kind: 'light', ts: new Date(index * 1000).toISOString() }))
   writeFileSync(join(root, 'journal.jsonl'), events.map((event) => JSON.stringify(event)).join('\n'))
   const result = readSuiteLockJournal(root, { until: new Date(1500).toISOString() })
   expect(result.censored).toBe(1)
-  expect(result.summary.light.hold.count).toBe(0)
+  expect(result.summary.light!.hold.count).toBe(0)
 })
 
 it('journal classification cannot fail acquisition on a non-string display argument', async () => {
@@ -95,7 +105,6 @@ it('journal classification cannot fail acquisition on a non-string display argum
 })
 
 it('journals a timeout without inventing a grant or a completed hold', async () => {
-  const { readSuiteLockJournal } = await import(moduleUrl)
   const root = scratch()
   const { acquireSuiteLock, releaseSuiteLock } = runtime(root)
   const lease = await acquireSuiteLock({ root })
@@ -108,7 +117,6 @@ it('journals a timeout without inventing a grant or a completed hold', async () 
 })
 
 it('censors dead exclusive and static holders and reclaims their claims', async () => {
-  const { readSuiteLockJournal } = await import(moduleUrl)
   for (const staticRun of [false, true]) {
     const root = scratch()
     const { acquireSuiteLock, releaseSuiteLock } = runtime(root)
@@ -119,7 +127,7 @@ it('censors dead exclusive and static holders and reclaims their claims', async 
     writeFileSync(file, JSON.stringify({ ...holder, pid: 9999 }))
     const result = readSuiteLockJournal(root)
     expect(result.censored).toBe(1)
-    expect(result.tickets[0].holdS).toBeNull()
+    expect(result.tickets[0]!.holdS).toBeNull()
     const recovered = await acquireSuiteLock({ ...options, waitS: 1 })
     releaseSuiteLock(recovered)
     expect(readSuiteLockJournal(root).grantsWithoutRequest).toBe(0)

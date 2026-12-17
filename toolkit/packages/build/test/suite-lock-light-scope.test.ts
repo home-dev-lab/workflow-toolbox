@@ -11,8 +11,6 @@ import { isolatedModule } from './helpers/isolated-module.js'
 import ts from 'typescript'
 // @ts-expect-error plugin runtime module
 import { guardLightRun, heavyJobAdvice, lightRunScope } from '../../../../plugin/bin/lib/suite-lock-light-scope.mjs'
-// @ts-expect-error toolkit test-support runtime module
-import { suiteLeaseClassFor, vitestLightScopeGuard } from '../../../test-support/suite-lease.global-setup.mjs'
 // @ts-expect-error plugin runtime module
 import { readLightScopeFirings } from '../../../../plugin/bin/lib/host/suite-lock-light-scope-log.mjs'
 
@@ -20,6 +18,32 @@ type Scope = { kind: 'single' | 'multi' | 'suite' | 'other'; files: string[] }
 const scope = (argv: string[]): Scope => lightRunScope(argv)
 beforeEach(() => vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }))
 afterEach(() => vi.useRealTimers())
+
+const process = { env: {}, pid: 4242, platform: 'linux', argv: ['node', 'fixture'],
+  cwd: () => setupRoot, stderr: Object.assign(new EventEmitter(), { write: () => true }) }
+let setupRoot: string
+let setup: Record<string, unknown> | undefined
+beforeEach(() => {
+  setupRoot = scratch()
+  setup = undefined
+})
+
+function setupModule() {
+  return setup ??= moduleSandbox({ 'node:fs': fs,
+    'node:os': { homedir: () => setupRoot, userInfo: () => ({ homedir: setupRoot }), tmpdir: () => setupRoot },
+  }, { process, Date, performance, setTimeout, clearTimeout, AbortController })
+    .load(fileURLToPath(new URL('../../../test-support/suite-lease.global-setup.mjs', import.meta.url)))
+}
+
+function suiteLeaseClassFor(options: object) {
+  return (setupModule().suiteLeaseClassFor as (options: object) => string)(options)
+}
+
+function vitestLightScopeGuard(argv: string[], options: object) {
+  return (setupModule().vitestLightScopeGuard as (argv: string[], options: object) => {
+    refused: boolean; end: (heldMs: number) => void;
+  })(argv, options)
+}
 
 // Commands taken from real light runs on this suite lock (journal and transcripts, 2026-11-09..14).
 describe('lightRunScope on commands that cover several test files', () => {
@@ -165,6 +189,7 @@ async function runCli(args: string[], env: Record<string, string>, cwd: string) 
   const identity = { currentPidNamespace: () => 'fixture-namespace', processStartTime: () => 1 }
   const platform = { hostPlatform: 'linux', readHostPlatform: () => 'linux', suiteLockBootClock: () => ({ uptimeMs: 1000, bootId: 'fixture-boot' }) }
   const sandbox = moduleSandbox({ 'node:fs': fs, 'node:child_process': { spawn: commandDouble(cwd) },
+    'node:os': { homedir: () => cwd, userInfo: () => ({ homedir: cwd }), tmpdir: () => cwd },
     './host/pid-namespace.mjs': identity, './pid-namespace.mjs': identity,
     './host/platform.mjs': platform, './platform.mjs': platform,
     './host/suite-lock-resources.mjs': { startSuiteResourceSampler: () => undefined },

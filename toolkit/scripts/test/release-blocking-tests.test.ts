@@ -22,7 +22,7 @@ describe('release-blocking test quarantine', () => {
       const mode = options.env?.WT_TEST_MODE as string
       modes.push(mode)
       return { status: mode === 'blocking' ? 1 : 0 } as ReturnType<typeof import('node:child_process').spawnSync>
-    }, () => true, [{ file: 'scripts/test/wt-wake-channel.test.ts', name: 'answers the MCP handshake and requests while an empty spool emits no channel notification', cardId: '1863398344542389302', waitingOn: 'fixture entry for this lock' }])
+    }, () => true, [{ file: 'scripts/test/wt-wake-channel.integration.test.ts', name: 'delivers an aliased spool wake through the native watcher before any poll', cardId: '1863398344542389302', waitingOn: 'fixture entry for this lock' }])
 
     expect(exitCode).toBe(1)
     expect(modes).toEqual(['blocking', 'quarantine'])
@@ -30,7 +30,7 @@ describe('release-blocking test quarantine', () => {
 
   it('refuses a quarantine entry without a card id', () => {
     expect(() => validateQuarantinedTests([
-      { file: 'scripts/test/wt-wake-channel.test.ts', name: 'answers the MCP handshake', cardId: '', waitingOn: 'x' },
+      { file: 'scripts/test/wt-wake-channel.integration.test.ts', name: 'delivers an aliased spool wake', cardId: '', waitingOn: 'x' },
     ])).toThrow('card id')
   })
 
@@ -42,11 +42,13 @@ describe('release-blocking test quarantine', () => {
     expect(quarantineTestPattern([]).test('journals a stalled episode again after it clears and recurs for the same runId')).toBe(false)
     expect(quarantineNotice([])).toBe('QUARANTINE: 0 tests run separately and do not block release.')
   })
+})
 
+describe('release-blocking test quarantine selection', () => {
   // Vitest matches the full task name, newlines included; `.` would stop at one and drop the test from
   // BOTH selections.
   it('keeps a test whose name spans lines in exactly one selection', () => {
-    const entry = { file: 'scripts/test/wt-wake-channel.test.ts', name: 'answers the MCP handshake', cardId: '1', waitingOn: 'x' }
+    const entry = { file: 'scripts/test/wt-wake-channel.integration.test.ts', name: 'answers the MCP handshake', cardId: '1', waitingOn: 'x' }
     for (const entries of [[], [entry]]) {
       expect(blockingTestPattern(entries).test('suite handles\nmultiline input')).toBe(true)
       expect(quarantineTestPattern(entries).test('suite handles\nmultiline input')).toBe(false)

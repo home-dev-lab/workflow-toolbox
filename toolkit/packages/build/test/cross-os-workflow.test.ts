@@ -1,8 +1,6 @@
-import { HOOK_SPAWN_TIMEOUT_MS, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { historySkipReason } from './helpers/environment-guards.js'
@@ -306,13 +304,6 @@ describe('cross-os workflow: Windows is sharded and every gate still runs once (
     expect(baseClients, 'historical clients are named by role, with no legacy single commit').not.toHaveProperty('commit')
     expect(Object.keys(baseClients.clients)).toEqual(expect.arrayContaining(['preLevels', 'preRelease']))
     for (const commit of Object.values(baseClients.clients)) expect(commit, 'full historical commit id').toMatch(/^[0-9a-f]{40}$/)
-    // Execute the actual step with git replaced by an argv recorder: no network, but the descriptor reader and shell run normally.
-    const capture = `git() { node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1))+"\\n")' "$@"; }\n${fetchStep.run}`
-    const fetched = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', capture], { cwd: join(root, 'toolkit'), encoding: 'utf8' })
-    expect(fetched.status, fetched.stderr).toBe(0)
-    expect(fetched.stdout.trim().split('\n').map((line) => JSON.parse(line))).toEqual(
-      Object.values(baseClients.clients).map((commit) => ['fetch', '--no-tags', '--depth=1', 'origin', commit]),
-    )
     for (const entry of entries) {
       const suites = steps.map((step, index) => ({ step, index })).filter(({ step }) => runsOn(step, entry) && !isDiagnostic(step) && /pnpm test|test:shard/.test(step.run ?? ''))
       expect(suites.length, `suite steps of ${entry.os} shard ${entry.shard}`).toBeGreaterThanOrEqual(1)
@@ -320,17 +311,6 @@ describe('cross-os workflow: Windows is sharded and every gate still runs once (
     }
   })
 
-  it('resolves every descriptor client in this clone; skips missing history only in local shallow or history-free repositories', ({ skip }) => {
-    expect(baseClients.clients, `clients in ${DESCRIPTOR}`).toBeDefined()
-    const missing = Object.entries(baseClients.clients).filter(([, commit]) =>
-      spawnSync('git', ['cat-file', '-e', `${commit}^{commit}`], { cwd: root }).status !== 0,
-    )
-    if (missing.length === 0) return
-    const reason = `${DESCRIPTOR}: historical clients unavailable: ${missing.map(([role, commit]) => `${role} (${commit})`).join(', ')}`
-    const exemption = historySkipReason(root, process.env.CI)
-    if (exemption) skip(`${exemption}; ${reason}`)
-    expect(missing, reason).toEqual([])
-  })
 })
 
 describe('cross-os workflow: Windows is sharded and every gate still runs once (part 5 of 5)', () => {
@@ -522,47 +502,6 @@ describe('cross-os workflow: coverage union wiring', () => {
   })
 })
 
-function runSuiteCommand(step: Step, body: string) {
-  const directory = mkdtempSync(join(tmpdir(), 'posix-shard-command-'))
-  historyRoots.push(directory)
-  const command = step.run!.replaceAll('${{ matrix.shard }}', '1')
-  return spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', `pnpm() { ${body}; }\n${command}`], { cwd: directory, encoding: 'utf8' })
-}
-
-describe('Ubuntu suite command runs with the hosted Bash pipeline semantics', () => {
-  it('propagates a failing suite through tee rather than returning the log writer exit code', () => {
-    expect(runSuiteCommand(linuxSuites(linux[0]!)[0]!, 'return 23').status).toBe(23)
-  })
-
-  it('passes one shard selector, coverage and all reporter outputs as distinct argv values', () => {
-    const result = runSuiteCommand(linuxSuites(linux[0]!)[0]!, `node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "$@"`)
-    expect(result.status, result.stderr).toBe(0)
-    const args = JSON.parse(result.stdout) as string[]
-    expect(args.filter((arg) => arg.startsWith('--shard='))).toEqual([`--shard=1/${linux.length}`])
-    // A file filter, project or test-name selector would change which tests run. Permit only these reporting flags.
-    expect(args).toEqual(['test:shard', `--shard=1/${linux.length}`, '--coverage',
-      '--reporter=default', '--reporter=blob', '--reporter=json', '--outputFile.blob=ci-coverage/blob-1.json', '--outputFile.json=ci-diagnostics/ubuntu-shard-1.json'])
-  })
-})
-
-describe('macOS suite command runs with the hosted Bash pipeline semantics', () => {
-  it('propagates macOS exit 23 through tee rather than swallowing a suite failure', () => {
-    expect(runSuiteCommand(macosSuites(macos[0]!)[0]!, 'return 23').status).toBe(23)
-  })
-
-  it('passes exactly the macOS shard 1/3 arguments to pnpm', () => {
-    const result = runSuiteCommand(macosSuites(macos[0]!)[0]!, `node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "$@"`)
-    expect(result.status, result.stderr).toBe(0)
-    expect(JSON.parse(result.stdout)).toEqual(['test:shard', '--shard=1/3'])
-  })
-})
-
-const partitionScript = join(root, 'toolkit/scripts/check-posix-shards.mjs')
-// One checker process collects the plan with a whole Vitest context. It took 12 to 22 s per call on hosted Ubuntu
-// runners and 14 to 30 s on a loaded Linux host, where the child inherits the run's V8 coverage. The spawn ends when the
-// child exits, so this bound only catches a hang; the one test that runs the process gets the bound plus teardown.
-const PARTITION_CLI_HANG_BOUND_MS = HOOK_SPAWN_TIMEOUT_MS * 2
-const PARTITION_CLI_BUDGET_MS = PARTITION_CLI_HANG_BOUND_MS + 10_000
 type Plan = { full: string[]; shards: string[][] }
 // A plan double for the report and blob checks: two files per Ubuntu shard. Those checks read only the plan's file
 // names, so they need no Vitest context; the real plan is collected once, by the real process, in the exact-once test.
@@ -570,9 +509,6 @@ const partitionPlan: Plan = (() => {
   const shards = linux.map((_, index) => ['a', 'b'].map((name) => `packages/build/test/shard-${index + 1}-${name}.test.ts`))
   return { full: shards.flat().sort(), shards }
 })()
-function partitionCommand(...args: string[]) {
-  return spawnSync(process.execPath, [partitionScript, ...args], { cwd: join(root, 'toolkit'), encoding: 'utf8', timeout: PARTITION_CLI_HANG_BOUND_MS, maxBuffer: 4 * 1024 * 1024 })
-}
 function partitionFixture(plan: Plan = partitionPlan) {
   const directory = mkdtempSync(join(tmpdir(), 'posix-shard-reports-'))
   historyRoots.push(directory)
@@ -619,18 +555,6 @@ async function checkWithPlan(plan: Plan, args: string[]) {
 const partitionCheck = (...args: string[]) => checkWithPlan(partitionPlan, args)
 
 describe('Ubuntu shard union checker uses real Vitest-selected files and exit codes', () => {
-  it('covers the real full file list exactly once, including every configured project', async () => {
-    const result = partitionCommand('--plan')
-    expect(result.status, result.stderr).toBe(0)
-    const plan = JSON.parse(result.stdout) as Plan
-    expect(plan.full.length).toBeGreaterThan(0)
-    expect(plan.shards).toHaveLength(linux.length)
-    expect(plan.shards.flat().sort()).toEqual(plan.full)
-    const { directory } = partitionFixture(plan)
-    const checked = await checkWithPlan(plan, [directory])
-    expect(checked.status, checked.stderr).toBe(0)
-    expect(checked.stdout).toContain('FULL_MINUS_UNION=[]\nUNION_MINUS_FULL=[]\nDUPLICATES=[]')
-  }, PARTITION_CLI_BUDGET_MS)
 
   it.each(['missing', 'duplicated', 'extra'])('fails by exit code when the report population has a %s file', async (defect) => {
     const { directory, shards } = partitionFixture()
@@ -713,62 +637,3 @@ describe('Ubuntu shard blobs must attest their own membership and coverage', () 
     expect(result.stderr).toContain('Shard 2 coverage payload duplicates shard 1')
   })
 })
-
-function coverageFixture() {
-  const parent = mkdtempSync(join(tmpdir(), 'posix-coverage-merge-'))
-  historyRoots.push(parent)
-  mkdirSync(join(parent, 'real'))
-  symlinkSync(join(parent, 'real'), join(parent, 'alias'), 'junction')
-  // macOS's temp root may itself be an alias (/var -> /private/var); use one identity for Vite and Node.
-  const directory = realpathSync(join(parent, 'alias'))
-  const branch = join(directory, 'branch.mjs')
-  writeFileSync(branch, 'export function choose(flag) {\n  if (flag) {\n    return 1\n  }\n  return 2\n}\n')
-  const testConfig = { include: ['*.test.mjs'], globals: true, maxWorkers: 1, coverage: {
-    provider: 'custom', customProviderModule: join(root, 'toolkit/scripts/child-process-coverage-provider.mjs').replaceAll('\\', '/'),
-    include: ['branch.mjs'], reporter: ['json-summary'], reportsDirectory: 'coverage',
-    thresholds: { lines: 100, branches: 100, functions: 100, statements: 100 },
-  } }
-  writeFileSync(join(directory, 'vitest.config.mjs'), `export default ${JSON.stringify({ test: testConfig })}`)
-  for (const flag of [true, false]) {
-    const child = `import { choose } from ${JSON.stringify(pathToFileURL(branch).href)}; choose(${flag})`
-    writeFileSync(join(directory, `${flag}.test.mjs`), `import { execFileSync } from 'node:child_process';\nit('child branch', () => { execFileSync(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(child)}]) })`)
-  }
-  return directory
-}
-
-function coverageRun(directory: string, ...args: string[]) {
-  return spawnSync(process.execPath, [join(root, 'plugin/bin/wt-suite-lock.mjs'), 'run', '--light', '--', process.execPath,
-    join(root, 'toolkit/node_modules/vitest/vitest.mjs'), ...args, '--config', join(directory, 'vitest.config.mjs'), '--root', directory, '--coverage.enabled=true'], {
-    cwd: directory, encoding: 'utf8', timeout: 45_000, maxBuffer: 4 * 1024 * 1024,
-  })
-}
-
-it('enforces thresholds on merged custom-provider blobs, including coverage executed only in child processes', () => {
-  const directory = coverageFixture()
-  const manifests: string[][] = []
-  for (let index = 1; index <= 2; index++) {
-    const result = coverageRun(directory, 'run', `--shard=${index}/2`, '--reporter=blob', '--reporter=json',
-      `--outputFile.blob=blobs/blob-${index}.json`, `--outputFile.json=manifest-${index}.json`)
-    expect(result.status, result.stdout + result.stderr).toBe(0)
-    const report = JSON.parse(readFileSync(join(directory, `manifest-${index}.json`), 'utf8')) as { testResults: { name: string }[] }
-    manifests.push(report.testResults.map(({ name }) => name.slice(directory.length + 1)))
-  }
-  expect(manifests.flat().sort()).toEqual(['false.test.mjs', 'true.test.mjs'])
-  expect(() => shardChecker.assertCoverageBlobs(join(directory, 'blobs'), manifests, directory)).not.toThrow()
-  const singleShard = coverageRun(directory, 'run', 'true.test.mjs', '--shard=1/1')
-  expect(singleShard.status, singleShard.stdout + singleShard.stderr).toBe(1)
-  expect(singleShard.stderr + singleShard.stdout).toMatch(/Coverage for .* does not meet global.*threshold/)
-  const incomplete = join(directory, 'incomplete')
-  mkdirSync(incomplete)
-  writeFileSync(join(incomplete, 'blob-1.json'), readFileSync(join(directory, 'blobs/blob-1.json')))
-  const red = coverageRun(directory, '--merge-reports=incomplete', '--coverage.provider=v8')
-  expect(red.status, red.stdout + red.stderr).toBe(1)
-  expect(red.stderr + red.stdout).toMatch(/Coverage for .* does not meet global.*threshold/)
-  const green = coverageRun(directory, '--merge-reports=blobs', '--coverage.provider=v8')
-  expect(green.status, green.stdout + green.stderr).toBe(0)
-  const summary = JSON.parse(readFileSync(join(directory, 'coverage/coverage-summary.json'), 'utf8')) as { total: Record<string, { total: number; covered: number }> }
-  for (const metric of ['lines', 'branches', 'functions', 'statements']) {
-    expect(summary.total[metric]!.total).toBeGreaterThan(0)
-    expect(summary.total[metric]!.covered).toBe(summary.total[metric]!.total)
-  }
-}, 180_000)

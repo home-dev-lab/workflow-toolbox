@@ -23,13 +23,14 @@
 // so here because a reader who assumed the first test covered the incident would delete the
 // shim as redundant.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it, expect } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+// @ts-expect-error shared ESM evaluator has no declaration file
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { declaredHookPaths } from '../../../../plugin/bin/lib/hook-manifest.mjs'
 
@@ -38,6 +39,20 @@ type HookPathEntry = { event: string; rel: string }
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_ROOT = join(REPO_ROOT, 'plugin')
 const MANIFEST = join(PLUGIN_ROOT, '.claude-plugin/plugin.json')
+
+function sealedPluginCliEnv(root: string): NodeJS.ProcessEnv {
+  return { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'config') }
+}
+
+const process = { execPath: 'node' }
+function spawnSync(binary: string, args: string[], options: {
+  input: string; encoding: string; cwd: string; env: NodeJS.ProcessEnv
+}) {
+  expect(binary).toBe('node')
+  expect(args).toHaveLength(1)
+  expect(options.encoding).toBe('utf8')
+  return runPlugin(args[0], { ...options, fs, realFilesystem: true })
+}
 
 describe('plugin manifest — every registered hook entry point resolves', () => {
   it('declares at least one hook (guards against a manifest that silently stopped parsing)', () => {
