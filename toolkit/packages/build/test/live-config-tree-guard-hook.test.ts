@@ -1,13 +1,13 @@
-// live-config-tree-guard-hook.test.ts — behavior gate for the PreToolUse/Bash guard against
-// git commands that switch the working tree of a LIVE ambient rules directory. Drives the
-// REAL hook as a child process against isolated fixture paths, never the real ~/.claude.
+// Unit coverage of the complete hook entry: real fs in owned temporary directories, with
+// explicit process, environment and clock doubles supplied to the shared module loader.
 
-import { spawnSync, files, process } from './helpers/hook-unit-host.mjs'
+import * as files from 'node:fs'
+import { tmpdir } from 'node:os'
+import * as unitHostModule from './helpers/unit-host.mjs'
+import { process } from './helpers/hook-unit-host.mjs'
 const { existsSync, mkdtempSync, mkdirSync, rmSync } = files
-const tmpdir = () => '/tmp'
-import { join as nativeJoin } from 'node:path'
-import { virtualPath } from '../../../test-support/virtual-path.mjs'
-const { join, sep } = virtualPath()
+import * as nativePath from 'node:path'
+const { join, sep, join: nativeJoin } = nativePath
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error -- plain .mjs host module without type declarations
@@ -15,10 +15,33 @@ import { foldsPathCase, nativeDrivePath } from '../../../../plugin/bin/lib/host/
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = nativeJoin(REPO_ROOT, 'plugin/bin/wt-live-config-tree-guard-hook.mjs')
+interface NativeHost {
+  path: typeof nativePath
+  process: { cwd: () => string }
+}
+// The shared declaration predates nativeFs/runEntry; describe only the fields used here.
+const { unitHost, runEntry } = unitHostModule as unknown as {
+  unitHost(options: { nativeFs: typeof files; env: NodeJS.ProcessEnv }): NativeHost
+  runEntry(host: NativeHost, file: string, input: string, argv: string[]): { status: number; stdout: string; stderr: string }
+}
+
+function spawnSync(binary: string, args: string[], options: {
+  input?: string; encoding: string; env?: NodeJS.ProcessEnv; cwd?: string; timeout?: number
+}) {
+  expect(binary).toBe('/node')
+  expect(args[0]).toBe(HOOK)
+  expect(options.encoding).toBe('utf8')
+  const supplied = options.env ?? gitFixture('default-input').env
+  const env = { HOME: supplied.CLAUDE_CONFIG_DIR, ...supplied }
+  const host = unitHost({ nativeFs: files, env })
+  host.path = nativePath
+  host.process.cwd = () => options.cwd ?? '/fixture'
+  return runEntry(host, HOOK, options.input ?? '', args.slice(1))
+}
 
 // On Windows the commands run in Git Bash, which reads an unquoted backslash as an escape: a
 // command spells a Windows path with forward slashes, the form Git Bash passes through intact.
-const gitBashPath = (p: string): string => (process.platform === 'win32' ? p.replace(/\\/g, '/') : p)
+const gitBashPath = (p: string): string => p.replace(/\\/g, '/')
 
 const roots: string[] = []
 afterEach(() => {
@@ -387,9 +410,9 @@ const home = gitBashPath(PARITY_HOME)
 const live = gitBashPath(join(home, '.claude', 'rules'))
 // The same directory in the host's native spelling: on Windows, with backslashes.
 const liveNative = join(PARITY_HOME, '.claude', 'rules')
-mkdirSync(join(live, '.git'), { recursive: true })
+mkdirSync(join(PARITY_HOME, '.claude', 'rules', '.git'), { recursive: true })
 // A live tree whose path holds two adjacent spaces: collapsing them names a directory with no `.git`.
-mkdirSync(join(home, 'a  b', '.claude', 'rules', '.git'), { recursive: true })
+mkdirSync(join(PARITY_HOME, 'a  b', '.claude', 'rules', '.git'), { recursive: true })
 afterAll(() => rmSync(PARITY_HOME, { recursive: true, force: true }))
 
 const PARITY_ROWS: { name: string; command: string; expected: Verdict; cwd: string }[] = []
@@ -742,4 +765,35 @@ it.each([undefined, '', 'warn', 'off', 'deny'])('keeps mode fallback semantics f
   expect(result.status).toBe(0)
   expect(result.decision).toBe(mode === 'deny' ? 'deny' : null)
   expect(Boolean(result.systemMessage)).toBe(mode === undefined || mode === '' || mode === 'warn')
+})
+
+it.each([undefined, '', 'linux', 'not-a-platform'])('keeps the platform fallback for %s', (platform) => {
+  const f = literalCaseFixture('platform-default', 'home', '.Claude', 'Rules')
+  const env = { ...f.env, ...(platform === undefined ? {} : caseSeam(platform)) }
+  expect(runHook(`git -C ${gitBashPath(f.root)}/home/.Claude/Rules switch x`, f.root, env).stdout).toBe('')
+})
+
+it.each([undefined, '', 'configured'])('diagnoses config-directory fallback for %s', (override) => {
+  const f = gitFixture('config-fallback')
+  const configDir = join(f.root, 'configured')
+  mkdirSync(join(configDir, 'rules'), { recursive: true })
+  const env = { ...f.env, ...(override === undefined ? {} : { CLAUDE_CONFIG_DIR: override === '' ? '' : configDir }) }
+  const result = spawnSync('/node', [HOOK, '--diagnose'], { encoding: 'utf8', env })
+  const parsed = JSON.parse(result.stdout)
+  expect(parsed.rulesDir).toBe(override === 'configured' ? join(configDir, 'rules') : join(f.home, '.claude', 'rules'))
+  expect(parsed.isGitRepo).toBe(override !== 'configured')
+  expect(parsed.active).toBe(override !== 'configured')
+})
+
+it('executes the public entry and real journal append in its private home', () => {
+  const f = gitFixture('journal-wiring')
+  const result = runHook(`git -C ${f.rulesDir} reset --hard`, f.root, f.env)
+  expect(result.status).toBe(0)
+  expect(result.systemMessage).toContain('LIVE CONFIG TREE')
+  const journal = join(f.home, '.local', 'state', 'wt-guard-journal', '2026-W03.ndjson')
+  const event = JSON.parse(files.readFileSync(journal, 'utf8'))
+  expect(event.guard).toBe('wt-live-config-tree-guard-hook.mjs')
+  expect(event.decision).toBe('warned')
+  expect(event.reason).toBe(`git -C ${f.rulesDir} reset --hard`)
+  expect(event.cwd).toBe(f.rulesDir)
 })
