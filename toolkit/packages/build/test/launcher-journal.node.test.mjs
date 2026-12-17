@@ -1,3 +1,4 @@
+// Unit: real filesystem operations are confined to a case-owned temporary root.
 import assert from 'node:assert/strict'
 import { paths as path } from './helpers/launcher-cases.mjs'
 import { test, fs, events, fixture, fresh, held, moduleUrl, repo } from './helpers/launcher-cases.mjs'

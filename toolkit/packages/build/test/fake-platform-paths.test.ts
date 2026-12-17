@@ -82,3 +82,11 @@ it('keeps artifact discovery and CLI fixture data POSIX with a Windows source-pa
     status: 0, stdout: 'https://fixture.example/artifacts/reports/report.md\n', stderr: '',
   })
 })
+
+it('keeps a sibling whose spelling shares the source-root prefix on the fixture volume', async () => {
+  const module = await isolatedModule(new URL('../../../test-support/virtual-path.mjs', import.meta.url),
+    { 'node:path': win32 }, {}) as { virtualPath: typeof virtualPath }
+  const path = module.virtualPath(() => '/virtual', 'Z:\\checkout\\plugin\\')
+  expect(path.resolve('relative')).toBe('/virtual/relative')
+  expect(path.join('Z:\\checkout\\plugin-extra', 'entry.mjs')).toBe('/checkout/plugin-extra/entry.mjs')
+})

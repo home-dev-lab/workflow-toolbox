@@ -1,8 +1,10 @@
 import { assert } from './unit-host.mjs'
 import path from 'node:path'
-import { virtualFixturePaths as fixturePaths } from '../../../../test-support/fixture-paths.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { unitHost } from './unit-host.mjs'
+import * as realFs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { after } from 'node:test'
 export { assert } from './unit-host.mjs'
 
 export const repo = fileURLToPath(new URL('../../../../../', import.meta.url))
@@ -27,17 +29,21 @@ function launcherHost(options) {
   return host
 }
 
-export function fixture(_t, startMs) {
-  active = launcherHost(startMs === undefined ? {} : { clock: { value: startMs } })
-  fs.mkdirSync('/tmp', { recursive: true })
-  const root = fs.mkdtempSync('/tmp/launcher-event-')
-  const stateRoot = fixturePaths.join(root, 'host'), livenessDir = fixturePaths.join(root, 'live')
+export function fixture(t, startMs) {
+  const root = realFs.mkdtempSync(path.join(tmpdir(), 'launcher-event-'))
+  const cleanup = () => realFs.rmSync(root, { recursive: true, force: true })
+  if (t) t.after(cleanup)
+  else after(cleanup)
+  active = launcherHost({ nativeFs: realFs, ...(startMs === undefined ? {} : { clock: { value: startMs } }) })
+  active.process.getuid = () => realFs.statSync(root).uid
+  active.path = path
+  const stateRoot = path.join(root, 'host'), livenessDir = path.join(root, 'live')
   fs.mkdirSync(stateRoot); fs.mkdirSync(livenessDir)
   const options = { stateRoot, livenessDir, now: active.clock.value }
   options.monotonicClock = () => options.now
   const record = { owner: 'session', ownerSessionId: 'session', launcherAgentId: 'delegate',
     runId: '10-20', worktree: root, state: 'exited', exitedAt: new Date(options.now).toISOString(), exit: 0 }
-  return { root, options, record, host: active, box: fixturePaths.join(root, 'wt-launcher-events', 'delegate') }
+  return { root, options, record, host: active, box: path.join(root, 'wt-launcher-events', 'delegate') }
 }
 
 export function live(f, complete = false) {
@@ -54,7 +60,9 @@ export function scanner(f, extra = {}) {
 }
 
 export function fresh(f, body, expected = 0) {
-  const host = launcherHost({ fs: f.host.fs, clock: f.host.clock })
+  const host = launcherHost({ nativeFs: f.host.fs, clock: f.host.clock })
+  host.process.getuid = f.host.process.getuid
+  host.path = path
   host.run(body.replaceAll('await import(', 'load('), { fs: host.fs, assert, load: host.load,
     syncBuiltinESMExports: () => {}, options: f.options, record: f.record,
     eventUrl: moduleUrl('lib/host/launcher-events.mjs'), routingUrl: moduleUrl('lib/launcher-routing.mjs') })
@@ -64,8 +72,8 @@ export function fresh(f, body, expected = 0) {
   return { status: host.process.exitCode, stdout: Buffer.concat(host.stdout.map((value) => Buffer.from(value))).toString(), stderr: host.stderr.join('') }
 }
 
-export function gateFixture() {
-  const f = fixture()
+export function gateFixture(t) {
+  const f = fixture(t)
   f.stateRoot = f.options.stateRoot
   f.id = 'synthetic'
   f.env = { WT_LAUNCHER_AGENT: f.id, CLAUDE_CODE_SESSION_ID: 'fake_session' }
