@@ -40,7 +40,9 @@ export function memoryFiles() {
   return { files, directories, fs }
 }
 
-export function memoryIndex(root: string, memory: ReturnType<typeof memoryFiles>) {
+type IndexFiles = { files: Map<string, string>; fs: { readFileSync: (file: string, encoding: 'utf8') => string | Buffer } }
+
+export function memoryIndex(root: string, memory: IndexFiles) {
   const index = new Map<string, string>()
   const staged = new Set<string>()
   const tagged = new Map<string, string>()

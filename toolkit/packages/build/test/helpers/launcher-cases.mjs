@@ -3,14 +3,13 @@ import { test as nodeTest } from 'node:test'
 import * as realFs from 'node:fs'
 import * as unit from './launcher-unit-fixtures.mjs'
 import path from 'node:path'
-import { virtualFixturePaths } from '../../../../test-support/fixture-paths.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 export { assert } from './unit-host.mjs'
 
 let real = false, integration
 export async function integrationCases() { integration = await import('./launcher-fixtures.mjs'); real = true }
 const dependencies = () => real ? { ...integration, fs: realFs } : unit
-export const paths = new Proxy({}, { get: (_target, key) => (real ? path : virtualFixturePaths)[key] })
+export const paths = path
 export function test(...row) {
   const callback = row.at(-1)
   if ((callback.constructor.name === 'AsyncFunction') === real) nodeTest(...row)
