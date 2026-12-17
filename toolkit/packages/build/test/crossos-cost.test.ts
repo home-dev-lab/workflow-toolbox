@@ -26,7 +26,7 @@ const UNSUPPORTED_SSH_URL = `ssh://${['git', 'github.com'].join('@')}:2222/owner
 describe('cross-OS free dispatch policy', () => {
   it.each(scenarios)('%s', async (_name, run) => { await run(dispatch) })
   it('allows standard runners in every workflow and checks before pushing', async () => { await allowsStandard(dispatch) })
-  it.each(pushUrls)('accepts the push URL form %s', async (pushUrl) => { await allowsStandard(dispatch, { pushUrl }) })
+  it.each(pushUrls)('accepts push URL form (row %#)', async (pushUrl) => { await allowsStandard(dispatch, { pushUrl }) })
   it('cancels only identified older active dispatches on the exact same branch', async () => { await cancelsSuperseded(dispatch) })
   it.each(failures)('keeps the new run when %s', async (_name, failure) => { await cancelFailureKeepsTheNewRun(dispatch, failure) })
   it('deletes the branch without re-reading visibility', async () => { await deletionNeedsNoVisibility(dispatch) })
@@ -79,7 +79,7 @@ it('rejects a case-variant GH_HOST environment key as on Windows', () => {
   expect(() => pushRepository(() => 'https://github.com/owner/repo.git', 'public')).toThrow('enterprise.example')
 })
 
-it.each(['https://ghe.example/owner/repo.git', 'C:\\work\\repo.git', UNSUPPORTED_SSH_URL])('refuses an unsupported push URL %s', (url) => {
+it.each(['https://ghe.example/owner/repo.git', 'C:\\work\\repo.git', UNSUPPORTED_SSH_URL])('refuses an unsupported push URL (row %#)', (url) => {
   expect(() => pushRepository(() => url, 'public')).toThrow('set a single github.com push URL and retry')
 })
 

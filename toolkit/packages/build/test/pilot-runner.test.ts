@@ -543,7 +543,7 @@ describe('SDK pilot runner', () => {
     expect(result.exitCode).toBe(0)
   })
 
-  it.each(['a@example.com', 'b@example.com'])('account gate: config email does not identify an environment token (row %#) when a managed key is present', async (expected) => {
+  it.each(['a@example.com', 'b@example.com'])('account gate: config email does not identify an environment token for %s when a managed key is present', async (expected) => {
     const f = fixture(); const fake = accountStream({ email: 'a@example.com', tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN', apiKeySource: '/login managed key', apiProvider: 'firstParty' })
     const result = await runPilot(accountOptions(f, expected), { query: fake.query, resolvePilotModels: models })
     expect(result.summary.account.verdict).toBe('unverifiable')
