@@ -100,3 +100,12 @@ it('the complete version entry asks the real default adapters for an exact order
     { program: 'git', args: ['ls-files', '--error-unmatch', '--cached', '--', '.claude-plugin/marketplace.json'], options: { cwd: root, stdio: 'ignore' } },
   ])
 })
+
+it('rejects a staged query with an unexpected binary before answering from the index', () => {
+  const memory = memoryFiles()
+  memory.fs.mkdirSync('/repo')
+  memory.fs.writeFileSync('/repo/package.json', '{"version":"1"}')
+  const index = memoryIndex('/repo', memory)
+  index.git('add', '.')
+  expect(() => index.run('other', ['show', ':package.json'], { cwd: '/repo', encoding: 'utf8' })).toThrow()
+})

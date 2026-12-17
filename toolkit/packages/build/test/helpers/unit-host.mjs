@@ -27,7 +27,7 @@ function compile(file) {
 
 export function unitHost(options = {}) {
   const clock = options.clock ?? { value: NOW }, stdout = [], stderr = [], callbacks = []
-  const fs = repositoryReads(options.fs ? { ...options.fs } : memoryFiles(() => clock.value), root)
+  const fs = options.nativeFs ? { ...options.nativeFs } : repositoryReads(options.fs ? { ...options.fs } : memoryFiles(() => clock.value), root)
   const process = { env: options.env ?? {}, pid: 4242, platform: 'linux', argv: ['node', 'fixture'], execPath: '/node',
     getuid: () => 1000, cwd: () => '/fixture', exitCode: 0,
     stdout: { write: (text) => { stdout.push(String(text)); return true } }, stderr: { write: (text) => { stderr.push(String(text)); return true } },
@@ -58,7 +58,7 @@ function consoleFor(process) {
 }
 
 function builtins(host, name) {
-  const standard = { fs: host.fs, path: virtualPath(host.process.cwd, root), url, crypto: host.crypto, util, assert, 'assert/strict': assert,
+  const standard = { fs: host.fs, path: host.path ?? virtualPath(host.process.cwd, root), url, crypto: host.crypto, util, assert, 'assert/strict': assert,
     os: { homedir: () => host.process.env.HOME || '/fixture/home', tmpdir: () => '/tmp' },
     module: { syncBuiltinESMExports: () => {} }, child_process: {
       spawn: (...args) => host.spawn(...args), spawnSync: (...args) => host.spawn(...args),
