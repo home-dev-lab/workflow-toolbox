@@ -1,9 +1,15 @@
 import { join, resolve } from 'node:path'
-import { constants } from 'node:os'
+import { existsSync, readFileSync as readSource } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { memoryFiles } from './helpers/memory-files.js'
 import { fakeGit } from './helpers/fake-git.js'
-import { moduleSandbox } from './helpers/module-sandbox.js'
+// @ts-expect-error Standalone plugin runtime module has no declaration surface.
+import { windowsImage } from '../../../../plugin/bin/lib/windows-image.mjs'
+// @ts-expect-error Standalone plugin runtime module has no declaration surface.
+import { briefEvidenceLines as evidenceLines, checkGitWorktree as checkWorktree, writeLaneStage as writeStage, fallbackLauncherIdentity as fallbackIdentity } from '../../../../plugin/bin/lib/lane-helpers.mjs'
 
 const memory = memoryFiles(), files = memory.fs
 files.mkdirSync('/fixture')
@@ -30,14 +36,13 @@ function run(command: string, args: string[], options: Record<string, unknown>) 
   return process.env.PATH === '' ? { ...result, error: { code: 'ENOENT' } } : result
 }
 function helpers() {
-  const manifest = resolve(import.meta.dirname, '../../../../plugin/.claude-plugin/plugin.json')
-  files.mkdirSync(resolve(manifest, '..'), { recursive: true })
-  files.writeFileSync(manifest, '{"name":"workflow-toolbox","version":"0.1.0"}')
-  return moduleSandbox({ 'node:fs': files, 'node:child_process': { spawnSync: run },
-    'node:os': { constants, homedir: () => '/fixture/home', tmpdir, userInfo: () => ({ homedir: '/fixture/home' }) } },
-  { process, Date: Clock, performance: { now: () => 0 }, console }).load(resolve(import.meta.dirname, '../../../../plugin/bin/wt-lane.mjs'))
+  return {
+    briefEvidenceLines: evidenceLines,
+    checkGitWorktree: (root: string) => checkWorktree(root, { spawnSync: run, process }),
+    writeLaneStage: (file: string, stage: string, options: unknown) => writeStage(file, stage, options, { ...files, Date: Clock }),
+    fallbackLauncherIdentity: () => fallbackIdentity(Clock.now(), process),
+  }
 }
-const windowsImage = (text: string) => (helpers().windowsImage as (text: string) => unknown)(text)
 const briefEvidenceLines = (receipt: unknown, upper?: boolean) => (helpers().briefEvidenceLines as (receipt: unknown, upper?: boolean) => unknown)(receipt, upper)
 const checkGitWorktree = (root: string) => (helpers().checkGitWorktree as (root: string) => boolean)(root)
 const writeLaneStage = (file: string, stage: string, options = {}) => (helpers().writeLaneStage as (file: string, stage: string, options: unknown) => void)(file, stage, options)
@@ -78,6 +83,119 @@ function captureStderr() {
   })
   return lines
 }
+
+const launcherPath = resolve(import.meta.dirname, '../../../../plugin/bin/wt-lane.mjs')
+const launcherSource = ts.createSourceFile(launcherPath, readSource(launcherPath, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+function launcherWrapper(name: string, effects: Record<string, unknown>) {
+  const declaration = launcherSource.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name)
+  expect(declaration).toBeDefined()
+  return runInNewContext(`(${declaration!.getText(launcherSource).replace(/^export /, '')})`, effects)
+}
+
+describe('public launcher helper wiring', () => {
+  it('forwards Git effects and the requested directory', () => {
+    const delegate = vi.fn(() => false)
+    const wrapper = launcherWrapper('checkGitWorktree', { checkWorktree: delegate, spawnSync: run, process })
+    expect(wrapper('/requested')).toBe(false)
+    expect(delegate).toHaveBeenCalledExactlyOnceWith('/requested', { spawnSync: run, process })
+  })
+
+  it('forwards stage effects and preserves its two-argument arity', () => {
+    const delegate = vi.fn()
+    const effects = { mkdirSync: files.mkdirSync, appendFileSync: files.appendFileSync, readFileSync, writeFileSync, Date: Clock }
+    const wrapper = launcherWrapper('writeLaneStage', { writeStage: delegate, ...effects })
+    wrapper('/log', 'running', { reset: true, runId: 'id', header: ['fixture'] })
+    expect(wrapper.length).toBe(2)
+    expect(delegate).toHaveBeenCalledExactlyOnceWith('/log', 'running', { reset: true, runId: 'id', header: ['fixture'] }, effects)
+  })
+
+  it('resolves the stage clock inside the best-effort boundary after mkdir', () => {
+    const effects = { writeStage, ...files, Date: Clock }
+    const wrapper = launcherWrapper('writeLaneStage', effects)
+    Object.defineProperty(effects, 'Date', { get() { throw new Error('clock unavailable') } })
+    expect(() => wrapper('/fixture/clock/log', 'running')).not.toThrow()
+    expect(files.existsSync('/fixture/clock')).toBe(true)
+  })
+
+})
+
+describe('public launcher identity and stderr wiring', () => {
+  it('forwards the original process-start estimate', () => {
+    const delegate = vi.fn(() => ({ startTime: 1234 }))
+    const wrapper = launcherWrapper('fallbackLauncherIdentity', { launcherFallback: delegate, PROCESS_STARTED_AT: 1234 })
+    expect(wrapper()).toEqual({ startTime: 1234 })
+    expect(delegate).toHaveBeenCalledExactlyOnceWith(1234)
+  })
+
+  it('retains the brief evidence re-export', () => {
+    const exports = launcherSource.statements.filter(ts.isExportDeclaration).map(statement => statement.getText(launcherSource))
+    expect(exports).toContain("export { briefEvidenceLines } from './lib/lane-helpers.mjs'")
+  })
+
+  it('keeps successful Git checks silent on host stderr as well as injected stderr', () => {
+    const host = vi.spyOn(globalThis.process.stderr, 'write').mockImplementation(() => true)
+    const injected = vi.fn()
+    expect(checkWorktree('/requested', { spawnSync: () => ({ stdout: 'true\n' }), process: { env: {}, stderr: { write: injected } } })).toBe(true)
+    expect(injected).not.toHaveBeenCalled()
+    expect(host).not.toHaveBeenCalled()
+  })
+})
+
+describe('Windows executable module distribution', () => {
+  it('re-exports the same windowsImage function from the launcher', async () => {
+    const launcher = resolve(import.meta.dirname, '../../../../plugin/bin/wt-lane.mjs')
+    const source = ts.createSourceFile(launcher, readSource(launcher, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+    const exports = source.statements.filter(ts.isExportDeclaration).flatMap(statement => {
+      if (!statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)) return []
+      if (!statement.exportClause || !ts.isNamedExports(statement.exportClause)) return []
+      return statement.exportClause.elements.map(element => ({
+        name: element.name.text, original: (element.propertyName ?? element.name).text,
+        from: (statement.moduleSpecifier as ts.StringLiteral).text,
+      }))
+    })
+    expect(exports).toContainEqual({ name: 'windowsImage', original: 'windowsImage', from: './lib/windows-image.mjs' })
+    const leaf = await import(pathToFileURL(resolve(launcher, '../lib/windows-image.mjs')).href)
+    expect(leaf.windowsImage).toBe(windowsImage)
+  })
+
+  it('includes the parser within the marketplace plugin source directory', () => {
+    const root = resolve(import.meta.dirname, '../../../..')
+    const marketplace = JSON.parse(readSource(join(root, '.claude-plugin/marketplace.json'), 'utf8')) as {
+      plugins: { name: string; source: string }[]
+    }
+    const plugin = marketplace.plugins.find(entry => entry.name === 'workflow-toolbox')
+    expect(plugin?.source).toBe('./plugin')
+    expect(existsSync(resolve(root, plugin!.source, 'bin/lib/windows-image.mjs'))).toBe(true)
+    expect(existsSync(resolve(root, plugin!.source, 'bin/lib/lane-helpers.mjs'))).toBe(true)
+  })
+})
+
+describe('Windows executable image parser', () => {
+  it.each([
+    ['NODE.EXE', { name: 'node', path: null }],
+    ['node.cmd', { name: 'node', path: null }],
+    ['node.bat', { name: 'node', path: null }],
+    ['', { name: '', path: null }],
+    [String.raw`\\server\share\NODE.EXE`, { name: 'node', path: String.raw`\\server\share\NODE.EXE` }],
+  ])('normalizes %j without loading the launcher', (command, expected) => {
+    expect(windowsImage(command)).toEqual(expected)
+  })
+})
+
+describe('lane helper effect seams', () => {
+  it('uses the injected timestamp without reading the host clock', () => {
+    const file = join(fixtureRoot(), 'lane.log')
+    writeLaneStage(file, 'running')
+    expect(readFileSync(file, 'utf8')).toBe('2026-06-02T12:00:00.000Z stage=running\n')
+  })
+
+  it('uses the supplied Windows process-start estimate and image', () => {
+    expect(fallbackIdentity(1234, { ...process, platform: 'win32', execPath: String.raw`C:\node.exe` })).toEqual({
+      argv: process.argv, startTime: 1234, startTimeApproximate: true,
+      image: { name: 'node', path: String.raw`C:\node.exe` },
+    })
+  })
+})
 
 describe('wt-lane helpers', () => {
   it('normalizes a quoted Windows executable with trailing arguments', () => {
