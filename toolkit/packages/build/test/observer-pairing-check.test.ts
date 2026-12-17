@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { execFileSync, scheduleScriptEvent as setTimeout } from '../../../test-support/synchronous-script.js'
+import { execFileSync as executeScript, scheduleScriptEvent as setTimeout } from '../../../test-support/synchronous-script.js'
+import * as filesystem from 'node:fs'
 import {
   chmodSync,
   existsSync,
@@ -12,11 +13,9 @@ import {
   unlinkSync,
   utimesSync,
   writeFileSync,
-  tmpdir,
-} from '../../../test-support/memory-files.js'
-import { join as nativeJoin } from 'node:path'
-import { virtualPath } from '../../../test-support/virtual-path.mjs'
-const { join } = virtualPath()
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, join as nativeJoin } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -112,6 +111,15 @@ function runCheck(subagentsDir: string, options: RunOptions): Verdict {
       json: JSON.parse(stdout) as Verdict['json'],
     }
   }
+}
+
+const captureFilesystem = { ...filesystem, mkdirSync: (...args: Parameters<typeof mkdirSync>) => {
+  if (String(args[0]).split(/[\\/]/).includes('readonly')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+  return mkdirSync(...args)
+} }
+
+function execFileSync(binary: string, args: string[], options: { encoding: string }) {
+  return executeScript(binary, args, { ...options, filesystem: captureFilesystem })
 }
 
 // Preserve the asynchronous caller shape; the synthetic sleep advances scheduled fixture events.

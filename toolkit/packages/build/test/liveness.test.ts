@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ChildProcess, ChildProcessByStdio } from 'node:child_process'
-import { spawn, setTimeout, clearTimeout, setInterval, clearInterval } from '../../../test-support/virtual-watcher.js'
+import { spawn as virtualSpawn, setTimeout, clearTimeout, setInterval, clearInterval } from '../../../test-support/virtual-watcher.js'
+import * as filesystem from 'node:fs'
 import {
   existsSync,
   mkdirSync,
@@ -10,9 +11,10 @@ import {
   symlinkSync,
   utimesSync,
   writeFileSync,
-} from '../../../test-support/memory-files.js'
-import { tmpdir } from '../../../test-support/memory-files.js'
-import { FixtureDate as Date, loadScriptModule, scriptContext } from '../../../test-support/async-script.js'
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { FixtureDate as Date } from '../../../test-support/async-script.js'
+import { privateModule } from '../../../test-support/private-module.mjs'
 import { existsSync as committedExists } from 'node:fs'
 import type { Readable } from 'node:stream'
 import path from 'node:path'
@@ -24,8 +26,8 @@ import { fileURLToPath } from 'node:url'
 // stop-correlation.test.ts for the same out-of-project plain-JS reason.
 // @ts-expect-error TS7016 -- liveness.mjs has no declaration file (see note above)
 import type * as Liveness from '../../../../plugin/bin/lib/liveness.mjs'
-const { defaultLivenessDir, sanitizeLivenessKey, validateLivenessRecord, readLivenessRecord, worktreeRecentlyActive } = loadScriptModule(
-  fileURLToPath(new URL('../../../../plugin/bin/lib/liveness.mjs', import.meta.url)), scriptContext({}, [], () => {}, () => {}),
+const { defaultLivenessDir, sanitizeLivenessKey, validateLivenessRecord, readLivenessRecord, worktreeRecentlyActive } = privateModule(
+  new URL('../../../../plugin/bin/lib/liveness.mjs', import.meta.url), '/fixture', {}, undefined, { 'node:fs/promises': filesystem.promises },
 ) as typeof Liveness
 const os = { tmpdir }
 
@@ -35,6 +37,10 @@ const ARC_WATCH = path.join(REPO_ROOT, 'plugin/bin/wt-arc-watch.mjs')
 const spawned: ChildProcess[] = []
 const roots: string[] = []
 const refreshTimers: ReturnType<typeof setInterval>[] = []
+
+function spawn(binary: string, args: string[], options: Parameters<typeof virtualSpawn>[2]) {
+  return virtualSpawn(binary, [...args, '--boot-at', 'unknown', '--session-started-at', 'unknown'], { ...options, filesystem })
+}
 
 function tmpRoot(tag: string): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), `${tag}-`))
@@ -198,6 +204,7 @@ function writeScenarioMeta(s: ResolvedScenario, metaPath: string) {
   if (s.meta) {
     writeFileSync(metaPath, JSON.stringify(s.meta))
     if (s.metaMtimeMs !== undefined) utimesSync(metaPath, s.metaMtimeMs / 1000, s.metaMtimeMs / 1000)
+    else utimesSync(metaPath, Date.now() / 1000, Date.now() / 1000)
   } else if (s.metaName !== null) writeFileSync(metaPath, JSON.stringify(s.metaName ? { name: s.metaName } : {}))
 }
 
@@ -1391,5 +1398,15 @@ describe('arc wake filtering safety: observer transcripts', () => {
 describe('test harness sanity', () => {
   it('uses the real watcher script path', () => {
     expect(committedExists(ARC_WATCH)).toBe(true)
+  })
+})
+
+describe('private filesystem activity boundary', () => {
+  it('includes an exactly equal mtime and excludes the next millisecond', async () => {
+    const root = tmpRoot('wt-liveness-equality')
+    const file = path.join(root, 'boundary.txt')
+    touchFile(file, 100_000)
+    expect(await worktreeRecentlyActive(root, 100_000)).toBe(true)
+    expect(await worktreeRecentlyActive(root, 100_001)).toBe(false)
   })
 })

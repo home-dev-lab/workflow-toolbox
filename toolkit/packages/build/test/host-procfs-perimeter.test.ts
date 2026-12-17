@@ -2,7 +2,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import ts from 'typescript'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+// Repository input enumeration is not a Git integration: ignored fixture paths are explicit.
+vi.mock('../../../scripts/git-ignored-inputs.mjs', async (original) => ({
+  ...await original<object>(), listGitIgnoredPaths: () => ({ status: 'listed', paths: [] }),
+}))
 // @ts-expect-error ESM census module
 import { loadHostPrimitiveAllowList, sourceFiles } from '../../../scripts/host-primitive-census.mjs'
 // @ts-expect-error Function-hook collector ships as JavaScript source text
@@ -53,7 +57,7 @@ function parsedViolations(file: string, source: string, descriptorsOnly = false)
 
 describe('procfs host perimeter', () => {
   it('keeps every census procfs literal inside the host boundary', () => {
-    const findings = procfsDeclarations()
+    const findings = procfsDeclarations(resolve(import.meta.dirname, '../../../scripts/host-primitive-allow-list'))
     // The census test "pins each declared file and primitive to the tree that ships" catches undeclared access.
     expect(findings, 'procfs root literals belong only to plugin/bin/lib/host').toEqual([])
   })

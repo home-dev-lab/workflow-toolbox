@@ -27,6 +27,8 @@ export function scriptContext(env: NodeJS.ProcessEnv, argv: string[], write: (te
 }
 
 function nodeModule(name: string, context: ReturnType<typeof createContext>) {
+  const real = privateFilesystem(name, context)
+  if (real) return real
   if (name === 'node:fs') return { ...files, writeSync: (_fd: number, text: string) => text.length }
   if (name === 'node:fs/promises') return files.promises
   if (name === 'node:path') return path
@@ -35,6 +37,12 @@ function nodeModule(name: string, context: ReturnType<typeof createContext>) {
   if (name === 'node:os') return { homedir: () => context.process.env.HOME ?? '/fixture/home', tmpdir: files.tmpdir }
   if (name === 'node:child_process') return { execFileSync: () => { throw new Error('external process forbidden') } }
   throw new Error(`undeclared script dependency: ${name}`)
+}
+
+function privateFilesystem(name: string, context: ReturnType<typeof createContext>) {
+  if (!context.filesystem) return null
+  if (name === 'node:fs') return context.filesystem
+  return name === 'node:fs/promises' ? context.filesystem.promises : null
 }
 
 
@@ -57,8 +65,10 @@ export function loadScriptModule(file: string, context: ReturnType<typeof create
 
 export async function runAsyncScript(file: string, context: ReturnType<typeof createContext>) {
   const manifest = resolve(dirname(file), '../.claude-plugin/plugin.json')
-  files.mkdirSync(dirname(manifest), { recursive: true })
-  files.writeFileSync(manifest, readFileSync(manifest, 'utf8'))
+  if (!context.filesystem) {
+    files.mkdirSync(dirname(manifest), { recursive: true })
+    files.writeFileSync(manifest, readFileSync(manifest, 'utf8'))
+  }
   const module = { exports: {} }
   const cache = new Map<string, object>()
   const require = (name: string) => name.startsWith('.')
