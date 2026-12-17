@@ -11,10 +11,26 @@ const OUTPUT_LIMIT = 64 * 1024
 const STDERR_LIMIT = 2048
 
 function trustedFile(file, uid, io) {
-  const stat = io.statSync(file)
+  trustedStat(io.statSync(file), uid)
+}
+
+function trustedStat(stat, uid) {
   if (!stat.isFile()) throw new Error('not a regular file')
   if (stat.uid !== uid) throw new Error('wrong owner')
   if (stat.mode & 0o022) throw new Error('group/world writable')
+}
+
+function readSwitch(file, uid, io) {
+  const constants = io.constants ?? fs.constants
+  if (!constants.O_NOFOLLOW) {
+    if (io.lstatSync(file).isSymbolicLink()) throw new Error('symbolic link')
+    trustedFile(file, uid, io)
+  }
+  const fd = io.openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    trustedStat(io.fstatSync(fd), uid)
+    return io.readFileSync(fd, 'utf8')
+  } finally { io.closeSync(fd) }
 }
 
 function configTimeout(value = 10) {
@@ -35,29 +51,36 @@ function validateConfig(config, uid, io) {
 export function readLightAdmitterConfig(root, deps = {}) {
   const { fs: io, getuid } = { ...DEFAULTS, ...deps }
   const file = join(root, 'light-admitter.json')
-  let source
-  try { source = io.readFileSync(file, 'utf8') } catch (error) {
-    return error.code === 'ENOENT' ? { off: true } : { invalid: String(error.message) }
-  }
   try {
     const uid = getuid()
     if (!Number.isInteger(uid)) throw new Error('broker uid unavailable')
-    trustedFile(file, uid, io)
+    let source
+    try { source = readSwitch(file, uid, io) } catch (error) {
+      return error.code === 'ENOENT' ? { off: true } : { invalid: String(error.message) }
+    }
     return { config: validateConfig(JSON.parse(source), uid, io) }
   } catch (error) { return { invalid: String(error.message) } }
 }
 
 export function createLightAdmissionJournal({ root, label, deps = {} }) {
-  const { fs: io, clock, pid } = { ...DEFAULTS, ...deps }
+  const { fs: io, clock, pid, stderr } = { ...DEFAULTS, ...deps }
   const directory = join(root, 'light-admission.d')
   const file = join(directory, `${pid}-${clock.now()}.jsonl`)
-  return (event, details = {}) => {
+  let failed = false
+  const journal = (event, details = {}) => {
+    if (failed) return false
     try {
       io.mkdirSync(directory, { recursive: true, mode: 0o700 })
       io.appendFileSync(file, `${JSON.stringify({ ts: clock.now(), event, label, ...details })}\n`, { flag: 'a', mode: 0o600 })
       return true
-    } catch { return false }
+    } catch {
+      failed = true
+      stderr('workflow-toolbox: light admitter disabled after journal append failure; repair journal storage and restart the broker\n')
+      return false
+    }
   }
+  journal.failed = () => failed
+  return journal
 }
 
 function signalChild(state, signal) {
@@ -75,6 +98,7 @@ function scheduleTermination(state, delay) {
 }
 
 function releaseChild(state, delay) {
+  state.detachCancellation?.()
   if (state.released) return true
   state.released = true
   try { state.child.stdin.end() } catch { /* A closed stdin already releases the hold. */ }
@@ -82,18 +106,31 @@ function releaseChild(state, delay) {
   return true
 }
 
+function cancelChild(state) {
+  if (state.cancelled || state.released) return
+  state.cancelled = true
+  state.released = true
+  if (state.exited) state.child.stdin.end()
+  else scheduleTermination(state, 0)
+}
+
 function childExited(state, code, signal) {
+  if (state.exited) return
   state.exited = true
   state.exit = code ?? signal
   state.deps.clock.clearTimeout(state.termTimer)
   state.deps.clock.clearTimeout(state.killTimer)
-  if (!state.settled) state.finish({ admitted: false, reason: 'exit before answer' })
+  state.deps.clock.clearTimeout(state.answerTimer)
+  if (state.cancelled) { state.child.stdin.end(); state.detachCancellation?.() }
+  if (!state.settled) state.finish({ admitted: false, reason: state.cancelled ? 'cancelled' : 'exit before answer', queued: state.cancelled })
   if (state.admitted && !state.released) state.exitCallback?.(state.exit)
 }
 
 function admissionHold(state) {
   return {
     release: () => releaseChild(state, 10_000),
+    cancel: () => { cancelChild(state); state.detachCancellation?.(); return true },
+    accept: () => state.detachCancellation?.(),
     onExit: (callback) => {
       state.exitCallback = callback
       if (state.exited && !state.released) callback(state.exit)
@@ -103,14 +140,37 @@ function admissionHold(state) {
 }
 
 function answerLine(state, line) {
+  if (state.deps.clock.now() >= state.deadline) {
+    state.finish({ admitted: false, reason: 'timeout' }); return
+  }
   const match = /^ADMITTED ([A-Za-z0-9._-]{1,64})$/.exec(line)
   if (match) {
     state.admitted = true
+    state.id = match[1]
     state.finish({ admitted: true, id: match[1], hold: admissionHold(state) })
     return
   }
   const queue = /^QUEUE (.{0,200})$/u.exec(line)
   state.finish({ admitted: false, reason: queue ? queue[1] : 'invalid answer', queued: Boolean(queue) })
+}
+
+function childStreamError(state, source, error) {
+  const reason = `${source} error: ${error.message}`
+  if (!state.settled) { state.finish({ admitted: false, reason }); return }
+  if (state.streamError) return
+  state.streamError = reason
+  state.onError?.(reason, state.id)
+}
+
+function attachCancellation(state, signal) {
+  if (!signal) return
+  const cancel = () => {
+    cancelChild(state)
+    state.finish({ admitted: false, reason: 'cancelled', queued: true })
+  }
+  state.detachCancellation = () => signal.removeEventListener('abort', cancel)
+  signal.addEventListener('abort', cancel, { once: true })
+  if (signal.aborted) cancel()
 }
 
 function readAnswer(state, chunk) {
@@ -126,32 +186,40 @@ function readAnswer(state, chunk) {
   if (newline >= 0) answerLine(state, state.buffer.toString('utf8'))
 }
 
-function attachChild(state, config, label, request) {
+function attachChild(state, config, label, request, signal) {
   const { child, deps } = state
   child.stdout.on('data', (chunk) => readAnswer(state, chunk))
   child.stderr.on('data', (chunk) => {
     state.stderr = Buffer.concat([state.stderr, Buffer.from(chunk)]).subarray(-STDERR_LIMIT)
   })
   child.once('exit', (code, signal) => childExited(state, code, signal))
-  child.on('error', (error) => state.finish({ admitted: false, reason: `spawn error: ${error.message}` }))
-  child.stdin.on('error', () => state.finish({ admitted: false, reason: 'stdin error' }))
+  child.once('close', (code, signal) => childExited(state, code, signal))
+  child.on('error', (error) => {
+    childStreamError(state, 'spawn', error)
+    childExited(state, null, 'spawn error')
+  })
+  child.stdin.on('error', (error) => childStreamError(state, 'stdin', error))
+  child.stdout.on('error', (error) => childStreamError(state, 'stdout', error))
+  child.stderr.on('error', (error) => childStreamError(state, 'stderr', error))
   child.stdout.on('end', () => {
     if (!state.settled) state.finish({ admitted: false, reason: 'stdout ended before answer' })
   })
   state.answerTimer = deps.clock.setTimeout(() => state.finish({ admitted: false, reason: 'timeout' }), config.timeoutS * 1000)
   child.stdin.write(`${JSON.stringify({ version: 1, label, argv: request.argv, waitS: request.waitS ?? null })}\n`)
+  attachCancellation(state, signal)
 }
 
-export function requestLightAdmission({ config, label, request, deps = {} }) {
+export function requestLightAdmission({ config, label, request, signal, onError, deps = {} }) {
   const dependencies = { ...DEFAULTS, ...deps }
   return new Promise((resolve) => {
-    const state = { deps: dependencies, buffer: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+    const state = { deps: dependencies, buffer: Buffer.alloc(0), stderr: Buffer.alloc(0), onError,
+      deadline: dependencies.clock.now() + config.timeoutS * 1000 }
     state.finish = (result) => {
       if (state.settled) return
       state.settled = true
       dependencies.clock.clearTimeout(state.answerTimer)
       if (!result.admitted) {
-        releaseChild(state, 0)
+        if (!state.cancelled) releaseChild(state, 0)
         result.diagnostic = state.stderr.toString('utf8')
       }
       resolve(result)
@@ -159,7 +227,7 @@ export function requestLightAdmission({ config, label, request, deps = {} }) {
     try {
       state.child = dependencies.spawn(config.command, config.args, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] })
     } catch (error) { resolve({ admitted: false, reason: `spawn error: ${error.message}` }); return }
-    try { attachChild(state, config, label, request) } catch (error) {
+    try { attachChild(state, config, label, request, signal) } catch (error) {
       state.finish({ admitted: false, reason: `request error: ${error.message}` })
     }
   })
@@ -176,20 +244,32 @@ function journalAdmission(journal, result, clock) {
   const original = result.hold.release
   result.hold.onExit((exit) => journal('admitter-exited-while-held', { id: result.id, exit, reason: result.hold.stderr() }))
   let released = false
-  result.hold.release = () => {
-    if (!released) journal('released', { id: result.id, heldMs: clock.now() - started, reason: result.hold.stderr() })
+  const recordRelease = (reason) => {
+    if (!released) journal('released', { id: result.id, heldMs: clock.now() - started, reason })
     released = true
-    return original()
   }
+  const cancel = result.hold.cancel
+  result.hold.release = () => { recordRelease(result.hold.stderr()); return original() }
+  result.hold.cancel = () => { recordRelease('cancelled'); return cancel() }
   return result
+}
+
+function recordAdmissionResult(journal, result, clock, signal) {
+  const recorded = journalAdmission(journal, result, clock)
+  if (recorded.admitted && signal?.aborted) recorded.hold.cancel()
+  return recorded
+}
+
+function eligibleLightRequest(request) {
+  return request.light === true && !request.offload
 }
 
 export function createLightAdmitter({ root, label = '', deps = {} }) {
   const dependencies = { ...DEFAULTS, ...deps }
   const journal = createLightAdmissionJournal({ root, label, deps: dependencies })
   let warned = false
-  return async (request) => {
-    if (request.light !== true || request.offload) return { admitted: false }
+  return async (request, signal) => {
+    if (!eligibleLightRequest(request) || journal.failed()) return { admitted: false }
     const selection = readLightAdmitterConfig(root, dependencies)
     if (selection.off) return { admitted: false }
     if (selection.invalid) {
@@ -200,8 +280,9 @@ export function createLightAdmitter({ root, label = '', deps = {} }) {
       }
       return { admitted: false, reason: selection.invalid }
     }
-    const result = await requestLightAdmission({ config: selection.config, label, request, deps: dependencies })
-    if (result.admitted) return journalAdmission(journal, result, dependencies.clock)
+    const result = await requestLightAdmission({ config: selection.config, label, request, signal, deps: dependencies,
+      onError: (reason, id) => journal('admitter-error', { id, reason }) })
+    if (result.admitted) return recordAdmissionResult(journal, result, dependencies.clock, signal)
     journal('queued', { reason: result.reason })
     if (!result.queued || result.diagnostic) journal('admitter-error', { reason: result.diagnostic || result.reason })
     return result

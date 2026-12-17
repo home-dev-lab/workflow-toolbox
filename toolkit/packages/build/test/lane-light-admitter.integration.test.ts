@@ -1,6 +1,6 @@
 // Real dependencies are the purpose here: executable spawn, stdin hold, and broker socket replies.
 // Resource readings and time-based admission policy belong to the external admitter, not this test.
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +19,7 @@ function connectClient(address: string, request: object) {
   const socket = net.connect(address)
   const lines = new EventEmitterLines(socket)
   socket.write(`${JSON.stringify(request)}\n`)
-  return { socket, wait: (prefix: string) => lines.wait(prefix) }
+  return { socket, wait: (prefix: string) => lines.wait(prefix), buffered: () => lines.text }
 }
 
 class EventEmitterLines {
@@ -40,15 +40,16 @@ function writeStub(root: string) {
   const command = join(root, 'admitter')
   const script = `#!${process.execPath}
 const { appendFileSync } = require('node:fs')
-let buffer = ''
+let buffer = '', marker
 process.stdin.on('data', chunk => {
   buffer += chunk
   if (!buffer.includes('\\n')) return
   const request = JSON.parse(buffer.split('\\n')[0])
+  marker = ${JSON.stringify(root)} + '/' + request.argv[0] + '-stdin-ended'
   appendFileSync(${JSON.stringify(join(root, 'requests.jsonl'))}, JSON.stringify(request) + '\\n')
   process.stdout.write(request.argv[0] === 'queue' ? 'QUEUE policy-busy\\n' : 'ADMITTED resource-id\\n')
 })
-process.stdin.on('end', () => process.exit(0))
+process.stdin.on('end', () => { appendFileSync(marker, 'ended'); process.exit(0) })
 `
   writeFileSync(command, script, { mode: 0o700 })
   writeFileSync(join(root, 'light-admitter.json'), JSON.stringify({ version: 1, command, args: [], timeoutS: 10 }), { mode: 0o600 })
@@ -100,11 +101,24 @@ async function checkQueueCases(f: Awaited<ReturnType<typeof startFixture>>) {
   const requests = readFileSync(join(f.root, 'requests.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   expect(requests.map((request) => request.argv[0])).toEqual(['light', 'queue'])
   expect(readSuiteLock({ root: f.root }).holder.leaseId).toBe(f.holder.holder.leaseId)
+  for (const client of [full, offload, queued]) expect(client.buffered()).not.toMatch(/^granted /m)
   releaseSuiteLock(f.holder)
   const grants = await drainGrants({ full, offload, queued })
   expect(Object.keys(grants).sort()).toEqual(['full', 'offload', 'queued'])
   for (const line of Object.values(grants)) expect(line).toMatch(/^granted /)
   expect(grants.queued).not.toBe('granted resource-id')
+  expect(full.buffered()).toMatch(/^granted /m)
+  expect(readSuiteLock({ root: f.root }).holder).toBeNull()
+}
+
+async function waitForStdinEnd(root: string) {
+  const marker = join(root, 'light-stdin-ended')
+  const watcher = watch(root)
+  try {
+    const signal = AbortSignal.timeout(15_000)
+    while (!existsSync(marker)) await once(watcher, 'change', { signal })
+    expect(readFileSync(marker, 'utf8')).toBe('ended')
+  } finally { watcher.close() }
 }
 
 describe.skipIf(process.platform === 'win32')('external light admission broker protocol', () => {
@@ -121,6 +135,7 @@ describe.skipIf(process.platform === 'win32')('external light admission broker p
       expect(rows).toContainEqual(expect.objectContaining({ event: 'queued', reason: 'policy-busy' }))
       expect(f.server.releaseAll()).toBe(true)
       expect(readFileSync(join(journalDir, readdirSync(journalDir)[0]!), 'utf8')).toContain('"event":"released"')
+      await waitForStdinEnd(f.root)
     } finally { await f.close() }
   }, 30_000)
 })

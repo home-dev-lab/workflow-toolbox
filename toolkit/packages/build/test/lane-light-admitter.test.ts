@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { constants } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -10,6 +11,21 @@ const ROOT = resolve('admitter-fixture')
 const COMMAND = join(ROOT, 'admitter')
 const CONFIG = { version: 1, command: COMMAND, args: ['fixed-argument'], timeoutS: 2 }
 const REQUEST = { argv: ['tool', 'argument with spaces'], waitS: 8, light: true }
+const brokerDoubles = vi.hoisted(() => ({ done: vi.fn(), acquire: vi.fn() }))
+
+vi.mock('../../../../plugin/bin/lib/host/suite-lock-offload-race.mjs', () => ({ acquireOffloadRace: brokerDoubles.acquire }))
+vi.mock('../../../../plugin/bin/lib/host/lane-suite-queue.mjs', async (importOriginal) => {
+  const original = await importOriginal<{ createBrokerQueueState: (id: unknown) => { track: () => { done: () => void } } }>()
+  return { ...original, createBrokerQueueState: (id: unknown) => {
+    const queue = original.createBrokerQueueState(id)
+    const track = queue.track
+    queue.track = () => {
+      const entry = track()
+      return { ...entry, done: () => { brokerDoubles.done(); entry.done() } }
+    }
+    return queue
+  } }
+})
 
 class ChildDouble extends EventEmitter {
   stdin = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() })
@@ -21,57 +37,113 @@ class ChildDouble extends EventEmitter {
 
 function fixture() {
   vi.useFakeTimers(); vi.setSystemTime(1000)
+  brokerDoubles.done.mockClear(); brokerDoubles.acquire.mockReset()
   const child = new ChildDouble()
+  const written: string[] = []
   const io = {
+    constants,
+    openSync: vi.fn<(file: unknown, flags: number) => number>(() => 17), closeSync: vi.fn(),
+    lstatSync: vi.fn<() => { isSymbolicLink: () => boolean }>(() => ({ isSymbolicLink: () => false })),
+    fstatSync: vi.fn<(fd: number) => { uid: number; mode: number; isFile: () => boolean }>(() => ({ uid: 42, mode: 0o700, isFile: () => true })),
     readFileSync: vi.fn<(...args: unknown[]) => string>(() => JSON.stringify(CONFIG)),
     statSync: vi.fn<(file?: unknown) => { uid: number; mode: number; isFile: () => boolean }>(() => ({ uid: 42, mode: 0o700, isFile: () => true })),
     accessSync: vi.fn(), mkdirSync: vi.fn(),
-    appendFileSync: vi.fn<(...args: unknown[]) => void>(),
+    appendFileSync: vi.fn<(...args: unknown[]) => void>((_file, row) => { written.push(String(row)) }),
   }
   const deps = { fs: io, spawn: vi.fn(() => child), getuid: () => 42, stderr: vi.fn(), pid: 123,
     clock: { now: () => Date.now(), setTimeout, clearTimeout } }
   const request = () => requestLightAdmission({ config: CONFIG, label: 'lane', request: REQUEST, deps })
   const admit = createLightAdmitter({ root: ROOT, label: 'lane', deps })
-  const rows = () => io.appendFileSync.mock.calls.map((call) => JSON.parse(String(call[1])))
+  const rows = () => written.map((row) => JSON.parse(row))
   return { child, io, deps, request, admit, rows }
 }
 
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
 
-function brokerFixture() {
+function brokerFixture(start = true) {
   const f = fixture()
   const server = createSuiteLockBroker({ lightAdmitterDeps: f.deps, maxHoldS: 2, stopGraceS: 1,
     env: { WT_SUITE_LOCK_DIR: ROOT, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '' } })
-  const socket = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn(), destroy: vi.fn(), destroyed: false })
+  // The queue path wraps socket.write (hold-bound observer); assertions read the original sink.
+  const write = vi.fn()
+  const socket = Object.assign(new EventEmitter(), { write, end: vi.fn(), destroy: vi.fn(), destroyed: false })
   server.emit('connection', socket)
-  socket.emit('data', Buffer.from(`${JSON.stringify(REQUEST)}\n`))
-  return { ...f, server, socket }
+  if (start) socket.emit('data', Buffer.from(`${JSON.stringify(REQUEST)}\n`))
+  return { ...f, server, socket, write }
 }
 
-describe('resource holds in the broker', () => {
-  it('releases an admission arriving after socket close without granting', async () => {
-    const f = brokerFixture(); f.socket.emit('close'); f.child.answer('ADMITTED late\n')
-    await vi.advanceTimersByTimeAsync(0)
+describe('pending broker cancellation', () => {
+  it('terminates on socket close before ending stdin and journals cancellation without a grant', async () => {
+    const f = brokerFixture(); f.socket.emit('close')
+    expect(f.child.kill.mock.calls).toEqual([['SIGTERM']])
+    expect(f.child.stdin.end).not.toHaveBeenCalled()
+    f.child.answer('ADMITTED late\n'); await vi.advanceTimersByTimeAsync(0)
+    expect(f.write).not.toHaveBeenCalled()
+    expect(f.rows()).toEqual([expect.objectContaining({ event: 'queued', reason: 'cancelled' })])
+    expect(brokerDoubles.acquire).not.toHaveBeenCalled()
+    f.child.emit('exit', null, 'SIGTERM')
     expect(f.child.stdin.end).toHaveBeenCalledOnce()
-    expect(f.socket.write).not.toHaveBeenCalled()
+    expect(f.child.kill.mock.invocationCallOrder[0]).toBeLessThan(f.child.stdin.end.mock.invocationCallOrder[0]!)
+    expect(brokerDoubles.done).toHaveBeenCalledOnce()
+  })
+
+  it('records admitted then cancelled release when the answer preceded cancellation', async () => {
+    const f = brokerFixture(); f.child.answer('ADMITTED racing\n'); f.socket.emit('close')
+    expect(f.child.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(f.child.stdin.end).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.write).not.toHaveBeenCalled()
+    expect(f.rows()).toEqual([
+      expect.objectContaining({ event: 'admitted', id: 'racing' }),
+      expect.objectContaining({ event: 'released', id: 'racing', reason: 'cancelled' }),
+    ])
+    f.child.emit('exit', 0, null)
+    expect(f.child.stdin.end).toHaveBeenCalledOnce()
+  })
+
+})
+
+describe('pending broker releaseAll', () => {
+  it('finishes releaseAll during pending admission exactly once, including a later socket close', async () => {
+    const f = brokerFixture(); expect(f.server.releaseAll()).toBe(true)
+    expect(f.child.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(f.child.stdin.end).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(brokerDoubles.done).toHaveBeenCalledOnce()
+    f.socket.emit('close')
+    expect(brokerDoubles.done).toHaveBeenCalledOnce()
+    expect(f.write).not.toHaveBeenCalled()
+    f.child.emit('close', null, 'SIGTERM')
+    expect(f.child.stdin.end).toHaveBeenCalledOnce()
+  })
+})
+
+describe('pending queue cancellation', () => {
+  it('finishes releaseAll during queue acquisition exactly once before and after socket close', async () => {
+    const f = brokerFixture(false)
+    brokerDoubles.acquire.mockImplementation((_acquire, _release, options) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { code: 'ABORT_ERR' })))
+    }))
+    f.socket.emit('data', Buffer.from(`${JSON.stringify({ ...REQUEST, light: false })}\n`))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(brokerDoubles.acquire).toHaveBeenCalledOnce()
     expect(f.server.releaseAll()).toBe(true)
-  })
-
-  it('releases an admission arriving after releaseAll without granting', async () => {
-    const f = brokerFixture(); f.server.releaseAll(); f.child.answer('ADMITTED late\n')
     await vi.advanceTimersByTimeAsync(0)
-    expect(f.child.stdin.end).toHaveBeenCalledOnce()
-    expect(f.socket.write).not.toHaveBeenCalled()
+    expect(brokerDoubles.done).toHaveBeenCalledOnce()
+    f.socket.emit('close'); expect(brokerDoubles.done).toHaveBeenCalledOnce()
+    expect(f.write).not.toHaveBeenCalled()
   })
+})
 
+describe('resource holds in the broker', () => {
   it('preserves the granted socket after child death until its hold bound and grace', async () => {
     const f = brokerFixture(); f.child.answer('ADMITTED bounded\n')
     await vi.advanceTimersByTimeAsync(0)
     f.child.emit('exit', 7, null)
-    expect(f.socket.write.mock.calls).toEqual([['granted bounded\n']])
+    expect(f.write.mock.calls).toEqual([['granted bounded\n']])
     expect(f.socket.destroy).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1999); expect(f.socket.write).toHaveBeenCalledOnce()
-    await vi.advanceTimersByTimeAsync(1); expect(f.socket.write.mock.calls[1]?.[0]).toContain('hold bound:')
+    await vi.advanceTimersByTimeAsync(1999); expect(f.write).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1); expect(f.write.mock.calls[1]?.[0]).toContain('hold bound:')
     await vi.advanceTimersByTimeAsync(999); expect(f.child.stdin.end).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(f.child.stdin.end).toHaveBeenCalledOnce(); expect(f.socket.destroy).toHaveBeenCalledOnce()
@@ -131,8 +203,8 @@ describe('light admitter file trust', () => {
   it.each(['config', 'command'])('rejects every unsafe %s file', async (target) => {
     for (const bad of [{ uid: 43 }, { mode: 0o720 }, { mode: 0o702 }, { isFile: () => false }]) {
       const f = fixture()
-      f.io.statSync.mockImplementation((file?: unknown) => ({ uid: 42, mode: 0o700, isFile: () => true,
-        ...(String(file).endsWith('light-admitter.json') === (target === 'config') ? bad : {}) }))
+      const stat = target === 'config' ? f.io.fstatSync : f.io.statSync
+      stat.mockImplementation(() => ({ uid: 42, mode: 0o700, isFile: () => true, ...bad }))
       expect(await f.admit(REQUEST)).toMatchObject({ admitted: false, reason: expect.any(String) })
       await f.admit(REQUEST)
       expect(f.deps.stderr).toHaveBeenCalledOnce(); expect(f.rows()).toHaveLength(1)
@@ -236,6 +308,100 @@ describe('light admitter failures', () => {
   })
 })
 
+describe('light admitter descriptor identity', () => {
+  it('opens a FIFO nonblocking and rejects it before any content read', async () => {
+    const f = fixture(); f.io.fstatSync.mockReturnValue({ uid: 42, mode: 0o600, isFile: () => false })
+    expect(await f.admit(REQUEST)).toMatchObject({ admitted: false })
+    expect(f.rows()).toContainEqual(expect.objectContaining({ event: 'config-invalid' }))
+    expect(f.io.openSync.mock.calls[0]?.[1]).toBe(constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    expect(f.io.readFileSync).not.toHaveBeenCalled(); expect(f.io.closeSync).toHaveBeenCalledWith(17)
+    expect(f.deps.spawn).not.toHaveBeenCalled()
+  })
+
+  it('rejects a symlink without reading or spawning', async () => {
+    const f = fixture()
+    f.io.openSync.mockImplementation(() => { throw Object.assign(new Error('symbolic link'), { code: 'ELOOP' }) })
+    expect(await f.admit(REQUEST)).toMatchObject({ admitted: false })
+    expect(f.rows()).toContainEqual(expect.objectContaining({ event: 'config-invalid' }))
+    expect(f.io.readFileSync).not.toHaveBeenCalled(); expect(f.deps.spawn).not.toHaveBeenCalled()
+  })
+
+  it('checks ownership and permissions on the descriptor and reads that descriptor before closing it', () => {
+    const f = fixture()
+    expect(readLightAdmitterConfig(ROOT, f.deps)).toMatchObject({ config: CONFIG })
+    expect(f.io.fstatSync).toHaveBeenCalledWith(17)
+    expect(f.io.statSync.mock.calls).toEqual([[COMMAND]])
+    expect(f.io.readFileSync.mock.calls).toEqual([[17, 'utf8']])
+    expect(f.io.fstatSync.mock.invocationCallOrder[0]).toBeLessThan(f.io.readFileSync.mock.invocationCallOrder[0]!)
+    expect(f.io.readFileSync.mock.invocationCallOrder[0]).toBeLessThan(f.io.closeSync.mock.invocationCallOrder[0]!)
+  })
+
+})
+
+describe('light admitter portable path checks', () => {
+  it('uses path checks as well as descriptor checks when no-follow is unavailable', async () => {
+    const f = fixture(); Object.assign(f.io, { constants: { ...constants, O_NOFOLLOW: undefined } })
+    f.io.lstatSync.mockReturnValue({ isSymbolicLink: () => true })
+    expect(await f.admit(REQUEST)).toMatchObject({ admitted: false })
+    expect(f.io.openSync).not.toHaveBeenCalled(); expect(f.deps.spawn).not.toHaveBeenCalled()
+  })
+})
+
+describe('light admitter errors after a queue answer', () => {
+  it('journals a later stream error once after a queue answer has settled', async () => {
+    const f = fixture(); const pending = f.admit(REQUEST); f.child.answer('QUEUE busy\n'); await pending
+    f.child.stdout.emit('error', new Error('broken pipe')); f.child.stderr.emit('error', new Error('second error'))
+    expect(f.rows().filter((row) => row.event === 'admitter-error')).toEqual([
+      expect.objectContaining({ reason: 'stdout error: broken pipe' }),
+    ])
+  })
+})
+
+describe('light admitter deadline and cleanup', () => {
+  it.each([3000, 3001])('rejects an answer at absolute time %i without running the timeout callback', async (now) => {
+    const f = fixture(); const result = f.admit(REQUEST)
+    vi.setSystemTime(now); f.child.answer('ADMITTED late\n')
+    expect(await result).toMatchObject({ admitted: false, reason: 'timeout' })
+    expect(f.rows().some((row) => row.event === 'admitted')).toBe(false)
+    expect(f.child.kill).toHaveBeenCalledWith('SIGTERM')
+  })
+
+  it.each(['stdout', 'stderr'] as const)('handles %s errors before the answer by taking the queue path', async (stream) => {
+    const f = brokerFixture(); f.child[stream].emit('error', new Error('broken pipe'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(brokerDoubles.acquire).toHaveBeenCalledOnce()
+    expect(f.rows()).toContainEqual(expect.objectContaining({ event: 'queued', reason: `${stream} error: broken pipe` }))
+    expect(f.write).not.toHaveBeenCalled()
+    f.child.emit('exit', 1, null); f.socket.emit('close')
+  })
+
+})
+
+describe('light admitter stream and timer cleanup', () => {
+  it('journals post-answer stream errors once without changing the admission', async () => {
+    const f = fixture(); const pending = f.admit(REQUEST); f.child.answer('ADMITTED held\n')
+    expect(await pending).toMatchObject({ admitted: true })
+    f.child.stdout.emit('error', new Error('broken pipe')); f.child.stderr.emit('error', new Error('second error'))
+    expect(f.rows().filter((row) => row.event === 'admitter-error')).toEqual([
+      expect.objectContaining({ id: 'held', reason: 'stdout error: broken pipe' }),
+    ])
+  })
+
+  it('clears all timers after a spawn error without exit', async () => {
+    const f = fixture(); const pending = f.request(); f.child.emit('error', new Error('failed'))
+    expect(await pending).toMatchObject({ admitted: false, reason: 'spawn error: failed' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each(['exit', 'close'])('clears termination timers on child %s without advancing past them', async (event) => {
+    const f = fixture(); const pending = f.request()
+    await vi.advanceTimersByTimeAsync(2000); await pending
+    expect(vi.getTimerCount()).toBe(1)
+    f.child.emit(event, null, 'SIGTERM')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
 describe('light admitter hold and journal', () => {
   it('releases a resource lease without invoking queue release', () => {
     const release = vi.fn(() => true)
@@ -308,5 +474,47 @@ describe('light admitter journal identity', () => {
     ])
     expect(calls[0]?.[2]).toEqual({ flag: 'a', mode: 0o600 })
     expect(f.rows().map((row) => row.label)).toEqual(['one', 'one', 'two'])
+  })
+})
+
+describe('light admitter journal failure latch', () => {
+  it('disables later spawns after a queued append writes a prefix and throws', async () => {
+    const f = fixture(); let stored = ''
+    f.io.appendFileSync.mockImplementation((_file, row) => {
+      stored += String(row).slice(0, 5); throw new Error('disk full')
+    })
+    const pending = f.admit(REQUEST); f.child.answer('QUEUE busy\n')
+    expect(await pending).toMatchObject({ admitted: false, reason: 'busy' })
+    expect(stored).toBe('{"ts"')
+    f.io.appendFileSync.mockImplementation((_file, row) => { stored += String(row) })
+    expect(await f.admit(REQUEST)).toMatchObject({ admitted: false })
+    expect(await f.admit(REQUEST)).toMatchObject({ admitted: false })
+    expect(f.deps.spawn).toHaveBeenCalledOnce()
+    expect(f.deps.stderr).toHaveBeenCalledOnce()
+    expect(f.deps.stderr.mock.calls[0]?.[0]).toContain('disabled after journal append failure')
+    expect(f.io.appendFileSync).toHaveBeenCalledOnce(); expect(stored).toBe('{"ts"')
+  })
+
+})
+
+describe('light admitter journal event failures', () => {
+  it.each(['released', 'admitter-error', 'config-invalid', 'admitted', 'admitter-exited-while-held'])('disables admission after a failed %s append', async (event) => {
+    const f = fixture()
+    f.io.appendFileSync.mockImplementation((_file, row) => {
+      if (JSON.parse(String(row)).event === event) throw new Error('disk full')
+    })
+    if (event === 'config-invalid') {
+      f.io.readFileSync.mockReturnValue('{'); await f.admit(REQUEST)
+    } else {
+      const pending = f.admit(REQUEST); f.child.answer('ADMITTED held\n'); const result = await pending
+      if (event === 'released') result.hold.release()
+      if (event === 'admitter-error') f.child.stdout.emit('error', new Error('broken pipe'))
+      if (event === 'admitter-exited-while-held') f.child.emit('exit', 1, null)
+    }
+    const count = f.deps.spawn.mock.calls.length
+    f.io.readFileSync.mockReturnValue(JSON.stringify(CONFIG)); f.io.appendFileSync.mockReset()
+    expect(await f.admit(REQUEST)).toMatchObject({ admitted: false })
+    expect(f.deps.spawn).toHaveBeenCalledTimes(count)
+    expect(f.deps.stderr.mock.calls.filter(([line]) => line.includes('disabled after'))).toHaveLength(1)
   })
 })

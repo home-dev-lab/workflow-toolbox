@@ -236,7 +236,7 @@ async function handleBrokerRequest(state, chunk) {
       onQueuePlace: () => { if (!request.offload) state.queue.waiting() },
       beforePublish: () => state.queue.holding(), afterHandBack: () => { if (!request.offload) state.queue.requeued() },
     }, { config: broker.lockOptions.offload, request, socket, deadlineS: broker.maxHoldS, completed: () => endOffloadConnection(state) })
-    if (state.closed) { state.lease = acquired; state.released = false; broker.releases.add(state.release); state.release(); return }
+    if (state.closed || state.released) { state.lease = acquired; state.released = false; broker.releases.add(state.release); state.release(); return }
     state.queue.holding()
     state.lease = acquired
     socket.write(`granted ${state.lease.holder.leaseId}\n`)
@@ -245,22 +245,23 @@ async function handleBrokerRequest(state, chunk) {
   } catch (cause) { reportBrokerRequestError(state, cause, request) }
   finally {
     state.acquiring = false
-    finishClosedBrokerAcquisition(state)
+    finishReleasedBrokerAcquisition(state)
   }
 }
 
-function finishClosedBrokerAcquisition(state) {
-  if (state.closed && state.released) state.queue?.done()
+function finishReleasedBrokerAcquisition(state) {
+  if (state.released) state.queue?.done()
 }
 
 async function admitBrokerLightRequest(state, request) {
   if (request.light !== true || request.offload) return false
-  const result = await state.broker.lightAdmitter(request)
-  if (!result.admitted) return false
+  const result = await state.broker.lightAdmitter(request, state.controller.signal)
+  if (!result.admitted) return state.controller.signal.aborted
+  if (state.closed || state.controller.signal.aborted) { result.hold.cancel(); return true }
   state.lease = { resourceHold: result.hold }
   state.released = false
   state.broker.releases.add(state.release)
-  if (state.closed || state.controller.signal.aborted) { state.release(); return true }
+  result.hold.accept()
   state.queue.holding()
   state.socket.write(`granted ${result.id}\n`)
   state.holdTimer = setTimeout(() => expireBrokerLease(state, request), state.broker.maxHoldS * 1000)
