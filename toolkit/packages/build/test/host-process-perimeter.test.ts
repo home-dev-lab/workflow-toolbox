@@ -42,7 +42,7 @@ afterEach(() => {
 describe('pid to parent-pid host perimeter', () => {
   it('keeps every raw signal and liveness primitive inside the host adapter', () => {
     // The census test "pins each declared file and primitive to the tree that ships" catches undeclared access.
-    expect(rawSignalDeclarations()).toEqual([])
+    expect(rawSignalDeclarations(resolve(import.meta.dirname, '../../../scripts/host-primitive-allow-list'))).toEqual([])
   })
 
   it('keeps the raw process-table primitive inside the host adapter', () => {

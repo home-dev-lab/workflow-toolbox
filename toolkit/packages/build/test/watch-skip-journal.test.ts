@@ -16,6 +16,13 @@ const { recordSkippedWake, skipJournalPath } = journal as {
 }
 
 const roots: string[] = []
+it('does not rotate a journal one byte below the size threshold', () => {
+  const f = fixture()
+  writeFileSync(f.path, 'x'.repeat(1024 * 1024 - 1))
+  expect(recordSkippedWake(f)).toBe(true)
+  expect(fs.existsSync(`${f.path}.1`)).toBe(false)
+  expect(readFileSync(f.path, 'utf8').endsWith('"line":"STALE: exact text"}\n')).toBe(true)
+})
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'watch-skips-'))
   roots.push(dir)

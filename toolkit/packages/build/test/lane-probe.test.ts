@@ -1,3 +1,4 @@
+import * as fs from 'node:fs'
 import { beforeEach, expect, it } from 'vitest'
 // @ts-expect-error ESM runtime module
 import { readPidToPpidMap } from '../../../../plugin/bin/wt-lane-probe.mjs'
@@ -5,6 +6,8 @@ import { fixtureProcess, probeProcesses, probeResult } from './helpers/probe-uni
 // @ts-expect-error ESM fixture module
 import { memoryFiles } from './helpers/memory-files.mjs'
 import { fixtureKey } from './helpers/fixture-path.js'
+// @ts-expect-error in-process plugin loader is a JavaScript test helper
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
 
 beforeEach(() => { probeProcesses.clear() })
 const args = ['--worktree', '/fixture/worktree', '--pattern', 'fixture']
@@ -74,4 +77,13 @@ it('reports cwdSupported:false explicitly instead of a plausible empty result', 
   const result = probeResult(args, false, { platform: 'win32' })
   expect(result.json.cwdSupported).toBe(false)
   expect(result.json.worktrees?.[0]?.status).toBe('unknown-platform-unsupported')
+})
+
+it('the direct probe entry reports missing worktrees through the process exit boundary', () => {
+  const result = runPlugin(new URL('../../../../plugin/bin/wt-lane-probe.mjs', import.meta.url), {
+    args: ['--pattern', 'fixture'], env: {}, fs, realFilesystem: true,
+  })
+  expect(result.status).toBe(2)
+  expect(result.stdout).toBe('')
+  expect(result.stderr).toBe('wt-lane-probe: at least one --worktree <abs-path> is required\n')
 })

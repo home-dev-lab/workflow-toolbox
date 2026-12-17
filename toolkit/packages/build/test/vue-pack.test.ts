@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 // Committed pack assets are inputs, resolved without the consumer's host configuration.
 const packDir = fileURLToPath(new URL('../../../../plugin/packs/vue', import.meta.url))
+// Filesystem inputs are committed assets, not host configuration or generated output.
 
 describe('Vue pack', () => {
   it('ships the manifest, extension trigger, SDK-only agents, and probe fixtures', () => {

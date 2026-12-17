@@ -52,6 +52,11 @@ const SESSION_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 const RUN_ID = 'wf-lane-nodes'
 const AGENT_ID = 'callingagentid42'
 const CLI = 'open' + 'code'
+it('ignores a non-Bash tool even when its command matches an external call', () => {
+  const f = fixture('wrong-tool')
+  handlePostToolUse({ ...payload(f.transcriptPath, 'wrong-tool'), tool_name: 'Read' }, () => {})
+  expect(nodeFiles(f.runDir)).toEqual([])
+})
 
 function fixture(tag: string) {
   const root = mkdtempSync(join(tmpdir(), `wt-lane-nodes-${tag}-`))

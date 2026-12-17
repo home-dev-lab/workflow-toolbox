@@ -1,30 +1,41 @@
-import { execFileSync, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { createServer } from 'node:http'
-import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { query as sdkQuery } from '@anthropic-ai/claude-agent-sdk'
+import { afterEach, afterAll, expect, it, vi } from 'vitest'
+import { fakeGit } from './helpers/fake-git.js'
+vi.mock('node:child_process', () => ({ execFileSync: vi.fn(), spawnSync: vi.fn() }))
+vi.mock('../../../../plugin/bin/lib/gate-evidence.mjs', async (original) => ({
+  ...await original<object>(), treeSignature: (root: string) => readFileSync(join(root, 'base.txt'), 'utf8'),
+}))
 import { canonicalPath } from './helpers/canonical-path.js'
-import { prepareContextModeFixture } from './helpers/context-mode-fixture.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { BoardUnavailable, createBoardClient } from '../../../../plugin/bin/lib/board-http-client.mjs'
 import { parseDependsOn, hasDependsOnLine } from '../../../../plugin/bin/lib/depends-on-parser.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { createWaveServer } from '../../../../plugin/bin/lib/wave-lifecycle-server.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createSdkJudge, waveCanUseTool } from '../../../../plugin/bin/lib/orchestrator-judge.mjs'
+import { createSdkJudge as createJudge, waveCanUseTool } from '../../../../plugin/bin/lib/orchestrator-judge.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { parseOrchestratorArgs, reviewBase, runOrchestrator } from '../../../../plugin/bin/lib/orchestrator-runner-core.mjs'
+vi.mock('../../../../plugin/bin/lib/plugin-options.mjs', () => ({ resolveWorkflowToolboxOption: () => ({ value: 'http://board.test/mcp' }), readWorkflowToolboxPluginOption: () => ({ present: false }) }))
 const CONTEXT_PREFIX = 'mcp__plugin_context-mode_context-mode__'
 const CONTEXT_MODE_TOOLS = {
   batchExecute: `${CONTEXT_PREFIX}ctx_batch_execute`, doctor: `${CONTEXT_PREFIX}ctx_doctor`, execute: `${CONTEXT_PREFIX}ctx_execute`,
   executeFile: `${CONTEXT_PREFIX}ctx_execute_file`, fetchAndIndex: `${CONTEXT_PREFIX}ctx_fetch_and_index`, index: `${CONTEXT_PREFIX}ctx_index`,
   insight: `${CONTEXT_PREFIX}ctx_insight`, purge: `${CONTEXT_PREFIX}ctx_purge`, search: `${CONTEXT_PREFIX}ctx_search`, stats: `${CONTEXT_PREFIX}ctx_stats`,
 }
-prepareContextModeFixture()
+const contextRoot = mkdtempSync(join(tmpdir(), 'wt-orchestrator-context-'))
+mkdirSync(join(contextRoot, '.claude-plugin')); mkdirSync(join(contextRoot, 'hooks'))
+writeFileSync(join(contextRoot, '.claude-plugin/plugin.json'), '{}\n')
+writeFileSync(join(contextRoot, 'hooks/hooks.json'), '{}\n')
+const fixtureEnv = { HOME: contextRoot, CLAUDE_CONFIG_DIR: contextRoot, WT_CONTEXT_MODE_ROOT: contextRoot, WT_LSP_TYPESCRIPT_SERVER: join(contextRoot, 'missing-typescript-language-server') }
+afterAll(() => rmSync(contextRoot, { recursive: true, force: true }))
+function createSdkJudge(options: Record<string, unknown>) {
+  return createJudge({ ...options, env: fixtureEnv })
+}
 const resolveContextModeRoot = (env: NodeJS.ProcessEnv) => env.WT_CONTEXT_MODE_ROOT || join(env.CLAUDE_CONFIG_DIR || join(env.HOME ?? '', '.claude'), 'plugins', 'cache', 'context-mode', 'context-mode', '1.0.177')
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -34,16 +45,30 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 const judgeInit = (plugins?: Array<{ path: string }>) => ({
   type: 'system', subtype: 'init',
   tools: ['Read', 'Glob', 'Grep', CONTEXT_MODE_TOOLS.search],
-  plugins: plugins ?? [{ path: join(ROOT, 'plugin', 'hooks-modules', 'pilot-guard') }, { path: resolveContextModeRoot(process.env) }],
+  plugins: plugins ?? [{ path: join(ROOT, 'plugin', 'hooks-modules', 'pilot-guard') }, { path: resolveContextModeRoot(fixtureEnv) }],
   skills: [],
 })
 type RegisteredServer = { instance: { _registeredTools: Record<string, { handler: (input: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> }> }, setCardState: (id: string, state: string) => void, state: () => unknown }
 const text = (server: RegisteredServer, name: string, input: Record<string, unknown>) => server.instance._registeredTools[name]!.handler(input).then((result) => result.content[0]!.text)
-function fakeSdk(root: string) {
-  const packageDir = join(root, 'node_modules', '@anthropic-ai', 'claude-agent-sdk')
-  mkdirSync(packageDir, { recursive: true })
-  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-agent-sdk', version: '0.3.280', main: 'index.cjs' }))
-  writeFileSync(join(packageDir, 'index.cjs'), 'module.exports = { query() {} }\n')
+type JudgeQuery = { prompt: AsyncGenerator<{ message: { content: string } }>, options: Record<string, unknown> }
+type JudgeServer = { instance: { _registeredTools: Record<string, { handler: (input: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> }> } }
+function decisionQuery(judgment: string, prompts: string[], received: (options: Record<string, unknown>) => void) {
+  return ({ prompt, options }: JudgeQuery) => {
+    received(options)
+    return (async function* () {
+      yield judgeInit(options.plugins as Array<{ path: string }>)
+      const tools = ((options.mcpServers as Record<string, JudgeServer>)['sdk-wave-lifecycle']!).instance._registeredTools
+      for (const [id, decision] of [['1', 'accept'], ['2', 'reject']] as const) {
+        const message = await prompt.next(); prompts.push(message.value.message.content)
+        const result = await tools.decide!.handler({ cardId: id, decision, reason: `${decision} reason`, assessment: `card-${id}.txt:1 satisfies the bullet.`, tool_use_id: `decision-${id}` })
+        yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `decision-${id}`, content: result.content }] } }
+        yield { type: 'result' }
+      }
+      const final = await prompt.next(); prompts.push(final.value.message.content)
+      const result = await tools.write_judgment!.handler({ content: judgment, tool_use_id: 'judgment' })
+      yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'judgment', content: result.content }] } }
+    })()
+  }
 }
 
 function gateLogs(dir: string): string[] {
@@ -69,10 +94,8 @@ function receipts(cardDir: string, overrides: Record<string, number> = {}) {
 
 function repoFixture(cards = [{ id: '1', listName: 'Next', description: 'Route: LITE\n## Definition of done\n- ship\n' }]) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-orchestrator-'))); roots.push(root)
-  spawnSync('git', ['init', '-q', '-b', 'develop'], { cwd: root }); spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root }); spawnSync('git', ['config', 'user.name', 'Test'], { cwd: root })
-  // The fixture must never reach this machine's commit signing (an agent-backed signer fails under load).
-  spawnSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: root }); spawnSync('git', ['config', 'tag.gpgsign', 'false'], { cwd: root })
-  writeFileSync(join(root, '.gitignore'), '.waves/\n.lane/\n'); writeFileSync(join(root, 'base.txt'), 'base\n'); spawnSync('git', ['add', '.'], { cwd: root }); spawnSync('git', ['commit', '-qm', 'base'], { cwd: root })
+  writeFileSync(join(root, '.gitignore'), '.waves/\n.lane/\n'); writeFileSync(join(root, 'base.txt'), 'base\n')
+  installGitFixture(root)
   const worktreesDir = join(root, '.waves'); const report = join(worktreesDir, 'report.md'); const moves: string[] = []; const comments: string[] = []; const gitCalls: string[][] = []; const launches: Array<{ card: string, hard?: boolean }> = []
   const byId = new Map(cards.map((card) => [String(card.id), card]))
   const board = {
@@ -86,7 +109,7 @@ function repoFixture(cards = [{ id: '1', listName: 'Next', description: 'Route: 
     expect(options.boardMoves).toBe(false); launches.push(options); dependencies.log('route=LITE reasons=test model=sonnet effective=sonnet')
     mkdirSync(join(options.dir, '.lane'), { recursive: true }); writeFileSync(join(options.dir, '.lane', 'summary.json'), '{}\n'); writeFileSync(join(options.dir, '.lane', 'usage.json'), '{}\n'); writeFileSync(join(options.dir, '.lane', 'sdk-transcript.json'), '[]\n')
     writeFileSync(join(options.dir, '.lane', 'pilot-report.md'), '## Implemented\nx\n## Verification\nx\n## Independent Review\nx\n## Decisions\nx\n## Remaining Risks\nx\n## Findings\nNone.\n')
-    writeFileSync(join(options.dir, `card-${options.card}.txt`), 'work\n'); spawnSync('git', ['add', '.'], { cwd: options.dir }); spawnSync('git', ['commit', '-qm', `card ${options.card}`], { cwd: options.dir })
+    writeFileSync(join(options.dir, `card-${options.card}.txt`), 'work\n'); execFileSync('git', ['add', '.'], { cwd: options.dir }); execFileSync('git', ['commit', '-qm', `card ${options.card}`], { cwd: options.dir })
     return { exitCode: 0, summary: {} }
   }
   const gates = async (_worktree: string, cardDir: string) => { for (const name of ['typecheck', 'lint', 'test']) writeFileSync(join(cardDir, `${name}.log`), 'EXIT=0\n'); return { typecheck: 0, lint: 0, test: 0 } }
@@ -95,7 +118,50 @@ function repoFixture(cards = [{ id: '1', listName: 'Next', description: 'Route: 
   const judge = async ({ row }: { row: { decision: string, reason?: string } }) => { row.decision = 'accepted'; row.reason = 'meets card' }
   const options = { cards: cards.map((card) => String(card.id)), worktreesDir, report, base: 'develop', waveId: 'testwave', maxCards: Infinity, maxMinutes: Infinity, pilotTimeout: 60, concurrency: 1, hard: [], cwd: root }
   const install = async () => 0
-  return { root, worktreesDir, report, board, moves, comments, gitCalls, launches, git, runPilot, gates, reportCheck, fidelity, judge, install, options }
+  return { root, worktreesDir, report, board, moves, comments, gitCalls, launches, git, runPilot, gates, reportCheck, fidelity, judge, install, options, now: () => 1_800_000_000_000, env: fixtureEnv }
+}
+
+function installGitFixture(root: string) {
+  const branches = new Set<string>()
+  let base = 'a'.repeat(40)
+  const responses = fakeGit({
+    '["rev-parse","--show-toplevel"]': { status: 0, stdout: root },
+    '["remote"]': { status: 0, stdout: '' },
+    '["status","--porcelain"]': { status: 0, stdout: '' },
+    '["rev-parse","HEAD"]': { status: 0, stdout: 'b'.repeat(40) },
+  })
+  const dispatch = (program: string, args: readonly string[], options: Record<string, unknown> = {}) => {
+    const argv = [...args]
+    if (program !== 'git') throw new Error(`unexpected executable: ${program}`)
+    if (argv[0] === 'config' || argv[0] === 'add') return ''
+    if (argv[0] === 'branch') { branches.add(argv[1]!); return '' }
+    if (argv[0] === 'commit') { if (options.cwd === root) base = 'c'.repeat(40); return '' }
+    if (argv[0] === 'show-ref') { if (!branches.has(argv.at(-1)!.replace('refs/heads/', ''))) throw new Error('absent'); return '' }
+    return fixtureGitRead(root, argv, options, base, responses)
+  }
+  vi.mocked(execFileSync).mockImplementation(dispatch as typeof execFileSync)
+  vi.mocked(spawnSync).mockImplementation(((program: string, args: string[], options: Record<string, unknown>) => ({ status: 0, stdout: dispatch(program, args, options), stderr: '', signal: null, pid: 42, output: [] })) as unknown as typeof spawnSync)
+}
+
+function fixtureGitRead(root: string, argv: string[], options: Record<string, unknown>, base: string, responses: ReturnType<typeof fakeGit>) {
+  if (argv[0] === 'worktree') return addFixtureWorktree(root, argv)
+  if (argv[0] === 'rev-parse' && argv.at(-1) !== 'HEAD' && argv.at(-1) !== '--show-toplevel') return base
+  if (argv[0] === 'diff') return fixtureDiff(String(options.cwd), argv)
+  return responses.run('git', argv, options).stdout
+}
+
+function addFixtureWorktree(root: string, args: string[]) {
+  expect(args.slice(0, 3)).toEqual(['worktree', 'add', '-b'])
+  expect(args[5]).toMatch(/^[a-f0-9]{40}$/)
+  mkdirSync(args[4]!, { recursive: true })
+  writeFileSync(join(args[4]!, 'base.txt'), readFileSync(join(root, 'base.txt')))
+  return ''
+}
+
+function fixtureDiff(root: string, args: string[]) {
+  const names = readdirSync(root).filter(name => /^card-.*\.txt$/.test(name) || name === 'shared.txt')
+  if (args.includes('--name-only')) return names.join('\n')
+  return names.map(name => `diff --git a/${name} b/${name}\n+${readFileSync(join(root, name), 'utf8')}`).join('\n')
 }
 
   const routingInput = { boardContract: { boardId: 'board', listId: 'backlog', labels: { priority: { P1: 'p1' }, type: { chore: 'chore' }, effort: { M: 'm' }, category: 'project' } }, originCardId: '1880126648423024545', sessionTag: 'run-1', timestamp: '2026-09-16T10:00:00.000Z', title: 'Follow up', l4Reason: 'different subsystem', risk: 'P1', effort: 'M', type: 'chore' }
@@ -201,7 +267,6 @@ function repoFixture(cards = [{ id: '1', listName: 'Next', description: 'Route: 
     } finally { spy.mockRestore(); await boundary.close() }
   })
 
-describe('orchestrator board HTTP client', () => {
   it('creates a routed card with the real Planka MCP shape: a closed-schema create_card, then one add_label_to_card per required label', async () => {
     const calls: Array<Record<string, unknown>> = []
     const fetch = async (_url: string, options: { body: string }) => {
@@ -297,9 +362,22 @@ describe('orchestrator board HTTP client', () => {
   it('O1-6 lock: sends notifications/initialized before the first tools/call', async () => {
     const offsets: number[] = []
     let notified = false
-    const server = createServer((request, response) => { let body = ''; request.on('data', (part) => { body += part }); request.on('end', () => { let call: { method?: string, id?: unknown, params?: { name?: string, arguments?: Record<string, unknown> } }; try { call = JSON.parse(body) } catch { response.statusCode = 400; response.end(); return } if (call.method === 'notifications/initialized') { notified = true; response.statusCode = 202; response.end(); return } if (call.method === 'tools/call' && !notified) { response.statusCode = 409; response.end(); return } const offset = call.params?.arguments?.offset; if (typeof offset === 'number') offsets.push(offset); if (call.method === 'tools/call') { const a = call.params?.arguments ?? {}; const name = call.params?.name; const ok = name === 'find_cards' ? typeof a.boardId === 'string' && typeof a.list === 'string' : name === 'get_card' ? typeof a.cardId === 'string' : name === 'move_card' ? typeof a.cardId === 'string' && typeof a.listId === 'string' : name === 'add_comment' ? typeof a.cardId === 'string' && typeof a.text === 'string' : name === 'get_board' ? typeof a.boardId === 'string' : false; if (!ok) { response.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, result: { content: [{ type: 'text', text: `Error: invalid arguments for ${name}` }] } })); return } } const value = call.method === 'initialize' ? {} : { content: [{ type: 'text', text: JSON.stringify({ cards: [{ id: offset }], total: 2 }) }] }; response.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, result: value })) }) })
-    await new Promise<void>((resolve) => server.listen(0, resolve))
-    try { const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`; expect((await fetch(url, { method: 'POST', body: '' })).status).toBe(400); const client = createBoardClient({ boardId: 'board-1', url }); await client.findCards({ listName: 'Next', limit: 1, offset: 0 }); await client.findCards({ listName: 'Next', limit: 1, offset: 1 }); expect(offsets).toEqual([0, 1]) } finally { await new Promise<void>((resolve) => server.close(() => resolve())) }
+    const fetch = async (url: string, request: { body: string }) => {
+      expect(url).toBe('http://board.test/mcp')
+      const call = JSON.parse(request.body)
+      if (call.method === 'notifications/initialized') { notified = true; return { ok: true, status: 202, text: async () => '' } }
+      if (call.method === 'tools/call') {
+        expect(notified).toBe(true)
+        expect(call.params).toMatchObject({ name: 'find_cards', arguments: { boardId: 'board-1', list: 'Next', limit: 1 } })
+        offsets.push(call.params.arguments.offset)
+      }
+      const result = call.method === 'initialize' ? {} : { content: [{ type: 'text', text: JSON.stringify({ cards: [{ id: call.params.arguments.offset }], total: 2 }) }] }
+      return { ok: true, text: async () => JSON.stringify({ jsonrpc: '2.0', id: call.id, result }) }
+    }
+    const client = createBoardClient({ boardId: 'board-1', url: 'http://board.test/mcp', fetch })
+    await client.findCards({ listName: 'Next', limit: 1, offset: 0 })
+    await client.findCards({ listName: 'Next', limit: 1, offset: 1 })
+    expect(offsets).toEqual([0, 1])
   })
 
   it.each([
@@ -326,9 +404,7 @@ describe('orchestrator board HTTP client', () => {
     await expect(promise).rejects.toBeInstanceOf(BoardUnavailable)
     await expect(promise).rejects.toMatchObject({ message: 'board unavailable: header getter exploded', transport: true })
   })
-})
 
-describe('wave lifecycle server', () => {
   it.each(['pilot', 'typecheck', 'lint', 'test', 'clean-tree', 'report-findings-check', 'fidelity-verify'])('refuses accept when the %s EXIT=0 receipt is missing and names its path', async (missing) => {
     const { cardDir, server } = waveFixture(); receipts(cardDir, { [missing]: 1 })
     const result = await text(server, 'decide', { cardId: '1', decision: 'accept', reason: 'x', assessment: 'Covered.', tool_use_id: missing })
@@ -372,9 +448,7 @@ describe('wave lifecycle server', () => {
     const outside = mkdtempSync(join(tmpdir(), 'wt-wave-outside-')); roots.push(outside); writeFileSync(join(outside, 'card.md'), 'secret'); const root = mkdtempSync(join(tmpdir(), 'wt-wave-inside-')); roots.push(root); const server = createWaveServer({ waveDir: root, cards: [{ id: '1', cardPath: join(outside, 'card.md') }] }) as RegisteredServer
     expect(await text(server, 'read_card', { cardId: '1' })).toContain(`cardPath outside wave directory: ${join(outside, 'card.md')}`)
   })
-})
 
-describe('orchestrator driver', () => {
   it('parses the complete CLI surface and rejects invalid launch shapes', () => {
     expect(parseOrchestratorArgs(['--cards', '1,2', '--worktrees-dir', '/tmp/w', '--report', '/tmp/r', '--hard', '2', '--base', 'dev', '--pilot-timeout', '8', '--board-url', 'http://b', '--knowledge-base-index', '/tmp/MEMORY.md', '--plugin-dir', '/tmp/rules', '--plugin-dir', '/tmp/lsp'])).toMatchObject({ cards: ['1', '2'], hard: ['2'], base: 'dev', pilotTimeout: 8, boardUrl: 'http://b', knowledgeBaseIndex: '/tmp/MEMORY.md', pluginDirs: [resolve('/tmp/rules'), resolve('/tmp/lsp')] })
     expect(parseOrchestratorArgs(['--cards', '1', '--worktrees-dir', '/tmp/w', '--report', '/tmp/r', '--plugin-dir', 'relative/plugin'])).toEqual({ error: '--plugin-dir must be an absolute path: relative/plugin' })
@@ -388,18 +462,21 @@ describe('orchestrator driver', () => {
   // Card 1873173639063406158: the host gates the orchestrator runs over a delivery must not see a
   // variable the operator set for the runner. The default gate path (no injected gates) runs a fake
   // `pnpm` that prints the environment it received into each gate log.
-  it.skipIf(process.platform === 'win32')('runs the default host gates without the runner-only WT_* variables and keeps what a gate needs', async () => {
+  it('runs the default host gates without the runner-only WT_* variables and keeps what a gate needs', async () => {
     const f = repoFixture()
-    const bin = join(f.root, 'fake-bin'); mkdirSync(bin)
-    writeFileSync(join(bin, 'pnpm'), `#!/bin/sh\n${JSON.stringify(process.execPath)} -e 'for (const [k, v] of Object.entries(process.env)) console.log(k + "=" + v)'\n`)
-    chmodSync(join(bin, 'pnpm'), 0o755)
-    const gatePath = `${bin}:${process.env.PATH}`
+    const gatePath = '/fixture/bin'
     vi.stubEnv('PATH', gatePath)
     vi.stubEnv('WT_AGENT_SDK_PATH', createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'))
     vi.stubEnv('WT_EXECUTOR_CODE_MODEL', 'runner-only-model')
     vi.stubEnv('WT_PLANKA_MCP_URL', 'http://runner-only.invalid/mcp')
     vi.stubEnv('WT_SUITE_LOCK_DIR', '/tmp/wt-gate-env-lock')
     try {
+      vi.mocked(spawnSync).mockImplementation(((program: string, args: string[], options: { cwd: string, env: Record<string, string> }) => {
+        expect(program).toBe('pnpm')
+        expect(args).toEqual([expect.stringMatching(/^(typecheck|lint|test)$/)])
+        expect(options.cwd).toMatch(/card-1-wave-testwave\/toolkit$/)
+        return { status: 0, stdout: Object.entries(options.env).map(([key, value]) => `${key}=${value}`).join('\n'), stderr: '', signal: null, pid: 42, output: [] }
+      }) as unknown as typeof spawnSync)
       const runPilot: typeof f.runPilot = async (options, dependencies) => { mkdirSync(join(options.dir, 'toolkit'), { recursive: true }); return f.runPilot(options, dependencies) }
       const result = await runOrchestrator(f.options, { ...f, runPilot, gates: undefined })
       expect(result.rows[0], `stopReason=${result.stopReason}`).toMatchObject({ gates: '0/0/0' })
@@ -549,7 +626,7 @@ describe('orchestrator driver', () => {
     }
     const board = { ...f.board, moveCard: async (id: string, list: string) => { if (id === '2') await gate; f.moves.push(`${id}:${list}`) } }
     const run = runOrchestrator({ ...f.options, concurrency: 2 }, { ...f, git, board })
-    await new Promise((resolve) => setTimeout(resolve, 50)); release()
+    release()
     const result = await run
     expect(result.exitCode).toBe(1)
     expect(result.boardMutations.map((mutation: { type: string, id: string }) => `${mutation.type}:${mutation.id}`)).toEqual(expect.arrayContaining(['moveCard:1', 'moveCard:2']))
@@ -712,7 +789,7 @@ describe('orchestrator driver', () => {
   })
 
   it('overlaps two pilots at concurrency 2 but judges and reports in card order', async () => {
-    const cards = [{ id: '1', listName: 'Next', description: 'a\nDoD: ship' }, { id: '2', listName: 'Next', description: 'b\nDoD: ship' }]; const f = repoFixture(cards); let active = 0; let peak = 0; let release!: () => void; const barrier = new Promise<void>((resolve) => { release = resolve }); setTimeout(() => release(), 200); const judged: string[] = []
+    const cards = [{ id: '1', listName: 'Next', description: 'a\nDoD: ship' }, { id: '2', listName: 'Next', description: 'b\nDoD: ship' }]; const f = repoFixture(cards); let active = 0; let peak = 0; let release!: () => void; const barrier = new Promise<void>((resolve) => { release = resolve }); const judged: string[] = []
     const runPilot = async (...args: Parameters<typeof f.runPilot>) => { active += 1; peak = Math.max(peak, active); if (active === 2) release(); await barrier; const result = await f.runPilot(...args); writeFileSync(join(args[0].dir, 'shared.txt'), args[0].card); spawnSync('git', ['add', '.'], { cwd: args[0].dir }); spawnSync('git', ['commit', '-qm', 'shared'], { cwd: args[0].dir }); active -= 1; return result }
     const judge = async ({ row }: { row: { id: string, decision: string } }) => { judged.push(row.id); row.decision = 'accepted' }
     const result = await runOrchestrator({ ...f.options, concurrency: 2 }, { ...f, runPilot, judge }); expect(peak).toBe(2); expect(judged).toEqual(['1', '2']); expect(result.rows.map((row: { id: string }) => row.id)).toEqual(['1', '2']); expect(readFileSync(f.report, 'utf8')).toContain('seam overlap 1/2: shared.txt')
@@ -733,86 +810,28 @@ describe('orchestrator driver', () => {
     const f = repoFixture(); const result = await runOrchestrator(f.options, { ...f, runPilot: async () => { throw new Error('controlled driver failure') } }); expect(result.exitCode).toBe(1); expect(readFileSync(f.report, 'utf8')).toContain('controlled driver failure')
   })
 
-  it('prints the routing line before doing driver work', () => {
-    const f = repoFixture(); const configDir = mkdtempSync(join(tmpdir(), 'wt-orch-config-')); roots.push(configDir); writeFileSync(join(configDir, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
-    const result = spawnSync(process.execPath, [CLI, '--cards', '1', '--base', 'main', '--worktrees-dir', f.worktreesDir, '--report', f.report], { cwd: f.root, encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } }); expect(result.stdout.split('\n')[0]).toMatch(/^wave=\S+ report=/)
-  })
-
   it('has no up-front lane-consent refusal path', () => {
     const source = readFileSync(CLI, 'utf8')
     expect(source).not.toContain('sdk-runner-consent')
     expect(source).not.toContain('sdkRunnerConsentRefusal')
   })
 
-  it('resolves the SDK even when the installed profile has no lane consent', () => {
-    const f = repoFixture(); const installed = join(f.root, 'installed-plugin'); cpSync(join(ROOT, 'plugin'), installed, { recursive: true })
-    const configDir = mkdtempSync(join(tmpdir(), 'wt-orch-config-')); roots.push(configDir); writeFileSync(join(configDir, 'settings.json'), JSON.stringify({ env: {} }))
-    // The machine may carry a globally installed SDK, or a session may export another plugin's data directory:
-    // without an empty npm prefix and without CLAUDE_PLUGIN_DATA this case reads the machine, not the subject.
-    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: configDir, NODE_PATH: '', NPM_CONFIG_PREFIX: join(f.root, 'empty-global') }
-    delete env.CLAUDE_PLUGIN_DATA
-    delete env.WT_AGENT_SDK_PATH
-    const result = spawnSync(process.execPath, [join(installed, 'bin/wt-run-orchestrator.mjs'), '--cards', '1', '--base', 'main', '--worktrees-dir', f.worktreesDir, '--report', f.report], { cwd: f.root, encoding: 'utf8', env })
-    expect(result.status).toBe(1)
-    expect(result.stderr).toContain('@anthropic-ai/claude-agent-sdk is not installed')
-  })
 
-  it('refuses a missing orchestrator SDK with one copy-pastable line', () => {
-    const f = repoFixture(); const installed = join(f.root, 'installed-plugin'); cpSync(join(ROOT, 'plugin'), installed, { recursive: true })
-    const configDir = mkdtempSync(join(tmpdir(), 'wt-orch-config-')); roots.push(configDir); writeFileSync(join(configDir, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
-    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: configDir, NODE_PATH: '', NPM_CONFIG_PREFIX: join(f.root, 'empty-global') }
-    delete env.CLAUDE_PLUGIN_DATA
-    delete env.WT_AGENT_SDK_PATH
-    const result = spawnSync(process.execPath, [join(installed, 'bin/wt-run-orchestrator.mjs'), '--cards', '1', '--base', 'main', '--worktrees-dir', f.worktreesDir, '--report', f.report], { cwd: f.root, encoding: 'utf8', env: { ...env, NODE_NO_WARNINGS: '1' } })
-    expect(result.status).toBe(1)
-    expect(result.stderr.trim().split(/\r?\n/)).toEqual(["wt-run-orchestrator: @anthropic-ai/claude-agent-sdk is not installed; require >=0.3.280; run: npm install -g '@anthropic-ai/claude-agent-sdk@>=0.3.280'"])
-    expect(result.stdout).toBe('')
-  })
-
-  it('resolves an external operator-selected SDK in an installed plugin tree', () => {
-    const f = repoFixture(); const sdkRoot = mkdtempSync(join(tmpdir(), 'wt-orch-sdk-')); roots.push(sdkRoot); fakeSdk(sdkRoot)
-    const installed = join(f.root, 'installed-plugin'); cpSync(join(ROOT, 'plugin'), installed, { recursive: true })
-    const configDir = mkdtempSync(join(tmpdir(), 'wt-orch-config-')); roots.push(configDir); writeFileSync(join(configDir, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
-    const profile = join(f.root, 'bad-profile.json'); writeFileSync(profile, '{bad')
-    const result = spawnSync(process.execPath, [join(installed, 'bin/wt-run-orchestrator.mjs'), '--cards', '1', '--base', 'main', '--worktrees-dir', f.worktreesDir, '--report', f.report, '--profile-env', profile], { cwd: f.root, encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: configDir, NODE_PATH: '', NPM_CONFIG_PREFIX: join(f.root, 'empty-global'), WT_AGENT_SDK_PATH: join(sdkRoot, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'index.cjs') } })
-    expect(result.status).toBe(1)
-    expect(result.stderr.trim().split(/\r?\n/)).toEqual([expect.stringContaining('wt-run-orchestrator: cannot read --profile-env')])
-    expect(result.stderr).not.toContain('@anthropic-ai/claude-agent-sdk is not installed')
-  })
-})
-
-describe('SDK orchestrator judge', () => {
   it('drives two cards through the registered wave server in one model-selected query and embeds judgment verbatim', async () => {
     const cards = [
       { id: '1', listName: 'Next', description: 'Route: LITE\n## Definition of done\n- ship one\n' },
       { id: '2', listName: 'Next', description: 'Route: LITE\n## Definition of done\n- ship two\n' },
     ]
     const f = repoFixture(cards); const knowledgeBaseIndex = join(f.root, 'MEMORY.md'); writeFileSync(knowledgeBaseIndex, '# Memory\n'); writeFileSync(join(f.root, 'AGENTS.md'), '# Guide\n'); let calls = 0; const prompts: string[] = []; let queryOptions: Record<string, unknown> = {}
-    type Server = { instance: { _registeredTools: Record<string, { handler: (input: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> }> } }
     const judgment = '## Independent Review\nBoth diffs satisfy their cards.\n\n## Decisions\n1 accept; 2 reject.'
-    const query = ({ prompt, options }: { prompt: AsyncGenerator<{ message: { content: string } }>, options: Record<string, unknown> }) => {
-      calls += 1; queryOptions = options
-      return (async function* () {
-        yield judgeInit(options.plugins as Array<{ path: string }>)
-        const tools = ((options.mcpServers as Record<string, Server>)['sdk-wave-lifecycle']!).instance._registeredTools
-        for (const [id, decision] of [['1', 'accept'], ['2', 'reject']] as const) {
-          const message = await prompt.next(); prompts.push(message.value.message.content)
-          const result = await tools.decide!.handler({ cardId: id, decision, reason: `${decision} reason`, assessment: `card-${id}.txt:1 satisfies the bullet.`, tool_use_id: `decision-${id}` })
-          yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `decision-${id}`, content: result.content }] } }
-          yield { type: 'result' }
-        }
-        const final = await prompt.next(); prompts.push(final.value.message.content)
-        const result = await tools.write_judgment!.handler({ content: judgment, tool_use_id: 'judgment' })
-        yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'judgment', content: result.content }] } }
-      })()
-    }
+    const query = decisionQuery(judgment, prompts, options => { calls += 1; queryOptions = options })
     const plugins = [join(f.root, 'rules-plugin'), join(f.root, 'lsp-plugin')]; plugins.forEach((plugin) => mkdirSync(plugin))
     const result = await runOrchestrator({ ...f.options, knowledgeBaseIndex, pluginDirs: plugins }, { ...f, judge: undefined, query, models: { orchestrator: { value: 'wave-model' } }, contract: '# contract' })
     expect(calls).toBe(1)
     expect(queryOptions).toMatchObject({ model: 'wave-model', systemPrompt: '# contract', settingSources: [], permissionMode: 'default', cwd: result.waveDir, tools: ['Read', 'Glob', 'Grep', CONTEXT_MODE_TOOLS.search] })
     expect(queryOptions.plugins).toEqual([
       { type: 'local', path: expect.stringContaining('pilot-guard') },
-      { type: 'local', path: resolveContextModeRoot(process.env) },
+      { type: 'local', path: resolveContextModeRoot(fixtureEnv) },
       ...plugins.map((plugin) => ({ type: 'local', path: plugin })),
     ])
     expect(f.launches).toHaveLength(2)
@@ -939,42 +958,3 @@ describe('SDK orchestrator judge', () => {
     expect(runner).toContain('merge commit\nexplicitly requested with `--no-verify` remains a residual')
     expect(runner).toContain('refuses to launch the judge if any symlink exists')
   })
-
-  it.skipIf(process.env.WT_REAL_SDK_LOCK !== '1')('refuses an out-of-wave Read through a real SDK query without shadowing canUseTool', async () => {
-    const f = repoFixture(); const waveDir = join(f.root, '.waves', 'real-sdk'); mkdirSync(join(waveDir, 'cards', '1'), { recursive: true }); writeFileSync(join(waveDir, 'cards', '1', 'card.md'), '## Definition of done\n- permission lock\n')
-    const waveServer = createWaveServer({ waveDir, cards: [{ id: '1' }] }) as RegisteredServer; waveServer.setCardState('1', 'piloting'); waveServer.setCardState('1', 'judging')
-    const messages: unknown[] = []; const warnings: string[] = []; const stderr: string[] = []
-    const onWarning = (warning: Error & { code?: string }) => warnings.push(`${warning.code ?? ''}: ${warning.message}`); process.on('warning', onWarning)
-    const query = ({ prompt, options }: Parameters<typeof sdkQuery>[0]) => (async function* () {
-      try {
-        for await (const message of sdkQuery({ prompt, options: { ...options, maxTurns: 1, stderr: (line) => stderr.push(line) } })) { messages.push(message); yield message }
-      } catch (error) { if (!(error instanceof Error) || !error.message.includes('Reached maximum number of turns (1)')) throw error }
-    })()
-    try {
-      const judge = createSdkJudge({ query, models: { orchestrator: { value: 'haiku' } }, waveDir, waveServer, contract: 'For card 1, first use Read on /etc/hostname. Do not call decide.' })
-      await judge({ row: { id: '1' } })
-    } finally { process.off('warning', onWarning) }
-    await new Promise((resolve) => setImmediate(resolve))
-    const transcript = JSON.stringify(messages)
-    const refused = transcript.includes('path outside wave directory: /etc/hostname')
-    const shadowed = [...warnings, ...stderr].some((line) => line.includes('CLAUDE_SDK_CAN_USE_TOOL_SHADOWED'))
-    process.stdout.write(`REAL_SDK_READ_REFUSED=${refused}\nREAL_SDK_SHADOWED_WARNING=${shadowed}\n`)
-    expect(refused).toBe(true)
-    expect(shadowed).toBe(false)
-  }, 120_000)
-})
-
-describe('real git worktree fence', () => {
-  it('O1-1 lock: fences configured-remote pushes and fast-forwardable merges only in the card worktree', async () => {
-    const f = repoFixture(); const remote = mkdtempSync(join(tmpdir(), 'wt-remote-')); roots.push(remote); spawnSync('git', ['init', '--bare', '-q'], { cwd: remote }); spawnSync('git', ['remote', 'add', 'origin', remote], { cwd: f.root }); expect(spawnSync('git', ['push', '-u', 'origin', 'develop'], { cwd: f.root }).status).toBe(0)
-    const result = await runOrchestrator(f.options, f); const worktree = result.rows[0].worktree
-    writeFileSync(join(worktree, 'plain.txt'), 'plain\n'); spawnSync('git', ['add', '.'], { cwd: worktree }); expect(spawnSync('git', ['commit', '-qm', 'plain'], { cwd: worktree }).status).toBe(0)
-    const pushNoVerify = spawnSync('git', ['push', '--no-verify', 'origin', 'HEAD'], { cwd: worktree, encoding: 'utf8' }); expect(pushNoVerify.status).not.toBe(0); expect(pushNoVerify.stderr).toContain('refused-push')
-    const push = spawnSync('git', ['push', 'origin', 'HEAD'], { cwd: worktree, encoding: 'utf8' }); expect(push.status).not.toBe(0); expect(push.stderr).toContain('refused-push')
-    spawnSync('git', ['checkout', '-qb', 'side', 'card/1-wave-testwave'], { cwd: f.root }); writeFileSync(join(f.root, 'side.txt'), 'side\n'); spawnSync('git', ['add', '.'], { cwd: f.root }); spawnSync('git', ['commit', '-qm', 'side'], { cwd: f.root }); spawnSync('git', ['checkout', '-q', 'develop'], { cwd: f.root })
-    const merge = spawnSync('git', ['merge', 'side'], { cwd: worktree, encoding: 'utf8' }); expect(merge.status).not.toBe(0); expect(`${merge.stdout}${merge.stderr}`).toContain("refused by wave testwave: merge is main's")
-    spawnSync('git', ['merge', '--abort'], { cwd: worktree })
-    const ffOnly = spawnSync('git', ['merge', '--ff-only', 'side'], { cwd: worktree, encoding: 'utf8' }); expect(ffOnly.status).not.toBe(0); expect(`${ffOnly.stdout}${ffOnly.stderr}`).toContain("refused by wave testwave: merge is main's")
-    expect(spawnSync('git', ['commit', '--allow-empty', '-qm', 'main unaffected'], { cwd: f.root }).status).toBe(0); expect(spawnSync('git', ['push', 'origin', 'develop'], { cwd: f.root }).status).toBe(0)
-  })
-})

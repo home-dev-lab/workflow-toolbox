@@ -42,6 +42,9 @@ afterEach(() => {
 function defaultConfigDir(): string {
   return join(tmp, '.claude')
 }
+it('uses the private home when both the config override and default argument are absent', () => {
+  expect(resolveConfigDir()).toBe(join(tmp, '.claude'))
+})
 
 describe('resolveConfigDir', () => {
   it('defaults to ~/.claude when CLAUDE_CONFIG_DIR is unset', () => {
