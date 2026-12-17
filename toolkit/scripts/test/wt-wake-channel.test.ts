@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 // @ts-expect-error In-process ESM linker supplies the process and event boundaries.
 import { pluginContext } from '../../test-support/in-process-plugin.mjs'
@@ -33,7 +34,7 @@ function server(env: Record<string, string | undefined> = {}, alias = false) {
     return watcher
   })
   const interval = vi.fn((callback: () => void, ms: number) => { void callback; void ms })
-  const context = pluginContext({ entry: entry.pathname, realFilesystem: true, fs: { ...fs, watch },
+  const context = pluginContext({ entry: fileURLToPath(entry), realFilesystem: true, fs: { ...fs, watch },
     env: { HOME: root, XDG_STATE_HOME: join(root, 'state'), WT_WAKE_SPOOL: spool, ...env } })
   context.process.stdin = stdin
   context.realm.setInterval = interval

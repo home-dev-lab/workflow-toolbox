@@ -6,18 +6,24 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, type ChildProcess } from '../../test-support/bounded-hook-spawn.mjs'
 
+// Event wait: resolves when the needle arrives, rejects if the child closes first. The test's own
+// timeout (the last argument of `it`) is the only deadline.
 function outputThrough(child: ChildProcess, needle: string, errors: () => string) {
   return new Promise<string>((resolve, reject) => {
     let output = ''
-    const timer = setTimeout(() => reject(new Error(`native watch did not deliver: ${output}; ${errors()}`)), 45000)
     const read = (data: Buffer) => {
       output += String(data)
       if (!output.includes(needle)) return
-      clearTimeout(timer)
       child.stdout!.off('data', read)
+      child.off('close', closed)
       resolve(output)
     }
+    const closed = () => {
+      child.stdout!.off('data', read)
+      reject(new Error(`native watch did not deliver: ${output}; ${errors()}`))
+    }
     child.stdout!.on('data', read)
+    child.once('close', closed)
   })
 }
 
