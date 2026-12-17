@@ -7,11 +7,12 @@ import { describe, expect, it } from 'vitest'
 // reads, verifies, restores and exports an existing journal. Claude Code loads plugin hooks from both
 // the manifest `hooks` key and `hooks/hooks.json`, so both sources are checked, in every event.
 const PLUGIN_ROOT = fileURLToPath(new URL('../../../../plugin', import.meta.url))
-const SOURCES = [join(PLUGIN_ROOT, '.claude-plugin/plugin.json'), join(PLUGIN_ROOT, 'hooks/hooks.json')]
+const SOURCES = ['.claude-plugin/plugin.json', 'hooks/hooks.json']
 
 type HookGroup = { hooks?: Array<{ command?: string }> }
 
-function registrations(file: string): Array<{ event: string; command: string }> {
+function registrations(source: string): Array<{ event: string; command: string }> {
+  const file = join(PLUGIN_ROOT, source)
   if (!existsSync(file)) return []
   const hooks = (JSON.parse(readFileSync(file, 'utf8')) as { hooks?: unknown }).hooks
   if (!hooks || typeof hooks !== 'object') return []

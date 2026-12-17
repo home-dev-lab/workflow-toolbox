@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { join, posix } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ESLint } from 'eslint'
@@ -10,7 +10,7 @@ import { lintPasses, PLUGIN_LINT_TARGETS } from '../../../scripts/lint-gate.mjs'
 // @ts-expect-error -- plain .js plugin module without type declarations
 import { SNAPSHOT_PROGRAM } from '../../../../plugin/hooks/snapshot-program.js'
 
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url)).replace(/[\\/]$/, '')
+const REPO_ROOT = dirname(fileURLToPath(new URL('../../../../package.json', import.meta.url)))
 const TOOLKIT_ROOT = join(REPO_ROOT, 'toolkit')
 const CONFIG_FILE = join(TOOLKIT_ROOT, 'eslint.config.mjs')
 
