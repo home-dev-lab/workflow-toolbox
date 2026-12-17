@@ -1,15 +1,16 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { listRuns } from '../src/source.js'
 
-// listRuns is impure (disk) but takes a `configDir` override — exercised against a
-// throwaway fixture tree, never the real config dir. Two projects, distinct
-// mtimes, plus a non-journal sibling that must be filtered out.
+// Unit fixtures own a private temporary root and a fresh directory per case.
+// Production uses the real filesystem with explicit configDir; fixed mtimes
+// exercise ordering without reading the clock or the operator's configuration.
 
 const JOURNAL = JSON.stringify({ status: 'completed', agents: [] })
-let configDir: string
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'wt-source-list-'))
+let configDir = fixtureRoot
 
 function writeJournal(slug: string, session: string, file: string, mtimeSec: number): string {
   const wfDir = join(configDir, 'projects', slug, session, 'workflows')
@@ -21,7 +22,7 @@ function writeJournal(slug: string, session: string, file: string, mtimeSec: num
 }
 
 beforeEach(() => {
-  configDir = mkdtempSync(join(tmpdir(), 'wt-source-list-'))
+  configDir = mkdtempSync(join(fixtureRoot, 'case-'))
   writeJournal('-proj-a', 'sess-1', 'wf_a1.json', 1000)
   writeJournal('-proj-a', 'sess-1', 'wf_a2.json', 2000)
   writeJournal('-proj-b', 'sess-2', 'wf_b1.json', 3000)
@@ -31,6 +32,10 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(configDir, { recursive: true, force: true })
+})
+
+afterAll(() => {
+  rmSync(fixtureRoot, { recursive: true, force: true })
 })
 
 describe('listRuns', () => {
