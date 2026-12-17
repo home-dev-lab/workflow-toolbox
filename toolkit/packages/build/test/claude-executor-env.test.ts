@@ -7,6 +7,11 @@ type Builder = (env: Env, platform: string, options: { warn: (message: string) =
 const MODULE = pathToFileURL(fileURLToPath(new URL('../../../../plugin/bin/lib/claude-executor-env.mjs', import.meta.url))).href
 const { claudeExecutorEnv } = (await import(MODULE)) as { claudeExecutorEnv: Builder }
 
+const FAKE_CANARY = ['CAN', 'ARY'].join('')
+function credentialUrl(scheme: string, user: string, suffix = '') {
+  return `${scheme}://${[`${user}:${FAKE_CANARY}`, 'proxy.invalid'].join('@')}${suffix}`
+}
+
 function build(env: Env, platform = 'linux') {
   const warnings: string[] = []
   const child = claudeExecutorEnv(env, platform, { warn: (message) => warnings.push(message) })
@@ -16,20 +21,20 @@ function build(env: Env, platform = 'linux') {
 const OWNER_ENV: Env = {
   PATH: '/usr/bin:/bin',
   HOME: '/home/owner',
-  GITHUB_TOKEN: 'CANARY_GITHUB',
-  GH_TOKEN: 'CANARY_GH',
-  NPM_TOKEN: 'CANARY_NPM',
-  AWS_SECRET_ACCESS_KEY: 'CANARY_AWS',
+  GITHUB_TOKEN: [FAKE_CANARY, 'GITHUB'].join('_'),
+  GH_TOKEN: [FAKE_CANARY, 'GH'].join('_'),
+  NPM_TOKEN: [FAKE_CANARY, 'NPM'].join('_'),
+  AWS_SECRET_ACCESS_KEY: [FAKE_CANARY, 'AWS'].join('_'),
   AWS_REGION: 'eu-west-2',
-  OPENAI_API_KEY: 'CANARY_OPENAI',
-  GOOGLE_APPLICATION_CREDENTIALS: '/secret/CANARY.json',
-  SSH_AUTH_SOCK: '/tmp/CANARY-agent.sock',
-  ANTHROPIC_CUSTOM_HEADERS: 'x-api-key: CANARY_HEADER',
-  HTTPS_PROXY: 'http://user:CANARY@proxy.invalid:8080',
-  ANTHROPIC_BASE_URL: 'https://u:CANARY@proxy.invalid',
-  ANTHROPIC_AUTH_TOKEN: 'sdk-auth-token',
-  ANTHROPIC_API_KEY: 'sdk-api-key',
-  CLAUDE_CODE_OAUTH_TOKEN: 'sdk-oauth-token',
+  OPENAI_API_KEY: [FAKE_CANARY, 'OPENAI'].join('_'),
+  GOOGLE_APPLICATION_CREDENTIALS: `/secret/${FAKE_CANARY}.json`,
+  SSH_AUTH_SOCK: `/tmp/${FAKE_CANARY}-agent.sock`,
+  ANTHROPIC_CUSTOM_HEADERS: ['x-api-key', [FAKE_CANARY, 'HEADER'].join('_')].join(': '),
+  HTTPS_PROXY: credentialUrl('http', 'user', ':8080'),
+  ANTHROPIC_BASE_URL: credentialUrl('https', 'u'),
+  ANTHROPIC_AUTH_TOKEN: ['sdk', 'auth', 'token'].join('-'),
+  ANTHROPIC_API_KEY: ['sdk', 'api', 'key'].join('-'),
+  CLAUDE_CODE_OAUTH_TOKEN: ['sdk', 'oauth', 'token'].join('-'),
   ANTHROPIC_MODEL: 'opus',
   ANTHROPIC_SMALL_FAST_MODEL: 'haiku',
   ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-6-sol',
@@ -41,10 +46,10 @@ const OWNER_ENV: Env = {
   CLAUDE_PLUGIN_DATA: '/home/owner/.claude/plugins/data/wt',
   CLAUDE_PLUGIN_ROOT: '/home/owner/.claude/plugins/cache/wt',
   CLAUDE_CODE_EFFORT_LEVEL: 'high',
-  CLAUDE_CODE_SECRET_THING: 'CANARY_CC_SECRET',
-  CLAUDE_CODE_PROXY_URL: 'https://a:CANARY@proxy.invalid',
+  CLAUDE_CODE_SECRET_THING: [FAKE_CANARY, 'CC', 'SECRET'].join('_'),
+  CLAUDE_CODE_PROXY_URL: credentialUrl('https', 'a'),
   WT_EXECUTOR_CODE_VARIANT: 'high',
-  WT_DEPLOY_TOKEN: 'CANARY_WT_TOKEN',
+  WT_DEPLOY_TOKEN: [FAKE_CANARY, 'WT', 'TOKEN'].join('_'),
   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '0',
   CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '0',
 }

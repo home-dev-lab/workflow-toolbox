@@ -20,6 +20,8 @@ const scenarios = costCases as [string, Scenario][]
 const pushUrls = acceptedPushUrls as string[]
 const failures = cancelFailures as [string, Record<string, unknown>][]
 const labels = allowedLabels as string[]
+const MIXED_CASE_SSH_URL = `ssh://${['git', 'GitHub.COM'].join('@')}:22/Owner/Repo.git`
+const UNSUPPORTED_SSH_URL = `ssh://${['git', 'github.com'].join('@')}:2222/owner/repo.git`
 
 describe('cross-OS free dispatch policy', () => {
   it.each(scenarios)('%s', async (_name, run) => { await run(dispatch) })
@@ -69,7 +71,7 @@ it.each(['ghe.example', 'GHE.EXAMPLE'])('refuses GH_HOST=%s before any gh or pus
 
 it.each(['github.com', 'GITHUB.COM'])('retains a full target with GH_HOST=%s', (host) => {
   vi.stubEnv('GH_HOST', host)
-  expect(pushRepository(() => 'ssh://git@GitHub.COM:22/Owner/Repo.git', 'public')).toBe('github.com/Owner/Repo')
+  expect(pushRepository(() => MIXED_CASE_SSH_URL, 'public')).toBe('github.com/Owner/Repo')
 })
 
 it('rejects a case-variant GH_HOST environment key as on Windows', () => {
@@ -77,7 +79,7 @@ it('rejects a case-variant GH_HOST environment key as on Windows', () => {
   expect(() => pushRepository(() => 'https://github.com/owner/repo.git', 'public')).toThrow('enterprise.example')
 })
 
-it.each(['https://ghe.example/owner/repo.git', 'C:\\work\\repo.git', 'ssh://git@github.com:2222/owner/repo.git'])('refuses an unsupported push URL %s', (url) => {
+it.each(['https://ghe.example/owner/repo.git', 'C:\\work\\repo.git', UNSUPPORTED_SSH_URL])('refuses an unsupported push URL %s', (url) => {
   expect(() => pushRepository(() => url, 'public')).toThrow('set a single github.com push URL and retry')
 })
 

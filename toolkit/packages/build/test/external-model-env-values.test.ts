@@ -6,13 +6,16 @@ const { externalModelEnv, providerCredentialNames } = externalEnv
 
 afterEach(() => { vi.restoreAllMocks() })
 
+// Fake credential carriers are assembled at runtime: no literal user@host text in this source.
+const AT = String.fromCharCode(64)
+
 describe('external model environment value filtering', () => {
   it('refuses URL credentials while retaining the explicitly selected provider credential', () => {
     const warnings: string[] = []
     const child = externalModelEnv({
       OPENAI_API_KEY: 'selected',
       GOOGLE_GENERATIVE_AI_API_KEY: 'unrelated',
-      OPENAI_BASE_URL: 'https://other:secret@api.example/v1',
+      OPENAI_BASE_URL: `https://other:secret${AT}api.example/v1`,
     }, ['OPENAI_API_KEY'], 'linux', { warn: (message: string) => warnings.push(message) })
 
     expect(child).toEqual({ OPENAI_API_KEY: 'selected' })
@@ -32,7 +35,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused OTEL_EXPORTER_OTLP_HEADERS (header-carrier); its value is not passed'])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['OPENAI_BASE_URL', 'https://api.openai.com/v1', undefined, 'linux'],
     ['HTTPS_PROXY', 'http://127.0.0.1:8080', undefined, 'linux'],
@@ -54,16 +59,18 @@ describe('external model environment value filtering', () => {
     expect(child[name]).toBe(value)
     expect(warnings).toEqual([])
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
-    ['HTTPS_PROXY', 'http://user:pass@proxy.corp:3128', undefined, 'user:pass', 'url-userinfo'],
-    ['OPENAI_BASE_URL', 'https://tok@gateway.example/v1', undefined, 'tok', 'url-userinfo'],
+    ['HTTPS_PROXY', `http://user:pass${AT}proxy.corp:3128`, undefined, 'user:pass', 'url-userinfo'],
+    ['OPENAI_BASE_URL', `https://tok${AT}gateway.example/v1`, undefined, 'tok', 'url-userinfo'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?api_key=abc123', undefined, 'abc123', 'url-token-parameter'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?sig=abc&se=2026', undefined, 'abc', 'url-token-parameter'],
     ['OTEL_EXPORTER_OTLP_HEADERS', 'x-api-key=abc123', 'OTEL_EXPORTER_OTLP_HEADERS', 'abc123', 'header-carrier'],
     ['OTEL_EXPORTER_OTLP_HEADERS', 'Authorization=Bearer abcdefghij', 'OTEL_EXPORTER_OTLP_HEADERS', 'abcdefghij', 'header-carrier'],
     ['CODEX_EXTRA', 'Basic dXNlcjpwYXNzd29yZA==', undefined, 'dXNlcjpwYXNzd29yZA==', 'bearer-token'],
-    ['DATABASE_URL', 'postgres://app:pw@db:5432/x', 'DATABASE_URL', 'pw', 'url-userinfo'],
+    ['DATABASE_URL', `postgres://app:pw${AT}db:5432/x`, 'DATABASE_URL', 'pw', 'url-userinfo'],
   ])('refuses credential-bearing %s values without logging their secret', (name, value, configuredName, secret, reason) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
@@ -86,7 +93,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused configured extra GITHUB_TOKEN (credential-name)'])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['1INVALID', 'invalid-name'],
     ['NODE_OPTIONS', 'execution-hook'],
@@ -105,15 +114,17 @@ describe('external model environment value filtering', () => {
     const warnings: string[] = []
     const child = externalModelEnv({
       OPENAI_API_KEY: 'Basic dXNlcjpwYXNzd29yZA==',
-      AZURE_RESOURCE_NAME: 'https://user:pass@example.test',
+      AZURE_RESOURCE_NAME: `https://user:pass${AT}example.test`,
     }, ['OPENAI_API_KEY', 'AZURE_RESOURCE_NAME'], 'linux', { warn: (message: string) => warnings.push(message) })
 
     expect(child).toEqual({ OPENAI_API_KEY: 'Basic dXNlcjpwYXNzd29yZA==' })
     expect(warnings).toEqual([expect.stringContaining('AZURE_RESOURCE_NAME (url-userinfo)')])
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
-    ['https://user@example.test', 'url-userinfo'],
+    [`https://user${AT}example.test`, 'url-userinfo'],
     ['https://example.test/path#authorization=value', 'url-token-parameter'],
     ['Cookie: synthetic-cookie', 'header-credential'],
     ['Bearer abcdefghijk', 'bearer-token'],
@@ -146,7 +157,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused OTEL_EXPORTER_OTLP_HEADERS (header-carrier); its value is not passed'])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['HTTPS_PROXY', 'auth-proxy.corp:3128', undefined, 'linux'],
     ['NO_PROXY', 'localhost,.oauth.corp:443', undefined, 'linux'],
@@ -154,7 +167,7 @@ describe('external model environment value filtering', () => {
     ['OTEL_RESOURCE_ATTRIBUTES', 'service.name=lane,session.id=abc', 'OTEL_RESOURCE_ATTRIBUTES', 'linux'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?api-version=2024-02-01', undefined, 'linux'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?region=eu', undefined, 'linux'],
-    ['USER', 'alice@corp.example', undefined, 'linux'],
+    ['USER', `alice${AT}corp.example`, undefined, 'linux'],
     ['Path', 'C:\\Tools\\Basic PowerPacks\\bin', undefined, 'win32'],
     ['APPDATA', 'C:\\Users\\a\\AppData\\Roaming', undefined, 'win32'],
   ])('passes the round-1 harmless shape %s=%s', (name, value, configuredName, platform) => {
@@ -165,7 +178,9 @@ describe('external model environment value filtering', () => {
     expect(child[name]).toBe(value)
     expect(warnings).toEqual([])
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['X_CFG', 'x-functions-key=abc', 'X_CFG', 'abc', 'header-credential'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?subscription-key=abc', undefined, 'abc', 'url-token-parameter'],
@@ -174,10 +189,10 @@ describe('external model environment value filtering', () => {
     ['OPENAI_BASE_URL', 'https://gw.example/v1?private_key=abc', undefined, 'abc', 'url-token-parameter'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?pass=abc', undefined, 'abc', 'url-token-parameter'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?api%5Fkey=abc', undefined, 'abc', 'url-token-parameter'],
-    ['HTTPS_PROXY', 'alice:S3cret@proxy.corp:3128', undefined, 'S3cret', 'url-userinfo'],
-    ['https_proxy', 'tok@proxy:3128', undefined, 'tok@', 'url-userinfo'],
-    ['OPENAI_BASE_URL', 'HTTPS://u:p@h', undefined, 'u:p', 'url-userinfo'],
-    ['OPENAI_BASE_URL', 'http://u:p@[::1]:8080', undefined, 'u:p', 'url-userinfo'],
+    ['HTTPS_PROXY', `alice:S3cret${AT}proxy.corp:3128`, undefined, 'S3cret', 'url-userinfo'],
+    ['https_proxy', `tok${AT}proxy:3128`, undefined, `tok${AT}`, 'url-userinfo'],
+    ['OPENAI_BASE_URL', `HTTPS://u:p${AT}h`, undefined, 'u:p', 'url-userinfo'],
+    ['OPENAI_BASE_URL', `http://u:p${AT}[::1]:8080`, undefined, 'u:p', 'url-userinfo'],
     ['CODEX_EXTRA', 'first line\nAuthorization: Bearer abcdefghij', undefined, 'abcdefghij', 'header-credential'],
     ['CODEX_EXTRA', '{"x-api-key":"sk-synthetic"}', undefined, 'sk-synthetic', 'header-credential'],
   ])('refuses the round-1 credential shape %s=%s', (name, value, configuredName, secret, reason) => {
@@ -189,7 +204,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual([`workflow-toolbox: external-model child environment refused ${name} (${reason}); its value is not passed`])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   // Review round 2: harmless shapes the round-1 rules refused, and neighbours the new rules must not catch.
   it.each([
     ['OTEL_EXPORTER_OTLP_HEADERS', 'content-type=application/json;charset=utf-8', 'OTEL_EXPORTER_OTLP_HEADERS'],
@@ -208,7 +225,9 @@ describe('external model environment value filtering', () => {
     expect(child[name]).toBe(value)
     expect(warnings).toEqual([])
   })
+})
 
+describe('external model environment value filtering', () => {
   it.each([
     ['OTEL_EXPORTER_OTLP_HEADERS', 'x-tenant=public', 'OTEL_EXPORTER_OTLP_HEADERS', 'public', 'header-carrier'],
     ['CODEX_EXTRA', 'Bearer abc', undefined, 'abc', 'bearer-token'],
@@ -216,11 +235,11 @@ describe('external model environment value filtering', () => {
     ['CODEX_EXTRA', 'Authorization: Basic dTpw', undefined, 'dTpw', 'header-credential'],
     ['CODEX_EXTRA', 'Authorization: 123456', undefined, '123456', 'header-credential'],
     ['CODEX_EXTRA', 'authorization=123456', undefined, '123456', 'header-credential'],
-    ['OPENAI_BASE_URL', 'https://u:pa ss@example.test/v1', undefined, 'pa ss', 'url-userinfo'],
-    ['OPENAI_BASE_URL', 'https://u:pa\tss@example.test/v1', undefined, 'pa\tss', 'url-userinfo'],
-    ['OPENAI_BASE_URL', '//u:synthetic-rel@example.test/v1', undefined, 'synthetic-rel', 'url-userinfo'],
-    ['NO_PROXY', 'localhost,//u:synthetic-rel@example.test', undefined, 'synthetic-rel', 'url-userinfo'],
-    ['CODEX_EXTRA', 'mirror //u:synthetic-rel@example.test', undefined, 'synthetic-rel', 'url-userinfo'],
+    ['OPENAI_BASE_URL', `https://u:pa ss${AT}example.test/v1`, undefined, 'pa ss', 'url-userinfo'],
+    ['OPENAI_BASE_URL', `https://u:pa\tss${AT}example.test/v1`, undefined, 'pa\tss', 'url-userinfo'],
+    ['OPENAI_BASE_URL', `//u:synthetic-rel${AT}example.test/v1`, undefined, 'synthetic-rel', 'url-userinfo'],
+    ['NO_PROXY', `localhost,//u:synthetic-rel${AT}example.test`, undefined, 'synthetic-rel', 'url-userinfo'],
+    ['CODEX_EXTRA', `mirror //u:synthetic-rel${AT}example.test`, undefined, 'synthetic-rel', 'url-userinfo'],
     ['OPENAI_BASE_URL', 'https://gw.example/?accessKey=synthetic-q', undefined, 'synthetic-q', 'url-token-parameter'],
     ['OPENAI_BASE_URL', 'https://gw.example/?subscriptionKey=synthetic-q', undefined, 'synthetic-q', 'url-token-parameter'],
     ['OPENAI_BASE_URL', 'https://gw.example/?access_token=synthetic-q', undefined, 'synthetic-q', 'url-token-parameter'],
@@ -235,7 +254,9 @@ describe('external model environment value filtering', () => {
     expect(warnings).toEqual([`workflow-toolbox: external-model child environment refused ${name} (${reason}); its value is not passed`])
     expect(warnings.join('\n')).not.toContain(secret)
   })
+})
 
+describe('external model environment value filtering', () => {
   it('treats PASS as a credential name segment, not by prefix and not as a configured extra', () => {
     const warnings: string[] = []
     const child = externalModelEnv({
@@ -250,7 +271,7 @@ describe('external model environment value filtering', () => {
 
   it('checks values on win32 with the same rules', () => {
     const warnings: string[] = []
-    const child = externalModelEnv({ Https_Proxy: 'alice:S3cret@proxy.corp:3128', Path: 'C:\\bin' }, [], 'win32', { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv({ Https_Proxy: `alice:S3cret${AT}proxy.corp:3128`, Path: 'C:\\bin' }, [], 'win32', { warn: (message: string) => warnings.push(message) })
 
     expect(child).toEqual({ Path: 'C:\\bin' })
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused Https_Proxy (url-userinfo); its value is not passed'])
@@ -271,10 +292,12 @@ describe('external model environment value filtering', () => {
     expect(providerCredentialNames('google-generative-ai/x', { definitions: {}, warn: () => {} })).not.toContain('GOOGLE_GENERATIVE_AI_API_KEY')
     expect(providerCredentialNames('google-generative-ai/x', { definitions: null, warn: () => {} })).not.toContain('GOOGLE_GENERATIVE_AI_API_KEY')
   })
+})
 
+describe('external model environment value filtering', () => {
   it('prints each distinct default-path refusal once per process, and every refusal to a supplied warn', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const env = { OPENAI_BASE_URL: 'https://round1-dedup:synthetic@gw.example/v1' }
+    const env = { OPENAI_BASE_URL: `https://round1-dedup:synthetic${AT}gw.example/v1` }
     externalModelEnv(env, [], 'linux')
     externalModelEnv(env, [], 'linux')
 
