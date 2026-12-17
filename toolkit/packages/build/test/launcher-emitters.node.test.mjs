@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import * as fs from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -9,14 +7,17 @@ import { routeDelegateWake } from '../../../../plugin/bin/lib/delegate-wake.mjs'
 import * as routing from '../../../../plugin/bin/lib/launcher-routing.mjs'
 import { tsImport } from 'tsx/esm/api'
 import { fixedDate } from './helpers/unit-host-clock.mjs'
+import { memoryHost, fixtureCrypto } from './helpers/tc-fs-3-memory.mjs'
+import { repositoryReads } from './helpers/unit-host-files.mjs'
 
 const { moduleSandbox } = await tsImport('./helpers/module-sandbox.ts', { parentURL: import.meta.url, tsconfig: false })
 const entry = fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))
 
-function fixture(t) {
-  const root = fs.mkdtempSync(join(tmpdir(), 'launcher-emitter-'))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  return { root, options: { stateRoot: join(root, 'state'), livenessDir: join(root, 'live'), now: 1768478400000 } }
+function fixture() {
+  const root = '/launcher-emitter', fs = repositoryReads(memoryHost().fs,
+    fileURLToPath(new URL('../../../..', import.meta.url)).replace(/\/$/, ''))
+  fs.mkdirSync(root)
+  return { root, fs, options: { stateRoot: join(root, 'state'), livenessDir: join(root, 'live'), now: 1768478400000 } }
 }
 
 function parse(f, flags, env = {}) {
@@ -24,11 +25,11 @@ function parse(f, flags, env = {}) {
   const process = { env: { HOME: join(f.root, 'home'), PATH: '', ...env },
     cwd: () => f.root, uptime: () => 0, platform: 'linux', pid: 4242, argv: ['/node'],
     stdout: { write: text => output.push(text), on() {} }, stderr: { write: text => errors.push(text), on() {} } }
-  const privateFs = { ...fs, readFileSync: (file, ...args) => {
+  const privateFs = { ...f.fs, readFileSync: (file, ...args) => {
     if (file === '/proc/self/uid_map') throw Object.assign(new Error('fixture has no procfs'), { code: 'ENOENT' })
-    return fs.readFileSync(file, ...args)
+    return f.fs.readFileSync(file instanceof URL ? fileURLToPath(file) : file, ...args)
   } }
-  const host = moduleSandbox({ 'node:fs': privateFs, 'node:process': process,
+  const host = moduleSandbox({ 'node:fs': privateFs, 'node:process': process, 'node:crypto': fixtureCrypto(),
     'node:os': { userInfo: () => ({ homedir: join(f.root, 'home') }), tmpdir: () => f.root },
     'node:child_process': { spawnSync: () => { throw new Error('launcher parsing must not spawn') } } },
   { process, Date: fixedDate(() => 1_800_000_000_000), performance: { timeOrigin: 1_800_000_000_000, now: () => 0 }, console })

@@ -1,12 +1,16 @@
 // @ts-expect-error shared JavaScript module loader has no declaration
 import { runVirtualCommand } from '../../../test-support/in-process-plugin.mjs'
-import * as fs from 'node:fs'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { files as fs } from '../../../test-support/virtual-file-operations.mjs'
+// @ts-expect-error shared virtual filesystem has no declaration
+import { resetFiles } from '../../../test-support/virtual-files.mjs'
 import { join } from 'node:path'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = fs
+const tmpdir = () => '/virtual/tmp'
+beforeEach(() => resetFiles())
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PRODUCER_HOOK = join(REPO_ROOT, 'plugin/bin/wt-actionable-snapshot-producer-hook.mjs')
@@ -18,7 +22,7 @@ function spawnSync(command: string, args: string[], options: { input?: string; e
   expect(options.encoding).toBe('utf8')
   const root = options.env?.HOME && path.dirname(options.env.HOME)
   const fixturePath = { ...path, dirname: (value: string) => value === root ? value : path.dirname(value) }
-  return runVirtualCommand(command, args, { ...options, realFilesystem: true, fs,
+  return runVirtualCommand(command, args, { ...options,
     path: fixturePath,
     env: { ...options.env, WT_GUARD_JOURNAL_DIR: options.env?.HOME } })
 }

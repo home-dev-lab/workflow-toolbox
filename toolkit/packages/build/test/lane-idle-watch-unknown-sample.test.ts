@@ -1,7 +1,23 @@
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const disk = vi.hoisted(() => new Map<string, string>())
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>()
+  const read = (file: string) => {
+    if (!disk.has(file)) throw Object.assign(new Error('fixture file absent'), { code: 'ENOENT' })
+    return disk.get(file)!
+  }
+  return { ...fs,
+    statSync: (file: string) => ({ size: Buffer.byteLength(read(file)) }),
+    readFileSync: (file: string, encoding: string) => {
+      expect(encoding).toBe('utf8')
+      return read(file)
+    },
+    renameSync: (from: string, to: string) => { const text = read(from); disk.set(to, text); disk.delete(from) },
+    rmSync: (file: string) => { disk.delete(file) },
+  }
+})
 
 const { createBaseIdleWatch, createIdleWatch } = await import(new URL('../../../../plugin/bin/lib/host/lane-idle-worker.mjs', import.meta.url).href)
 const { createLaneDeadline } = await import(new URL('../../../../plugin/bin/lib/host/lane-deadline-worker.mjs', import.meta.url).href)
@@ -11,9 +27,9 @@ afterEach(() => vi.useRealTimers())
 function unknownSnapshotHarness(createWatch = createIdleWatch, knownAtMs = 1375) {
   vi.useFakeTimers({ now: 0, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(0)
-  const root = mkdtempSync(join(tmpdir(), 'lane-unknown-sample-'))
+  const root = '/fixture/unknown-sample'
   const log = join(root, 'run.log')
-  writeFileSync(log, '')
+  disk.clear(); disk.set(log, '')
   const readSnapshot = vi.fn((): unknown => performance.now() < knownAtMs
     ? { supported: false, reason: 'injected unavailable snapshot', processes: [] }
     : { processes: [{ pid: 4, ppid: 1, cpuTicks: 0 }] })
@@ -23,11 +39,11 @@ function unknownSnapshotHarness(createWatch = createIdleWatch, knownAtMs = 1375)
     opts: { dir: root, log, idleWindow: 0.5, idleTimeout: 0, timeout: 1.5, decisionGrace: 5, maxExtensions: 1 },
     childPid: 4, launchedAtMs: 0, monotonicNow: () => performance.now(), readSnapshot, writeState, stop,
     latestWrite: () => ({ status: 'known', at: 0 }),
-    appendLine: (line: string) => { appendFileSync(log, `${line}\n`); return true },
+    appendLine: (line: string) => { disk.set(log, `${disk.get(log)!}${line}\n`); return true },
   }
   const watch = createWatch(options)
-  const text = () => readFileSync(log, 'utf8')
-  const cleanup = () => { watch.clear(); vi.useRealTimers(); rmSync(root, { recursive: true, force: true }) }
+  const text = () => disk.get(log)!
+  const cleanup = () => { watch.clear(); vi.useRealTimers(); disk.clear() }
   return { root, options, watch, readSnapshot, writeState, stop, text, cleanup }
 }
 

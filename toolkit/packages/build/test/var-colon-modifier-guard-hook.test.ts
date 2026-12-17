@@ -1,34 +1,20 @@
-import * as fs from 'node:fs'
 import { readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
-import { moduleSandbox } from './helpers/module-sandbox.js'
+import { describe, expect, it } from 'vitest'
+import { hookSandbox } from './helpers/hook-sandbox.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-var-colon-modifier-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
-const roots: string[] = []
-afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
-
 function run(command: string, overrides: Record<string, unknown> = {}) {
-  const root = fs.mkdtempSync(join(tmpdir(), 'var-colon-'))
-  roots.push(root)
-  const input = JSON.stringify({
+  const input = {
       hook_event_name: 'PreToolUse',
       tool_name: 'Bash',
       tool_input: { command },
       ...overrides,
-    })
-  const res = { stdout: '', stderr: '', status: 0 }
-  const env = { HOME: root, CLAUDE_CONFIG_DIR: root, WT_GUARD_JOURNAL_DIR: root, WT_GUARD_JOURNAL_NOW: '2026-01-15T12:00:00.000Z' }
-  const io = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => file === 0 ? input : fs.readFileSync(file, encoding),
-    writeSync: (fd: number, text: string) => { res[fd === 1 ? 'stdout' : 'stderr'] += text; return Buffer.byteLength(text) } }
-  const host = { env, pid: 41, cwd: () => root, stdout: { write: (text: string) => { res.stdout += text } },
-    stderr: { write: (text: string) => { res.stderr += text } } }
-  moduleSandbox({ 'node:fs': io, 'node:os': { homedir: () => root, tmpdir: () => root } }, { process: host }).load(HOOK)
+    }
+  const res = hookSandbox().run('wt-var-colon-modifier-guard-hook.mjs', input, { WT_GUARD_JOURNAL_NOW: '2026-01-15T12:00:00.000Z' })
   return {
     warned: res.stdout.includes('additionalContext'),
     stdout: res.stdout,

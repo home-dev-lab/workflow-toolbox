@@ -1,19 +1,13 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 import { describe, expect, it } from 'vitest'
 
-const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HELPER = pathToFileURL(`${ROOT}/plugin/bin/lib/session-role.mjs`).href
+const HELPER = new URL('../../../../plugin/bin/lib/session-role.mjs', import.meta.url)
 
 function readRole(value: string | undefined): { role: string; line: string | null } {
   const env = value === undefined ? {} : { WT_SESSION_ROLE: value }
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import { sessionRole, relaySkipLine } from ${JSON.stringify(HELPER)}
-    const env = ${JSON.stringify(env)}
-    process.stdout.write(JSON.stringify({ role: sessionRole(env), line: relaySkipLine('TEST WATCH', env) }))
-  `], { encoding: 'utf8' })
-  if (result.status !== 0) throw new Error(result.stderr)
-  return JSON.parse(result.stdout) as { role: string; line: string | null }
+  const { exports } = inProcessCli(HELPER, { modules: {}, env })
+  return { role: exports.sessionRole!(env) as string,
+    line: exports.relaySkipLine!('TEST WATCH', env) as string | null }
 }
 
 describe('session role', () => {
@@ -33,4 +27,10 @@ describe('session role', () => {
     expect(readRole('relay').line).toBe("TEST WATCH NOT ARMED: relay session (WT_SESSION_ROLE=relay) — this session only relays; it cannot act on this watcher's events")
     expect(readRole('principal').line).toBeNull()
   })
+})
+
+it('uses the private process environment when either environment argument is omitted', () => {
+  const { exports } = inProcessCli(HELPER, { modules: {}, env: { WT_SESSION_ROLE: 'RELAY' } })
+  expect(exports.sessionRole!()).toBe('relay')
+  expect(exports.relaySkipLine!('DEFAULT')).toBe("DEFAULT NOT ARMED: relay session (WT_SESSION_ROLE=relay) — this session only relays; it cannot act on this watcher's events")
 })

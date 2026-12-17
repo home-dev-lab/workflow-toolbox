@@ -1,13 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import fs from 'node:fs'
-import os from 'node:os'
+import { agentMemoryFs as fs } from './helpers/agent-memory-fs.js'
 import path from 'node:path'
 import { moduleSandbox } from './helpers/module-sandbox.js'
-// @ts-expect-error plugin runtime modules are untyped JavaScript.
-import { readFrontmatterFile } from '../../../../plugin/bin/lib/frontmatter.mjs'
 
-// Model a filesystem volume whose root is owned by this case. Real fs operations
-// still run unchanged; ancestor discovery cannot consult the host's /tmp or /.
+// Discovery fixtures use the same isolated volume for walking and bounded reads.
+// Only the sandbox's source loader reads committed modules from the checkout.
 let volumeRoot = ''
 const sandbox = moduleSandbox({ 'node:fs': fs,
   'node:path': { ...path, dirname: (file: string) => file === volumeRoot ? file : path.dirname(file) },
@@ -16,9 +13,12 @@ const sandbox = moduleSandbox({ 'node:fs': fs,
 const { resolveAgentDefinition } = sandbox.load(path.resolve(import.meta.dirname, '../../../../plugin/bin/lib/agent-definitions.mjs')) as {
   resolveAgentDefinition: (name: string, options: object) => unknown
 }
+const { readFrontmatterFile } = sandbox.load(path.resolve(import.meta.dirname, '../../../../plugin/bin/lib/frontmatter.mjs')) as {
+  readFrontmatterFile: (file: string, options: object) => unknown
+}
 
 function setup(run: (root: string, options: object, write: (file: string, data: string) => void) => void) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-discovery-lock-'))
+  const root = fs.mkdtempSync('/virtual/wt-discovery-lock-')
   volumeRoot = root
   const write = (file: string, data: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, data)
@@ -29,7 +29,7 @@ function setup(run: (root: string, options: object, write: (file: string, data: 
     }
   }
   try { run(root, { cwd: root, configDir: path.join(root, 'config'), pluginRoot: path.join(root, 'unused'), env: {} }, write) }
-  finally { fs.rmSync(root, { recursive: true, force: true }) }
+  finally { fs.rmSync(root) }
 }
 const agent = (name: string, observer = '') => `---\nname: ${name}\ndescription: worker\n${observer ? `observer: ${observer}\n` : ''}---\n`
 describe('definition discovery uncertainty', () => {
