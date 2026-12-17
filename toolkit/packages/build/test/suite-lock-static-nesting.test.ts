@@ -1,24 +1,111 @@
 import { EventEmitter } from 'node:events'
+import * as fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { join, resolve } from 'node:path'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
+import type * as net from 'node:net'
 // @ts-expect-error plugin runtime module
-import { acquireSuiteLock, hasSuiteLeaseAsync, releaseSuiteLock, suiteLeaseMarker, lightRunCommand } from '../../../../plugin/bin/lib/suite-lock.mjs'
+import type * as Lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 // @ts-expect-error plugin runtime module
-import { createSuiteLockBroker } from '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs'
+import type * as Broker from '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs'
 // @ts-expect-error plugin runtime module
-import { parseSuiteRunOptions } from '../../../../plugin/bin/lib/suite-lock-cli-options.mjs'
+import type * as Options from '../../../../plugin/bin/lib/suite-lock-cli-options.mjs'
 // @ts-expect-error plugin runtime module
-import { staticLaneStatusLines } from '../../../../plugin/bin/lib/suite-lock-static.mjs'
+import type * as Static from '../../../../plugin/bin/lib/suite-lock-static.mjs'
 // @ts-expect-error plugin runtime module
-import { readSuiteLockJournal, journalCommand } from '../../../../plugin/bin/lib/suite-lock-journal.mjs'
+import type * as Journal from '../../../../plugin/bin/lib/suite-lock-journal.mjs'
 // @ts-expect-error plugin runtime module
-import { claimJournalRotation } from '../../../../plugin/bin/lib/host/suite-lock-journal-rotation.mjs'
+import type * as Rotation from '../../../../plugin/bin/lib/host/suite-lock-journal-rotation.mjs'
 // @ts-expect-error plugin runtime module
-import { readStaticSemaphore } from '../../../../plugin/bin/lib/host/suite-lock-static-semaphore.mjs'
+import type * as Semaphore from '../../../../plugin/bin/lib/host/suite-lock-static-semaphore.mjs'
+
+let host: ReturnType<typeof suiteLockPrivateHost>
+let process: ReturnType<typeof suiteLockPrivateHost>['process']
+let acquireSuiteLock: typeof Lock.acquireSuiteLock, hasSuiteLeaseAsync: typeof Lock.hasSuiteLeaseAsync
+let releaseSuiteLock: typeof Lock.releaseSuiteLock, suiteLeaseMarker: typeof Lock.suiteLeaseMarker, lightRunCommand: typeof Lock.lightRunCommand
+let createSuiteLockBroker: typeof Broker.createSuiteLockBroker, parseSuiteRunOptions: typeof Options.parseSuiteRunOptions
+let staticLaneStatusLines: typeof Static.staticLaneStatusLines, readSuiteLockJournal: typeof Journal.readSuiteLockJournal, journalCommand: typeof Journal.journalCommand
+let claimJournalRotation: typeof Rotation.claimJournalRotation, readStaticSemaphore: typeof Semaphore.readStaticSemaphore
+
+let hostRoot: string
+beforeAll(() => {
+  hostRoot = mkdtempSync(join(tmpdir(), 'wt-static-host-'))
+  host = suiteLockPrivateHost(hostRoot); process = host.process
+  Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
+  Object.assign(host.globals, { fixtureNet: brokerTransport() })
+  for (const name of ['suite-lock-host.mjs', 'lane-suite-lock-broker.mjs']) {
+    const file = resolve(import.meta.dirname, '../../../../plugin/bin/lib/host', name)
+    host.sources.set(file, readFileSync(file, 'utf8').replace("import net from 'node:net'", 'const net = fixtureNet'))
+  }
+  Object.assign(host.globals, { setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
+    clearTimeout: (timer: NodeJS.Timeout) => clearTimeout(timer), performance: { now: () => performance.now() } })
+  Object.assign(host.process.env, { WT_SUITE_LOCK_STATIC_LANE: '1' })
+  ;({ acquireSuiteLock, hasSuiteLeaseAsync, releaseSuiteLock, suiteLeaseMarker, lightRunCommand } = host.load('lib/suite-lock.mjs'))
+  ;({ parseSuiteRunOptions } = host.load('lib/suite-lock-cli-options.mjs'))
+  ;({ staticLaneStatusLines } = host.load('lib/suite-lock-static.mjs'))
+  ;({ readSuiteLockJournal, journalCommand } = host.load('lib/suite-lock-journal.mjs'))
+  ;({ claimJournalRotation } = host.load('lib/host/suite-lock-journal-rotation.mjs'))
+  ;({ readStaticSemaphore } = host.load('lib/host/suite-lock-static-semaphore.mjs'))
+  const broker = host.load('lib/host/lane-suite-lock-broker.mjs')
+  createSuiteLockBroker = (options: Record<string, unknown>) => broker.createSuiteLockBroker(options) as net.Server & { releaseAll: () => void }
+})
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  delete (process.env as NodeJS.ProcessEnv).WT_SUITE_LOCK_WAIT_S
+})
+afterAll(() => rmSync(hostRoot, { recursive: true, force: true }))
+
+it('an explicitly empty static wait is fail-fast rather than the omitted default', async () => {
+  const root = scratch(), env = { ...envFor(root), WT_SUITE_LOCK_WAIT_S: '' }
+  const holder = await acquireSuiteLock({ root, env, static: true })
+  const timers = vi.getTimerCount()
+  try {
+    await expect(acquireSuiteLock({ root, env, static: true })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
+    expect(vi.getTimerCount()).toBe(timers)
+  } finally { releaseSuiteLock(holder) }
+})
+
+class BrokerSocket extends EventEmitter {
+  peer?: BrokerSocket
+  destroyed = false
+  writableLength = 0
+  write(text: string) { queueMicrotask(() => this.peer?.emit('data', Buffer.from(text))); return true }
+  end(text?: string) {
+    if (text) this.write(text)
+    queueMicrotask(() => { this.peer?.emit('end'); this.destroy() })
+    return this
+  }
+  destroy(error?: Error) {
+    if (this.destroyed) return this
+    this.destroyed = true
+    if (error) this.emit('error', error)
+    queueMicrotask(() => { this.emit('close'); this.peer?.destroy() })
+    return this
+  }
+  unref() { return this }
+}
+
+function brokerTransport() {
+  const servers = new Map<string, EventEmitter>()
+  return {
+    createServer: (accept: (socket: BrokerSocket) => void) => Object.assign(new EventEmitter(), {
+      listen(this: EventEmitter, address: string, ready: () => void) { this.on('connection', accept); servers.set(address, this); ready() },
+      close(this: EventEmitter, done: () => void) { for (const [address, server] of servers) if (server === this) servers.delete(address); done() },
+    }),
+    connect: (address: string) => {
+      const server = servers.get(address)
+      if (!server) throw new Error(`unscripted broker address: ${address}`)
+      const client = new BrokerSocket(), peer = new BrokerSocket()
+      client.peer = peer; peer.peer = client
+      queueMicrotask(() => { server.emit('connection', peer); client.emit('connect') })
+      return client
+    },
+  }
+}
 
 const roots: string[] = []
 function scratch() {
@@ -32,7 +119,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); for (const root of roo
 it('API static wait budget defaults to process.env without options.env or waitS', async () => {
   const root = scratch(), env = envFor(root)
   const holder = await acquireSuiteLock({ root, env, static: true })
-  for (const [key, value] of Object.entries({ ...env, WT_SUITE_LOCK_WAIT_S: '0.02' })) vi.stubEnv(key, value)
+  Object.assign(process.env, env, { WT_SUITE_LOCK_WAIT_S: '0.02' })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   const controller = new AbortController()
   try {
@@ -51,7 +138,7 @@ it.each([
 ] as const)('API static wait precedence: %s', async (name, envWait, waitS, code) => {
   const root = scratch(), env = { ...envFor(root), WT_SUITE_LOCK_WAIT_S: envWait }
   const holder = await acquireSuiteLock({ root, env, static: true })
-  vi.stubEnv('WT_SUITE_LOCK_WAIT_S', '0.005')
+  Object.assign(process.env, { WT_SUITE_LOCK_WAIT_S: '0.005' })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   const controller = new AbortController()
   let outcome: unknown
@@ -118,7 +205,7 @@ it('F1 direct: an exclusive ancestor covers static children without deadlock', a
   } finally { releaseSuiteLock(exclusive) }
 })
 
-it.skipIf(process.platform === 'win32')('F1 broker: static grants carry a class and nested exclusive work waits', async () => {
+it('F1 broker: static grants carry a class and nested exclusive work waits', async () => {
   const root = scratch(), env = envFor(root), address = join(root, 'broker.sock')
   const broker = createSuiteLockBroker({ env })
   await new Promise<void>((resolve) => broker.listen(address, resolve))
@@ -140,7 +227,7 @@ it.skipIf(process.platform === 'win32')('F1 broker: static grants carry a class 
   }
 })
 
-it.skipIf(process.platform === 'win32')('F3 broker: real lint wrapper argv requests the static semaphore', async () => {
+it('F3 broker: real lint wrapper argv requests the static semaphore', async () => {
   const root = scratch(), env = envFor(root), address = join(root, 'broker.sock')
   const broker = createSuiteLockBroker({ env })
   await new Promise<void>((resolve) => broker.listen(address, resolve))
@@ -182,7 +269,7 @@ it('F4 legacy broker light classification excludes quality subcommands', () => {
   for (const name of ['lint', 'quality', 'typecheck']) expect(lightRunCommand(['pnpm', name]), name).toBe(true)
 })
 
-it.skipIf(process.platform === 'win32').each([
+it.each([
   ['lint', 'light'], ['quality:lint', 'exclusive'], ['quality:coverage', 'exclusive'],
 ])('F4 disabled broker admits %s with legacy kind %s', async (name, kind) => {
   const root = scratch(), env = { ...envFor(root), WT_SUITE_LOCK_STATIC_LANE: '0' }
@@ -212,7 +299,7 @@ it('F8 malformed static holder status sanitizes pid and names unknown age', () =
   const root = scratch(), lock = join(root, 'static-lane', 'lock.d')
   mkdirSync(lock, { recursive: true })
   writeFileSync(join(lock, 'holder.json'), JSON.stringify({ pid: 'oops\nforged', startedAt: 'bad', argv: [] }))
-  const status = readStaticSemaphore(root, Date.now())
+  const status = readStaticSemaphore(root, host.clock.value)
   expect(status.holder.pid, 'raw JSON status sanitizes the holder pid').toBe('unknown')
   expect(JSON.stringify(status)).not.toContain('forged')
   const text = staticLaneStatusLines({ staticLane: status })
@@ -220,7 +307,7 @@ it('F8 malformed static holder status sanitizes pid and names unknown age', () =
   expect(text).toContain('held unknown')
   expect(staticLaneStatusLines({ staticLane: { holder: { pid: 'oops\nforged', ageMs: null, argv: '' }, waiting: 0 } })).not.toContain('forged')
   writeFileSync(join(lock, 'holder.json'), JSON.stringify({ pid: 1, startedAt: { toString: null }, argv: [] }))
-  expect(staticLaneStatusLines({ staticLane: readStaticSemaphore(root, Date.now()) })).toContain('held unknown')
+  expect(staticLaneStatusLines({ staticLane: readStaticSemaphore(root, host.clock.value) })).toContain('held unknown')
 })
 
 it('F9 stale journal reclaim guard cannot stop fresh rotation forever', () => {

@@ -5,7 +5,7 @@ import net from 'node:net'
 import { EventEmitter } from 'node:events'
 import { syncBuiltinESMExports } from 'node:module'
 import os, { tmpdir, userInfo } from 'node:os'
-import { dirname, join, posix, relative } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { hermeticPath } from './helpers/hermetic-path.js'
@@ -757,18 +757,10 @@ async function socketScanFixture() {
   roots.push(root)
   const source = join(root, 'tree'), alias = join(root, 'alias')
   mkdirSync(source)
-  for (let directory = 0; directory < 32; directory++) {
-    const dir = join(source, `d-${directory}`); mkdirSync(dir)
-    for (let file = 0; file < 64; file++) writeFileSync(join(dir, `f-${file}`), '')
-  }
   const names = ['first.sock', 'd-15/middle.sock', 'd-31/late\nsocket.sock']
-  for (const name of names) {
-    const server = net.createServer(); servers.push(server)
-    const socket = join(source, name), local = relative(process.cwd(), socket)
-    // Keep the shorter spelling within sockaddr_un's limit on deeply nested checkouts and macOS.
-    const address = Buffer.byteLength(local) < Buffer.byteLength(socket) ? local : socket
-    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(address, resolve))
-  }
+  // Enumeration is the injected runner's responsibility. Owned directory sources are enough
+  // to reach the scan/retry/remapping logic; these cases never inspect a kernel socket.
+  for (const name of names) mkdirSync(join(source, name), { recursive: true })
   symlinkSync(source, alias)
   return { source, alias, names }
 }

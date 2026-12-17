@@ -85,13 +85,11 @@ function hideLookupMarker(f: Fixture) {
     }
   })
 
-  fakeIt('verify executes once and preserves binary stdin, stdout, stderr and exit code', () => {
-    const f = fixture()
-    scenario(f, 3)
+  it('verify executes once and preserves binary stdin, stdout, stderr and exit code', async () => {
     const args = ['-Y', 'verify', '-n', 'git', 'space and $shell; characters']
-    const result = invoke(f, args, installed(f))
+    const result = await retryInvocation(args, 3)
     expect(result.status).toBe(23)
-    expect(state(f).calls).toEqual([{ args, input: Buffer.from([0, 255, 13, 10, 120]).toString('base64') }])
+    expect(result.calls).toEqual([{ args, input: Buffer.from([0, 255, 13, 10, 120]).toString('base64') }])
     expect(result.stdout).toEqual(Buffer.from('FAILED-OUTPUT'))
     expect(result.stderr).toEqual(Buffer.from('No private key found for public key\n'))
   })
@@ -112,11 +110,10 @@ function hideLookupMarker(f: Fixture) {
     expect(result.delays).toEqual([])
   })
 
-  fakeIt.each([['-Y', 'find-principals'], ['-Y', 'check-novalidate'], ['-l'], ['-Y', 'verify']])('passes through %j once with binary output', (...args) => {
-    const f = fixture()
-    const result = invoke(f, args)
+  it.each([['-Y', 'find-principals'], ['-Y', 'check-novalidate'], ['-l'], ['-Y', 'verify']])('passes through %j once with binary output', async (...args) => {
+    const result = await retryInvocation(args)
     expect(result.status).toBe(0)
-    expect(state(f).calls).toHaveLength(1)
+    expect(result.calls).toEqual([{ args, input: Buffer.from([0, 255, 13, 10, 120]).toString('base64') }])
     expect(result.stdout).toEqual(Buffer.from([83, 73, 71, 0, 255, 10]))
     expect(result.stderr).toEqual(Buffer.from([79, 75, 0, 255, 10]))
   })

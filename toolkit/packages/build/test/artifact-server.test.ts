@@ -16,6 +16,47 @@ import { artifactUrl, assignArtifactMounts, atomicWriteJson, checkArtifactUrl, c
 import { inspectProcess, sameIdentity } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import { wslCheckFixture } from './helpers/wsl-check-fixture.js'
 import { artifactPageRequest, registerArtifactPage, resetArtifactPages } from './helpers/artifact-page.js'
+import * as privateFs from 'node:fs'
+import * as privatePath from 'node:path'
+import { isolatedModule } from './helpers/isolated-module.js'
+
+async function privateUrlFixture(remoteUrl: string | null) {
+  const root = temporaryDir('url-unit'), artifact = join(root, 'reports', 'plan.html')
+  mkdirSync(join(root, 'reports')); writeFileSync(artifact, '<p>plan</p>')
+  const env = { HOME: join(root, 'home'), XDG_STATE_HOME: root }
+  const output = { code: 0, stdout: '', stderr: '' }
+  const process = { env, platform: 'linux', pid: 123, getuid: () => privateFs.statSync(root).uid,
+    argv: ['node', SERVER], stdout: { write: (text: string) => { output.stdout += text } },
+    stderr: { write: (text: string) => { output.stderr += text } },
+    get exitCode() { return output.code }, set exitCode(code: number) { output.code = code } }
+  const globals = { process, URL, Buffer, Date: class extends Date { static override now() { return 1800000000000 } } }
+  const lib = await isolatedModule(new URL('../../../../plugin/bin/lib/artifact-server.mjs', import.meta.url), {
+    'node:fs': privateFs, 'node:child_process': {}, 'node:crypto': {}, 'node:path': privatePath,
+    'node:os': { homedir: () => env.HOME }, './lane-supervisor-core.mjs': {},
+    './host/process-signal-boundary.mjs': { retainProcessOwner: (pid: number) => { expect(pid).toBe(123); return true } },
+    './plugin-options.mjs': {}, './host/artifact-binaries.mjs': {}, './host/adapter.mjs': {},
+  }, globals)
+  mkdirSync(serverStateDir(root))
+  const file = statePath(root)
+  writeFileSync(file, JSON.stringify({ version: 'x', pid: 123, port: 48001,
+    baseUrl: 'http://localhost:48001', remoteUrl, roots: [{ name: 'reports', path: join(root, 'reports') }],
+    startedAt: '2027-01-15T08:00:00.000Z' }), { mode: 0o600 })
+  return { artifact, file, command: async (args: string[]) => {
+    Object.assign(output, { code: 0, stdout: '', stderr: '' }); process.argv = ['node', SERVER, ...args]
+    await isolatedModule(pathToFileURL(SERVER), privateUrlImports(lib), globals)
+    return { ...output }
+  } }
+}
+
+function privateUrlImports(lib: object) {
+  return { 'node:child_process': {}, 'node:crypto': {}, 'node:http': {}, 'node:fs': privateFs,
+    'node:fs/promises': {}, 'node:path': privatePath, 'node:url': { fileURLToPath },
+    './lib/artifact-server.mjs': lib, './lib/cli-help.mjs': { handleHelpFlag: () => {} },
+    './lib/artifact-markdown-title.mjs': {}, './lib/artifact-mermaid.mjs': {}, './lib/host/artifact-assets.mjs': {},
+    './lib/artifact-tailnet.mjs': {}, './lib/artifact-tailnet-admission.mjs': {}, './lib/host/procfs.mjs': {},
+    './lib/host/adapter.mjs': {}, './lib/host/artifact-control-claim.mjs': {}, './lib/plugin-options.mjs': {},
+    './lib/host/process-signal-boundary.mjs': {}, './lib/host/entry-guard.mjs': { isInvokedDirectly: () => true } }
+}
 
 // Six sequential fixture phases, with teardown after the last containment failure.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + 5000
@@ -3334,35 +3375,34 @@ async function answeringServer() {
 
 describe('artifact URL tailnet-first handoff', () => {
   it('prints the tailnet URL by default when one exists', async () => {
-    const { artifact, cwd, env } = checkFixture('url-default-remote', () => 'https://host.tailnet.ts.net/artifacts', 48_001)
-    const result = await runCli(['url', artifact], env, cwd)
-    expect(result.stdout).toBe('https://host.tailnet.ts.net/artifacts/reports/plan.html\n')
+    const f = await privateUrlFixture('https://fixture.example/artifacts')
+    const result = await f.command(['url', f.artifact])
+    expect(result.stdout).toBe('https://fixture.example/artifacts/reports/plan.html\n')
     expect(result.stderr).toBe('')
     expect(result.code).toBe(0)
   })
 
   it('falls back to local with exactly one recorded-reason note', async () => {
-    const { artifact, cwd, env } = checkFixture('url-default-local', () => null, 48_001)
-    const file = statePath(env.XDG_STATE_HOME ?? '')
+    const f = await privateUrlFixture(null), file = f.file
     const state = JSON.parse(readFileSync(file, 'utf8')) as Discovery
-    atomicWriteJson(file, { ...state, tailnetDetection: { status: 'no-tailnet', reason: 'tailscale reported no IPv4 address' } })
-    const result = await runCli(['url', artifact], env, cwd)
+    writeFileSync(file, JSON.stringify({ ...state, tailnetDetection: { status: 'no-tailnet', reason: 'tailscale reported no IPv4 address' } }))
+    const result = await f.command(['url', f.artifact])
     expect(result.stdout).toBe('http://localhost:48001/reports/plan.html\n')
     expect(result.stderr).toBe('artifact server has no remote URL: tailscale reported no IPv4 address; printed the local URL\n')
     expect(result.code).toBe(0)
   })
 
   it('treats an empty recorded remote URL as absent and falls back to local', async () => {
-    const { artifact, cwd, env } = checkFixture('url-default-empty-remote', () => '', 48_001)
-    const result = await runCli(['url', artifact], env, cwd)
+    const f = await privateUrlFixture('')
+    const result = await f.command(['url', f.artifact])
     expect(result.stdout).toBe('http://localhost:48001/reports/plan.html\n')
     expect(result.stderr).toBe('artifact server has no remote URL; printed the local URL\n')
     expect(result.code).toBe(0)
   })
 
   it('gives a generic fallback note for an older discovery state', async () => {
-    const { artifact, cwd, env } = checkFixture('url-default-older', () => null, 48_001)
-    const result = await runCli(['url', artifact], env, cwd)
+    const f = await privateUrlFixture(null)
+    const result = await f.command(['url', f.artifact])
     expect(result.stderr).toBe('artifact server has no remote URL; printed the local URL\n')
     expect(result.stdout).toBe('http://localhost:48001/reports/plan.html\n')
     expect(result.code).toBe(0)
@@ -3371,16 +3411,16 @@ describe('artifact URL tailnet-first handoff', () => {
 
 describe('artifact URL explicit selection', () => {
   it('forces local without a fallback note when a tailnet URL exists', async () => {
-    const { artifact, cwd, env } = checkFixture('url-force-local', () => 'https://host.tailnet.ts.net/artifacts', 48_001)
-    const result = await runCli(['url', artifact, '--local'], env, cwd)
+    const f = await privateUrlFixture('https://fixture.example/artifacts')
+    const result = await f.command(['url', f.artifact, '--local'])
     expect(result.stdout).toBe('http://localhost:48001/reports/plan.html\n')
     expect(result.stderr).toBe('')
     expect(result.code).toBe(0)
   })
 
   it('refuses conflicting local and remote flags as usage', async () => {
-    const { artifact, cwd, env } = checkFixture('url-conflicting-flags', () => 'https://host.tailnet.ts.net/artifacts', 48_001)
-    const result = await runCli(['url', artifact, '--remote', '--local'], env, cwd)
+    const f = await privateUrlFixture('https://fixture.example/artifacts')
+    const result = await f.command(['url', f.artifact, '--remote', '--local'])
     expect(result.code).toBe(2)
     expect(result.stdout).toBe('')
     expect(result.stderr).toBe('usage: wt-artifact-server url <path> [--remote | --local] [--check]\n')

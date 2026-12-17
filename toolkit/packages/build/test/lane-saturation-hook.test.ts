@@ -16,10 +16,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { LANE_PROCESS_NAMES, countLaneProcessesReal, evaluateLaneCall } from '../../../../plugin/bin/lib/wt-lane-saturation-core.mjs'
 // @ts-expect-error runtime .mjs host boundary
-import { inspectLaneLockWait, pgrepLaneName, PGREP_TIMEOUT_MS } from '../../../../plugin/bin/lib/host/lane-lock-wait.mjs'
+import { inspectLaneLockWait, PGREP_TIMEOUT_MS } from '../../../../plugin/bin/lib/host/lane-lock-wait.mjs'
 // @ts-expect-error runtime .mjs host boundary
 import { currentPidNamespace, processStartTime } from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
 import { prepareFakeLane } from './helpers/owned-lane-process.js'
+import { unitHost } from './helpers/unit-host.mjs'
+import * as realFs from 'node:fs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-lane-saturation-hook.mjs')
@@ -102,26 +104,18 @@ function waitFixture() {
 
 const oneLane = () => ({ status: 0, stdout: '10\n' })
 
-it.skipIf(process.platform === 'win32')('scopes pgrep to the same OS user as the admission lock', () => {
-  const root = mkdtempSync(join(tmpdir(), 'lane-pgrep-user-')); roots.push(root)
-  writeFileSync(join(root, 'pgrep'), '#!/bin/sh\nprintf "%s\\n" "$@"\n')
-  chmodSync(join(root, 'pgrep'), 0o755)
-  const previous = process.env.PATH
-  process.env.PATH = `${root}:${previous}`
-  try {
-    expect(pgrepLaneName('opencode').stdout.trim().split('\n'), 'pgrep must count only the admission lock OS user').toEqual(['-u', String(process.geteuid!()), '-x', 'opencode'])
-  } finally { process.env.PATH = previous }
+it('scopes pgrep to the same OS user as the admission lock', () => {
+  const f = pgrepFixture(1007)
+  expect(f.pgrep('opencode')).toEqual({ status: 0, stdout: '73\n' })
+  expect(f.calls).toEqual([['pgrep', ['-u', '1007', '-x', 'opencode'], {
+    encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL',
+  }]])
 })
 
 it('names a missing OS user identity unknown instead of querying a plausible username', () => {
-  const descriptor = Object.getOwnPropertyDescriptor(process, 'geteuid')
-  Object.defineProperty(process, 'geteuid', { configurable: true, value: undefined })
-  try {
-    expect(pgrepLaneName('opencode').error?.message, 'a missing OS user must be named unknown').toBe('OS user identity unavailable for pgrep')
-  } finally {
-    if (descriptor) Object.defineProperty(process, 'geteuid', descriptor)
-    else Reflect.deleteProperty(process, 'geteuid')
-  }
+  const f = pgrepFixture(undefined)
+  expect(f.pgrep('opencode').error?.message, 'a missing OS user must be named unknown').toBe('OS user identity unavailable for pgrep')
+  expect(f.calls).toEqual([])
 })
 
 it('discounts only positively proved synchronous lock waiters from the bound', () => {
@@ -221,26 +215,32 @@ it('counts one process once even when two name queries both return it', () => {
   expect(result).toMatchObject({ state: 'ok', count: 2, liveCount: 2, pids: [100, 101] })
 })
 
-// A pgrep that ignores SIGTERM and outlives the bound: the counter must still return in time.
-function hungPgrepDir() {
-  const dir = mkdtempSync(join(tmpdir(), 'hung-pgrep-'))
-  roots.push(dir)
-  writeFileSync(join(dir, 'pgrep'), "#!/bin/sh\ntrap '' TERM\nsleep 10\ntrue\n")
-  chmodSync(join(dir, 'pgrep'), 0o755)
-  return dir
+type PgrepResult = { status: number | null; stdout: string; error?: NodeJS.ErrnoException }
+type PgrepHost = ReturnType<typeof unitHost> & {
+  process: { geteuid: (() => number) | undefined };
+  cache: Map<string, { exports: object }>;
+  spawn: (...args: unknown[]) => PgrepResult;
+}
+function pgrepFixture(uid: number | undefined, result: PgrepResult = { status: 0, stdout: '73\n' }) {
+  const host = unitHost({ fs: realFs }) as PgrepHost
+  const calls: unknown[][] = []
+  host.process.geteuid = uid === undefined ? undefined : () => uid
+  host.spawn = (...args) => { calls.push(args); return result }
+  host.cache.set(join(REPO_ROOT, 'plugin/bin/lib/suite-lock.mjs'), { exports: {} })
+  host.cache.set(join(REPO_ROOT, 'plugin/bin/lib/host/suite-lock-queue.mjs'), { exports: {} })
+  const module = host.load(join(REPO_ROOT, 'plugin/bin/lib/host/lane-lock-wait.mjs'))
+  return { calls, pgrep: module.pgrepLaneName as (name: string, timeout?: number) => PgrepResult }
 }
 
-it.skipIf(process.platform === 'win32')('stops a hung pgrep at its bound and reports the count as unmeasured', () => {
-  const previousPath = process.env.PATH
-  process.env.PATH = `${hungPgrepDir()}:${previousPath}`
-  try {
-    const started = Date.now()
-    const res = pgrepLaneName('opencode', 300)
-    expect(Date.now() - started).toBeLessThan(5_000)
-    expect(res.error?.code).toBe('ETIMEDOUT')
-    expect(countLaneProcessesReal(['opencode'], null, { pgrep: (name: string) => pgrepLaneName(name, 300) }))
-      .toEqual({ state: 'unknown', reason: 'pgrep did not answer in time for "opencode" and was stopped' })
-  } finally { process.env.PATH = previousPath }
+it('stops a hung pgrep at its bound and reports the count as unmeasured', () => {
+  const f = pgrepFixture(1007, { status: null, stdout: '', error: Object.assign(Error('timed out'), { code: 'ETIMEDOUT' }) })
+  const res = f.pgrep('opencode', 300)
+  expect(res.error?.code).toBe('ETIMEDOUT')
+  expect(f.calls).toEqual([['pgrep', ['-u', '1007', '-x', 'opencode'], {
+    encoding: 'utf8', timeout: 300, killSignal: 'SIGKILL',
+  }]])
+  expect(countLaneProcessesReal(['opencode'], null, { pgrep: (name: string) => f.pgrep(name, 300) }))
+    .toEqual({ state: 'unknown', reason: 'pgrep did not answer in time for "opencode" and was stopped' })
   expect(PGREP_TIMEOUT_MS).toBeGreaterThan(0)
   expect(PGREP_TIMEOUT_MS).toBeLessThanOrEqual(10_000)
 }, 30_000)

@@ -1,28 +1,28 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { privateRuntime, runPrivateCli, mkdtempSync } from './helpers/private-fs-cli.js'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error plugin runtime module
-import { analyseTranscript, analyseSession, createModelTracker, modelWarnings, classifyProviderRefusal } from '../../../../plugin/bin/lib/model-fallback-core.mjs'
+import type * as Core from '../../../../plugin/bin/lib/model-fallback-core.mjs'
 // @ts-expect-error host module
-import { expandHome } from '../../../../plugin/bin/lib/host/model-fallback-files.mjs'
+import type * as Files from '../../../../plugin/bin/lib/host/model-fallback-files.mjs'
 
 const root = fileURLToPath(new URL('fixtures/model-fallback/', import.meta.url))
 const cli = fileURLToPath(new URL('../../../../plugin/bin/wt-model-fallback-check.mjs', import.meta.url))
 const hook = fileURLToPath(new URL('../../../../plugin/bin/wt-model-fallback-hook.mjs', import.meta.url))
 const parent = join(root, 'parent.jsonl')
 const agent = join(root, 'agent-test.jsonl')
-// The hook writes a parent-transcript cache. Every hook this file spawns inherits these, set by the
-// test itself before any test runs: its own state, config and cache dirs, never the owner's.
+// Every runtime receives the same test-owned home and explicit environment.
 const isolated = mkdtempSync(join(tmpdir(), 'wt-fallback-hook-env-'))
-beforeAll(() => {
-  vi.stubEnv('XDG_STATE_HOME', join(isolated, 'xdg'))
-  vi.stubEnv('CLAUDE_CONFIG_DIR', join(isolated, 'config'))
-  vi.stubEnv('WT_MODEL_FALLBACK_CACHE_DIR', join(isolated, 'cache'))
-})
-afterAll(() => { vi.unstubAllEnvs(); rmSync(isolated, { recursive: true, force: true }) })
+const env = { XDG_STATE_HOME: join(isolated, 'xdg'), CLAUDE_CONFIG_DIR: join(isolated, 'config'), WT_MODEL_FALLBACK_CACHE_DIR: join(isolated, 'cache') }
+const runtime = privateRuntime(isolated, env)
+const { analyseTranscript, analyseSession, createModelTracker, modelWarnings, classifyProviderRefusal } = runtime.load(fileURLToPath(new URL('../../../../plugin/bin/lib/model-fallback-core.mjs', import.meta.url))) as typeof Core
+const { expandHome } = runtime.load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/model-fallback-files.mjs', import.meta.url))) as typeof Files
+const process = { execPath: 'node' }
+const spawnSync: typeof runPrivateCli = (binary, argv, options) => runPrivateCli(binary, argv, { ...options, env })
+afterAll(() => rmSync(isolated, { recursive: true, force: true }))
 
 describe('model fallback observations', () => {
   const from = 'claude-opus-5-5'; const to = 'claude-opus-4-8'
@@ -211,4 +211,11 @@ describe('model fallback observations', () => {
     expect(JSON.parse(post.stdout).hookSpecificOutput.additionalContext).toContain('session fallback target')
     expect(spawnSync(process.execPath, [hook], { input: '{', encoding: 'utf8' })).toMatchObject({ status: 0, stdout: '' })
   })
+})
+
+it('expands home prefixes against the supplied private home', () => {
+  expect(expandHome('~\\example')).toBe(join(isolated, 'example'))
+  expect(expandHome('~/example')).toBe(join(isolated, 'example'))
+  expect(expandHome('plain')).toBe('plain')
+  expect(expandHome(undefined)).toBeNull()
 })
