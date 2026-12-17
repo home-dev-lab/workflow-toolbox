@@ -23,7 +23,8 @@ it('loads the canonical helper dependencies through an installed scripts-set lau
     expect(help.error).toBeUndefined()
     expect(help.stderr).not.toContain('ERR_MODULE_NOT_FOUND')
     expect(help.status, help.stderr).toBe(0)
-    expect(help.stdout).toContain('wt-lane')
+    expect(help.stdout).toContain('Usage: node wt-lane.mjs --dir')
+    expect(`${help.stdout}${help.stderr}`).not.toContain('plugin not found')
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }

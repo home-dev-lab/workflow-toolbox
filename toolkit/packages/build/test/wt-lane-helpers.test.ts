@@ -94,17 +94,19 @@ function launcherWrapper(name: string, effects: Record<string, unknown>) {
 
 describe('public launcher helper wiring', () => {
   it('forwards Git effects and the requested directory', () => {
-    const delegate = vi.fn(() => false)
+    const result = Symbol('Git delegate result')
+    const delegate = vi.fn(() => result)
     const wrapper = launcherWrapper('checkGitWorktree', { checkWorktree: delegate, spawnSync: run, process })
-    expect(wrapper('/requested')).toBe(false)
+    expect(wrapper('/requested')).toBe(result)
     expect(delegate).toHaveBeenCalledExactlyOnceWith('/requested', { spawnSync: run, process })
   })
 
   it('forwards stage effects and preserves its two-argument arity', () => {
-    const delegate = vi.fn()
+    const result = Symbol('stage delegate result')
+    const delegate = vi.fn(() => result)
     const effects = { mkdirSync: files.mkdirSync, appendFileSync: files.appendFileSync, readFileSync, writeFileSync, Date: Clock }
     const wrapper = launcherWrapper('writeLaneStage', { writeStage: delegate, ...effects })
-    wrapper('/log', 'running', { reset: true, runId: 'id', header: ['fixture'] })
+    expect(wrapper('/log', 'running', { reset: true, runId: 'id', header: ['fixture'] })).toBe(result)
     expect(wrapper.length).toBe(2)
     expect(delegate).toHaveBeenCalledExactlyOnceWith('/log', 'running', { reset: true, runId: 'id', header: ['fixture'] }, effects)
   })
@@ -119,11 +121,30 @@ describe('public launcher helper wiring', () => {
 
 })
 
+describe('public launcher helper namespace', () => {
+  it.each([
+    ['checkGitWorktree', 'checkWorktree'],
+    ['writeLaneStage', 'writeStage'],
+    ['fallbackLauncherIdentity', 'launcherFallback'],
+  ])('imports and exports the real %s binding', (name, local) => {
+    const bindings = launcherSource.statements.filter(ts.isImportDeclaration).flatMap(statement => {
+      if (!ts.isStringLiteral(statement.moduleSpecifier) || statement.moduleSpecifier.text !== './lib/lane-helpers.mjs') return []
+      const named = statement.importClause?.namedBindings
+      return named && ts.isNamedImports(named)
+        ? named.elements.map(element => [(element.propertyName ?? element.name).text, element.name.text]) : []
+    })
+    expect(bindings).toContainEqual([name, local])
+    const declaration = launcherSource.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name)
+    expect(declaration && ts.isFunctionDeclaration(declaration) && declaration.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)).toBe(true)
+  })
+})
+
 describe('public launcher identity and stderr wiring', () => {
   it('forwards the original process-start estimate', () => {
-    const delegate = vi.fn(() => ({ startTime: 1234 }))
+    const result = { startTime: 1234 }
+    const delegate = vi.fn(() => result)
     const wrapper = launcherWrapper('fallbackLauncherIdentity', { launcherFallback: delegate, PROCESS_STARTED_AT: 1234 })
-    expect(wrapper()).toEqual({ startTime: 1234 })
+    expect(wrapper()).toBe(result)
     expect(delegate).toHaveBeenCalledExactlyOnceWith(1234)
   })
 
@@ -183,6 +204,13 @@ describe('Windows executable image parser', () => {
 })
 
 describe('lane helper effect seams', () => {
+  it('defaults the launcher identity to the host process', () => {
+    const host = globalThis.process
+    expect(fallbackIdentity(1234)).toEqual(host.platform === 'win32'
+      ? { argv: host.argv, startTime: 1234, startTimeApproximate: true, image: windowsImage(host.execPath) }
+      : { argv: host.argv, startTime: null })
+  })
+
   it('uses the injected timestamp without reading the host clock', () => {
     const file = join(fixtureRoot(), 'lane.log')
     writeLaneStage(file, 'running')
