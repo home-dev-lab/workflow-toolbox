@@ -12,6 +12,8 @@ const fixtureProcess = { platform: 'linux', pid: 4242 }
 const made: string[] = []
 let root: string
 const servers: Server[] = []
+const process = { ...globalThis.process, env: {} as NodeJS.ProcessEnv, ...fixtureProcess,
+  cwd: () => root, stdout: { write: () => true }, stderr: { write: () => true } }
 
 const transport = vi.hoisted(() => ({
   handler: null as null | ((request: { url: string }, response: {
@@ -90,10 +92,8 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'wt-observe-entry-'))
   made.push(root)
-  vi.stubGlobal('process', {
-    ...process, ...fixtureProcess, env: {}, cwd: () => root,
-    stdout: { write: () => true }, stderr: { write: () => true },
-  })
+  process.env = {}
+  vi.stubGlobal('process', process)
   vi.stubGlobal('fetch', fakeFetch)
   vi.useFakeTimers({ now: 1_700_000_000_000 })
   vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => new AbortController().signal)

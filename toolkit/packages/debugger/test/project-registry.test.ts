@@ -9,6 +9,11 @@ import { readProjectRegistry, readRegistryFile, resolveProjectSlug } from '../sr
 // reader here is TOLERANT (never throws), like the rest of this package's fs layer.
 
 let tmp: string
+it.each([null, [], 'registry', 7])('rejects a non-object registry root: %j', (body) => {
+  const path = join(tmp, 'invalid-root.json')
+  writeRegistry(path, body)
+  expect(readRegistryFile(path)).toEqual([])
+})
 
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'wt-registry-'))

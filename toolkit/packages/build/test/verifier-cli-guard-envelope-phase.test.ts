@@ -71,6 +71,10 @@ function mkRoot(tag: string): string {
 }
 
 const SESSION_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+it('preserves phase zero rather than treating it as a missing phase', () => {
+  const f = fixture('zero', [{ type: 'workflow_agent', agentId: PARENT_AGENT_ID, phaseIndex: 0 }])
+  expect(phaseIndexForAgentInRunDir(f.runDir, PARENT_AGENT_ID)).toBe(0)
+})
 const RUN_ID = 'wf-run-1234'
 const PARENT_AGENT_ID = 'parentagentid1234'
 

@@ -42,6 +42,7 @@ let pendingScanner: (() => void) | undefined
 let pendingWrite: (() => void) | undefined
 let pendingWriteAt = 0
 function mkdtempSync(prefix: string): string {
+  // The scanner and hook receive real fs; all fixture roots are owned here.
   const dir = fs.mkdtempSync(prefix)
   directories.push(dir)
   return dir
