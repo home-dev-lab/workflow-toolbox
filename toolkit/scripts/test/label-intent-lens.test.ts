@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import { mkdtempSync as createTemporaryDirectory, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from '../../packages/build/test/helpers/module-sandbox.js'
 import { fetchBoardCards } from '../planka-mcp-client.ts'
 import {
   checkBoard,
@@ -18,8 +19,69 @@ vi.mock('../planka-mcp-client.ts', () => ({
 }))
 
 afterEach(() => {
+  for (const root of snapshotRoots.splice(0)) rmSync(root, { recursive: true, force: true })
   vi.restoreAllMocks()
   vi.mocked(fetchBoardCards).mockReset()
+})
+
+const snapshotRoots: string[] = []
+
+function mkdtempSync(prefix: string) {
+  const root = createTemporaryDirectory(prefix)
+  snapshotRoots.push(root)
+  return root
+}
+
+// The CLI body, argv slice and exit path run in-process; the snapshot remains a real private file.
+function spawnSync(binary: string, args: string[], options: { cwd: string; encoding: string }) {
+  const script = fileURLToPath(new URL('../label-intent-lens.ts', import.meta.url))
+  const tsx = fileURLToPath(new URL('../../node_modules/tsx/dist/cli.mjs', import.meta.url))
+  expect([binary, args.slice(0, 2), options]).toEqual([
+    process.execPath, [tsx, script], { cwd: fileURLToPath(new URL('../../', import.meta.url)), encoding: 'utf8' },
+  ])
+  expect(args).toHaveLength(3)
+  const result = { status: -1, stdout: '', stderr: '' }
+  const runtime = { argv: [binary, ...args.slice(1)], exit: (status: number) => { result.status = status } }
+  executeSnapshot(script, runtime, result)
+  expect(result.status).not.toBe(-1)
+  return result
+}
+
+function executeSnapshot(script: string, runtime: object, result: { stdout: string; stderr: string }) {
+  // Select the shared loader's microtask-draining realm for the asynchronous main entry.
+  moduleSandbox({ 'node:fs': fs, './planka-mcp-client.ts': { fetchBoardCards } }, {
+    process: runtime, console: { log: (text: string) => { result.stdout += `${text}\n` },
+      error: (text: string) => { result.stderr += `${text}\n` } },
+  }, () => `${fs.readFileSync(script, 'utf8')}\nawait Promise.resolve()`).load(script)
+}
+
+function snapshotFixture(cards: CardSnapshot[]) {
+  const root = mkdtempSync(join(tmpdir(), 'label-intent-entry-'))
+  const snapshot = join(root, 'cards.json')
+  writeFileSync(snapshot, JSON.stringify(cards), 'utf8')
+  return snapshot
+}
+
+describe('label-intent-lens — in-process entry output', () => {
+  it('executes the bottom-of-file entry with the argv snapshot and exact clean output', () => {
+    const snapshot = snapshotFixture([card('Labels: P2 research effort:L', ['P2', 'research', 'effort:L'])])
+    const script = fileURLToPath(new URL('../label-intent-lens.ts', import.meta.url))
+    const result = { status: -1, stdout: '', stderr: '' }
+    executeSnapshot(script, { argv: ['/fixture/node', script, snapshot],
+      exit: (status: number) => { result.status = status } }, result)
+    expect(result).toEqual({ status: 0, stderr: '', stdout:
+      `label-intent-lens — ${snapshot}\n\nTOTAL: 0 finding(s), 0 advisory/advisories, 0 card(s)\nRESULT: PASS (exit 0)\n` })
+  })
+
+  it('does not activate the CLI when imported by another entry', () => {
+    const script = fileURLToPath(new URL('../label-intent-lens.ts', import.meta.url))
+    const snapshot = snapshotFixture([])
+    const result = { stdout: '', stderr: '' }
+    const exit = vi.fn()
+    executeSnapshot(script, { argv: ['/fixture/node', snapshot], exit }, result)
+    expect(result).toEqual({ stdout: '', stderr: '' })
+    expect(exit).not.toHaveBeenCalled()
+  })
 })
 
 function card(description: string, labels: string[] = [], id = 'card-1'): CardSnapshot {
