@@ -18,10 +18,18 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as fs from 'node:fs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import type * as Backstop from '../../../test-support/guard-journal-isolation.global-setup'
 
-import { setupBackstop, watchedJournalDirs } from '../../../test-support/guard-journal-isolation.global-setup'
-// @ts-expect-error ESM runtime module
-import { resolvePluginDataDir } from '../../../../plugin/bin/lib/plugin-data-dir.mjs'
+const environment: NodeJS.ProcessEnv = {}
+const process = { env: environment }
+const runtime = moduleSandbox({ 'node:fs': fs, 'node:os': { ...os, homedir: () => isolatedHome,
+  userInfo: () => ({ homedir: isolatedHome }) } }, { process, console })
+const { setupBackstop, watchedJournalDirs } = runtime.load(new URL('../../../test-support/guard-journal-isolation.global-setup.ts', import.meta.url)) as typeof Backstop
+const { resolvePluginDataDir } = runtime.load(new URL('../../../../plugin/bin/lib/plugin-data-dir.mjs', import.meta.url)) as {
+  resolvePluginDataDir: (options: Record<string, unknown>) => { dir: string }
+}
 
 const OWN_PLUGIN_VERSION: string = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', '..', 'plugin', '.claude-plugin', 'plugin.json'), 'utf8')).version
 
