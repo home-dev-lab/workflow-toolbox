@@ -1,17 +1,16 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { mkdtempSync, privateRuntime } from './helpers/private-fs-cli.js'
 
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { declaredHookPaths } from '../../../../plugin/bin/lib/hook-manifest.mjs'
@@ -71,17 +70,9 @@ function writeHookFile(pluginRoot: string, rel: string) {
 }
 
 function runHook(hookPath: string, payload: unknown, stateDir: string) {
-  return spawnSync(process.execPath, [hookPath], {
-    cwd: dirname(dirname(hookPath)),
-    env: {
-      ...process.env,
-      HOME: process.env.HOME || homedir(),
-      WT_HOOK_DRIFT_DIR: stateDir,
-    },
-    input: `${JSON.stringify(payload)}\n`,
-    encoding: 'utf8',
-    timeout: 10_000,
-  })
+  return privateRuntime(stateDir, {
+    HOME: join(stateDir, 'home'), WT_HOOK_DRIFT_DIR: stateDir,
+  }, `${JSON.stringify(payload)}\n`, [hookPath]).execute(hookPath)
 }
 
 describe('hook registration drift detector', () => {

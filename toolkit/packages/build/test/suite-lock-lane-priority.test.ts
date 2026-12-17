@@ -24,6 +24,7 @@ beforeEach(() => {
   const identity = { currentPidNamespace: () => 'fixture-namespace', processStartTime: () => 1 }
   const platform = { hostPlatform: 'linux', suiteLockBootClock: () => ({ uptimeMs: 1000, bootId: 'fixture-boot' }) }
   const sandbox = moduleSandbox({ 'node:fs': fs, 'node:net': transport.net,
+    './lane-sandbox.mjs': { insideChildUserNamespace: () => false },
     'node:path': { ...path, resolve: (...parts: string[]) => path.resolve(root, ...parts) },
     'node:os': { homedir: () => root, userInfo: () => ({ homedir: root }), tmpdir: () => root },
     './pid-namespace.mjs': identity, './host/pid-namespace.mjs': identity,

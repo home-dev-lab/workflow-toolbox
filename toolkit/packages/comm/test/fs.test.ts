@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -16,6 +16,13 @@ import { messagePath, consumedPath } from '../src/paths.js'
 import { decisionIdFor } from '../src/ids.js'
 import type { QuestionMessage, DecisionMessage, DigestMessage } from '../src/schemas.js'
 
+// Recording wrappers retain the kernel's private-directory semantics and error codes.
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return { ...actual, mkdirSync: vi.fn(actual.mkdirSync), writeFileSync: vi.fn(actual.writeFileSync),
+    readFileSync: vi.fn(actual.readFileSync), readdirSync: vi.fn(actual.readdirSync), rmSync: vi.fn(actual.rmSync) }
+})
+
 let dir: string
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'wt-comm-'))
@@ -26,6 +33,17 @@ afterEach(() => {
 
 const AT = '2026-07-16T10:00:00Z'
 const AT2 = '2026-07-16T10:05:00Z'
+
+it('creates a private parent before the exact no-clobber write and preserves the whole message', () => {
+  vi.mocked(mkdirSync).mockClear()
+  vi.mocked(writeFileSync).mockClear()
+  const message = question()
+  expect(writeMessage(dir, message)).toEqual({ outcome: 'written', message })
+  expect(mkdirSync).toHaveBeenCalledExactlyOnceWith(dir, { recursive: true, mode: 0o700 })
+  expect(writeFileSync).toHaveBeenCalledExactlyOnceWith(join(dir, 'msg-q-run1-step.json'), JSON.stringify(message), { flag: 'wx', mode: 0o600 })
+  expect(vi.mocked(mkdirSync).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(writeFileSync).mock.invocationCallOrder[0]!)
+  expect(readMessage(dir, 'q-run1-step')).toEqual({ ok: true, message })
+})
 
 function question(overrides: Record<string, unknown> = {}): QuestionMessage {
   return {

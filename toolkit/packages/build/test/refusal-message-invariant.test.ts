@@ -1,27 +1,21 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-// Source discovery intentionally reads committed plugin files; mutable fixtures own private tmp roots.
+// Source discovery reads committed plugin files; synthetic corpus checks use literal source.
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_BIN = join(REPO_ROOT, 'plugin/bin')
-
-const roots: string[] = []
-afterEach(() => {
-  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
-})
 
 function discoverDenyGuards() {
   return readdirSync(PLUGIN_BIN)
     .filter((name) => name.endsWith('.mjs'))
     .map((name) => ({
       name,
-      path: join(PLUGIN_BIN, name),
+      source: readFileSync(join(PLUGIN_BIN, name), 'utf8'),
     }))
-    .filter(({ path }) => /permissionDecision:\s*'deny'/.test(readFileSync(path, 'utf8')))
+    .filter(({ source }) => /permissionDecision:\s*'deny'/.test(source))
 }
 
 function companionFiles(source: string, filePath: string) {
@@ -29,7 +23,7 @@ function companionFiles(source: string, filePath: string) {
   return [...source.matchAll(/path\.join\(HERE, '([^']+\.mjs)'\)/g)]
     .map((match) => match[1])
     .filter((name): name is string => Boolean(name))
-    .map((name) => join(dir, name))
+    .map((name) => readFileSync(join(dir, name), 'utf8'))
 }
 
 function quotedStrings(source: string) {
@@ -73,11 +67,11 @@ describe('deny-guard refusal invariant', () => {
 
     const findings: string[] = []
     for (const guard of guards) {
-      const source = readFileSync(guard.path, 'utf8')
+      const source = guard.source
       // HARD: a reason written into the wrong key is dropped in silence and the refused agent
       // sees a bare refusal. This is decidable from the source, so it blocks.
       expect(source, `${guard.name}: wrong deny-reason field`).toMatch(/permissionDecisionReason\s*:/)
-      const corpus = [source, ...companionFiles(source, guard.path).map((p) => readFileSync(p, 'utf8'))].join('\n')
+      const corpus = [source, ...companionFiles(source, join(PLUGIN_BIN, guard.name))].join('\n')
       // ADVISORY: see the note on auditLiteralCorpus. Surfaced, never asserted.
       findings.push(...auditLiteralCorpus(guard.name, quotedStrings(corpus)))
     }
@@ -87,22 +81,16 @@ describe('deny-guard refusal invariant', () => {
   })
 
   it('fails on a synthetic discovered guard with a bare refusal reason', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'wt-refusal-invariant-'))
-    roots.push(dir)
-    const fixture = join(dir, 'fixture-guard.mjs')
-    writeFileSync(
-      fixture,
-      [
-        'process.stdout.write(JSON.stringify({',
-        '  hookSpecificOutput: {',
-        "    permissionDecision: 'deny',",
-        "    permissionDecisionReason: 'Refused: nope',",
-        '  },',
-        '}))',
-      ].join('\n')
-    )
+    const fixture = [
+      'process.stdout.write(JSON.stringify({',
+      '  hookSpecificOutput: {',
+      "    permissionDecision: 'deny',",
+      "    permissionDecisionReason: 'Refused: nope',",
+      '  },',
+      '}))',
+    ].join('\n')
 
-    const literals = quotedStrings(readFileSync(fixture, 'utf8'))
+    const literals = quotedStrings(fixture)
     // The heuristic still has to NOTICE a bare refusal — it just reports instead of asserting.
     const findings = auditLiteralCorpus('fixture-guard.mjs', literals)
     expect(findings.join(' ')).toMatch(/consequence not recognised/)

@@ -6,14 +6,46 @@
 // sends (verified on Claude Code 2.1.215: a SUBAGENT's PreToolUse stdin carries
 // top-level agent_type + agent_id; a main-session call carries neither).
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as filesystem from 'node:fs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, it, expect } from 'vitest'
+import { afterAll, afterEach, describe, it, expect } from 'vitest'
 import { DELEGATION_EXPECTATIONS } from '@workflow-toolbox/debugger/external-delegation'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { mkdtempSync as allocatePrivateDirectory, privateRuntime } from './helpers/private-fs-cli.js'
+// @ts-expect-error shared ESM evaluator has no declarations
+import { runPlugin, runProgram } from '../../../test-support/in-process-plugin.mjs'
+
+const process = { env: {} as NodeJS.ProcessEnv, platform: 'linux' as NodeJS.Platform,
+  execPath: 'node', cwd: () => '/fixture/project' }
+const temporaryParent = allocatePrivateDirectory(join(tmpdir(), 'wt-plugin-hooks-owned-'))
+afterAll(() => rmSync(temporaryParent, { recursive: true, force: true }))
+
+function sealedPluginCliEnv(root: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'config'),
+    XDG_STATE_HOME: join(root, 'state'), TMPDIR: root, PATH: '', ...overrides }
+}
+
+function spawnSync(binary: string, args: string[], options: {
+  input?: string; encoding: string; env: NodeJS.ProcessEnv
+}) {
+  expect(binary).toBe('node')
+  expect(options.encoding).toBe('utf8')
+  const home = options.env.HOME || mkRoot('eval-home')
+  if (args[0] === '--input-type=module') return evaluateModule(args, options, home)
+  expect(args).toHaveLength(1)
+  if (args[0] === ENVELOPE_INTERCEPT_HOOK)
+    return runPlugin(args[0], { ...options, cwd: home, fs: filesystem, realFilesystem: true })
+  return privateRuntime(home, options.env, options.input, args).execute(args[0]!)
+}
+
+function evaluateModule(args: string[], options: { env: NodeJS.ProcessEnv }, home: string) {
+  expect(args.slice(0, 2)).toEqual(['--input-type=module', '-e'])
+  expect(args).toHaveLength(3)
+  return runProgram(args[2], { env: { HOME: home, TMPDIR: tmpdir(), ...options.env },
+    fs: filesystem, realFilesystem: true })
+}
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const LADDER_HOOK = join(REPO_ROOT, 'plugin/bin/wt-delegation-ladder-hook.mjs')
@@ -48,7 +80,7 @@ afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
 })
 function mkRoot(tag: string): string {
-  const r = mkdtempSync(join(tmpdir(), `wt-plugin-hooks-${tag}-`))
+  const r = mkdtempSync(join(temporaryParent, `wt-plugin-hooks-${tag}-`))
   roots.push(r)
   return r
 }

@@ -1,35 +1,41 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
-const load = (file: string) => import(new URL(`../../../../plugin/bin/lib/${file}.mjs`, import.meta.url).href)
-const order = await load('suite-lock-order')
-const status = await load('suite-lock-status')
-const lock = await load('suite-lock')
+type Ranked = { number: number; light: boolean; waitedMs: number; reason: { passable: boolean } }
+let order: { orderSuiteLockTickets: (...args: unknown[]) => { levelOrder: string; tickets: Ranked[] } }
+let status: { suiteLockStatusSnapshot: (...args: unknown[]) => { queue: Ranked[] };
+  formatSuiteLockStatus: (...args: unknown[]) => string }
+let lock: { acquireSuiteLock: (options: object) => Promise<unknown> }
 const clock = Date.parse('2026-01-01T12:00:00Z')
 const roots: string[] = []
 
-vi.mock('../../../../plugin/bin/lib/host/platform.mjs', async (original) => ({
-  ...await original<object>(),
-  suiteLockBootClock: () => ({ uptimeMs: 1_000_000, bootId: 'fake-boot' }),
-}))
-
-vi.mock('../../../../plugin/bin/lib/host/adapter.mjs', () => ({
-  hostAdapter: { readProcessLiveness: () => ({ status: 'alive' }) },
-}))
-
-vi.mock('../../../../plugin/bin/lib/host/pid-namespace.mjs', () => ({
-  currentPidNamespace: () => 'fake-namespace', processStartTime: () => 1,
-  pidNamespaceHasProcesses: () => true,
-}))
-
 beforeEach(() => {
   vi.useFakeTimers({ now: clock, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
-  vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
-    expect(signal, 'fake processes may only be checked for liveness').toBe(0)
-    return true
-  })
+  const root = mkdtempSync(join(tmpdir(), 'suite-light-runtime-')); roots.push(root)
+  const identity = { currentPidNamespace: () => 'fake-namespace', processStartTime: () => 1, pidNamespaceHasProcesses: () => true }
+  const platform = { hostPlatform: 'linux', readHostPlatform: () => 'linux',
+    suiteLockBootClock: () => ({ uptimeMs: 1_000_000, bootId: 'fake-boot' }) }
+  const adapter = { hostAdapter: { readProcessLiveness: () => ({ status: 'alive' }) } }
+  const sandbox = moduleSandbox({ 'node:fs': fs,
+    'node:os': { homedir: () => root, userInfo: () => ({ homedir: root }), tmpdir: () => root },
+    './lane-sandbox.mjs': { insideChildUserNamespace: () => false },
+    './host/platform.mjs': platform, './platform.mjs': platform,
+    './host/adapter.mjs': adapter, './adapter.mjs': adapter,
+    './host/pid-namespace.mjs': identity, './pid-namespace.mjs': identity,
+    './host/suite-lock-resources.mjs': { startSuiteResourceSampler: () => undefined },
+  }, { process: { env: {}, pid: 4242, platform: 'linux', argv: ['node', 'fixture'], cwd: () => root,
+    stderr: Object.assign(new EventEmitter(), { write: () => true }) },
+    Date, performance, setTimeout, clearTimeout, AbortController })
+  const subject = (file: string) => sandbox.load(fileURLToPath(new URL(`../../../../plugin/bin/lib/${file}.mjs`, import.meta.url)))
+  order = subject('suite-lock-order') as typeof order
+  status = subject('suite-lock-status') as typeof status
+  lock = subject('suite-lock') as typeof lock
 })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -72,13 +78,13 @@ it.each([
 ])('the earlier exclusive blocks P1 lights at grants %i in generation %s', (grants, generation) => {
   const queue = fixture(grants, generation)
   expect(queue.ranked().tickets.map(({ number }: { number: number }) => number)).toEqual([1, 2, 3, 4])
-  expect(queue.ranked().tickets.find(({ number }: { number: number }) => number === 2).reason.passable).toBe(false)
+  expect(queue.ranked().tickets.find(({ number }: { number: number }) => number === 2)!.reason.passable).toBe(false)
 })
 
 it('recomputes the eight-grant bound after the first light runs instead of promising both passes', () => {
   const queue = fixture(7)
   queue.tickets.shift() // P0 finished; the synthetic holder has also released.
-  expect(queue.ranked().tickets[0].number).toBe(3)
+  expect(queue.ranked().tickets[0]!.number).toBe(3)
   queue.tickets.splice(1, 1) // First P1 light finished.
   queue.counter.grants += 1
   expect(queue.ranked().tickets.map(({ number }: { number: number }) => number)).toEqual([2, 4])
@@ -89,7 +95,7 @@ it('hours of waiting do not spend a grant budget or promote P1 ahead of P0', () 
   vi.setSystemTime(clock + 12 * 3600_000)
   expect(queue.snapshot().queue.map(({ number }: { number: number }) => number)).toEqual([1, 3, 4, 2])
   expect(queue.counter.grants).toBe(0)
-  expect(queue.snapshot().queue.find(({ number }: { number: number }) => number === 3).waitedMs).toBe(15 * 3600_000)
+  expect(queue.snapshot().queue.find(({ number }: { number: number }) => number === 3)!.waitedMs).toBe(15 * 3600_000)
 })
 
 function privateQueue(queue: ReturnType<typeof fixture>) {

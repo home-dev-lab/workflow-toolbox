@@ -7,6 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { withoutRealDeps } from './helpers/no-real-deps.js'
 
 const process = { execPath: '/runtime/node', env: { PATH: '' } }
 
@@ -23,6 +24,7 @@ function spawnSync(binary: string, argv: string[], options: { input: string; enc
   expect(binary).toBe('/runtime/node')
   expect(argv).toEqual([HOOK])
   expect(options.encoding).toBe('utf8')
+  expect(options.env.HOME).toBe(join(scratch, 'home'))
   let stdout = '', stderr = ''
   const env: Record<string, string> = { CLAUDE_CONFIG_DIR: join(scratch, 'config'), WT_GUARD_JOURNAL_TEST_ORIGIN: '1', ...options.env }
   const runtime = { env, argv: [binary, ...argv], pid: 42, platform: 'linux', exitCode: 0,
@@ -31,8 +33,9 @@ function spawnSync(binary: string, argv: string[], options: { input: string; enc
   const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, encoding: unknown) =>
     file === 0 ? options.input : Reflect.apply(fs.readFileSync, fs, [file, encoding]),
   writeSync: (fd: number, text: string) => { if (fd === 2) stderr += text; else stdout += text; return Buffer.byteLength(text) } }
-  moduleSandbox({ 'node:fs': adapter, 'node:path': paths, 'node:os': { homedir: () => env.HOME, tmpdir },
-    'node:child_process': {} }, { process: runtime, Date: HookDate }).load(HOOK)
+  withoutRealDeps(() => moduleSandbox({ 'node:fs': adapter, 'node:path': paths,
+    'node:os': { homedir: () => env.HOME, tmpdir: () => '/tmp' },
+    'node:child_process': {} }, { process: runtime, Date: HookDate }).load(HOOK))
   return { status: runtime.exitCode, stdout, stderr }
 }
 
