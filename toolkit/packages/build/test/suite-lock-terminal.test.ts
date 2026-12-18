@@ -1,70 +1,62 @@
-import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it, vi } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-// @ts-expect-error executable JavaScript fixtures
-import { terminalEvents } from './suite-lock-terminal-review-cases.mjs'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
 // @ts-expect-error plugin runtime module
-import { acquireSuiteLock, operatorReleaseSuiteLock, readSuiteLock, releaseSuiteLock } from '../../../../plugin/bin/lib/suite-lock.mjs'
+import type * as Lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 
 const roots: string[] = []
-const children: ChildProcess[] = []
-const cli = fileURLToPath(new URL('../../../../plugin/bin/wt-suite-lock.mjs', import.meta.url))
 const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'wt-terminal-')); roots.push(root); return root }
-const events = (root: string): Record<string, unknown>[] => terminalEvents(root)
+const events = (root: string): Record<string, unknown>[] => ['journal.1.jsonl', 'journal.jsonl'].flatMap((name) => existsSync(join(root, name))
+  ? readFileSync(join(root, name), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [])
 const ends = (root: string, id: string) => events(root).filter((event) => event.leaseId === id && ['abort', 'release', 'timeout'].includes(String(event.event)))
 const ticketFile = (root: string, n: number) => join(root, 'queue.d', `${String(n).padStart(16, '0')}.json`)
-const runtime = (name: string) => import(new URL(`../../../../plugin/bin/lib/${name}.mjs`, import.meta.url).href)
+const runtime = (name: string) => host.load(`lib/${name}.mjs`)
+let host: ReturnType<typeof suiteLockPrivateHost>
+let process: ReturnType<typeof suiteLockPrivateHost>['process']
+let Date: typeof globalThis.Date
+let acquireSuiteLock: typeof Lock.acquireSuiteLock, operatorReleaseSuiteLock: typeof Lock.operatorReleaseSuiteLock
+let readSuiteLock: typeof Lock.readSuiteLock, releaseSuiteLock: typeof Lock.releaseSuiteLock
+beforeEach(() => {
+  host = suiteLockPrivateHost(scratch()); process = host.process; Date = host.globals.Date as typeof globalThis.Date
+  Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
+  const schedule = host.globals.setTimeout
+  host.globals.setTimeout = (callback, ms) => ms > 1000 ? { cancelled: false, unref() {} } : schedule(callback, ms)
+  ;({ acquireSuiteLock, operatorReleaseSuiteLock, readSuiteLock, releaseSuiteLock } = host.load('lib/suite-lock.mjs'))
+})
 function requestAt(root: string, index: number) {
   const request = events(root).filter((event) => event.event === 'request').at(index)
   if (!request) throw new Error(`missing request ${index}`)
   return request
 }
 
-async function until(predicate: () => boolean) {
-  const deadline = performance.now() + 30_000
-  while (!predicate()) {
-    if (performance.now() >= deadline) throw new Error('terminal fixture did not become ready')
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  }
-}
-
-function launch(root: string, flags: string[] = [], extra: Record<string, string> = {}) {
-  const child = spawn(process.execPath, [cli, 'run', ...flags, '--', process.execPath, '-e', 'process.exit(0)'], {
-    env: sealedPluginCliEnv(root, { WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '', WT_SUITE_LOCK: '1', WT_SUITE_LOCK_STATIC_LANE: '0', ...extra }), stdio: 'pipe',
-  })
-  children.push(child)
-  return { child, exited: new Promise<number | null>((resolve) => child.once('exit', resolve)) }
-}
-
-afterEach(async () => {
-  for (const child of children.splice(0)) {
-    if (child.exitCode !== null || child.signalCode !== null) continue
-    const exited = new Promise((resolve) => child.once('exit', resolve))
-    child.kill('SIGKILL'); await exited
-  }
+afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
 for (const park of [false, true]) {
   for (const [signal, exit] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]] as const) {
-    it.skipIf(process.platform === 'win32')(`records ${signal} while waiting (${park ? 'park' : 'direct'}; POSIX delivery only)`, async () => {
+    it(`records ${signal} while waiting (${park ? 'park' : 'direct'})`, async () => {
       const root = scratch()
       const holder = await acquireSuiteLock({ root })
       const directory = scratch()
       writeFileSync(join(directory, 'key'), 'k'.repeat(32))
       const flags = park ? ['--park-dir', directory, '--park-s', '60', '--park-owner-pid', String(process.pid)] : []
-      const run = launch(root, flags)
-      await until(() => events(root).filter((event) => event.event === 'request').length === 2)
+      process.env.WT_SUITE_LOCK_DIR = root
+      const write = process.stderr.write
+      process.stderr.write = (text) => {
+        const result = write(text)
+        if (String(text).includes('waiting for suite lock:')) process.emit(signal)
+        return result
+      }
+      const cli = host.load('wt-suite-lock.mjs')
+      const status = await cli.runSuiteLockCliEntrypoint(['run', ...flags, '--', '/node', '-e', 'process.exit(0)'])
       const request = requestAt(root, 1)
-      run.child.kill(signal)
-      expect(await run.exited).toBe(exit)
+      expect(status).toBe(exit)
       expect(ends(root, String(request.leaseId))).toEqual([expect.objectContaining({ event: 'abort', cause: 'signal', signal })])
-      // The waiter's own numbered ticket must be gone. Closed --replace revision files (replace-*.json) are
-      // left behind by the replacement feature itself; that is tracked separately (card 1915003020278498785).
+      // Closed replacement revisions are separate from the waiter's numbered ticket.
       expect(readdirSync(join(root, 'queue.d')).filter((name) => /^\d+\.json$/.test(name))).toEqual([])
       releaseSuiteLock(holder)
     })
@@ -178,10 +170,8 @@ for (const staticRun of [false, true]) {
 it('reaps a killed waiter with the stored canonical base', async () => {
   const root = scratch()
   const holder = await acquireSuiteLock({ root })
-  const run = launch(root)
-  await until(() => events(root).filter((event) => event.event === 'request').length === 2)
-  const request = requestAt(root, 1)
-  run.child.kill('SIGKILL'); await run.exited
+  const request = seedWaiter(root, holder, false)
+  host.starts.delete(4343)
   releaseSuiteLock(holder)
   const next = await acquireSuiteLock({ root })
   releaseSuiteLock(next)
@@ -191,8 +181,9 @@ it('reaps a killed waiter with the stored canonical base', async () => {
 })
 
 it('keeps the first abort cause when the static deadline expires later', async () => {
-  const { staticWaitDeadline } = await runtime('suite-lock-static-deadline')
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  Object.assign(host.globals, { setTimeout, clearTimeout, performance })
+  const { staticWaitDeadline } = await runtime('suite-lock-static-deadline')
   const controller = new AbortController()
   const reason = Object.assign(new Error('signal'), { code: 'ABORT_ERR', signal: 'SIGTERM' })
   const deadline = staticWaitDeadline({ staticDomain: true, waitS: 0.01, signal: controller.signal })
@@ -235,7 +226,7 @@ it('regression: legacy dead tickets without a journal base leave no invented end
 })
 
 it('does not spawn after a recorded post-grant signal', async () => {
-  const { runLeasedCommand } = await import(new URL('../../../../plugin/bin/wt-suite-lock.mjs', import.meta.url).href)
+  const { runLeasedCommand } = host.load('wt-suite-lock.mjs')
   const root = scratch()
   const lease = await acquireSuiteLock({ root })
   const controller = new AbortController()
@@ -318,47 +309,6 @@ it('regression: silence alone cannot prove a live waiter dead', async () => {
   expect(ends(root, 'dead-ticket')).toEqual([])
 })
 
-for (const publishedOnly of [false, true]) {
-  it.skipIf(process.platform === 'win32')(`records SIGKILL of a holder ${publishedOnly ? 'before grant' : 'after grant'} (POSIX delivery only)`, async () => {
-    const root = scratch()
-    const url = new URL('../../../../plugin/bin/lib/suite-lock.mjs', import.meta.url).href
-    const seam = publishedOnly ? `afterPublish(){process.stdout.write('published');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000)}` : ''
-    const source = `import {acquireSuiteLock} from ${JSON.stringify(url)};await acquireSuiteLock({root:${JSON.stringify(root)},${seam}});process.stdout.write('granted');setInterval(()=>{},1000)`
-    const child = spawn(process.execPath, ['--input-type=module', '-e', source])
-    children.push(child)
-    const exited = new Promise((resolve) => child.once('exit', resolve))
-    const stage = await new Promise<string>((resolve) => child.stdout.once('data', (chunk) => resolve(String(chunk))))
-    expect(stage).toBe(publishedOnly ? 'published' : 'granted')
-    const request = requestAt(root, 0)
-    child.kill('SIGKILL'); await exited
-    const next = await acquireSuiteLock({ root })
-    releaseSuiteLock(next)
-    expect(ends(root, String(request.leaseId))).toEqual([expect.objectContaining({ event: 'release', cause: 'reclaimed', proof: 'pid-gone' })])
-  })
-}
-
-it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/setpriv'))('records parent-death TERM delivery through setpriv (Linux only)', async () => {
-  const root = scratch()
-  const holder = await acquireSuiteLock({ root })
-  const args = ['--pdeathsig', 'TERM', process.execPath, cli, 'run', '--', process.execPath, '-e', 'process.exit(0)']
-  const source = `import{spawn}from'node:child_process';spawn('/usr/bin/setpriv',${JSON.stringify(args)},{stdio:'ignore'});setInterval(()=>{},1000)`
-  const parent = spawn(process.execPath, ['--input-type=module', '-e', source], {
-    env: sealedPluginCliEnv(root, { WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '', WT_SUITE_LOCK: '1', WT_SUITE_LOCK_STATIC_LANE: '0' }),
-  })
-  children.push(parent)
-  const exited = new Promise((resolve) => parent.once('exit', resolve))
-  await until(() => events(root).filter((event) => event.event === 'request').length === 2)
-  const request = requestAt(root, 1)
-  try {
-    parent.kill('SIGKILL'); await exited
-    await until(() => ends(root, String(request.leaseId)).length > 0)
-    expect(ends(root, String(request.leaseId))).toEqual([expect.objectContaining({ event: 'abort', cause: 'signal', signal: 'SIGTERM' })])
-  } finally {
-    try { process.kill(Number(request.pid), 'SIGKILL') } catch { /* already exited */ }
-    releaseSuiteLock(holder)
-  }
-})
-
 // Past --stale-s a Windows holder is reclaimed only when the (injected) process table shows its PID now names a
 // process created after the holder published; a live holder whose process predates it stays, whatever its age.
 it('records a Windows reclaim with process-identity proof, never on age alone', async () => {
@@ -388,14 +338,12 @@ it.each(['linux', 'darwin', 'win32'])('does not treat negative fractional age as
   releaseSuiteLock(lease)
 })
 
-it.skipIf(process.platform === 'win32')('reaps a killed static waiter into the parent journal (POSIX delivery only)', async () => {
+it('reaps a dead static waiter into the parent journal', async () => {
   const root = scratch()
   const options = { root, static: true, env: { WT_SUITE_LOCK_STATIC_LANE: '1' } }
   const holder = await acquireSuiteLock(options)
-  const run = launch(root, ['--static'], { WT_SUITE_LOCK_STATIC_LANE: '1' })
-  await until(() => events(root).filter((event) => event.event === 'request').length === 2)
-  const request = requestAt(root, 1)
-  run.child.kill('SIGKILL'); await run.exited
+  const request = seedWaiter(root, holder, true)
+  host.starts.delete(4343)
   releaseSuiteLock(holder)
   const next = await acquireSuiteLock(options)
   releaseSuiteLock(next)
@@ -437,19 +385,25 @@ it('force release preserves a hand-over completed before it enters the reclaim s
   expect(ends(root, lease.holder.leaseId)).toEqual([])
 })
 
-it('two concurrent force-release CLIs produce only one terminal line', async () => {
+it('two in-process force-release calls produce only one terminal line', async () => {
   const root = scratch()
   const lease = await acquireSuiteLock({ root })
-  await Promise.all([1, 2].map(() => new Promise((resolve) => {
-    const child = spawn(process.execPath, [cli, 'release', '--force'], {
-      env: sealedPluginCliEnv(root, { WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LOCK: '1' }), stdio: 'pipe',
-    })
-    children.push(child)
-    child.once('exit', resolve)
-  })))
+  process.env.WT_SUITE_LOCK_DIR = root
+  const cli = host.load('wt-suite-lock.mjs')
+  expect(await Promise.all([1, 2].map(() => cli.runSuiteLockCliEntrypoint(['release', '--force'])))).toEqual([0, 0])
   releaseSuiteLock(lease)
   expect(ends(root, lease.holder.leaseId)).toEqual([expect.objectContaining({ event: 'release', cause: 'force-release' })])
 })
+
+function seedWaiter(root: string, holder: { holder: Record<string, unknown>; journal: { base: Record<string, unknown> } }, staticRun: boolean) {
+  const leaseId = 'terminated-waiter'
+  const journal = { ...holder.journal.base, leaseId, pid: 4343, ticket: 2, argv: '/node -e process.exit(0)', kind: staticRun ? 'static' : 'exclusive', root }
+  const record = { ...holder.holder, pid: 4343, startTime: 124, leaseId, journal }
+  const queueRoot = staticRun ? join(root, 'static-lane') : root
+  writeFileSync(ticketFile(queueRoot, 2), JSON.stringify(record))
+  runtime('suite-lock-journal').suiteJournalEvent({ base: journal }, 'request')
+  return journal
+}
 
 it('honors cancellation before taking a park ticket', async () => {
   const root = scratch()

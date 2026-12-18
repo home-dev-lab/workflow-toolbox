@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -22,6 +23,7 @@ let cleanSuiteRecoveryFiles: typeof Recovery.cleanSuiteRecoveryFiles, pollReserv
 beforeEach(() => {
   const root = mkdtempSync(join(tmpdir(), 'wt-restoration-host-')); roots.push(root)
   host = suiteLockPrivateHost(root)
+  Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
   ;({ acquireSuiteLock, operatorReleaseSuiteLock, releaseSuiteLock } = host.load('lib/suite-lock.mjs'))
   ;({ putLockBack, savedSuiteLockInFlight, setLockAside } = host.load('lib/host/suite-lock-queue.mjs'))
   ;({ recoverSavedSuiteLocks, restoreSavedSuiteLock } = host.load('lib/host/suite-lock-restoration.mjs'))

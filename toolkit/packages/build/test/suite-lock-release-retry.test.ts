@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -14,6 +15,7 @@ let broker: typeof Broker
 beforeEach(() => {
   const root = mkdtempSync(join(tmpdir(), 'wt-release-host-')); roots.push(root)
   host = suiteLockPrivateHost(root)
+  Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
   ;({ releaseSuiteLock } = host.load('lib/suite-lock.mjs'))
   broker = host.load('lib/host/lane-suite-lock-broker.mjs')
 })

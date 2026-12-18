@@ -1,4 +1,5 @@
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -22,6 +23,7 @@ beforeEach(() => {
   mkdirSync(queueDir); ticketFile = join(queueDir, '0000000000000001.json')
   writeFileSync(ticketFile, JSON.stringify(record))
   host = suiteLockPrivateHost(root)
+  Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
   ;({ replaceQueuedCommand, closeQueuedReplacement } = host.load('lib/host/suite-lock-replace.mjs'))
   ;({ acquireSuiteLock, releaseSuiteLock } = host.load('lib/suite-lock.mjs'))
 })

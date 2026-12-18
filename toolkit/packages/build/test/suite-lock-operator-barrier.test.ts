@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +24,7 @@ let currentPidNamespace: typeof Identity.currentPidNamespace, processStartTime: 
 beforeEach(() => {
   const root = mkdtempSync(join(tmpdir(), 'wt-barrier-host-')); roots.push(root)
   host = suiteLockPrivateHost(root); process = host.process
+  Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
   ;({ acquireSuiteLock, operatorReleaseSuiteLock, releaseSuiteLock } = host.load('lib/suite-lock.mjs'))
   ;({ runSuiteLockCli } = host.load('wt-suite-lock.mjs'))
   ;({ recoverSavedSuiteLocks } = host.load('lib/host/suite-lock-restoration.mjs'))
