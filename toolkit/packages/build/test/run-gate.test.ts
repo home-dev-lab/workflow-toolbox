@@ -32,8 +32,10 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
 })
 function mkDir(): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), 'wt-run-gate-')))
-  dirs.push(d)
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-run-gate-')))
+  dirs.push(root)
+  const d = join(root, 'fixture')
+  mkdirSync(d)
   return d
 }
 function run(args: string[], options: { cwd?: string, env?: NodeJS.ProcessEnv } = {}) {
