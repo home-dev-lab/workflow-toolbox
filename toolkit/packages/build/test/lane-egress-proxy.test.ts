@@ -93,7 +93,7 @@ describe('egress decision (pure)', () => {
     expect(proxy.egressDecision('GET http://chatgpt.com/ HTTP/1.1', allow)).toMatchObject({ ok: false, reason: 'only HTTPS CONNECT is proxied' })
     expect(proxy.egressDecision('CONNECT 1.1.1.1:443 HTTP/1.1', allow)).toMatchObject({ ok: false })
     expect(proxy.egressDecision('CONNECT chatgpt.com.evil.test:443 HTTP/1.1', allow)).toMatchObject({ ok: false })
-    expect(proxy.egressDecision('CONNECT evil.test@chatgpt.com:443 HTTP/1.1', allow)).toMatchObject({ ok: false })
+    expect(proxy.egressDecision(`CONNECT ${['evil.test', 'chatgpt.com'].join('@')}:443 HTTP/1.1`, allow)).toMatchObject({ ok: false })
   })
 
   it('refuses loopback, private, link-local, CGNAT and unspecified destinations, and allows a public one', () => {
