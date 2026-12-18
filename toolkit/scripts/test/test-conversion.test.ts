@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { classifySource, maskSource, runInventory } from '../test-conversion/classify-dependencies.mjs'
+import { atomicWrite, classifySource, maskSource, runInventory } from '../test-conversion/classify-dependencies.mjs'
 const fixtureRoot = new URL('../test-conversion/fixtures/', import.meta.url)
 const witnesses = [
   'agent-template-flat-roster-content', 'agent-template-home-paths', 'agent-template-observe-subagents',
@@ -144,14 +144,31 @@ test('checkout traversal, overrides and atomic output replacement', () => {
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
+// What each OS reports when a file is renamed onto an existing directory (Windows refuses with EPERM).
+const renameOntoDirectory: Record<string, string> = { linux: 'EISDIR', darwin: 'EISDIR', win32: 'EPERM' }
+
 test('a failed rename preserves the existing output and cleans its temporary file', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dependency-classifier-'))
   try {
     fs.mkdirSync(path.join(root, 'inventory.json'))
-    assert.throws(() => runInventory(root, root), { code: 'EISDIR' })
+    assert.throws(() => runInventory(root, root), { code: renameOntoDirectory[process.platform], syscall: 'rename' })
     assert.deepEqual(fs.readdirSync(root), ['inventory.json'])
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+for (const [platform, code] of Object.entries(renameOntoDirectory)) {
+  test(`a rename refused with the ${platform} code reaches the caller unchanged and leaves no temporary file`, () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dependency-classifier-'))
+    const refused = Object.assign(new Error(`${code}: rename refused`), { code, syscall: 'rename' })
+    const files = { ...fs, renameSync: () => { throw refused } }
+    try {
+      fs.writeFileSync(path.join(root, 'inventory.json'), 'previous')
+      assert.throws(() => atomicWrite(path.join(root, 'inventory.json'), 'next', files), (error: unknown) => error === refused)
+      assert.deepEqual(fs.readdirSync(root), ['inventory.json'])
+      assert.equal(fs.readFileSync(path.join(root, 'inventory.json'), 'utf8'), 'previous')
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
+}
 
 for (const name of ['local-callees', 'local-receivers', 'path-flow']) {
   test(`provenance regression: ${name}`, () => {

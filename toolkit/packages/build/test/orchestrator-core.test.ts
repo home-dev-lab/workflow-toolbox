@@ -2,10 +2,11 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, afterAll, expect, it, vi } from 'vitest'
 import { fakeGit } from './helpers/fake-git.js'
+import { pathModels } from './helpers/windows-path-model.js'
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn(), spawnSync: vi.fn() }))
 vi.mock('../../../../plugin/bin/lib/gate-evidence.mjs', async (original) => ({
   ...await original<object>(), treeSignature: (root: string) => readFileSync(join(root, 'base.txt'), 'utf8'),
@@ -71,11 +72,13 @@ function decisionQuery(judgment: string, prompts: string[], received: (options: 
   }
 }
 
+// Paths the host spells: either separator, since Windows joins with backslashes.
+const CARD_GATE_CWD = /card-1-wave-testwave[\\/]toolkit$/
+// The wave's own card directory, not the copy the report emit makes under <report-dir>/cards/.
+const isCardGateLog = (name: string) => /^[^\\/]+[\\/]cards[\\/][^\\/]+[\\/](typecheck|lint|test)\.log$/.test(name)
+
 function gateLogs(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, encoding: 'utf8' })
-    // The wave's own card directory, not the copy the report emit makes under <report-dir>/cards/.
-    .filter((name) => /^[^/]+\/cards\/[^/]+\/(typecheck|lint|test)\.log$/.test(name))
-    .map((name) => join(dir, name))
+  return readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(isCardGateLog).map((name) => join(dir, name))
 }
 
 function waveFixture(bullets = 1) {
@@ -474,14 +477,14 @@ function fixtureDiff(root: string, args: string[]) {
       vi.mocked(spawnSync).mockImplementation(((program: string, args: string[], options: { cwd: string, env: Record<string, string> }) => {
         expect(program).toBe('pnpm')
         expect(args).toEqual([expect.stringMatching(/^(typecheck|lint|test)$/)])
-        expect(options.cwd).toMatch(/card-1-wave-testwave\/toolkit$/)
+        expect(options.cwd).toMatch(CARD_GATE_CWD)
         return { status: 0, stdout: Object.entries(options.env).map(([key, value]) => `${key}=${value}`).join('\n'), stderr: '', signal: null, pid: 42, output: [] }
       }) as unknown as typeof spawnSync)
       const runPilot: typeof f.runPilot = async (options, dependencies) => { mkdirSync(join(options.dir, 'toolkit'), { recursive: true }); return f.runPilot(options, dependencies) }
       const result = await runOrchestrator(f.options, { ...f, runPilot, gates: undefined })
       expect(result.rows[0], `stopReason=${result.stopReason}`).toMatchObject({ gates: '0/0/0' })
       const logs = gateLogs(f.worktreesDir)
-      expect(logs.map((file) => file.split('/').pop()).sort()).toEqual(['lint.log', 'test.log', 'typecheck.log'])
+      expect(logs.map((file) => basename(file)).sort()).toEqual(['lint.log', 'test.log', 'typecheck.log'])
       for (const file of logs) {
         const seen = readFileSync(file, 'utf8').split('\n')
         expect(seen.filter((line) => /^WT_(AGENT_SDK_PATH|EXECUTOR_CODE_MODEL|PLANKA_MCP_URL)=/.test(line))).toEqual([])
@@ -490,6 +493,12 @@ function fixtureDiff(root: string, args: string[]) {
     } finally {
       vi.unstubAllEnvs()
     }
+  })
+
+  it.each(pathModels)('recognises the card gate cwd and the card gate logs spelled for $name', (model) => {
+    expect(model.path.join(model.path.resolve('/tmp/worktrees'), 'card-1-wave-testwave', 'toolkit')).toMatch(CARD_GATE_CWD)
+    expect(isCardGateLog(model.path.join('wave-testwave', 'cards', '1', 'lint.log'))).toBe(true)
+    expect(isCardGateLog(model.path.join('wave-testwave', 'report', 'cards', '1', 'lint.log'))).toBe(false)
   })
 
   it('runs the complete happy path, writes receipts, moves only to In Progress, and never invokes forbidden git operations', async () => {

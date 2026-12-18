@@ -7,7 +7,9 @@ import { moduleSandbox } from './module-sandbox.js'
 import { fixedDate } from './unit-host-clock.mjs'
 
 type Environment = Record<string, string | undefined>
-type Options = { input?: string; env?: Environment; encoding?: string }
+type Options = { input?: string; env?: Environment; encoding?: string; filesystem?: FilesystemDecorator }
+/** Optional seam over the private filesystem, e.g. a read that fails the way one OS fails it. */
+export type FilesystemDecorator = (files: typeof fs) => typeof fs
 const instant = 1_797_120_000_000
 const roots = new Set<string>()
 const repository = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/[\\/]$/, '')
@@ -15,6 +17,8 @@ const repository = fileURLToPath(new URL('../../../../../', import.meta.url)).re
 export function mkdtempSync(prefix: string) {
   const root = fs.mkdtempSync(prefix)
   roots.add(root)
+  // The OS may hand back another spelling of the same directory (macOS: /var/folders -> /private/var/folders).
+  roots.add(fs.realpathSync(root))
   return root
 }
 
@@ -35,7 +39,7 @@ function privateFilesystem() {
 }
 
 /** Execute the original entry and all its imports, with real files in caller-owned roots. */
-export function privateRuntime(home: string, env: Environment = {}, input = '', args: string[] = []) {
+export function privateRuntime(home: string, env: Environment = {}, input = '', args: string[] = [], filesystem: FilesystemDecorator = (files) => files) {
   let stdout = '', stderr = '', status = 0
   let now = instant
   const exit = new Error('private CLI exit')
@@ -50,7 +54,7 @@ export function privateRuntime(home: string, env: Environment = {}, input = '', 
     if (binary !== 'node' || !['wt-memory-index-check.mjs', 'wt-check-observer-pairing.mjs'].includes(basename(argv[0]!))) unavailable()
     return runPrivateCli(binary, argv, { ...options, env })
   }
-  const files = privateFilesystem()
+  const files = filesystem(privateFilesystem())
   const sandbox = moduleSandbox({ 'node:fs': { ...files, readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) =>
     file === 0 ? input : Reflect.apply(files.readFileSync, files, [file, ...rest]),
   writeSync: (fd: number, text: string) => { if (fd === 1) stdout += text; else if (fd === 2) stderr += text; else throw new Error('unexpected output descriptor'); return Buffer.byteLength(text) } },
@@ -68,7 +72,7 @@ export function privateRuntime(home: string, env: Environment = {}, input = '', 
 export function runPrivateCli(binary: string, argv: string[], options: Options = {}) {
   if (binary !== 'node' || options.encoding !== 'utf8') throw new Error('expected node entry with utf8 output')
   const home = mkdtempSync(join(tmpdir(), 'wt-private-cli-'))
-  try { return privateRuntime(home, options.env, options.input, argv).execute(argv[0]!) }
+  try { return privateRuntime(home, options.env, options.input, argv, options.filesystem).execute(argv[0]!) }
   finally { fs.rmSync(home, { recursive: true, force: true }) }
 }
 

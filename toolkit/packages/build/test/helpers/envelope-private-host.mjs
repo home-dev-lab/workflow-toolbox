@@ -72,11 +72,21 @@ function checkModelCall(args, options) {
   if (options.cwd !== args[args.indexOf('--dir') + 1] || JSON.stringify(options.stdio) !== '["ignore","pipe","pipe"]' || options.detached !== true) throw Error('unexpected model options')
 }
 
+/**
+ * The path module of a CLI that runs over the runner's REAL files: the host's own. The unit host's default, the
+ * virtual volume's, is for memory files; it drops a Windows drive (`C:\\Users\\…` would become `/Users/…`), so the
+ * request, answer and argv paths would no longer name the real files on Windows.
+ */
+export function realFilesPath(hostPath = path) {
+  return hostPath
+}
+
 function fixtureHost(entry, args, options) {
   const env = { ...process.env, ...options.env }
   const root = env.XDG_STATE_HOME || path.dirname(args.find((arg) => arg.endsWith('.json')) || args[args.indexOf('--dir') + 1] || entry)
   if (!env.XDG_STATE_HOME && env.HOME === '/fixture/home') env.HOME = root
   const host = unitHost({ fs, env, clock: { value: instant } })
+  host.path = realFilesPath()
   host.pending = []; host.process.argv = [process.execPath, entry, ...args]
   host.process.cwd = () => root
   host.process.exit = (code) => { host.process.exitCode = code; host.finished = true }

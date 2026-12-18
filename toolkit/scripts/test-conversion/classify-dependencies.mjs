@@ -54,8 +54,19 @@ export function inventoryFor(root, overrides = {}, onRow = () => {}) {
     })
 }
 
+// The containment check compares canonical spellings on both sides: a root reached through a
+// symlink (macOS temp dirs live under /var, a link to /private/var) must not reject its own files.
+function realContainment(root) {
+  let realRoot = null
+  return target => {
+    realRoot ??= fs.realpathSync(root)
+    return fs.realpathSync(target).startsWith(realRoot + path.sep)
+  }
+}
+
 function importResolver(root) {
   const active = new Set()
+  const insideRealRoot = realContainment(root)
   return function resolveImport(parent, imported, depth = 0) {
     if (!imported.module.startsWith('.')) return null
     const target = resolveModule(parent, imported.module)
@@ -63,7 +74,7 @@ function importResolver(root) {
     // Summarize test helpers, not arbitrary application graphs or host adapters.
     if (!helperSource(root, target)) return null
     if (depth >= 3 || !target.startsWith(root + path.sep) || active.has(target) || !fs.existsSync(target)) return null
-    if (!fs.realpathSync(target).startsWith(root + path.sep)) return null
+    if (!insideRealRoot(target)) return null
     active.add(target)
     try {
       const state = analyzeSource(fs.readFileSync(target, 'utf8'), { summary: true })
@@ -86,13 +97,15 @@ function resolveModule(parent, module) {
     .find(file => fs.existsSync(file) && fs.statSync(file).isFile())
 }
 
-export function atomicWrite(file, contents) {
+// `files` is the filesystem seam: each OS reports a refused rename with its own code
+// (EISDIR on Linux and macOS, EPERM on Windows), and the caller sees that code unchanged.
+export function atomicWrite(file, contents, files = fs) {
   const temporary = `${file}.${randomUUID()}.tmp`
   try {
-    fs.writeFileSync(temporary, contents, { flag: 'wx', mode: 0o600 })
-    fs.renameSync(temporary, file)
+    files.writeFileSync(temporary, contents, { flag: 'wx', mode: 0o600 })
+    files.renameSync(temporary, file)
   } finally {
-    fs.rmSync(temporary, { force: true })
+    files.rmSync(temporary, { force: true })
   }
 }
 

@@ -13,9 +13,12 @@ type Runtime = typeof import('../../../../../plugin/bin/lib/suite-lock.mjs')
 
 const plugin = resolve(import.meta.dirname, '../../../../../plugin')
 const unexpected = () => { throw new Error('unexpected external dependency') }
-const uidFor = (root: string) => () => fs.statSync(root).uid
+const uidFor = (root: string, base: typeof fs) => () => base.statSync(root).uid
 
-export function suiteLockPrivateHost(root: string) {
+// `options.files` is the real filesystem under the POSIX mode overlay; a test passes a Windows-shaped one to
+// prove the overlay keeps the host's POSIX claim true where Node reports no owner uid and mode 0o666.
+export function suiteLockPrivateHost(root: string, options: { files?: typeof fs } = {}) {
+  const base = options.files ?? fs
   const clock = { value: 1_700_000_000_000, monotonic: 0 }
   const output = { stdout: '', stderr: '' }
   const stream = (name: keyof typeof output) => Object.assign(new EventEmitter(), {
@@ -24,7 +27,7 @@ export function suiteLockPrivateHost(root: string) {
   const process = Object.assign(new EventEmitter(), {
     pid: 4242, ppid: 4241, platform: 'linux', argv: ['/node', '/fixture'], execPath: '/node',
     env: { HOME: root, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '', WT_SUITE_LOCK_PROJECT: 'fixture' },
-    cwd: () => root, getuid: uidFor(root), stdout: stream('stdout'), stderr: stream('stderr'),
+    cwd: () => root, getuid: uidFor(root, base), stdout: stream('stdout'), stderr: stream('stderr'),
   })
   const starts = new Map([[4242, 123], [4241, 122], [4343, 124]])
   Object.assign(process, { kill: (pid: number, signal: number) => {
@@ -41,7 +44,7 @@ export function suiteLockPrivateHost(root: string) {
   const childProcess: { spawn: (...args: unknown[]) => unknown; spawnSync: (...args: unknown[]) => unknown; execFileSync: (...args: unknown[]) => unknown } = {
     spawn: unexpected, spawnSync: unexpected, execFileSync: unexpected,
   }
-  const modules = privateModules(root, identity, adapter, globals, childProcess)
+  const modules = privateModules({ root, base }, identity, adapter, globals, childProcess)
   const files = modules['node:fs'] as typeof fs
   const sources = new Map<string, string>()
   const sandbox = moduleSandbox(modules, globals, file => privateSource(file, sources.get(file)))
@@ -74,10 +77,10 @@ function privateGlobals(process: unknown, clock: { value: number; monotonic: num
   setInterval: () => ({ unref() {} }), clearInterval: () => {}, queueMicrotask }
 }
 
-function privateModules(root: string, identity: object, adapter: object, globals: ReturnType<typeof privateGlobals>, childProcess: object) {
+function privateModules({ root, base }: { root: string; base: typeof fs }, identity: object, adapter: object, globals: ReturnType<typeof privateGlobals>, childProcess: object) {
   let serial = 0
   const modules: Record<string, unknown> = {
-    'node:fs': { ...privatePosixFiles(), readlinkSync: (file: string, ...args: unknown[]) => {
+    'node:fs': { ...privatePosixFiles(base), readlinkSync: (file: string, ...args: unknown[]) => {
       if (file.startsWith('/proc/')) throw Object.assign(new Error('no such file'), { code: 'ENOENT' })
       return Reflect.apply(fs.readlinkSync, fs, [file, ...args])
     } },
@@ -93,16 +96,16 @@ function privateModules(root: string, identity: object, adapter: object, globals
   })
 }
 
-function privatePosixFiles() {
+function privatePosixFiles(base: typeof fs = fs) {
   const modes = new Map<string, number>()
   const stat = (file: fs.PathLike, follow: boolean, options?: fs.StatOptions) => {
-    const info = follow ? fs.statSync(file, options) : fs.lstatSync(file, options)
+    const info = follow ? base.statSync(file, options) : base.lstatSync(file, options)
     if (!info) return info
     const mode = (Number(info.mode) & ~0o7777) | (modes.get(String(file)) ?? (info.isDirectory() ? 0o700 : 0o600))
     return Object.assign(info, { mode: typeof info.mode === 'bigint' ? BigInt(mode) : mode })
   }
-  return { ...fs, statSync: (file: fs.PathLike, options?: fs.StatOptions) => stat(file, true, options), lstatSync: (file: fs.PathLike, options?: fs.StatOptions) => stat(file, false, options),
-    chmodSync: (file: fs.PathLike, mode: number) => { fs.chmodSync(file, mode); modes.set(String(file), mode) } }
+  return { ...base, statSync: (file: fs.PathLike, options?: fs.StatOptions) => stat(file, true, options), lstatSync: (file: fs.PathLike, options?: fs.StatOptions) => stat(file, false, options),
+    chmodSync: (file: fs.PathLike, mode: number) => { base.chmodSync(file, mode); modes.set(String(file), mode) } }
 }
 
 export function installSuiteCommandDouble(host: ReturnType<typeof suiteLockPrivateHost>) {

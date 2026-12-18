@@ -58,10 +58,14 @@ function hostModules(fs: Record<string, unknown>) {
 }
 
 function importOnlySource(file: string) {
-  const source = readFileSync(file, 'utf8')
-  // The CLI entry guard is false in this host; omit its top-level await so exported calls
-  // use the caller's microtask queue rather than the sandbox's entry-only VM queue.
-  return file.endsWith('/wt-suite-lock.mjs')
+  return cliEntrySource(file, readFileSync(file, 'utf8'))
+}
+
+// The CLI entry guard is false in this host; omit its top-level await so exported calls
+// use the caller's microtask queue rather than the sandbox's entry-only VM queue. The file
+// comes from fileURLToPath, so its separator is the host's own, a backslash on Windows.
+export function cliEntrySource(file: string, source: string) {
+  return /[\\/]wt-suite-lock\.mjs$/.test(file)
     ? source.replace('if (isInvokedDirectly(import.meta.url)) process.exitCode = await runSuiteLockCliEntrypoint()', '')
     : source
 }

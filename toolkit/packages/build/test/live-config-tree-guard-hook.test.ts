@@ -795,5 +795,6 @@ it('executes the public entry and real journal append in its private home', () =
   expect(event.guard).toBe('wt-live-config-tree-guard-hook.mjs')
   expect(event.decision).toBe('warned')
   expect(event.reason).toBe(`git -C ${f.rulesDir} reset --hard`)
-  expect(event.cwd).toBe(f.rulesDir)
+  // The command spells the directory for Git Bash; the journal records it as the host resolves it (backslashes on Windows).
+  expect(event.cwd).toBe(join(f.home, '.claude', 'rules'))
 })

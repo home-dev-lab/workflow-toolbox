@@ -1,9 +1,10 @@
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import { memoryFiles } from './helpers/memory-files.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -22,15 +23,18 @@ function parser() {
 
 afterEach(() => vi.useRealTimers())
 
+// The scenario creates files named `a?.test.mjs` and `a*.test.mjs`, which no Windows filesystem accepts: it runs
+// over a memory filesystem with POSIX paths, so the parser refuses them as existing files on every host.
 it('L4: accepts only the closed argv, filename and environment shapes', () => {
-  const work = fs.mkdtempSync(join(tmpdir(), 'wt-direct-parser-'))
-  try {
-    const sandbox = moduleSandbox({ ...modules, 'node:os': { tmpdir: () => work } },
-      { process: { ...runtime, cwd: () => work } })
-    const scenarios = sandbox.load(`${root}/toolkit/packages/build/test/helpers/suite-lock-direct-scenarios.mjs`)
-    const subject = sandbox.load(`${root}/plugin/bin/lib/suite-lock-direct-run.mjs`)
-    ;(scenarios.assertParser as (subject: unknown) => void)(subject)
-  } finally { fs.rmSync(work, { recursive: true, force: true }) }
+  const work = '/fixture/direct-parser', memory = memoryFiles()
+  memory.fs.mkdirSync(work, { recursive: true })
+  const sandbox = moduleSandbox({ ...modules, 'node:fs': memory.fs, 'node:path': posix, 'node:os': { tmpdir: () => work } },
+    { process: { ...runtime, cwd: () => work } })
+  const scenarios = sandbox.load(`${root}/toolkit/packages/build/test/helpers/suite-lock-direct-scenarios.mjs`)
+  const subject = sandbox.load(`${root}/plugin/bin/lib/suite-lock-direct-run.mjs`)
+  ;(scenarios.assertParser as (subject: unknown) => void)(subject)
+  const written = memory.calls.filter((call) => call.method === 'writeFileSync').map((call) => posix.basename(String(call.args[0])))
+  expect(written).toEqual(expect.arrayContaining(['a?.test.mjs', 'a*.test.mjs', 'a b.test.mjs']))
 })
 
 it('cancels the overrun timer when a direct run ends', async () => {

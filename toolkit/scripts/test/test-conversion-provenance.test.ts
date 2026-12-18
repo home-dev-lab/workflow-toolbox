@@ -83,8 +83,24 @@ for (const [name, source, expected] of cases) {
   test(`provenance: ${name}`, () => families(source, expected, `${name}: exact dependency families`))
 }
 
-test('relative imported returns follow source rather than helper names', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'classifier-provenance-'))
+// macOS hands out temp dirs under /var, a symlink to /private/var: the checkout root the inventory
+// receives and the canonical path the OS reports for its files differ. Both layouts must classify alike.
+const layouts = [['direct', false], ['behind a symlink', true]] as const
+
+function linkedDirectory(base: string, name: string, target: string) {
+  fs.symlinkSync(target, path.join(base, name), 'junction')
+  return path.join(base, name)
+}
+
+function inventoryRoot(base: string, throughLink: boolean) {
+  if (!throughLink) return base
+  fs.mkdirSync(path.join(base, 'real'))
+  return linkedDirectory(base, 'link', path.join(base, 'real'))
+}
+
+test.each(layouts)('relative imported returns follow source rather than helper names (%s)', (_layout, throughLink) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'classifier-provenance-'))
+  const root = inventoryRoot(base, throughLink)
   try {
     fs.mkdirSync(path.join(root, 'toolkit'))
     fs.writeFileSync(path.join(root, 'toolkit/producer.ts'), `import { resolve } from 'node:path';
@@ -96,7 +112,23 @@ test('relative imported returns follow source rather than helper names', () => {
     const row = inventoryFor(root)[0]
     assert.deepEqual(row.families, [FS])
     assert.deepEqual(row.evidence.map(item => item.line), [3], 'only the unknown imported return remains FS evidence')
-  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  } finally { fs.rmSync(base, { recursive: true, force: true }) }
+})
+
+test('a helper directory that links outside the checkout is never summarized', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'classifier-provenance-'))
+  try {
+    const root = path.join(base, 'checkout'), outside = path.join(base, 'outside')
+    fs.mkdirSync(path.join(root, 'toolkit'), { recursive: true }); fs.mkdirSync(outside)
+    fs.writeFileSync(path.join(outside, 'producer.ts'), `import { resolve } from 'node:path';
+      export function publish(dir) { const file = resolve(dir, 'data'); return { file } }`)
+    linkedDirectory(path.join(root, 'toolkit'), 'test', outside)
+    fs.writeFileSync(path.join(root, 'toolkit/paths.test.ts'), `import { publish } from './test/producer.js';
+      const root = mkdtempSync('case-'), { file } = publish(root); readFileSync(file)`)
+    const row = inventoryFor(root)[0]
+    assert.deepEqual(row.families, [FS])
+    assert.deepEqual(row.evidence.map(item => item.line), [2], 'an escaping helper stays unknown FS evidence')
+  } finally { fs.rmSync(base, { recursive: true, force: true }) }
 })
 
 // The upstream repository-file witnesses are represented by portable inline shapes.

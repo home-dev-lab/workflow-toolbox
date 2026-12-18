@@ -52,8 +52,20 @@ test('totals count families per file and preserve zero verdicts', () => {
   assert.deepEqual(inventoryTotals(rows), {files: 3, verdicts: {convert: 2, clean: 1, 'keep-integration': 0}, families: {'wall-clock': 2}})
 })
 
-test('source-selected committed default and arbitrary overrides stay distinct', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'conversion-source-'))
+// macOS hands out temp dirs under /var, a symlink to /private/var: the checkout root the inventory
+// receives and the canonical path the OS reports for its files differ. Both layouts must classify alike.
+const layouts = [['direct', false], ['behind a symlink', true]] as const
+
+function inventoryRoot(base: string, throughLink: boolean) {
+  if (!throughLink) return base
+  fs.mkdirSync(path.join(base, 'real'))
+  fs.symlinkSync(path.join(base, 'real'), path.join(base, 'link'), 'junction')
+  return path.join(base, 'link')
+}
+
+test.each(layouts)('source-selected committed default and arbitrary overrides stay distinct (%s)', (_layout, throughLink) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'conversion-source-'))
+  const root = inventoryRoot(base, throughLink)
   try {
     fs.mkdirSync(path.join(root, 'toolkit/test'), { recursive: true })
     fs.writeFileSync(path.join(root, 'toolkit/test/helper.ts'), `export function source<T>(root: string): {file: string} {return {file: join(root,'input')}}`)
@@ -70,5 +82,5 @@ test('source-selected committed default and arbitrary overrides stay distinct', 
     assert.deepEqual(printInventory(root, text => output.push(text)), inventoryTotals(rows))
     assert.equal(output.filter(line => /^(convert|clean)\t/.test(line)).length, 3)
     assert.ok(output.at(-1)?.startsWith('TOTALS '))
-  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  } finally { fs.rmSync(base, { recursive: true, force: true }) }
 })

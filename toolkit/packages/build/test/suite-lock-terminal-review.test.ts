@@ -10,7 +10,6 @@ let host: ReturnType<typeof suiteLockPrivateHost>, root: string
 let terminalReviewCases: Record<string, Case>
 beforeAll(() => {
   root = fs.mkdtempSync(join(tmpdir(), 'wt-terminal-host-')); host = suiteLockPrivateHost(root)
-  Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
   Object.assign(host.globals, { fixtureLoad: (name: string) => host.load(name) })
   const file = resolve(import.meta.dirname, 'suite-lock-terminal-review-cases.mjs')
   host.sources.set(file, fs.readFileSync(file, 'utf8')
@@ -48,6 +47,30 @@ for (const name of names) {
     finally { fs.rmSync(directory, { recursive: true, force: true }) }
   })
 }
+
+// Node on Windows reports no owner uid and mode 0o666, whatever mode a directory was created with.
+const windowsStats = (info: fs.Stats | undefined) => info && Object.assign(Object.create(Object.getPrototypeOf(info) as object) as fs.Stats,
+  info, { uid: 0, gid: 0, mode: (info.mode & ~0o777) | 0o666 })
+const windowsFiles = { ...fs,
+  statSync: (file: fs.PathLike, options?: fs.StatOptions) => windowsStats(fs.statSync(file, options) as fs.Stats | undefined),
+  lstatSync: (file: fs.PathLike, options?: fs.StatOptions) => windowsStats(fs.lstatSync(file, options) as fs.Stats | undefined),
+} as typeof fs
+
+// The host claims `platform: 'linux'` over a real filesystem; its POSIX mode overlay keeps that claim true on
+// Windows. A raw stat in the overlay's place refuses every park directory there, as case 8 did on the Windows CI.
+it('a park directory validates over Windows-shaped stats through the POSIX overlay, and only through it', () => {
+  const directory = fs.mkdtempSync(join(root, 'windows-')), park = join(directory, 'park')
+  fs.mkdirSync(park, { mode: 0o700 }); fs.writeFileSync(join(park, 'key'), 'k'.repeat(32), { mode: 0o600 })
+  const validate = (raw: boolean) => {
+    const windows = suiteLockPrivateHost(directory, { files: windowsFiles })
+    if (raw) Object.assign(windows.files, { statSync: windowsFiles.statSync, lstatSync: windowsFiles.lstatSync })
+    return () => windows.load('lib/host/suite-lock-park-files.mjs').validateParkDirectory(park, 4242)
+  }
+  try {
+    expect(validate(false)()).toMatchObject({ directory: park })
+    expect(validate(true)).toThrow('--park-dir must be owned by the caller with mode 0700')
+  } finally { fs.rmSync(directory, { recursive: true, force: true }) }
+})
 
 function replacementHolder(directory: string) {
   return (command: string, args: string[], options: object) => {

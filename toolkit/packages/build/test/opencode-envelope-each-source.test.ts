@@ -1,4 +1,5 @@
-import { spawnSync, process, Date } from './helpers/envelope-private-host.mjs'
+import { spawnSync, process, Date, realFilesPath } from './helpers/envelope-private-host.mjs'
+import { pathModels } from './helpers/windows-path-model.js'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
@@ -33,6 +34,14 @@ function makeRoot() {
   mkdirSync(join(root, 'config'))
   return root
 }
+
+// The CLI runs over real files: its paths keep the host's spelling (Windows CI received `/Users/RUNNER~1/…` for
+// `C:\Users\RUNNER~1\…` when the fixture host resolved them on the virtual volume).
+it.each(pathModels)('the fixture CLI keeps a real temp path spelled for $name', (model) => {
+  const root = model.path.join(model.path.resolve('/Users/RUNNER~1/AppData/Local/Temp'), 'wt-opencode-envelope-each-1')
+  expect(realFilesPath(model.path).resolve(root)).toBe(root)
+  expect(realFilesPath(model.path).join(root, 'request.json')).toBe(`${root}${model.path.sep}request.json`)
+})
 
 function generated(items: unknown[], maxTasks: number | undefined = undefined) {
   return generateEachTasks({

@@ -13,6 +13,10 @@ const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-concurrent-test-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 const process = { pid: 4242, execPath: '/virtual/node', platform: 'linux', env: {} }
+// The fake `process` above is the hook's; a case that needs POSIX host files skips on the REAL host platform.
+// On win32 the hook never enumerates (Windows shape below) and the host cannot read the Git Bash spellings
+// the coverage reader resolves, so enumeration-dependent cases exist on POSIX hosts only.
+const hostPlatform = globalThis.process.platform
 const currentPidNamespace = () => 'pid:[1]'
 
 let journalDir: string
@@ -39,9 +43,10 @@ function hookEnv(env: NodeJS.ProcessEnv, keepLease = false) {
   return copy
 }
 
-function run(command: string, env: NodeJS.ProcessEnv = process.env, executable = process.execPath, payload: Record<string, unknown> = {}, keepLease = false) {
+function run(command: string, env: NodeJS.ProcessEnv = process.env, executable = process.execPath, payload: Record<string, unknown> = {}, keepLease = false, platform = 'linux') {
   expect(executable).toBe('/virtual/node')
   const context = guardContext({
+    platform,
     input: JSON.stringify({
       hook_event_name: 'PreToolUse',
       tool_name: 'Bash',
@@ -52,7 +57,7 @@ function run(command: string, env: NodeJS.ProcessEnv = process.env, executable =
     env: hookEnv(env, keepLease),
   })
   context.load(pathToFileURL(HOOK).href)
-  const result = { ...context.output, status: context.process.exitCode }
+  const result = { ...context.output, status: context.process.exitCode, listings: context.listings as number }
   const all = readdirSync(journalDir)
     .filter((file) => file.endsWith('.ndjson'))
     .flatMap((file) => readFileSync(join(journalDir, file), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)))
@@ -69,9 +74,10 @@ function injectedProcessListing(listing: string): NodeJS.ProcessEnv {
   return { PATH: journalDir, FIXTURE_PS: listing }
 }
 
-function guardContext(options: { input?: string; env: NodeJS.ProcessEnv }) {
+function guardContext(options: { input?: string; env: NodeJS.ProcessEnv; platform?: string }) {
   const context = pluginContext({ ...options, entry: HOOK, realFilesystem: true, fs, cwd: sandbox,
     env: { HOME: join(sandbox, 'home'), PATH: journalDir, WT_SUITE_LOCK_DIR: join(sandbox, 'unused-lock'), ...options.env } })
+  context.process.platform = options.platform ?? 'linux'
   context.process.pid = 4242
   context.process.ppid = 7
   context.cache.set(join(REPO_ROOT, 'plugin/bin/lib/artifact-server.mjs'), { pidAlive: (pid: number) => pid === 4242 })
@@ -83,8 +89,11 @@ function guardContext(options: { input?: string; env: NodeJS.ProcessEnv }) {
     savedIdentitySuffix: () => { throw new Error('unexpected saved lock write') },
   })
   context.cache.set(join(REPO_ROOT, 'plugin/bin/lib/suite-lock.mjs'), lockReaders(context))
+  context.listings = 0
   context.exec = (program: string, args: string[], settings: object) => {
-    expect(program).toBe(join(journalDir, 'ps'))
+    context.listings += 1
+    // The hook runs the canonical binary it resolved from PATH (macOS: /var/folders -> /private/var/folders).
+    expect(program).toBe(fs.realpathSync(join(journalDir, 'ps')))
     expect(args).toEqual(['-eo', 'pid=,ppid=,comm=,args='])
     expect(settings).toEqual({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 8388608 })
     return snapshot(options.env.FIXTURE_PS ?? '4242 1 sh sh\n999999 1 vitest vitest run\n999998 1 jest jest run\n')
@@ -148,7 +157,7 @@ function listing(rows: [number, number, string][]) {
 }
 
 describe('wt-concurrent-test-guard-hook', () => {
-  it.skipIf(process.platform === 'win32')('SILENT + SELF-MATCH RED PROOF: reports zero from an injected self listing', () => {
+  it.skipIf(hostPlatform === 'win32')('SILENT + SELF-MATCH RED PROOF: reports zero from an injected self listing', () => {
     // `ps` is resolved from PATH. Its parent is the hook, so this record proves the hook excludes itself.
     const result = run('vitest run', injectedProcessListing("printf '%s 1 vitest vitest run\\n' \"$PPID\""))
     expect(result.status).toBe(0)
@@ -161,7 +170,7 @@ describe('wt-concurrent-test-guard-hook', () => {
     })
   })
 
-  it.skipIf(process.platform === 'win32')('WARN: an injected concurrent runner is counted, legible, and never blocked', () => {
+  it.skipIf(hostPlatform === 'win32')('WARN: an injected concurrent runner is counted, legible, and never blocked', () => {
     const result = run(`cd ${project('covered', true)} && pnpm vitest run x`, { ...injectedProcessListing("printf '999999 1 vitest vitest run\\n'"), WT_SUITE_LOCK_DIR: lockRoot(null) }, process.execPath, { cwd: sandbox })
     expect(result.status).toBe(0)
     expect(result.stdout).toBe('')
@@ -170,7 +179,7 @@ describe('wt-concurrent-test-guard-hook', () => {
     expect(result.entries[0]).toMatchObject({ decision: 'warned', evidence: { count: '1', outside: '1' } })
   })
 
-  it.skipIf(process.platform === 'win32')('REAL MACHINE: reports the runner count it discovers without assuming it is alone', () => {
+  it.skipIf(hostPlatform === 'win32')('REAL MACHINE: reports the runner count it discovers without assuming it is alone', () => {
     const result = run('pnpm test')
     expect(result.status).toBe(0)
     expect(result.entries).toHaveLength(1)
@@ -189,6 +198,21 @@ describe('wt-concurrent-test-guard-hook', () => {
     expect(result.entries[0]).toMatchObject({ decision: warned ? 'warned' : 'silent', evidence: { count: String(count) } })
   })
 
+})
+
+describe('concurrent-test guard on a Windows host', () => {
+  it('WINDOWS SHAPE: enumeration is unknown, never a count, and no process listing runs', () => {
+    const env = { ...injectedProcessListing("printf '999999 1 vitest vitest run\\n'"), WT_SUITE_LOCK_DIR: lockRoot(null) }
+    // A `ps.EXE` on PATH: a Windows lookup would find it, so only the Windows refusal keeps the listing from running.
+    writeFileSync(join(journalDir, 'ps.EXE'), '')
+    const result = run('pnpm vitest run a', env, process.execPath, { cwd: sandbox }, false, 'win32')
+    expect(result.listings).toBe(0)
+    expect(result.status).toBe(0)
+    expect(result.stdout).toBe('')
+    expect(result.entries).toHaveLength(1)
+    expect(result.entries[0]).toMatchObject({ decision: 'warned', class: 'enumeration-unavailable', evidence: { status: 'unavailable' } })
+    expect(result.entries[0].evidence).not.toHaveProperty('count')
+  })
 })
 
 describe('concurrent-test guard runner recognition', () => {
@@ -245,7 +269,7 @@ describe('concurrent-test guard enumeration failures', () => {
 })
 
 describe('concurrent-test guard queued starts', () => {
-  it.skipIf(process.platform === 'win32')('SILENT: a queued start next to the lock holder and a queued waiter is not contention', () => {
+  it.skipIf(hostPlatform === 'win32')('SILENT: a queued start next to the lock holder and a queued waiter is not contention', () => {
     const covered = project('covered', true)
     // This live process holds the lock and a queue ticket; both injected runners descend from it.
     const env = { ...injectedProcessListing(listing([[999003, process.pid, 'vitest'], [999002, process.pid, 'vitest']])), WT_SUITE_LOCK_DIR: lockRoot(process.pid, [process.pid]) }
@@ -260,7 +284,7 @@ describe('concurrent-test guard queued starts', () => {
     })
   })
 
-  it.skipIf(process.platform === 'win32')('WARN: a queued start next to a runner the lock cannot place journals the outside count', () => {
+  it.skipIf(hostPlatform === 'win32')('WARN: a queued start next to a runner the lock cannot place journals the outside count', () => {
     const covered = project('covered', true)
     const env = { ...injectedProcessListing(listing([[999003, process.pid, 'vitest'], [999004, 1, 'vitest']])), WT_SUITE_LOCK_DIR: lockRoot(process.pid) }
     const result = run(`cd ${covered} && pnpm vitest run a.test.ts`, env)
@@ -268,7 +292,7 @@ describe('concurrent-test guard queued starts', () => {
     expect(result.entries[0]).toMatchObject({ decision: 'warned', class: 'concurrent-test-start', evidence: { count: '2', start: 'lease-config', outside: '1' } })
   })
 
-  it.skipIf(process.platform === 'win32')('WARN: a covered config with WT_SUITE_LOCK=0, or a watch run, does not queue', () => {
+  it.skipIf(hostPlatform === 'win32')('WARN: a covered config with WT_SUITE_LOCK=0, or a watch run, does not queue', () => {
     const covered = project('covered', true)
     const env = { ...injectedProcessListing(listing([[999003, process.pid, 'vitest']])), WT_SUITE_LOCK_DIR: lockRoot(process.pid) }
     const bypassed = run(`cd ${covered} && WT_SUITE_LOCK=0 pnpm vitest run a.test.ts`, env)
@@ -282,7 +306,7 @@ describe('concurrent-test guard queued starts', () => {
 })
 
 describe('concurrent-test guard journal evidence', () => {
-  it.skipIf(process.platform === 'win32')('WARN: one uncovered start in the command decides, even after a covered one', () => {
+  it.skipIf(hostPlatform === 'win32')('WARN: one uncovered start in the command decides, even after a covered one', () => {
     const covered = project('covered', true)
     const plain = project('plain', false)
     const env = { ...injectedProcessListing(listing([[999003, process.pid, 'vitest']])), WT_SUITE_LOCK_DIR: lockRoot(process.pid) }
@@ -291,14 +315,14 @@ describe('concurrent-test guard journal evidence', () => {
     expect(result.entries[0]).toMatchObject({ decision: 'warned', evidence: { start: 'uncovered', starts: '2' } })
   })
 
-  it.skipIf(process.platform === 'win32')('WARN: a start outside the lock next to any runner is journal-only', () => {
+  it.skipIf(hostPlatform === 'win32')('WARN: a start outside the lock next to any runner is journal-only', () => {
     const plain = project('plain', false)
     const result = run(`cd ${plain} && pnpm vitest run a.test.ts`, injectedProcessListing("printf '999999 1 vitest vitest run\\n'"))
     expect(result.stdout).toBe('')
     expect(result.entries[0]).toMatchObject({ decision: 'warned', class: 'concurrent-test-start', evidence: { start: 'uncovered' } })
   })
 
-  it.skipIf(process.platform === 'win32')('CLASSIFIABLE ALONE: the record names the run directory and call id, never the command text', () => {
+  it.skipIf(hostPlatform === 'win32')('CLASSIFIABLE ALONE: the record names the run directory and call id, never the command text', () => {
     const plain = project('plain', false)
     const result = run(`cd ${plain} && pnpm vitest run secret-looking-arg.test.ts`, injectedProcessListing("printf '999999 1 vitest vitest run\\n'"), process.execPath, { tool_use_id: 'toolu_01ABCDEF' })
     expect(result.entries[0].reason).toBe(`dir=${plain} tool=toolu_01ABCDEF`)
@@ -307,7 +331,7 @@ describe('concurrent-test guard journal evidence', () => {
     expect(result.entries[0].evidence.lock).toMatch(/^(held|free|unknown)$/)
   })
 
-  it.skipIf(process.platform === 'win32')('NO PERMISSION DECISION: a warning never approves the command', () => {
+  it.skipIf(hostPlatform === 'win32')('NO PERMISSION DECISION: a warning never approves the command', () => {
     const result = run('pnpm vitest run a', { ...injectedProcessListing("printf '999999 1 vitest vitest run\\n'"), WT_SUITE_LOCK_DIR: lockRoot(null) }, process.execPath, { cwd: sandbox })
     expect(result.stdout).toBe('')
     expect(result.stdout).not.toContain('permissionDecision')
@@ -317,7 +341,7 @@ describe('concurrent-test guard journal evidence', () => {
 })
 
 describe('concurrent-test guard delegate starts', () => {
-  it.skipIf(process.platform === 'win32')('DELEGATE: a sub-agent starting a run outside an in-use lock is journalled, never blocked', () => {
+  it.skipIf(hostPlatform === 'win32')('DELEGATE: a sub-agent starting a run outside an in-use lock is journalled, never blocked', () => {
     const plain = project('plain', false)
     const env = { ...injectedProcessListing(SELF_ONLY), WT_SUITE_LOCK_DIR: lockRoot(null) }
     const result = run(`cd ${plain} && pnpm vitest run a.test.ts`, env, process.execPath, { agent_id: 'a123' })
@@ -326,7 +350,7 @@ describe('concurrent-test guard delegate starts', () => {
     expect(result.entries[0]).toMatchObject({ decision: 'warned', class: 'uncovered-delegate-start', evidence: { count: '0', start: 'uncovered' } })
   })
 
-  it.skipIf(process.platform === 'win32')('DELEGATE: silent when covered or the lock is unused; concurrent detection is journal-only', () => {
+  it.skipIf(hostPlatform === 'win32')('DELEGATE: silent when covered or the lock is unused; concurrent detection is journal-only', () => {
     const root = lockRoot(null)
     const covered = run(`cd ${project('covered', true)} && pnpm vitest run a`, { ...injectedProcessListing(SELF_ONLY), WT_SUITE_LOCK_DIR: root }, process.execPath, { agent_id: 'a123' })
     expect(covered.stdout).toBe('')
@@ -346,7 +370,7 @@ describe('concurrent-test guard delegate starts', () => {
 })
 
 describe('concurrent-test guard lock-domain overrides', () => {
-  it.skipIf(process.platform === 'win32')('lock-domain overrides, watch, inherited lease and unresolved cd warn beside an inside runner', () => {
+  it.skipIf(hostPlatform === 'win32')('lock-domain overrides, watch, inherited lease and unresolved cd warn beside an inside runner', () => {
     const covered = project('covered', true)
     const env = { ...injectedProcessListing(listing([[999003, process.pid, 'vitest']])), WT_SUITE_LOCK_DIR: lockRoot(process.pid) }
     for (const prefix of ['WT_SUITE_LOCK_DIR=/tmp/iso', 'WT_SUITE_LOCK="0"', 'HOME=/tmp/h', 'WT_SUITE_LEASE=x']) {
@@ -368,7 +392,7 @@ describe('concurrent-test guard lock-domain overrides', () => {
 })
 
 describe('concurrent-test guard unreadable and stale records', () => {
-  it.skipIf(process.platform === 'win32')('stale and foreign lock records cannot place runners inside', () => {
+  it.skipIf(hostPlatform === 'win32')('stale and foreign lock records cannot place runners inside', () => {
     const covered = project('covered', true)
     const env = { ...injectedProcessListing(listing([[999003, 2147480000, 'vitest']])), WT_SUITE_LOCK_DIR: lockRoot(2147480000, [2147480000]) }
     const stale = run(`cd ${covered} && pnpm vitest run x`, env)
@@ -381,7 +405,7 @@ describe('concurrent-test guard unreadable and stale records', () => {
     }
   })
 
-  it.skipIf(process.platform === 'win32')('unreadable holder and queue leave every runner outside', () => {
+  it.skipIf(hostPlatform === 'win32')('unreadable holder and queue leave every runner outside', () => {
     const covered = project('covered', true)
     const root = lockRoot(process.pid)
     const env = { ...injectedProcessListing(listing([[999003, process.pid, 'vitest']])), WT_SUITE_LOCK_DIR: root }

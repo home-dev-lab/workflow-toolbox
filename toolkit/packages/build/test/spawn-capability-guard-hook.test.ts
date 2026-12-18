@@ -24,6 +24,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
+import { pathModels } from './helpers/windows-path-model.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-spawn-capability-guard-hook.mjs')
@@ -35,8 +36,11 @@ const roots: string[] = []
 const tmpdir = () => '/fixture'
 const { mkdtempSync, writeFileSync, mkdirSync, rmSync, readdirSync } = memory
 memory.prepareFiles()
+// A shipped plugin file is read from the checkout, spelled with either separator (Windows paths use backslashes);
+// every fixture file is read from memory.
+const fromCheckout = (file: string) => /[\\/]plugin[\\/]/.test(file) && !memory.existsSync(file)
 function readFileSync(file: string, encoding: 'utf8'): string {
-  return file.includes('/plugin/') && !memory.existsSync(file) ? readSource(file, encoding) : memory.readFileSync(file, encoding)
+  return fromCheckout(file) ? readSource(file, encoding) : memory.readFileSync(file, encoding)
 }
 function directory(file: string) {
   const names = readdirSync(file)
@@ -636,6 +640,11 @@ describe('wt-spawn-capability-guard-hook', () => {
         ['no-file-path', 'final-message-fallback'],
       )
     })
+  })
+
+  it.each(pathModels)('reads shipped plugin files from the checkout when spelled for $name', (model) => {
+    expect(fromCheckout(model.path.join(model.path.resolve('/checkout'), 'plugin', 'agents', 'opencode-envelope.md'))).toBe(true)
+    expect(fromCheckout(model.path.join(model.path.resolve('/fixture'), 'project', '.claude', 'agents', 'typed.md'))).toBe(false)
   })
 
   // A hook that is not registered never runs, and its passing unit tests then prove nothing about

@@ -16,6 +16,7 @@ import { DELEGATION_EXPECTATIONS } from '@workflow-toolbox/debugger/external-del
 import { mkdtempSync as allocatePrivateDirectory, privateRuntime } from './helpers/private-fs-cli.js'
 // @ts-expect-error shared ESM evaluator has no declarations
 import { runPlugin, runProgram } from '../../../test-support/in-process-plugin.mjs'
+import { pathModels, type PathModule } from './helpers/windows-path-model.js'
 
 const process = { env: {} as NodeJS.ProcessEnv, platform: 'linux' as NodeJS.Platform,
   execPath: 'node', cwd: () => '/fixture/project' }
@@ -28,7 +29,7 @@ function sealedPluginCliEnv(root: string, overrides: NodeJS.ProcessEnv = {}): No
 }
 
 function spawnSync(binary: string, args: string[], options: {
-  input?: string; encoding: string; env: NodeJS.ProcessEnv
+  input?: string; encoding: string; env: NodeJS.ProcessEnv; path?: PathModule | undefined
 }) {
   expect(binary).toBe('node')
   expect(options.encoding).toBe('utf8')
@@ -40,11 +41,11 @@ function spawnSync(binary: string, args: string[], options: {
   return privateRuntime(home, options.env, options.input, args).execute(args[0]!)
 }
 
-function evaluateModule(args: string[], options: { env: NodeJS.ProcessEnv }, home: string) {
+function evaluateModule(args: string[], options: { env: NodeJS.ProcessEnv; path?: PathModule | undefined }, home: string) {
   expect(args.slice(0, 2)).toEqual(['--input-type=module', '-e'])
   expect(args).toHaveLength(3)
   return runProgram(args[2], { env: { HOME: home, TMPDIR: tmpdir(), ...options.env },
-    fs: filesystem, realFilesystem: true })
+    fs: filesystem, realFilesystem: true, path: options.path })
 }
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -990,27 +991,37 @@ describe('wt-verifier-cli-guard-hook — safeTmpDir rejects a project-rooted os.
   // import outside its configured root) that imports the real hook file by its file:// URL
   // and drives the exported pure functions — same "closest to real" spirit as `runHook`
   // above, just for functions instead of the hook's stdin/stdout contract.
-  function evalInHook(expr: string, env: NodeJS.ProcessEnv = {}): unknown {
+  // `host` models the OS the hook runs on: its path syntax and process.platform agree, and every
+  // fixture path is spelled in that syntax, so the Windows shape is exercised on every runner.
+  function evalInHook(expr: string, env: NodeJS.ProcessEnv = {}, host?: HookHost): unknown {
     const hookUrl = pathToFileURL(VERIFIER_GUARD_HOOK).href
     const script = `
       import * as mod from ${JSON.stringify(hookUrl)}
       import os from 'node:os'
+      ${host ? `process.platform = ${JSON.stringify(host.platform)}` : ''}
       const result = (${expr})
       process.stdout.write(JSON.stringify(result === undefined ? null : result))
     `
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8',
+      encoding: 'utf8', path: host?.path,
       env: { ...process.env, WT_GUARD_JOURNAL_DIR: mkRoot('guard-journal-eval'), ...env },
     })
     if (res.status !== 0) throw new Error(`subprocess failed: ${res.stderr}`)
     return JSON.parse(res.stdout)
   }
+  interface HookHost { name: string, path: PathModule, platform: NodeJS.Platform, project: string, systemTemp: string, env: NodeJS.ProcessEnv }
+  const [posix, win32] = pathModels.map((model) => model.path) as [PathModule, PathModule]
+  const HOSTS: HookHost[] = [
+    { name: 'posix', path: posix, platform: 'linux', project: '/home/x/projects/wt-suite', systemTemp: '/tmp', env: {} },
+    { name: 'win32 with SystemRoot', path: win32, platform: 'win32', project: 'C:\\projects\\wt-suite', systemTemp: 'E:\\System\\Temp', env: { SystemRoot: 'E:\\System' } },
+    { name: 'win32 without SystemRoot', path: win32, platform: 'win32', project: 'C:\\projects\\wt-suite', systemTemp: 'C:\\Windows\\Temp', env: {} },
+  ]
 
-  it('looksLikeProjectDir: true when candidate === cwd, or is an ancestor of cwd', () => {
-    const parent = process.platform === 'win32' ? 'C:\\projects\\wt-suite' : '/home/x/projects/wt-suite'
-    const child = join(parent, 'workflow-toolbox')
-    expect(evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(parent)})`)).toBe(true)
-    expect(evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(child)})`)).toBe(true)
+  it.each(HOSTS)('looksLikeProjectDir: true when candidate === cwd, or is an ancestor of cwd ($name)', (host) => {
+    const parent = host.project
+    const child = host.path.join(parent, 'workflow-toolbox')
+    expect(evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(parent)})`, {}, host)).toBe(true)
+    expect(evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(child)})`, {}, host)).toBe(true)
   })
 
   it('looksLikeProjectDir: false for a real temp dir unrelated to cwd', () => {
@@ -1019,15 +1030,12 @@ describe('wt-verifier-cli-guard-hook — safeTmpDir rejects a project-rooted os.
     expect(evalInHook("mod.looksLikeProjectDir('/tmp/wt-suite', '/tmp/wt-suite-other/sub')")).toBe(false)
   })
 
-  it('safeTmpDir: falls back to the OS temp dir when os.tmpdir() would equal cwd (RED without the guard)', () => {
-    const expected = process.platform === 'win32'
-      ? (process.env['SystemRoot'] ? join(process.env['SystemRoot'], 'Temp') : 'C:\\Windows\\Temp')
-      : '/tmp'
-    const projectRoot = process.platform === 'win32' ? 'C:\\projects\\wt-suite' : '/home/x/projects/wt-suite'
-    const cwd = join(projectRoot, 'workflow-toolbox')
-    const result = evalInHook(`(() => { process.cwd = () => ${JSON.stringify(cwd)}; return mod.safeTmpDir() })()`, { TMPDIR: projectRoot })
+  it.each(HOSTS)('safeTmpDir: falls back to the OS temp dir when os.tmpdir() would equal cwd (RED without the guard) ($name)', (host) => {
+    const projectRoot = host.project
+    const cwd = host.path.join(projectRoot, 'workflow-toolbox')
+    const result = evalInHook(`(() => { process.cwd = () => ${JSON.stringify(cwd)}; return mod.safeTmpDir() })()`, { TMPDIR: projectRoot, ...host.env }, host)
     expect(result).not.toBe(projectRoot)
-    expect(result).toBe(expected)
+    expect(result).toBe(host.systemTemp)
   })
 
   it('safeTmpDir: passes through a real os.tmpdir() untouched', () => {

@@ -11,6 +11,9 @@ const ROOT = resolve('admitter-fixture')
 const COMMAND = join(ROOT, 'admitter')
 const CONFIG = { version: 1, command: COMMAND, args: ['fixed-argument'], timeoutS: 2 }
 const REQUEST = { argv: ['tool', 'argument with spaces'], waitS: 8, light: true }
+// The admitter reads O_NOFOLLOW and O_NONBLOCK from its injected fs; Node on Windows defines neither.
+const posixConstants = { ...constants, O_NOFOLLOW: 0o400000, O_NONBLOCK: 0o4000 }
+const windowsConstants = { ...constants, O_NOFOLLOW: undefined, O_NONBLOCK: undefined }
 const brokerDoubles = vi.hoisted(() => ({ done: vi.fn(), acquire: vi.fn(), release: vi.fn() }))
 
 vi.mock('../../../../plugin/bin/lib/host/suite-lock-offload-race.mjs', () => ({ acquireOffloadRace: brokerDoubles.acquire }))
@@ -39,14 +42,14 @@ class ChildDouble extends EventEmitter {
   answer(line: string) { this.stdout.emit('data', Buffer.from(line)) }
 }
 
-function fixture() {
+function fixture(platformConstants: Record<string, number | undefined> = posixConstants) {
   vi.useFakeTimers(); vi.setSystemTime(1000)
   brokerDoubles.done.mockClear(); brokerDoubles.acquire.mockReset()
   brokerDoubles.release.mockReset(); brokerDoubles.release.mockReturnValue(true)
   const child = new ChildDouble()
   const written: string[] = []
   const io = {
-    constants,
+    constants: platformConstants,
     openSync: vi.fn<(file: unknown, flags: number) => number>(() => 17), closeSync: vi.fn(),
     lstatSync: vi.fn<() => { isSymbolicLink: () => boolean }>(() => ({ isSymbolicLink: () => false })),
     fstatSync: vi.fn<(fd: number) => { uid: number; mode: number; isFile: () => boolean }>(() => ({ uid: 42, mode: 0o700, isFile: () => true })),
@@ -374,7 +377,7 @@ describe('light admitter descriptor identity', () => {
     const f = fixture(); f.io.fstatSync.mockReturnValue({ uid: 42, mode: 0o600, isFile: () => false })
     expect(await f.admit(REQUEST)).toMatchObject({ admitted: false })
     expect(f.rows()).toContainEqual(expect.objectContaining({ event: 'config-invalid' }))
-    expect(f.io.openSync.mock.calls[0]?.[1]).toBe(constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    expect(f.io.openSync.mock.calls[0]?.[1]).toBe(posixConstants.O_RDONLY | posixConstants.O_NOFOLLOW | posixConstants.O_NONBLOCK)
     expect(f.io.readFileSync).not.toHaveBeenCalled(); expect(f.io.closeSync).toHaveBeenCalledWith(17)
     expect(f.deps.spawn).not.toHaveBeenCalled()
   })
@@ -463,6 +466,15 @@ describe('light admitter portable path checks', () => {
     f.io.lstatSync.mockReturnValue({ isSymbolicLink: () => true })
     expect(await f.admit(REQUEST)).toMatchObject({ admitted: false })
     expect(f.io.openSync).not.toHaveBeenCalled(); expect(f.deps.spawn).not.toHaveBeenCalled()
+  })
+
+  it('checks the switch by path before opening it where Node defines no O_NOFOLLOW, as on Windows', () => {
+    const f = fixture(windowsConstants), file = join(ROOT, 'light-admitter.json')
+    expect(readLightAdmitterConfig(ROOT, f.deps)).toMatchObject({ config: CONFIG })
+    expect(f.io.lstatSync.mock.calls).toEqual([[file]])
+    expect(f.io.statSync.mock.calls).toEqual([[file], [COMMAND]])
+    expect(f.io.openSync.mock.calls).toEqual([[file, constants.O_RDONLY]])
+    expect(f.io.statSync.mock.invocationCallOrder[0]).toBeLessThan(f.io.openSync.mock.invocationCallOrder[0]!)
   })
 })
 

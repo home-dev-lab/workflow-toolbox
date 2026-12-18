@@ -29,13 +29,32 @@ function launcherHost(options) {
   return host
 }
 
-export function fixture(t, startMs) {
+// The case filesystem is the host's own, so the sandbox reports the host's own platform: a POSIX
+// platform over Windows stats (no owner uid, mode 0o666) refuses every launcher directory as not private.
+export function nativeHost(platform = globalThis.process.platform, files = realFs) {
+  return { platform, files }
+}
+
+// Stats as Node reports them on Windows, over any real filesystem: uid and gid 0, permission bits 0o666.
+export function windowsShapedFiles(files = realFs) {
+  const shaped = (info) => info && Object.assign(Object.create(Object.getPrototypeOf(info)), info,
+    { uid: 0, gid: 0, mode: (info.mode & ~0o777) | 0o666 })
+  return { ...files, statSync: (...args) => shaped(files.statSync(...args)),
+    lstatSync: (...args) => shaped(files.lstatSync(...args)), fstatSync: (...args) => shaped(files.fstatSync(...args)) }
+}
+
+function nativeProcess(target, native, root) {
+  target.platform = native.platform
+  target.getuid = native.platform === 'win32' ? undefined : () => native.files.statSync(root).uid
+}
+
+export function fixture(t, startMs, native = nativeHost()) {
   const root = realFs.mkdtempSync(path.join(tmpdir(), 'launcher-event-'))
   const cleanup = () => realFs.rmSync(root, { recursive: true, force: true })
   if (t) t.after(cleanup)
   else after(cleanup)
-  active = launcherHost({ nativeFs: realFs, ...(startMs === undefined ? {} : { clock: { value: startMs } }) })
-  active.process.getuid = () => realFs.statSync(root).uid
+  active = launcherHost({ nativeFs: native.files, ...(startMs === undefined ? {} : { clock: { value: startMs } }) })
+  nativeProcess(active.process, native, root)
   active.path = path
   const stateRoot = path.join(root, 'host'), livenessDir = path.join(root, 'live')
   fs.mkdirSync(stateRoot); fs.mkdirSync(livenessDir)
@@ -61,6 +80,7 @@ export function scanner(f, extra = {}) {
 
 export function fresh(f, body, expected = 0) {
   const host = launcherHost({ nativeFs: f.host.fs, clock: f.host.clock })
+  host.process.platform = f.host.process.platform
   host.process.getuid = f.host.process.getuid
   host.path = path
   host.run(body.replaceAll('await import(', 'load('), { fs: host.fs, assert, load: host.load,

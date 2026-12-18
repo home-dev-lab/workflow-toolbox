@@ -294,7 +294,8 @@ describe('egress proxy server (socket doubles)', () => {
   })
 
   it.skipIf(!constants.O_NOFOLLOW)('writes DNS names only and stops at its size cap (skipped where O_NOFOLLOW does not exist, e.g. Windows: the writer writes nothing there)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-egress-log-'))
+    // Canonical, as the launcher passes it: the writer refuses a non-canonical path (macOS temp is /var -> /private/var).
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-egress-log-')))
     try {
       const file = join(root, 'real.jsonl')
       const write = proxy.egressLogWriter(file, { limit: 400, now: instant })

@@ -20,18 +20,38 @@ import * as privateFs from 'node:fs'
 import * as privatePath from 'node:path'
 import { isolatedModule } from './helpers/isolated-module.js'
 
-async function privateUrlFixture(remoteUrl: string | null) {
+// How the discovery file looks to the server on each OS. Windows keeps no POSIX mode bits (a mode-0600
+// write reads back as 0666), stats every file as uid 0 and has no process.getuid. The fixture's files are
+// real, so their stat is reshaped to the simulated OS: the platform and the filesystem always agree.
+const URL_HOSTS = [
+  { platform: 'linux', mode: 0o600, uid: 1000 },
+  { platform: 'darwin', mode: 0o600, uid: 501 },
+  { platform: 'win32', mode: 0o666, uid: null },
+] as const
+type UrlHost = (typeof URL_HOSTS)[number]
+
+function hostFilesystem(host: UrlHost): typeof privateFs {
+  const statSync = ((file: privateFs.PathLike, options?: privateFs.StatSyncOptions) => {
+    const info = privateFs.statSync(file, options)
+    if (!info) return info
+    return Object.assign(Object.create(Object.getPrototypeOf(info) as object) as privateFs.Stats, info,
+      { mode: (Number(info.mode) & ~0o777) | host.mode, uid: host.uid ?? 0 })
+  }) as typeof privateFs.statSync
+  return { ...privateFs, statSync }
+}
+
+async function privateUrlFixture(remoteUrl: string | null, host: UrlHost) {
   const root = temporaryDir('url-unit'), artifact = join(root, 'reports', 'plan.html')
   mkdirSync(join(root, 'reports')); writeFileSync(artifact, '<p>plan</p>')
   const env = { HOME: join(root, 'home'), XDG_STATE_HOME: root }
-  const output = { code: 0, stdout: '', stderr: '' }
-  const process = { env, platform: 'linux', pid: 123, getuid: () => privateFs.statSync(root).uid,
+  const output = { code: 0, stdout: '', stderr: '' }, files = hostFilesystem(host), uid = host.uid
+  const process = { env, platform: host.platform, pid: 123, ...(uid === null ? {} : { getuid: () => uid }),
     argv: ['node', SERVER], stdout: { write: (text: string) => { output.stdout += text } },
     stderr: { write: (text: string) => { output.stderr += text } },
     get exitCode() { return output.code }, set exitCode(code: number) { output.code = code } }
   const globals = { process, URL, Buffer, Date: class extends Date { static override now() { return 1800000000000 } } }
   const lib = await isolatedModule(new URL('../../../../plugin/bin/lib/artifact-server.mjs', import.meta.url), {
-    'node:fs': privateFs, 'node:child_process': {}, 'node:crypto': {}, 'node:path': privatePath,
+    'node:fs': files, 'node:child_process': {}, 'node:crypto': {}, 'node:path': privatePath,
     'node:os': { homedir: () => env.HOME }, './lane-supervisor-core.mjs': {},
     './host/process-signal-boundary.mjs': { retainProcessOwner: (pid: number) => { expect(pid).toBe(123); return true } },
     './plugin-options.mjs': {}, './host/artifact-binaries.mjs': {}, './host/adapter.mjs': {},
@@ -43,13 +63,13 @@ async function privateUrlFixture(remoteUrl: string | null) {
     startedAt: '2027-01-15T08:00:00.000Z' }), { mode: 0o600 })
   return { artifact, file, command: async (args: string[]) => {
     Object.assign(output, { code: 0, stdout: '', stderr: '' }); process.argv = ['node', SERVER, ...args]
-    await isolatedModule(pathToFileURL(SERVER), privateUrlImports(lib), globals)
+    await isolatedModule(pathToFileURL(SERVER), privateUrlImports(lib, files), globals)
     return { ...output }
   } }
 }
 
-function privateUrlImports(lib: object) {
-  return { 'node:child_process': {}, 'node:crypto': {}, 'node:http': {}, 'node:fs': privateFs,
+function privateUrlImports(lib: object, files: typeof privateFs) {
+  return { 'node:child_process': {}, 'node:crypto': {}, 'node:http': {}, 'node:fs': files,
     'node:fs/promises': {}, 'node:path': privatePath, 'node:url': { fileURLToPath },
     './lib/artifact-server.mjs': lib, './lib/cli-help.mjs': { handleHelpFlag: () => {} },
     './lib/artifact-markdown-title.mjs': {}, './lib/artifact-mermaid.mjs': {}, './lib/host/artifact-assets.mjs': {},
@@ -2517,11 +2537,13 @@ describe('owner decision 3: session lifetime and operator controls', { timeout: 
     const shutdown = join(stateHome, 'monitor.shutdown')
     const monitor = spawnEnsure(project, baseEnv(stateHome, {
       WT_ARTIFACT_SERVER_PORT: String(port), WT_ARTIFACT_SERVER_IDLE_GRACE_S: '0.5',
+      WT_ARTIFACT_SERVER_TEST_SWEEP_DIAGNOSTIC: join(stateHome, 'sweep-diagnostic.jsonl'),
       ...(process.platform === 'win32' ? { WT_ARTIFACT_SERVER_TEST_SHUTDOWN_FILE: shutdown } : {}),
     }))
     const state = await waitForState(stateHome)
     await new Promise((resolve) => setTimeout(resolve, 650))
-    expect(pidAlive(state.pid)).toBe(true)
+    // If the server is gone here, the sweep diagnostic shows what it decided about the monitor's registration.
+    expect(pidAlive(state.pid), `sweep diagnostic=${sweepDiagnostic(stateHome)}`).toBe(true)
     if (process.platform === 'win32') await requestCleanMonitorStop(monitor, shutdown)
     else await stopChild(monitor)
     // The server was spawned detached by the monitor, so no ChildProcess handle
@@ -3373,9 +3395,9 @@ async function answeringServer() {
   return { server, port: address.port }
 }
 
-describe('artifact URL tailnet-first handoff', () => {
+describe.each(URL_HOSTS)('artifact URL tailnet-first handoff on a $platform host', (host) => {
   it('prints the tailnet URL by default when one exists', async () => {
-    const f = await privateUrlFixture('https://fixture.example/artifacts')
+    const f = await privateUrlFixture('https://fixture.example/artifacts', host)
     const result = await f.command(['url', f.artifact])
     expect(result.stdout).toBe('https://fixture.example/artifacts/reports/plan.html\n')
     expect(result.stderr).toBe('')
@@ -3383,7 +3405,7 @@ describe('artifact URL tailnet-first handoff', () => {
   })
 
   it('falls back to local with exactly one recorded-reason note', async () => {
-    const f = await privateUrlFixture(null), file = f.file
+    const f = await privateUrlFixture(null, host), file = f.file
     const state = JSON.parse(readFileSync(file, 'utf8')) as Discovery
     writeFileSync(file, JSON.stringify({ ...state, tailnetDetection: { status: 'no-tailnet', reason: 'tailscale reported no IPv4 address' } }))
     const result = await f.command(['url', f.artifact])
@@ -3393,7 +3415,7 @@ describe('artifact URL tailnet-first handoff', () => {
   })
 
   it('treats an empty recorded remote URL as absent and falls back to local', async () => {
-    const f = await privateUrlFixture('')
+    const f = await privateUrlFixture('', host)
     const result = await f.command(['url', f.artifact])
     expect(result.stdout).toBe('http://localhost:48001/reports/plan.html\n')
     expect(result.stderr).toBe('artifact server has no remote URL; printed the local URL\n')
@@ -3401,7 +3423,7 @@ describe('artifact URL tailnet-first handoff', () => {
   })
 
   it('gives a generic fallback note for an older discovery state', async () => {
-    const f = await privateUrlFixture(null)
+    const f = await privateUrlFixture(null, host)
     const result = await f.command(['url', f.artifact])
     expect(result.stderr).toBe('artifact server has no remote URL; printed the local URL\n')
     expect(result.stdout).toBe('http://localhost:48001/reports/plan.html\n')
@@ -3409,9 +3431,9 @@ describe('artifact URL tailnet-first handoff', () => {
   })
 })
 
-describe('artifact URL explicit selection', () => {
+describe.each(URL_HOSTS)('artifact URL explicit selection on a $platform host', (host) => {
   it('forces local without a fallback note when a tailnet URL exists', async () => {
-    const f = await privateUrlFixture('https://fixture.example/artifacts')
+    const f = await privateUrlFixture('https://fixture.example/artifacts', host)
     const result = await f.command(['url', f.artifact, '--local'])
     expect(result.stdout).toBe('http://localhost:48001/reports/plan.html\n')
     expect(result.stderr).toBe('')
@@ -3419,7 +3441,7 @@ describe('artifact URL explicit selection', () => {
   })
 
   it('refuses conflicting local and remote flags as usage', async () => {
-    const f = await privateUrlFixture('https://fixture.example/artifacts')
+    const f = await privateUrlFixture('https://fixture.example/artifacts', host)
     const result = await f.command(['url', f.artifact, '--remote', '--local'])
     expect(result.code).toBe(2)
     expect(result.stdout).toBe('')

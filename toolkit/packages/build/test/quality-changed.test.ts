@@ -8,6 +8,7 @@ import { resolve } from 'node:path'
 import { Linter } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { pathModels } from './helpers/windows-path-model.js'
 import { readFileSync } from 'node:fs'
 // @ts-expect-error Node ESM quality module
 import { functionEvidence } from '../../../scripts/quality-changed-functions.mjs'
@@ -100,14 +101,23 @@ it.each(['class', 'object'])('a renamed %s scope cannot lend debt to an unchange
   const text = (name: string) => mode === 'class' ? `class ${name} {\n${method}}\n` : `const ${name} = {\n${method}}\n`
   expect(compare(text('Before'), text('After')).length).toBeGreaterThan(0)
 })
-it('keeps unchanged allowance after normalizing a case-variant suffix', async () => {
+// The linted root is a git top level: absolute on its host, so on Windows it carries a drive (`resolve('/fixture')`).
+async function caseVariantSuffix(lint: typeof lintText, root: string, join: (...parts: string[]) => string) {
   const text = oversized(), measured = evidence(text), paths: string[] = []
   const eslint = { calculateConfigForFile: async (file: string) => { paths.push(file); return { rules: {
     complexity: [2, 10], 'max-lines-per-function': [2, { max: 40, skipBlankLines: true, skipComments: true, IIFEs: true }], '@typescript-eslint/no-explicit-any': [2] } } },
   lintText: async (_text: string, { filePath }: { filePath: string }) => [{ filePath, messages: [] }] }
-  await lintText(eslint, '/fixture', 'old.MJS', text)
-  expect(paths).toEqual([join('/fixture', 'old.mjs')])
+  await lint(eslint, root, 'old.MJS', text)
+  expect(paths).toEqual([join(root, 'old.mjs')])
   expect(regressions('old.MJS', measured.rules, measured.rules, measured.functions, measured.functions)).toEqual([])
+}
+it('keeps unchanged allowance after normalizing a case-variant suffix', async () => {
+  await caseVariantSuffix(lintText, resolve('/fixture'), join)
+})
+it.each(pathModels)('keeps unchanged allowance after normalizing a case-variant suffix on $name', async (model) => {
+  const lintModule = resolve(import.meta.dirname, '../../../scripts/quality-changed-lint.mjs')
+  const hosted = moduleSandbox({ 'node:path': model.path, eslint: {}, 'typescript-eslint': {} }, {}).load(lintModule)
+  await caseVariantSuffix(hosted.lintText as typeof lintText, model.path.resolve('/fixture'), model.path.join)
 })
 
 function virtualCli(argv: string[] = [], env: Record<string, string> = {}, failGit = false) {

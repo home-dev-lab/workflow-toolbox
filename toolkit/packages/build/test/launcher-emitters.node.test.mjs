@@ -8,14 +8,13 @@ import * as routing from '../../../../plugin/bin/lib/launcher-routing.mjs'
 import { tsImport } from 'tsx/esm/api'
 import { fixedDate } from './helpers/unit-host-clock.mjs'
 import { memoryHost, fixtureCrypto } from './helpers/tc-fs-3-memory.mjs'
-import { repositoryReads } from './helpers/unit-host-files.mjs'
+import { repositoryReads, repositoryRoot } from './helpers/unit-host-files.mjs'
 
 const { moduleSandbox } = await tsImport('./helpers/module-sandbox.ts', { parentURL: import.meta.url, tsconfig: false })
 const entry = fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))
 
 function fixture() {
-  const root = '/launcher-emitter', fs = repositoryReads(memoryHost().fs,
-    fileURLToPath(new URL('../../../..', import.meta.url)).replace(/\/$/, ''))
+  const root = '/launcher-emitter', fs = repositoryReads(memoryHost().fs, repositoryRoot(new URL('../../../..', import.meta.url)))
   fs.mkdirSync(root)
   return { root, fs, options: { stateRoot: join(root, 'state'), livenessDir: join(root, 'live'), now: 1768478400000 } }
 }

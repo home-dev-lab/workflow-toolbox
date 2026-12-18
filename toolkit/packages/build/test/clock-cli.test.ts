@@ -1,6 +1,6 @@
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import path, { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, expect, it } from 'vitest'
 // @ts-expect-error isolated runtime host
 import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
@@ -25,16 +25,24 @@ it('the warning hook reads stdin and emits its complete warn-only event', () => 
   expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse',
     additionalContext: expect.stringContaining('find -newermt "yesterday"') } })
 })
-it('arming timestamps the marker and status reads the same marker', () => {
+// The marker name is the slug of the OS-resolved project path: POSIX keeps `/fixture/project`, Windows
+// prefixes the current drive (`C:\fixture\project`). Each OS shape is injected through the path seam so
+// both are exercised on every host, whatever the host's own resolver does.
+const posixResolve = { ...path, resolve: (...parts: string[]) => path.posix.resolve('/', ...parts) }
+const windowsResolve = { ...path, resolve: (...parts: string[]) => path.win32.resolve('C:\\', ...parts) }
+it.each([
+  ['POSIX', posixResolve, 'engine--fixture-project.json'],
+  ['Windows', windowsResolve, 'engine-C--fixture-project.json'],
+])('arming timestamps the marker and status reads the same marker (%s path shape)', (_os, pathSeam, markerName) => {
   const now = 1_800_000_000_000
   const args = ['--project', '/fixture/project']
-  const armed = run('wt-autonomy-arm.mjs', { now, args })
-  const marker = join(root, 'wt-queue-gate/engine--fixture-project.json')
+  const armed = run('wt-autonomy-arm.mjs', { now, args, path: pathSeam })
+  const marker = join(root, 'wt-queue-gate', markerName)
   expect(armed.status).toBe(0)
   expect(armed.stdout).toContain(`AUTONOMY MANDATE: armed — ${marker}`)
   expect(JSON.parse(fs.readFileSync(marker, 'utf8'))).toMatchObject({ sessionId: 'fixture-session', projectDir: '/fixture/project',
     declaredAtMs: now, declaredAt: new Date(now).toISOString() })
-  expect(run('wt-autonomy-arm.mjs', { now, args: [...args, '--status'] }).status).toBe(0)
+  expect(run('wt-autonomy-arm.mjs', { now, args: [...args, '--status'], path: pathSeam }).status).toBe(0)
 })
 it('the watcher emits the absent-mandate remedy after one explicit poll', () => {
   const result = run('wt-autonomy-watch.mjs', { args: ['--once', '--project', join(root, 'absent')] })

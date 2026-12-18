@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { memoryFiles } from './unit-memory-files.mjs'
 import { fixedDate, NOW } from './unit-host-clock.mjs'
-import { fixture, events, fresh } from './launcher-unit-fixtures.mjs'
+import { fixture, events, fresh, nativeHost, windowsShapedFiles } from './launcher-unit-fixtures.mjs'
+import { repositoryRoot } from './unit-host-files.mjs'
 import { unitHost, replaceSource } from './unit-host.mjs'
 import { fileURLToPath } from 'node:url'
 
@@ -44,6 +45,27 @@ test('launcher output and exit callbacks execute before the captured result', ()
   const result = fresh(f, `const {startLauncherWait}=await import(${JSON.stringify(new URL('../../../../../plugin/bin/lib/launcher-wait.mjs', import.meta.url).href)});
     process.on('exit',()=>fs.writeSync(2,'finished\\n'));startLauncherWait('delegate',{...options,timeout:0});`)
   assert.deepEqual(result, { status: 0, stdout: 'π✓\n', stderr: 'finished\n' })
+})
+
+const waitSource = `const {startLauncherWait}=await import(${JSON.stringify(new URL('../../../../../plugin/bin/lib/launcher-wait.mjs', import.meta.url).href)});
+    process.on('exit',()=>fs.writeSync(2,'finished\\n'));startLauncherWait('delegate',{...options,timeout:0});`
+
+// Windows stats carry no owner uid and mode 0o666: the CI Windows reds of every launcher case, reproduced on any host.
+test('launcher cases on Windows-shaped stats deliver under the win32 host and refuse under a POSIX claim', (t) => {
+  const files = windowsShapedFiles(), reasons = []
+  const posix = fixture(t, undefined, nativeHost('linux', files))
+  const refused = events.appendLauncherEvent('delegate', { key: 'A', line: 'A' }, { ...posix.options, reportReason: (line) => { reasons.push(line) } })
+  assert.equal(refused.ok, false)
+  assert.match(reasons.join('\n'), /launcher-storage-not-private/)
+  const windows = fixture(t, undefined, nativeHost('win32', files))
+  assert.equal(events.appendLauncherEvent('delegate', { key: 'A', line: 'π✓' }, windows.options).key, 'A')
+  assert.deepEqual(fresh(windows, waitSource), { status: 0, stdout: 'π✓\n', stderr: 'finished\n' })
+})
+
+test('the repository root drops the trailing separator of a POSIX and a Windows directory URL', () => {
+  const posix = repositoryRoot(new URL('file:///a/workflow-toolbox/'), (url) => fileURLToPath(url, { windows: false }))
+  const windows = repositoryRoot(new URL('file:///D:/a/workflow-toolbox/'), (url) => fileURLToPath(url, { windows: true }))
+  assert.deepEqual([posix, windows], ['/a/workflow-toolbox', 'D:\\a\\workflow-toolbox'])
 })
 
 test('memory hard links share bytes, exclusive opens reject collisions, and append extends', () => {

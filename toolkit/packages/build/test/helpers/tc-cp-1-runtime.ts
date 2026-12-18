@@ -1,7 +1,7 @@
 import { expect } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import path, { dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { moduleSandbox } from './module-sandbox.js'
@@ -60,15 +60,27 @@ export function serializedHook(script: string, input?: unknown) {
     const url = JSON.parse(match[1]!) as string
     modules[url] = loaded.load(new URL(url))
   }
-  const result = inProcessCli(new URL('file:///fixture/proof.mjs'), { source: script, modules })
+  const result = inProcessCli(proofUrl(), { source: script, modules })
   expect(result.status, result.stderr).toBe(0)
   return JSON.parse(loaded.stdout || result.stdout)
+}
+
+interface ProofPaths { path: { resolve: (...parts: string[]) => string }, pathToFileURL: (file: string) => URL }
+
+/** The proof module's URL: an absolute file of the host, so `fileURLToPath` accepts it on every OS (a drive on Windows). */
+export function proofUrl(host: ProofPaths = { path, pathToFileURL }) {
+  return host.pathToFileURL(host.path.resolve('/fixture/proof.mjs'))
+}
+
+/** A skill manifest path, in either separator: the role reads them from the checkout with the host's own spelling. */
+export function isSkillManifest(file: string) {
+  return /[\\/]SKILL\.md$/.test(file)
 }
 
 export function eventRole() {
   const host = hookSandbox()
   const fs = { ...host.fs, cpSync: () => {}, readFileSync: (file: string, encoding?: unknown) =>
-    file.endsWith('/SKILL.md') ? '---\nname: fixture\n---\n' : host.fs.readFileSync(file, encoding) }
+    isSkillManifest(file) ? '---\nname: fixture\n---\n' : host.fs.readFileSync(file, encoding) }
   const loaded = host.run('lib/sdk-role-profile.mjs', {}, {}, [], { 'node:fs': fs })
   const prepare = loaded.load(new URL('../../../../../plugin/bin/lib/sdk-role-profile.mjs', import.meta.url)).prepareSdkRole as
     (role: string, options: Record<string, unknown>) => { hooks: { PreToolUse: Array<{ hooks: Array<(input: unknown) => Promise<unknown>> }> } }

@@ -5,7 +5,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { scanPlugin, scanSource, type Justifications } from './helpers/hook-output-scan.js'
 import { scanManifest } from './helpers/hook-output-manifest.js'
-import { eventRole, serializedHook } from './helpers/tc-cp-1-runtime.js'
+import { eventRole, isSkillManifest, proofUrl, serializedHook } from './helpers/tc-cp-1-runtime.js'
+import { pathModels } from './helpers/windows-path-model.js'
 
 const PLUGIN = fileURLToPath(new URL('../../../../plugin', import.meta.url))
 const SCAN_ROOT = process.env.WT_HOOK_OUTPUT_ROOT ?? PLUGIN
@@ -79,6 +80,17 @@ it('every plugin hookSpecificOutput emission carries its registered hookEventNam
 }, 60_000)
 
 it.each([...JUSTIFIED])('serialized dynamic event contract: %s', async (_key, entry) => { await entry.prove() })
+
+// The proofs run on every OS runner: the proof module must be a file of that host, and the role fixture must
+// recognise a skill manifest in that host's spelling (Windows CI: "File URL path must be absolute", ENOENT on SKILL.md).
+it.each(pathModels)('the serialized proof module is an absolute file on $name', (model) => {
+  expect(() => model.fileURLToPath(proofUrl(model))).not.toThrow()
+})
+it.each(pathModels)('the SDK role fixture recognises a skill manifest spelled for $name', (model) => {
+  const skills = model.path.join(model.path.resolve('/checkout'), 'plugin', 'skills', 'changelog')
+  expect(isSkillManifest(model.path.join(skills, 'SKILL.md'))).toBe(true)
+  expect(isSkillManifest(model.path.join(skills, 'NOT-SKILL.md'))).toBe(false)
+})
 
 const RULE_DECISIONS: Array<Record<string, unknown> | undefined> = [undefined, {}, { hookEventName: undefined }, { hookEventName: 'PostToolUse', permissionDecision: 'deny' }]
 it.each(RULE_DECISIONS)(

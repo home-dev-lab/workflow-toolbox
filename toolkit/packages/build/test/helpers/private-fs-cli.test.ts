@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync as realMkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -43,4 +43,21 @@ it.each([undefined, '', 'explicit-home'])('HOME uses the private fallback for %j
     const files = runtime.load(fileURLToPath(new URL('../../../../../plugin/bin/lib/host/model-fallback-files.mjs', import.meta.url))) as { expandHome: (path: string) => string }
     expect(files.expandHome('~/child')).toBe(join(home ? join(root, 'explicit-home') : root, 'child'))
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('accepts the OS-resolved spelling of a root created behind a symlinked temp directory', () => {
+  // macOS returns /private/var/folders for a root built under /var/folders; a junction reproduces that on every host.
+  const real = realMkdtempSync(join(tmpdir(), 'wt-private-real-'))
+  const alias = `${real}-alias`
+  symlinkSync(real, alias, 'junction')
+  try {
+    const root = mkdtempSync(join(alias, 'root-'))
+    const resolved = realpathSync(root)
+    expect(resolved).not.toBe(root)
+    mkdirSync(join(resolved, 'store'))
+    writeFileSync(join(resolved, 'store', 'probe.mjs'), "import { readFileSync } from 'node:fs'\nexport const read = (file) => readFileSync(file, 'utf8')\n")
+    writeFileSync(join(resolved, 'store', 'fact.txt'), 'fact\n')
+    const probe = privateRuntime(root).load(join(resolved, 'store', 'probe.mjs')) as { read: (file: string) => string }
+    expect(probe.read(join(resolved, 'store', 'fact.txt'))).toBe('fact\n')
+  } finally { rmSync(alias, { force: true }); rmSync(real, { recursive: true, force: true }) }
 })
