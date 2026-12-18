@@ -2,10 +2,13 @@ import * as fs from 'node:fs'
 import { spawn } from 'node:child_process'
 import { isAbsolute, join } from 'node:path'
 
+const PROCESS_STATE = { journalFailed: false }
+let journalSequence = 0
 const DEFAULTS = {
   fs, spawn, clock: { now: () => Date.now(), setTimeout, clearTimeout },
   getuid: () => process.getuid?.(), pid: process.pid,
   stderr: (line) => process.stderr.write(line),
+  processState: PROCESS_STATE,
 }
 const OUTPUT_LIMIT = 64 * 1024
 const STDERR_LIMIT = 2048
@@ -63,32 +66,32 @@ export function readLightAdmitterConfig(root, deps = {}) {
 }
 
 export function createLightAdmissionJournal({ root, label, deps = {} }) {
-  const { fs: io, clock, pid, stderr } = { ...DEFAULTS, ...deps }
+  const { fs: io, clock, pid, stderr, processState } = { ...DEFAULTS, ...deps }
   const directory = join(root, 'light-admission.d')
-  const file = join(directory, `${pid}-${clock.now()}.jsonl`)
-  let failed = false
+  const file = join(directory, `${pid}-${clock.now()}-${++journalSequence}.jsonl`)
   const journal = (event, details = {}) => {
-    if (failed) return false
+    if (processState.journalFailed) return false
     try {
       io.mkdirSync(directory, { recursive: true, mode: 0o700 })
       io.appendFileSync(file, `${JSON.stringify({ ts: clock.now(), event, label, ...details })}\n`, { flag: 'a', mode: 0o600 })
       return true
     } catch {
-      failed = true
+      processState.journalFailed = true
       stderr('workflow-toolbox: light admitter disabled after journal append failure; repair journal storage and restart the broker\n')
       return false
     }
   }
-  journal.failed = () => failed
+  journal.failed = () => processState.journalFailed
   return journal
 }
 
 function signalChild(state, signal) {
-  if (state.exited) return
+  if (state.exited || !state.child.pid) return
   try { state.child.kill(signal) } catch { /* Exit can race signal delivery. */ }
 }
 
 function scheduleTermination(state, delay) {
+  if (state.exited || !state.child.pid) return
   const terminate = () => {
     signalChild(state, 'SIGTERM')
     if (!state.exited) state.killTimer = state.deps.clock.setTimeout(() => signalChild(state, 'SIGKILL'), 5000)
@@ -101,7 +104,7 @@ function releaseChild(state, delay) {
   state.detachCancellation?.()
   if (state.released) return true
   state.released = true
-  try { state.child.stdin.end() } catch { /* A closed stdin already releases the hold. */ }
+  try { state.child.stdin?.end() } catch { /* A closed stdin already releases the hold. */ }
   if (!state.exited) scheduleTermination(state, delay)
   return true
 }
@@ -186,17 +189,27 @@ function readAnswer(state, chunk) {
   if (newline >= 0) answerLine(state, state.buffer.toString('utf8'))
 }
 
+function childProcessError(state, error) {
+  const reason = `${state.child.pid ? 'child' : 'spawn'} error: ${error.message}`
+  if (!state.childError) {
+    state.childError = true
+    state.onError?.(reason, state.id)
+  }
+  if (!state.cancelled && !state.settled) state.finish({ admitted: false, reason })
+  if (!state.child.pid) childExited(state, null, 'spawn error')
+}
+
 function attachChild(state, config, label, request, signal) {
   const { child, deps } = state
+  child.on('error', (error) => childProcessError(state, error))
+  child.once('exit', (code, signal) => childExited(state, code, signal))
+  child.once('close', (code, signal) => childExited(state, code, signal))
+  if (!child.stdin || !child.stdout || !child.stderr) {
+    state.finish({ admitted: false, reason: 'spawn error: missing stdio', errorPending: true }); return
+  }
   child.stdout.on('data', (chunk) => readAnswer(state, chunk))
   child.stderr.on('data', (chunk) => {
     state.stderr = Buffer.concat([state.stderr, Buffer.from(chunk)]).subarray(-STDERR_LIMIT)
-  })
-  child.once('exit', (code, signal) => childExited(state, code, signal))
-  child.once('close', (code, signal) => childExited(state, code, signal))
-  child.on('error', (error) => {
-    childStreamError(state, 'spawn', error)
-    childExited(state, null, 'spawn error')
   })
   child.stdin.on('error', (error) => childStreamError(state, 'stdin', error))
   child.stdout.on('error', (error) => childStreamError(state, 'stdout', error))
@@ -235,7 +248,7 @@ export function requestLightAdmission({ config, label, request, signal, onError,
 
 function journalAdmission(journal, result, clock) {
   if (!journal('admitted', { id: result.id })) {
-    result.hold.release()
+    result.hold.cancel()
     journal('admitter-error', { reason: 'admitted journal write failed' })
     journal('queued', { reason: 'admitted journal write failed' })
     return { admitted: false, reason: 'admitted journal write failed' }
@@ -264,6 +277,13 @@ function eligibleLightRequest(request) {
   return request.light === true && !request.offload
 }
 
+function journalQueuedResult(journal, result, errorReported) {
+  journal('queued', { reason: result.reason })
+  if ((!result.queued || result.diagnostic) && !errorReported && !result.errorPending) {
+    journal('admitter-error', { reason: result.diagnostic || result.reason })
+  }
+}
+
 export function createLightAdmitter({ root, label = '', deps = {} }) {
   const dependencies = { ...DEFAULTS, ...deps }
   const journal = createLightAdmissionJournal({ root, label, deps: dependencies })
@@ -280,11 +300,11 @@ export function createLightAdmitter({ root, label = '', deps = {} }) {
       }
       return { admitted: false, reason: selection.invalid }
     }
-    const result = await requestLightAdmission({ config: selection.config, label, request, signal, deps: dependencies,
-      onError: (reason, id) => journal('admitter-error', { id, reason }) })
+    let errorReported = false
+    const onError = (reason, id) => { errorReported = true; journal('admitter-error', { id, reason }) }
+    const result = await requestLightAdmission({ config: selection.config, label, request, signal, deps: dependencies, onError })
     if (result.admitted) return recordAdmissionResult(journal, result, dependencies.clock, signal)
-    journal('queued', { reason: result.reason })
-    if (!result.queued || result.diagnostic) journal('admitter-error', { reason: result.diagnostic || result.reason })
+    journalQueuedResult(journal, result, errorReported)
     return result
   }
 }

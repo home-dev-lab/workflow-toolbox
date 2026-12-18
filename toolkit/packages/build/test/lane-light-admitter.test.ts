@@ -11,9 +11,12 @@ const ROOT = resolve('admitter-fixture')
 const COMMAND = join(ROOT, 'admitter')
 const CONFIG = { version: 1, command: COMMAND, args: ['fixed-argument'], timeoutS: 2 }
 const REQUEST = { argv: ['tool', 'argument with spaces'], waitS: 8, light: true }
-const brokerDoubles = vi.hoisted(() => ({ done: vi.fn(), acquire: vi.fn() }))
+const brokerDoubles = vi.hoisted(() => ({ done: vi.fn(), acquire: vi.fn(), release: vi.fn() }))
 
 vi.mock('../../../../plugin/bin/lib/host/suite-lock-offload-race.mjs', () => ({ acquireOffloadRace: brokerDoubles.acquire }))
+vi.mock('../../../../plugin/bin/lib/host/suite-lock-broker-journal.mjs', async (importOriginal) => ({
+  ...await importOriginal<object>(), releaseBrokerJournalLease: brokerDoubles.release,
+}))
 vi.mock('../../../../plugin/bin/lib/host/lane-suite-queue.mjs', async (importOriginal) => {
   const original = await importOriginal<{ createBrokerQueueState: (id: unknown) => { track: () => { done: () => void } } }>()
   return { ...original, createBrokerQueueState: (id: unknown) => {
@@ -28,6 +31,7 @@ vi.mock('../../../../plugin/bin/lib/host/lane-suite-queue.mjs', async (importOri
 })
 
 class ChildDouble extends EventEmitter {
+  pid: number | undefined = 456
   stdin = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() })
   stdout = new EventEmitter()
   stderr = new EventEmitter()
@@ -38,6 +42,7 @@ class ChildDouble extends EventEmitter {
 function fixture() {
   vi.useFakeTimers(); vi.setSystemTime(1000)
   brokerDoubles.done.mockClear(); brokerDoubles.acquire.mockReset()
+  brokerDoubles.release.mockReset(); brokerDoubles.release.mockReturnValue(true)
   const child = new ChildDouble()
   const written: string[] = []
   const io = {
@@ -50,7 +55,7 @@ function fixture() {
     accessSync: vi.fn(), mkdirSync: vi.fn(),
     appendFileSync: vi.fn<(...args: unknown[]) => void>((_file, row) => { written.push(String(row)) }),
   }
-  const deps = { fs: io, spawn: vi.fn(() => child), getuid: () => 42, stderr: vi.fn(), pid: 123,
+  const deps = { fs: io, spawn: vi.fn(() => child), getuid: () => 42, stderr: vi.fn(), pid: 123, processState: { journalFailed: false },
     clock: { now: () => Date.now(), setTimeout, clearTimeout } }
   const request = () => requestLightAdmission({ config: CONFIG, label: 'lane', request: REQUEST, deps })
   const admit = createLightAdmitter({ root: ROOT, label: 'lane', deps })
@@ -115,6 +120,61 @@ describe('pending broker releaseAll', () => {
     expect(f.write).not.toHaveBeenCalled()
     f.child.emit('close', null, 'SIGTERM')
     expect(f.child.stdin.end).toHaveBeenCalledOnce()
+  })
+})
+
+describe('pending cancellation escalation', () => {
+  it('kills a cancellation survivor after five seconds and keeps stdin open until exit', async () => {
+    const f = brokerFixture(); f.socket.emit('close')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.rows()).toEqual([expect.objectContaining({ event: 'queued', reason: 'cancelled' })])
+    expect(f.child.kill.mock.calls).toEqual([['SIGTERM']])
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(f.child.kill).toHaveBeenCalledOnce(); expect(f.child.stdin.end).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']])
+    expect(f.child.stdin.end).not.toHaveBeenCalled(); expect(f.write).not.toHaveBeenCalled()
+    f.child.emit('exit', null, 'SIGKILL')
+    expect(f.child.stdin.end).toHaveBeenCalledOnce(); expect(brokerDoubles.done).toHaveBeenCalledOnce()
+  })
+
+  it('preserves cancellation and escalation when SIGTERM synchronously emits EPERM', async () => {
+    const f = brokerFixture()
+    f.child.kill.mockImplementation((signal) => {
+      if (signal === 'SIGTERM') f.child.emit('error', new Error('EPERM'))
+    })
+    f.socket.emit('close'); await vi.advanceTimersByTimeAsync(0)
+    expect(f.rows().filter((row) => row.event === 'queued')).toEqual([
+      expect.objectContaining({ reason: 'cancelled' }),
+    ])
+    expect(f.rows().filter((row) => row.event === 'admitter-error')).toEqual([
+      expect.objectContaining({ reason: 'child error: EPERM' }),
+    ])
+    expect(f.child.stdin.end).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(f.child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']])
+    expect(f.child.stdin.end).not.toHaveBeenCalled(); expect(f.write).not.toHaveBeenCalled()
+    expect(brokerDoubles.acquire).not.toHaveBeenCalled()
+    f.child.emit('exit', null, 'SIGKILL'); expect(f.child.stdin.end).toHaveBeenCalledOnce()
+    expect(f.rows().filter((row) => row.event === 'admitter-error')).toHaveLength(1)
+  })
+})
+
+describe('late queue lease after releaseAll', () => {
+  it('releases a late lease once, finishes tracking once, and never grants it', async () => {
+    const f = brokerFixture(false)
+    let resolveLease!: (lease: object) => void
+    brokerDoubles.acquire.mockImplementation(() => new Promise((resolve) => { resolveLease = resolve }))
+    f.socket.emit('data', Buffer.from(`${JSON.stringify({ ...REQUEST, light: false })}\n`))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(brokerDoubles.acquire).toHaveBeenCalledOnce()
+    expect(f.server.releaseAll()).toBe(true)
+    const lease = { holder: { leaseId: 'late-lease' } }
+    resolveLease(lease); await vi.advanceTimersByTimeAsync(0)
+    expect(brokerDoubles.release).toHaveBeenCalledExactlyOnceWith(lease); expect(brokerDoubles.done).toHaveBeenCalledOnce()
+    expect(f.write).not.toHaveBeenCalled()
+    f.socket.emit('close'); expect(f.server.releaseAll()).toBe(true)
+    expect(brokerDoubles.release).toHaveBeenCalledOnce(); expect(brokerDoubles.done).toHaveBeenCalledOnce()
   })
 })
 
@@ -285,7 +345,8 @@ describe('light admitter failures', () => {
   })
 
   it('queues a spawn error event and a synchronous spawn exception', async () => {
-    const f = fixture(); const result = f.request(); f.child.emit('error', new Error('failed'))
+    const f = fixture(); f.child.pid = undefined
+    const result = f.request(); f.child.emit('error', new Error('failed'))
     expect(await result).toMatchObject({ admitted: false, reason: 'spawn error: failed' })
     f.deps.spawn.mockImplementation(() => { throw new Error('thrown') })
     expect(await f.request()).toMatchObject({ admitted: false, reason: 'spawn error: thrown' })
@@ -338,6 +399,64 @@ describe('light admitter descriptor identity', () => {
 
 })
 
+describe('light admitter child process errors', () => {
+  it('absorbs a later missing-stdio spawn error and admits a subsequent request', async () => {
+    const f = fixture(); const missing = new ChildDouble()
+    Object.assign(missing, { pid: undefined, stdin: undefined, stdout: undefined, stderr: undefined })
+    f.deps.spawn.mockReturnValueOnce(missing)
+    const delivered = vi.fn(() => missing.emit('error', new Error('EMFILE')))
+    const pending = f.admit(REQUEST); setTimeout(delivered, 0)
+    expect(await pending).toMatchObject({ admitted: false, reason: 'spawn error: missing stdio' })
+    expect(missing.listenerCount('error')).toBe(1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(delivered).toHaveReturnedWith(true)
+    expect(missing.kill).not.toHaveBeenCalled()
+    expect(f.rows().filter((row) => row.event === 'admitter-error')).toEqual([
+      expect.objectContaining({ reason: 'spawn error: EMFILE' }),
+    ])
+    const later = f.admit(REQUEST); f.child.answer('ADMITTED recovered\n')
+    const grant = await later
+    expect(grant).toMatchObject({ admitted: true, id: 'recovered' }); grant.hold.release()
+  })
+
+  it('takes the broker queue after a spawn returns no streams or pid', async () => {
+    const f = brokerFixture(false)
+    Object.assign(f.child, { pid: undefined, stdin: undefined, stdout: undefined, stderr: undefined })
+    brokerDoubles.acquire.mockImplementation(() => new Promise(() => {}))
+    f.socket.emit('data', Buffer.from(`${JSON.stringify(REQUEST)}\n`)); await vi.advanceTimersByTimeAsync(0)
+    expect(brokerDoubles.acquire).toHaveBeenCalledOnce(); expect(f.write).not.toHaveBeenCalled()
+    expect(f.child.emit('error', new Error('ENFILE'))).toBe(true)
+    expect(f.rows().filter((row) => row.event === 'admitter-error')).toHaveLength(1)
+    expect(f.child.kill).not.toHaveBeenCalled(); f.socket.emit('close')
+  })
+})
+
+describe('live admitter error lifecycle', () => {
+  it('queues a live child error once and still escalates TERM to KILL', async () => {
+    const f = fixture(); const pending = f.admit(REQUEST)
+    f.child.emit('error', new Error('EPERM')); f.child.emit('error', new Error('again'))
+    expect(await pending).toMatchObject({ admitted: false, reason: 'child error: EPERM' })
+    expect(f.rows().filter((row) => row.event === 'admitter-error')).toEqual([
+      expect.objectContaining({ reason: 'child error: EPERM' }),
+    ])
+    expect(f.child.kill.mock.calls).toEqual([['SIGTERM']])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(f.child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']])
+    f.child.emit('exit', null, 'SIGKILL'); expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('retains a live hold and release timers after a post-answer child error', async () => {
+    const f = fixture(); const pending = f.admit(REQUEST); f.child.answer('ADMITTED alive\n')
+    const grant = await pending
+    grant.hold.release(); f.child.emit('error', new Error('EPERM'))
+    expect(grant).toMatchObject({ admitted: true, id: 'alive' })
+    await vi.advanceTimersByTimeAsync(10_000); expect(f.child.kill).toHaveBeenCalledWith('SIGTERM')
+    await vi.advanceTimersByTimeAsync(5000); expect(f.child.kill).toHaveBeenCalledWith('SIGKILL')
+    expect(f.rows().filter((row) => row.event === 'admitter-error')).toHaveLength(1)
+    f.child.emit('exit', null, 'SIGKILL')
+  })
+})
+
 describe('light admitter portable path checks', () => {
   it('uses path checks as well as descriptor checks when no-follow is unavailable', async () => {
     const f = fixture(); Object.assign(f.io, { constants: { ...constants, O_NOFOLLOW: undefined } })
@@ -388,7 +507,8 @@ describe('light admitter stream and timer cleanup', () => {
   })
 
   it('clears all timers after a spawn error without exit', async () => {
-    const f = fixture(); const pending = f.request(); f.child.emit('error', new Error('failed'))
+    const f = fixture(); f.child.pid = undefined
+    const pending = f.request(); f.child.emit('error', new Error('failed'))
     expect(await pending).toMatchObject({ admitted: false, reason: 'spawn error: failed' })
     expect(vi.getTimerCount()).toBe(0)
   })
@@ -450,28 +570,39 @@ describe('light admitter journal lifecycle', () => {
     expect(await result).toMatchObject({ admitted: true })
     expect(f.rows().filter((row) => row.event === 'admitter-exited-while-held')).toHaveLength(1)
   })
+})
 
-  it('falls back to queue when the admitted row cannot be appended and releases with grace', async () => {
-    const f = fixture(); f.io.appendFileSync.mockImplementation(() => { throw new Error('disk full') })
-    const result = f.admit(REQUEST); f.child.answer('ADMITTED unrecorded\n')
-    expect(await result).toEqual({ admitted: false, reason: 'admitted journal write failed' })
-    expect(f.child.stdin.end).toHaveBeenCalledOnce(); expect(f.child.kill).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(10_000); expect(f.child.kill).toHaveBeenCalledWith('SIGTERM')
+describe('failed admission journal cancellation', () => {
+  it('cancels the hold and takes the queue when the admitted append fails', async () => {
+    const f = brokerFixture(false)
+    brokerDoubles.acquire.mockImplementation(() => new Promise(() => {}))
+    f.io.appendFileSync.mockImplementation(() => { throw new Error('disk full') })
+    f.socket.emit('data', Buffer.from(`${JSON.stringify(REQUEST)}\n`)); f.child.answer('ADMITTED unrecorded\n')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(brokerDoubles.acquire).toHaveBeenCalledOnce()
+    expect(f.write).not.toHaveBeenCalled()
+    expect(f.child.kill.mock.calls).toEqual([['SIGTERM']])
+    expect(f.child.stdin.end).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000); expect(f.child.kill).toHaveBeenCalledWith('SIGKILL')
+    expect(f.child.stdin.end).not.toHaveBeenCalled()
+    f.child.emit('exit', null, 'SIGKILL')
+    expect(f.child.stdin.end).toHaveBeenCalledOnce()
+    expect(f.child.kill.mock.invocationCallOrder[0]).toBeLessThan(f.child.stdin.end.mock.invocationCallOrder[0]!)
+    f.socket.emit('close')
   })
 })
 
 describe('light admitter journal identity', () => {
-  it('uses an append-only pid/start journal path per broker writer', () => {
+  it('uses an append-only pid/start/sequence journal path per broker writer', () => {
     const f = fixture()
     const first = createLightAdmissionJournal({ root: ROOT, label: 'one', deps: f.deps })
     vi.setSystemTime(2000)
     const second = createLightAdmissionJournal({ root: ROOT, label: 'two', deps: { ...f.deps, pid: 124 } })
     first('queued', { reason: 'busy' }); first('released'); second('queued')
     const calls = f.io.appendFileSync.mock.calls
-    expect(calls.map((call) => call[0])).toEqual([
-      join(ROOT, 'light-admission.d/123-1000.jsonl'), join(ROOT, 'light-admission.d/123-1000.jsonl'),
-      join(ROOT, 'light-admission.d/124-2000.jsonl'),
-    ])
+    expect(calls[0]?.[0]).toMatch(/[/\\]light-admission\.d[/\\]123-1000-\d+\.jsonl$/)
+    expect(calls[1]?.[0]).toBe(calls[0]?.[0])
+    expect(calls[2]?.[0]).toMatch(/[/\\]light-admission\.d[/\\]124-2000-\d+\.jsonl$/)
     expect(calls[0]?.[2]).toEqual({ flag: 'a', mode: 0o600 })
     expect(f.rows().map((row) => row.label)).toEqual(['one', 'one', 'two'])
   })
@@ -495,6 +626,40 @@ describe('light admitter journal failure latch', () => {
     expect(f.io.appendFileSync).toHaveBeenCalledOnce(); expect(stored).toBe('{"ts"')
   })
 
+})
+
+describe('process-wide light admitter journals', () => {
+  it('uses different sequence names for writers created in the same millisecond', () => {
+    const f = fixture()
+    const first = createLightAdmissionJournal({ root: ROOT, label: 'one', deps: f.deps })
+    const second = createLightAdmissionJournal({ root: ROOT, label: 'two', deps: f.deps })
+    first('queued'); second('queued')
+    const files = f.io.appendFileSync.mock.calls.map(([file]) => String(file))
+    expect(files[0]).toMatch(/[/\\]123-1000-\d+\.jsonl$/)
+    expect(files[1]).toMatch(/[/\\]123-1000-\d+\.jsonl$/)
+    expect(files[0]).not.toBe(files[1])
+  })
+
+  it('queues a second broker without spawning after a shared writer tears a row', async () => {
+    const f = brokerFixture(false)
+    const writer = createLightAdmitter({ root: ROOT, label: 'other', deps: f.deps })
+    let stored = ''
+    f.io.appendFileSync.mockImplementation((_file, row) => {
+      stored += String(row).slice(0, 5); throw new Error('disk full')
+    })
+    const pending = writer(REQUEST); f.child.answer('QUEUE busy\n'); await pending
+    expect(stored).toBe('{"ts"')
+    f.io.appendFileSync.mockImplementation((_file, row) => { stored += String(row) })
+    brokerDoubles.acquire.mockImplementation(() => new Promise(() => {}))
+    f.socket.emit('data', Buffer.from(`${JSON.stringify(REQUEST)}\n`)); await vi.advanceTimersByTimeAsync(0)
+    expect(brokerDoubles.acquire).toHaveBeenCalledOnce(); expect(f.write).not.toHaveBeenCalled()
+    expect(f.deps.spawn).toHaveBeenCalledOnce(); expect(f.io.appendFileSync).toHaveBeenCalledOnce()
+    expect(f.rows()).toEqual([]); expect(stored).toBe('{"ts"')
+    expect(f.deps.stderr).toHaveBeenCalledOnce()
+    const disabled = createLightAdmissionJournal({ root: ROOT, label: 'later', deps: f.deps })
+    expect(disabled('queued')).toBe(false); expect(f.deps.stderr).toHaveBeenCalledOnce()
+    f.child.emit('exit', 0, null); f.socket.emit('close')
+  })
 })
 
 describe('light admitter journal event failures', () => {

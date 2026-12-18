@@ -77,16 +77,21 @@ answer already read, the journal records `queued` with reason `cancelled`.
 If `ADMITTED` was already read, it records `admitted` followed by `released`
 with reason `cancelled`. Queue tracking is finished exactly once in either case.
 
-Each broker appends JSON objects to
-`<lock root>/light-admission.d/<pid>-<startMs>.jsonl`. Rows contain `ts`, `event`,
+Each writer appends JSON objects to its own
+`<lock root>/light-admission.d/<pid>-<startMs>-<seq>.jsonl`, where `seq` is a
+process-wide counter that separates writers created in the same millisecond.
+Rows contain `ts`, `event`,
 `label`, and applicable `id`, `reason`, `heldMs` or `exit` fields. Events are
 `admitted`, `queued`, `released`, `admitter-error`, `config-invalid` and
-`admitter-exited-while-held`. A failed `admitted` journal write releases the
-child and falls back to the queue: an unrecorded resource grant is never sent.
+`admitter-exited-while-held`. A failed `admitted` journal write cancels the
+child hold and falls back to the queue: TERM is sent immediately, stdin stays
+open until exit, and KILL follows after five seconds if needed. An unrecorded
+resource grant is never sent.
 The first failed append, for any event, disables the external light admitter
-for the rest of that broker's lifetime and writes one diagnostic. Later eligible
-requests use the queue without spawning a child, even if storage recovers.
-Repair journal storage and restart the broker to enable it again. This avoids
+for the rest of the process lifetime across all writers and writes one diagnostic
+per process. Later eligible requests use the queue without spawning a child,
+even if storage recovers or another broker is created in the same process.
+Repair journal storage and restart the broker process to enable it again. This avoids
 appending new admission evidence after a potentially torn journal row.
 
 ## Workload identity

@@ -75,13 +75,16 @@ async function startFixture() {
 
 // Grant order among queued requests is queue policy: a light request may pass an exclusive one.
 // Each grant is ended as it arrives; waiting for a fixed order would hold the next grant forever.
-async function drainGrants(clients: Record<string, Reply>): Promise<Record<string, string>> {
+async function drainGrants(root: string, clients: Record<string, Reply>): Promise<Record<string, string>> {
   let pending = Object.entries(clients).map(([name, client]) => ({
     name, grant: client.wait('granted ').then((line) => ({ name, line })) }))
   for (const entry of pending) entry.grant.catch(() => undefined)
   const grants: Record<string, string> = {}
   while (pending.length > 0) {
     const { name, line } = await Promise.race(pending.map((entry) => entry.grant))
+    const holder = readSuiteLock({ root }).holder
+    expect(holder).not.toBeNull()
+    expect(line).toBe(`granted ${holder.leaseId}`)
     grants[name] = line
     pending = pending.filter((entry) => entry.name !== name)
     const socket = clients[name]!.socket
@@ -103,7 +106,7 @@ async function checkQueueCases(f: Awaited<ReturnType<typeof startFixture>>) {
   expect(readSuiteLock({ root: f.root }).holder.leaseId).toBe(f.holder.holder.leaseId)
   for (const client of [full, offload, queued]) expect(client.buffered()).not.toMatch(/^granted /m)
   releaseSuiteLock(f.holder)
-  const grants = await drainGrants({ full, offload, queued })
+  const grants = await drainGrants(f.root, { full, offload, queued })
   expect(Object.keys(grants).sort()).toEqual(['full', 'offload', 'queued'])
   for (const line of Object.values(grants)) expect(line).toMatch(/^granted /)
   expect(grants.queued).not.toBe('granted resource-id')
@@ -116,7 +119,7 @@ async function waitForStdinEnd(root: string) {
   const watcher = watch(root)
   try {
     const signal = AbortSignal.timeout(15_000)
-    while (!existsSync(marker)) await once(watcher, 'change', { signal })
+    while (!existsSync(marker) || readFileSync(marker, 'utf8') !== 'ended') await once(watcher, 'change', { signal })
     expect(readFileSync(marker, 'utf8')).toBe('ended')
   } finally { watcher.close() }
 }
@@ -127,12 +130,14 @@ describe.skipIf(process.platform === 'win32')('external light admission broker p
     try {
       const light = f.connect({ argv: ['light'], light: true, waitS: 30 })
       expect(await light.wait('granted ')).toBe('granted resource-id')
+      expect(existsSync(join(f.root, 'light-stdin-ended'))).toBe(false)
       expect(readSuiteLock({ root: f.root }).holder.leaseId).toBe(f.holder.holder.leaseId)
       await checkQueueCases(f)
       const journalDir = join(f.root, 'light-admission.d')
       const rows = readdirSync(journalDir).flatMap((file) => readFileSync(join(journalDir, file), 'utf8').trim().split('\n').map((line) => JSON.parse(line)))
       expect(rows).toContainEqual(expect.objectContaining({ event: 'admitted', id: 'resource-id', label: 'protocol-fixture' }))
       expect(rows).toContainEqual(expect.objectContaining({ event: 'queued', reason: 'policy-busy' }))
+      expect(existsSync(join(f.root, 'light-stdin-ended'))).toBe(false)
       expect(f.server.releaseAll()).toBe(true)
       expect(readFileSync(join(journalDir, readdirSync(journalDir)[0]!), 'utf8')).toContain('"event":"released"')
       await waitForStdinEnd(f.root)
