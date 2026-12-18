@@ -2,15 +2,17 @@
 // with no disk, and neither falls back to the real thing when it has no answer.
 import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createFsFromVolume, Volume } from 'memfs'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-const TOOLKIT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const TOOLKIT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '../..'))
 const THIS_FILE = realpathSync(fileURLToPath(import.meta.url))
+// MSW's own reason when the 'error' strategy refuses to let an unhandled request through to the network.
+const UNHANDLED = /\[MSW\] Cannot bypass a request when using the "error" strategy for the "onUnhandledFrame" option/
 const server = setupServer(http.get('https://proof.invalid/greeting', () => HttpResponse.json({ greeting: 'canned' })))
 
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
@@ -21,8 +23,10 @@ describe('test-double packages resolve from this workspace', () => {
   // otherwise serve the test unnoticed.
   it('resolves msw and memfs from the toolkit node_modules', () => {
     const require = createRequire(import.meta.url)
+    const modules = join(TOOLKIT, 'node_modules')
     for (const name of ['msw', 'msw/node', 'memfs']) {
-      expect(realpathSync(require.resolve(name)).startsWith(`${TOOLKIT}${sep}node_modules${sep}`), name).toBe(true)
+      const inside = relative(modules, realpathSync(require.resolve(name)))
+      expect(inside !== '' && !inside.startsWith('..') && !isAbsolute(inside), `${name} -> ${inside}`).toBe(true)
     }
   })
 })
@@ -36,7 +40,7 @@ describe('msw proof', () => {
   it('fails an unhandled request with the msw error instead of reaching the network', async () => {
     const failure = await fetch('https://proof.invalid/unhandled').then(() => null, (error: unknown) => error)
     expect(failure).toBeInstanceOf(Error)
-    expect(String((failure as Error & { cause?: unknown }).cause ?? (failure as Error).message)).toMatch(/\[MSW\]/)
+    expect(String((failure as Error & { cause?: unknown }).cause ?? (failure as Error).message)).toMatch(UNHANDLED)
   })
 })
 
