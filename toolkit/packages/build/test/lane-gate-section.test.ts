@@ -26,6 +26,8 @@ async function runLauncher(binary: string, argv: string[], options: { encoding: 
   expect(argv[0]).toBe(launcher)
   expect(options.encoding).toBe('utf8')
   const host = activeHost
+  expect(host.process.cwd()).toBe(host.process.env.HOME)
+  expect(host.process.env.WT_LANE_HOST_STATE).toBe(join(host.process.cwd(), 'state'))
   host.output.stdout = ''; host.output.stderr = ''
   Object.assign(host.process.env, options.env)
   const status = await host.load('wt-lane.mjs').main!({ argv: argv.slice(1) })

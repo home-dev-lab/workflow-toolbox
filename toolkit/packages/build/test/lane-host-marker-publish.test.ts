@@ -37,6 +37,7 @@ function withEmptyMarker(f: ReturnType<typeof fixture>) {
 it('never leaves a marker without its path, nor a staging file, when the write is cut short', () => {
   const f = fixture()
   const cutShort = markerFs({ writeFileSync: (file: unknown) => {
+    expect(String(file)).toMatch(new RegExp(`^${f.marker().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.4242\\.`))
     writeFileSync(file as string, '', { flag: 'wx' })
     throw failure('ENOSPC')
   } })
@@ -49,6 +50,8 @@ it('keeps the marker a concurrent writer published first', () => {
   const f = fixture()
   const competitor = join(f.root, 'competitor')
   const linkSync = (from: unknown, to: unknown) => {
+    expect(to).toBe(f.marker())
+    expect(readFileSync(from as string, 'utf8')).toBe(`${realpathSync.native(f.worktree)}\n`)
     writeFileSync(to as string, `${competitor}\n`, { flag: 'wx' })
     return fs.linkSync(from as string, to as string)
   }
@@ -60,6 +63,7 @@ it('keeps a first writer\'s marker where the file system refuses hard links, wha
   const f = fixture()
   const competitor = join(f.root, 'competitor')
   const linkSync = (_from: unknown, to: unknown) => {
+    expect(to).toBe(f.marker())
     writeFileSync(to as string, `${competitor}\n`, { flag: 'wx' })
     throw failure('EISDIR')
   }

@@ -35,6 +35,8 @@ beforeEach(() => {
   installVirtualTime()
   const root = mkdtempSync(join(tmpdir(), 'lane-host-module-')); dirs.push(root)
   host = lanePrivateHost(root)
+  expect(host.process.cwd()).toBe(root)
+  expect(host.process.env).toEqual({ HOME: root, WT_LANE_HOST_STATE: join(root, 'state') })
   process.env = host.process.env
   host.cache.set(new URL('../../../../plugin/bin/lib/host/lane-launch-admission.mjs', import.meta.url).href,
     { withLaneLaunchAdmission: async (launch: (lease: unknown) => unknown) => launch({ trackWorker() {} }) })

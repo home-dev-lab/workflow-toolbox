@@ -409,6 +409,22 @@ describe('decision path authority', () => {
   })
 })
 
+it('publishes worker state only to the caller-owned state path', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lane-worker-writer-'))
+  const stateFile = join(root, 'state.json')
+  const writes: string[] = []
+  try {
+    const state = createLaneWorkerState({ runId: 'owned', state: 'running' }, stateFile, (file: string, value: unknown) => {
+      writes.push(file)
+      expect(file).toBe(stateFile)
+      writeFileSync(stateFile, JSON.stringify(value))
+    })
+    state.writeState({ state: 'exited', exit: 7 })
+    expect(writes).toEqual([stateFile])
+    expect(JSON.parse(readFileSync(stateFile, 'utf8'))).toEqual({ runId: 'owned', state: 'exited', exit: 7 })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 describe('deadline diagnostic failures', () => {
   it.each(['LANE_DECISION_NEEDED', 'LANE_EXTENDED'])('extends through a failing %s receipt without abandonment', async (kind) => {
     const workers = await diagnosticWorkers()

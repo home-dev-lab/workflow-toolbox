@@ -26,6 +26,7 @@ const spawnSync = (bin: string, args: string[], options: { env: Record<string, s
   expect(Object.keys(options.env).filter(key => key.startsWith('GIT_')).sort()).toEqual(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'])
   if (scripted.error) return { error: new Error('synthetic git unavailable') }
   const directory = args[1]!, pointer = join(directory, '.git')
+  expect(roots.some(root => directory.startsWith(`${root}/`))).toBe(true)
   if (!existsSync(pointer)) return { status: 128, stderr: 'fatal: not a git repository' }
   const linked = statSync(pointer).isFile()
   const gitdir = linked ? readFileSync(pointer, 'utf8').slice(8).trim() : pointer
