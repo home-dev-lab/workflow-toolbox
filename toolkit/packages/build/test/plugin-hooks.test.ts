@@ -986,6 +986,13 @@ describe('plugin agent observer pairings resolve to a sibling def', () => {
 // The evaluator's `os.tmpdir()` reads TMPDIR from the subprocess env, so an `os.tmpdir = ...` assignment
 // in the evaluated expression never reaches the hook: the test pins TMPDIR to the project root instead,
 // whatever the ambient TMPDIR is.
+interface HookHost { name: string, path: PathModule, platform: NodeJS.Platform, project: string, systemTemp: string, env: NodeJS.ProcessEnv }
+const [posix, win32] = pathModels.map((model) => model.path) as [PathModule, PathModule]
+const HOSTS: HookHost[] = [
+  { name: 'posix', path: posix, platform: 'linux', project: '/home/x/projects/wt-suite', systemTemp: '/tmp', env: {} },
+  { name: 'win32 with SystemRoot', path: win32, platform: 'win32', project: 'C:\\projects\\wt-suite', systemTemp: 'E:\\System\\Temp', env: { SystemRoot: 'E:\\System' } },
+  { name: 'win32 without SystemRoot', path: win32, platform: 'win32', project: 'C:\\projects\\wt-suite', systemTemp: 'C:\\Windows\\Temp', env: {} },
+]
 describe('wt-verifier-cli-guard-hook — safeTmpDir rejects a project-rooted os.tmpdir()', () => {
   // A plain `node` subprocess (not vite's module runner, which refuses to serve a dynamic
   // import outside its configured root) that imports the real hook file by its file:// URL
@@ -1009,13 +1016,6 @@ describe('wt-verifier-cli-guard-hook — safeTmpDir rejects a project-rooted os.
     if (res.status !== 0) throw new Error(`subprocess failed: ${res.stderr}`)
     return JSON.parse(res.stdout)
   }
-  interface HookHost { name: string, path: PathModule, platform: NodeJS.Platform, project: string, systemTemp: string, env: NodeJS.ProcessEnv }
-  const [posix, win32] = pathModels.map((model) => model.path) as [PathModule, PathModule]
-  const HOSTS: HookHost[] = [
-    { name: 'posix', path: posix, platform: 'linux', project: '/home/x/projects/wt-suite', systemTemp: '/tmp', env: {} },
-    { name: 'win32 with SystemRoot', path: win32, platform: 'win32', project: 'C:\\projects\\wt-suite', systemTemp: 'E:\\System\\Temp', env: { SystemRoot: 'E:\\System' } },
-    { name: 'win32 without SystemRoot', path: win32, platform: 'win32', project: 'C:\\projects\\wt-suite', systemTemp: 'C:\\Windows\\Temp', env: {} },
-  ]
 
   it.each(HOSTS)('looksLikeProjectDir: true when candidate === cwd, or is an ancestor of cwd ($name)', (host) => {
     const parent = host.project

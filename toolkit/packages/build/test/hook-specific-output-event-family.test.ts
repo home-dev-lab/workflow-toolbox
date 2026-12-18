@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { scanPlugin, scanSource, type Justifications } from './helpers/hook-output-scan.js'
 import { scanManifest } from './helpers/hook-output-manifest.js'
-import { eventRole, isSkillManifest, proofUrl, serializedHook } from './helpers/tc-cp-1-runtime.js'
+import { eventRole, isAdoptInstaller, isSkillManifest, proofUrl, serializedHook } from './helpers/tc-cp-1-runtime.js'
 import { pathModels } from './helpers/windows-path-model.js'
 
 const PLUGIN = fileURLToPath(new URL('../../../../plugin', import.meta.url))
@@ -90,6 +90,13 @@ it.each(pathModels)('the SDK role fixture recognises a skill manifest spelled fo
   const skills = model.path.join(model.path.resolve('/checkout'), 'plugin', 'skills', 'changelog')
   expect(isSkillManifest(model.path.join(skills, 'SKILL.md'))).toBe(true)
   expect(isSkillManifest(model.path.join(skills, 'NOT-SKILL.md'))).toBe(false)
+})
+// The adopt-check hook spawns the installer by its checkout path; Windows CI: the fake spawn refused a backslash
+// path, the hook failed open with no output, and the proof read "Unexpected end of JSON input".
+it.each(pathModels)('the adopt-check spawn fixture recognises the installer spelled for $name', (model) => {
+  const scripts = model.path.join(model.path.resolve('/checkout'), 'plugin', 'skills', 'adopt', 'scripts')
+  expect(isAdoptInstaller(model.path.join(scripts, 'install.mjs'))).toBe(true)
+  expect(isAdoptInstaller(model.path.join(scripts, 'uninstall.mjs'))).toBe(false)
 })
 
 const RULE_DECISIONS: Array<Record<string, unknown> | undefined> = [undefined, {}, { hookEventName: undefined }, { hookEventName: 'PostToolUse', permissionDecision: 'deny' }]

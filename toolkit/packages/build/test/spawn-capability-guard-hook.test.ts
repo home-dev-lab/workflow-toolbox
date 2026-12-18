@@ -642,11 +642,6 @@ describe('wt-spawn-capability-guard-hook', () => {
     })
   })
 
-  it.each(pathModels)('reads shipped plugin files from the checkout when spelled for $name', (model) => {
-    expect(fromCheckout(model.path.join(model.path.resolve('/checkout'), 'plugin', 'agents', 'opencode-envelope.md'))).toBe(true)
-    expect(fromCheckout(model.path.join(model.path.resolve('/fixture'), 'project', '.claude', 'agents', 'typed.md'))).toBe(false)
-  })
-
   // A hook that is not registered never runs, and its passing unit tests then prove nothing about
   // the shipped product — the wiring is part of the behavior.
   it('is registered as a PreToolUse hook on Agent in the plugin manifest', () => {
@@ -657,5 +652,12 @@ describe('wt-spawn-capability-guard-hook', () => {
       .flatMap((e: { hooks?: { command?: string }[] }) => e.hooks ?? [])
       .some((h: { command?: string }) => h.command?.includes('wt-spawn-capability-guard-hook.mjs'))
     expect(wired).toBe(true)
+  })
+})
+
+describe('spawn-capability fixture reads', () => {
+  it.each(pathModels)('reads shipped plugin files from the checkout when spelled for $name', (model) => {
+    expect(fromCheckout(model.path.join(model.path.resolve('/checkout'), 'plugin', 'agents', 'opencode-envelope.md'))).toBe(true)
+    expect(fromCheckout(model.path.join(model.path.resolve('/fixture'), 'project', '.claude', 'agents', 'typed.md'))).toBe(false)
   })
 })

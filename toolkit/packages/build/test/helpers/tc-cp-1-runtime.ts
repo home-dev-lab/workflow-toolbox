@@ -47,7 +47,8 @@ export function serializedHook(script: string, input?: unknown) {
   const host = hookSandbox()
   const spawnSync = (command: string, args: string[], options: { encoding: string; timeout: number; cwd: string }) => {
     expect(command).toBe('/runtime/node')
-    expect(args).toEqual([expect.stringMatching(/\/skills\/adopt\/scripts\/install\.mjs$/), '--check', '--set', expect.stringMatching(/^(rules|agents|scripts)$/), '--dir', expect.any(String)])
+    expect(isAdoptInstaller(args[0]!), args[0]).toBe(true)
+    expect(args.slice(1)).toEqual(['--check', '--set', expect.stringMatching(/^(rules|agents|scripts)$/), '--dir', expect.any(String)])
     expect(options).toMatchObject({ encoding: 'utf8', timeout: 5_000 })
     return { status: 0, stdout: '  fixture.md: ABSENT\n', stderr: '' }
   }
@@ -70,6 +71,11 @@ interface ProofPaths { path: { resolve: (...parts: string[]) => string }, pathTo
 /** The proof module's URL: an absolute file of the host, so `fileURLToPath` accepts it on every OS (a drive on Windows). */
 export function proofUrl(host: ProofPaths = { path, pathToFileURL }) {
   return host.pathToFileURL(host.path.resolve('/fixture/proof.mjs'))
+}
+
+/** The adopt installer's path, in either separator: the hook spawns it by the checkout path in the host's own spelling. */
+export function isAdoptInstaller(file: string) {
+  return /[\\/]skills[\\/]adopt[\\/]scripts[\\/]install\.mjs$/.test(file)
 }
 
 /** A skill manifest path, in either separator: the role reads them from the checkout with the host's own spelling. */
