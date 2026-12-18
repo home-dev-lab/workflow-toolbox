@@ -63,7 +63,7 @@ describe('external model environment value filtering', () => {
 
 describe('external model environment value filtering', () => {
   it.each([
-    ['HTTPS_PROXY', `http://user:pass${AT}proxy.corp:3128`, undefined, 'user:pass', 'url-userinfo'],
+    ['HTTPS_PROXY', `http://user:pass${AT}proxy.invalid:3128`, undefined, 'user:pass', 'url-userinfo'],
     ['OPENAI_BASE_URL', `https://tok${AT}gateway.example/v1`, undefined, 'tok', 'url-userinfo'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?api_key=abc123', undefined, 'abc123', 'url-token-parameter'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?sig=abc&se=2026', undefined, 'abc', 'url-token-parameter'],
@@ -189,7 +189,7 @@ describe('external model environment value filtering', () => {
     ['OPENAI_BASE_URL', 'https://gw.example/v1?private_key=abc', undefined, 'abc', 'url-token-parameter'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?pass=abc', undefined, 'abc', 'url-token-parameter'],
     ['OPENAI_BASE_URL', 'https://gw.example/v1?api%5Fkey=abc', undefined, 'abc', 'url-token-parameter'],
-    ['HTTPS_PROXY', `alice:S3cret${AT}proxy.corp:3128`, undefined, 'S3cret', 'url-userinfo'],
+    ['HTTPS_PROXY', `alice:S3cret${AT}proxy.invalid:3128`, undefined, 'S3cret', 'url-userinfo'],
     ['https_proxy', `tok${AT}proxy:3128`, undefined, `tok${AT}`, 'url-userinfo'],
     ['OPENAI_BASE_URL', `HTTPS://u:p${AT}h`, undefined, 'u:p', 'url-userinfo'],
     ['OPENAI_BASE_URL', `http://u:p${AT}[::1]:8080`, undefined, 'u:p', 'url-userinfo'],
@@ -271,7 +271,7 @@ describe('external model environment value filtering', () => {
 
   it('checks values on win32 with the same rules', () => {
     const warnings: string[] = []
-    const child = externalModelEnv({ Https_Proxy: `alice:S3cret${AT}proxy.corp:3128`, Path: 'C:\\bin' }, [], 'win32', { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv({ Https_Proxy: `alice:S3cret${AT}proxy.invalid:3128`, Path: 'C:\\bin' }, [], 'win32', { warn: (message: string) => warnings.push(message) })
 
     expect(child).toEqual({ Path: 'C:\\bin' })
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused Https_Proxy (url-userinfo); its value is not passed'])

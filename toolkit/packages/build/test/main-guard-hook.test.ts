@@ -23,7 +23,7 @@ const branches = new Map<string, string>()
 const sealedPluginCliEnv = (_root: string, env: Record<string, string | undefined>) => env
 const FAKE_GIT_EMAIL = ['t', ['t', 'co'].join('.')].join('@')
 const FAKE_PUSH_TOKEN = ['ghp', ['s3cr3t', 'T0ken', 'Value'].join('')].join('_')
-const FAKE_PUSH_URL = `https://${[['user', FAKE_PUSH_TOKEN].join(':'), 'github.com'].join('@')}/o/r`
+const FAKE_PUSH_URL = `https://${[['user', FAKE_PUSH_TOKEN].join(':'), 'git.example'].join('@')}/o/r`
 
 function runHook(file: string, input: unknown, env: Record<string, string | undefined> = {}, _args: string[] = [], modules = {}) {
   expect(_args).toEqual([])
@@ -545,7 +545,7 @@ describe('wt-main-guard-hook — scope', () => {
     const refusal = refusalOf(run('git push origin --delete mine'))
     expect(refusal).toContain('names a different command')
     expect(refusal).not.toContain(FAKE_PUSH_TOKEN)
-    expect(refusal).not.toContain('github.com/o/r')
+    expect(refusal).not.toContain('git.example/o/r')
   })
 
   it('names an allowance already spent by another tool call without asserting its removal', () => {
