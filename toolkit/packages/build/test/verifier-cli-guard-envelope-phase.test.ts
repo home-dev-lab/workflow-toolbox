@@ -1,4 +1,4 @@
-// verifier-cli-guard-envelope-phase.test.ts — behaviour lock for card #1839472753.
+// Private filesystem fixtures lock envelope call-node phase inheritance.
 //
 // The defect: a batch envelope's call nodes (`agent-<parent>-lane-<key>.meta.json`, written by
 // handleEnvelopeBatch in plugin/bin/wt-verifier-cli-guard-hook.mjs) carried no `phaseIndex`, so
@@ -12,8 +12,8 @@
 // event all mean the node gets no `phaseIndex` key at all (never a default or a zero: a wrong
 // phase asserts a false grouping, which is worse than a visible absence).
 //
-// Deliberately NOT routed through the existing SCRIPTED_PHASELESS mechanism (card
-// #1837322838265038619) — that bucket exists for stages phaseless BY DESIGN (a scripted pipeline
+// Deliberately NOT routed through the existing SCRIPTED_PHASELESS mechanism —
+// that bucket exists for stages phaseless BY DESIGN (a scripted pipeline
 // stage with no phase to belong to). An envelope's call nodes DO have a phase: their parent's. See
 // the "trap" section of the card brief.
 
@@ -65,7 +65,7 @@ afterEach(() => {
 })
 
 function mkRoot(tag: string): string {
-  const r = mkdtempSync(join(tmpdir(), `wt-envelope-phase-${tag}-`))
+  const r = mkdtempSync(join(hostRoot, `wt-envelope-phase-${tag}-`))
   roots.push(r)
   return r
 }
@@ -191,11 +191,16 @@ function laneIdFromMetaFilename(name: string): string {
 
 /** Both turns (`type: 'user'` then `type: 'assistant'`) of one lane's own transcript, parsed. */
 function readLaneTurns(runDir: string, laneId: string): { user: { timestamp: string }; assistant: { timestamp: string } } {
+  expect(runDir.startsWith(`${hostRoot}/`)).toBe(true)
   const lines = readFileSync(join(runDir, `agent-${laneId}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
   const user = lines.find((l) => l.type === 'user')
   const assistant = lines.find((l) => l.type === 'assistant')
   return { user, assistant }
 }
+
+it('expands the omitted home through the isolated OS adapter', () => {
+  expect(streamFilePathFromCommand('STREAMFILE="$HOME/answer.jsonl"\nopencode run > "$STREAMFILE"')).toBe(join(hostRoot, 'answer.jsonl'))
+})
 
 describe('handleEnvelopeBatch (via handlePostToolUse) — call nodes inherit the parent’s phase', () => {
   it('every call node carries the SAME phaseIndex as the envelope that made it', () => {

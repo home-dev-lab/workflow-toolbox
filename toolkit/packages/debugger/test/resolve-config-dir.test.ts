@@ -1,6 +1,6 @@
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findJournalByTaskId, listRuns, resolveConfigDir, resolveDir } from '../src/source.js'
 
@@ -62,7 +62,7 @@ describe('resolveConfigDir', () => {
   })
 
   it('absolutizes a relative CLAUDE_CONFIG_DIR against the cwd', () => {
-    expect(resolveConfigDir({ CLAUDE_CONFIG_DIR: 'rel/config' })).toBe(resolve('rel/config'))
+    expect(resolveConfigDir({ CLAUDE_CONFIG_DIR: 'rel/config' })).toBe(join(tmp, 'rel/config'))
   })
 
   it('normalizes a trailing slash', () => {
@@ -76,7 +76,7 @@ describe('resolveConfigDir', () => {
     const link = join(tmp, 'link-config')
     mkdirSync(real)
     symlinkSync(real, link)
-    expect(resolveConfigDir({ CLAUDE_CONFIG_DIR: link })).toBe(resolveConfigDir({ CLAUDE_CONFIG_DIR: real }))
+    expect(resolveConfigDir({ CLAUDE_CONFIG_DIR: link })).toBe(real)
   })
 
   it('keeps the absolutized path when the dir does not exist (no throw)', () => {
@@ -94,7 +94,7 @@ describe('resolveConfigDir', () => {
 // resolveConfigDir's own suite exercise the SAME underlying logic, never two copies.
 describe('resolveDir', () => {
   it('absolutizes a relative path against the cwd', () => {
-    expect(resolveDir('rel/config')).toBe(resolve('rel/config'))
+    expect(resolveDir('rel/config')).toBe(join(tmp, 'rel/config'))
   })
 
   it('normalizes a trailing slash', () => {
@@ -108,7 +108,7 @@ describe('resolveDir', () => {
     const link = join(tmp, 'link-config')
     mkdirSync(real)
     symlinkSync(real, link)
-    expect(resolveDir(link)).toBe(resolveDir(real))
+    expect(resolveDir(link)).toBe(real)
   })
 
   it('keeps the absolutized path when the dir does not exist (no throw)', () => {
@@ -119,8 +119,13 @@ describe('resolveDir', () => {
   it('resolveConfigDir(CLAUDE_CONFIG_DIR) is exactly resolveDir applied to that same path — one shared canonicalization core', () => {
     const dir = join(tmp, 'claude-work')
     mkdirSync(dir)
-    expect(resolveConfigDir({ CLAUDE_CONFIG_DIR: dir })).toBe(resolveDir(dir))
+    expect(resolveConfigDir({ CLAUDE_CONFIG_DIR: dir })).toBe(dir)
   })
+})
+
+it.each([undefined, '', 'selected'])('keeps the omitted env binding observable: %j', (override) => {
+  vi.stubGlobal('process', { env: { CLAUDE_CONFIG_DIR: override }, cwd: () => tmp })
+  expect(resolveConfigDir()).toBe(join(tmp, override ? 'selected' : '.claude'))
 })
 
 it('uses the injected cwd and canonical target with independent expectations', () => {

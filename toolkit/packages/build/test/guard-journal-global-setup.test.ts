@@ -357,3 +357,26 @@ describe('guard-journal-isolation.global-setup: watchedJournalDirs is the union 
     ])
   })
 })
+
+describe('backstop production defaults on a private host', () => {
+  it('runs the public global-setup wrapper with default dirs, homes, and env', () => {
+    const dir = freshJournalDir()
+    process.env.CI = 'true'
+    const entry = runtime.load(new URL('../../../test-support/guard-journal-isolation.global-setup.ts', import.meta.url)) as typeof Backstop
+    const teardown = entry.default()
+    simulateGrowth(dir)
+    expect(() => teardown()).toThrow(/GUARD JOURNAL CHANGED/)
+    expect(watchedJournalDirs()).toContain(join(isolatedHome, '.local', 'state', 'wt-guard-journal'))
+  })
+
+  it.each([undefined, '', '0', 'false', 'FALSE', '1', 'true'])('classifies the CI signal %j', (value) => {
+    const dir = freshJournalDir()
+    process.env.CI = value
+    delete process.env.WT_GUARD_JOURNAL_ISOLATION_STRICT
+    const teardown = setup()
+    simulateGrowth(dir)
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    if (value === '1' || value === 'true') expect(teardown).toThrow(/GUARD JOURNAL CHANGED/)
+    else { expect(teardown).not.toThrow(); expect(warning).toHaveBeenCalledOnce() }
+  })
+})
