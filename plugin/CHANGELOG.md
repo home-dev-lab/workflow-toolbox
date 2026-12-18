@@ -11,6 +11,14 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   timed out, was killed or exited non-zero: only a clean exit with status 0 confirms a work tree,
   and the failure prints the usual "not inside a git work tree" remedy.
 
+### Added
+
+- Lane suite-lock brokers support an optional external light admitter with a
+  versioned stdin/stdout protocol, bounded resource holds and per-broker journals;
+  missing configuration and non-admissions retain the existing queue path. A
+  failed journal append disables the light admitter for the rest of the process,
+  and a cancelled pending admission sends the admitter process TERM, then KILL.
+
 ## [0.206.0] - 2026-12-15
 
 ### Added
