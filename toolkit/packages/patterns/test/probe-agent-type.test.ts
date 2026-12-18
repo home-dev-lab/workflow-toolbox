@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest'
 import { FakeRuntime, parseDigest } from '@workflow-toolbox/runtime'
 import { probeAgentType, LOCAL_AGENT_PROBE_PROMPT } from '../src/probe-agent-type.js'
 
+// File-backed replies read only the per-case mkdtemp envelope; agent calls use FakeRuntime.
 // ---------------------------------------------------------------------------
 // Config validation
 // ---------------------------------------------------------------------------

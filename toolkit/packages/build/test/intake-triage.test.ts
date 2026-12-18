@@ -8,8 +8,8 @@ import { moduleSandbox } from './helpers/module-sandbox.js'
 import { inspectCard, renderRoute, triageCards } from '../../../../plugin/bin/lib/intake-triage-core.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const TEMPLATE = `${REPO_ROOT}/plugin/agent-templates/pilot-orchestrator.md`
-const MIRROR_TEMPLATE = `${REPO_ROOT}/plugin/launch-agents/agents/pilot-orchestrator.md`
+const TEMPLATE = new URL('../../../../plugin/agent-templates/pilot-orchestrator.md', import.meta.url)
+const MIRROR_TEMPLATE = new URL('../../../../plugin/launch-agents/agents/pilot-orchestrator.md', import.meta.url)
 const CLI = `${REPO_ROOT}/plugin/bin/wt-intake-triage.mjs`
 const CLI_FIXTURE = join(REPO_ROOT, 'toolkit/packages/build/test/fixtures/intake-triage/cards.json')
 

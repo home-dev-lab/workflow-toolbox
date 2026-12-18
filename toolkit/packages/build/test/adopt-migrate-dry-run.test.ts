@@ -12,13 +12,12 @@
 // duplicate (a locally-edited copy left at the root while a fresh one would land at the
 // new default location).
 
-import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readdirSync, readFileSync, symlinkSync, chmodSync, lstatSync, readlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { privateAdoptCli, privateAdoptEnv } from './helpers/private-adopt-cli.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')
@@ -34,7 +33,7 @@ function mkDir(): string {
   return r
 }
 function run(args: string[]): { out: string; status: number | null } {
-  const res = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: sealedPluginCliEnv(mkDir()) })
+  const res = privateAdoptCli(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: privateAdoptEnv(mkDir()) })
   return { out: (res.stdout ?? '') + (res.stderr ?? ''), status: res.status }
 }
 
@@ -45,8 +44,8 @@ function run(args: string[]): { out: string; status: number | null } {
  *  discipline). */
 function writeCleanFlatCopy(claudeDir: string): void {
   const scratch = mkDir()
-  const res = spawnSync(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--dir', join(scratch, 'wt')], {
-    encoding: 'utf8', env: sealedPluginCliEnv(scratch),
+  const res = privateAdoptCli(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--dir', join(scratch, 'wt')], {
+    encoding: 'utf8', env: privateAdoptEnv(scratch),
   })
   if (res.status !== 0) throw new Error(`fixture setup failed: ${res.stdout}${res.stderr}`)
   const body = readFileSync(join(scratch, 'wt', RULE), 'utf8')
