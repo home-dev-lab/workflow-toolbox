@@ -1,4 +1,7 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { spawnSync as spawnIntegration } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
+// @ts-expect-error isolated JavaScript entry loader
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,7 +35,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'wt-duplicate-pilot-'))
   for (const name of ['home', 'live', 'registry', 'journal', 'config']) mkdirSync(join(root, name))
   env = {
-    ...process.env, HOME: join(root, 'home'), USERPROFILE: join(root, 'home'),
+    HOME: join(root, 'home'), USERPROFILE: join(root, 'home'),
     CLAUDE_CONFIG_DIR: join(root, 'config'), CLAUDE_PLUGIN_DATA: '', WT_GUARD_MODE: 'enforce',
     WT_LIVENESS_DIR: join(root, 'live'), WT_OUTBOUND_GUARD_DIR: join(root, 'registry'),
     WT_GUARD_JOURNAL_DIR: join(root, 'journal'), WT_GUARD_JOURNAL_TEST_ORIGIN: '1',
@@ -46,6 +49,22 @@ afterEach(() => rmSync(root, { recursive: true, force: true }))
 // child wait, so the special-file tests bound the hook themselves. A healthy hook returns in well
 // under a second; the bound only turns a hang into a failure.
 const HANG_BOUND_MS = 30_000
+function spawnSync(command: string, args: string[], options: Record<string, unknown> = {}): { status: number | null; stdout: string; stderr: string; error?: Error } {
+  if (command === 'mkfifo' || readdirSync(join(root, 'registry')).some(name => fs.lstatSync(join(root, 'registry', name)).isFIFO())) {
+    // Every consumer supplies utf8; mkfifo has no output on success.
+    return spawnIntegration(command, args, options) as unknown as { status: number | null; stdout: string; stderr: string; error?: Error }
+  }
+  expect(command).toBe(process.execPath)
+  expect(args[0]).toMatch(/\/wt-(duplicate-pilot-guard-hook|outbound-guard-hook|spawn-registry-scan)\.mjs$/)
+  const result = executeEntry(args[0]!, args.slice(1), String(options.input ?? ''))
+  return result
+}
+
+function executeEntry(entry: string, args: string[], input: string): { status: number; stdout: string; stderr: string } {
+  return runPlugin(entry, { args, input, env, fs, realFilesystem: true, cwd: root,
+    now: 1_791_028_800_000 })
+}
+
 function run(script: string, payload: unknown = '', args: string[] = []) {
   const r = spawnSync(process.execPath, [script, ...args], {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload), encoding: 'utf8', env,

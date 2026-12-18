@@ -21,6 +21,40 @@ const roots: string[] = []
 beforeEach(() => { privateHome = mkdtempSync(path.join(os.tmpdir(), 'wt-skill-config-')); roots.push(privateHome) })
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
+it.each([undefined, '', 'one'])('uses the isolated default environment for a skill override %j', (value) => {
+  const env = value === undefined ? {} : { WT_LANE_SKILLS: value }
+  const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => privateHome } },
+    { process: { env }, console })
+  const api = sandbox.load(fileURLToPath(new URL('../../../../plugin/bin/lib/lane-skill-allowlist.mjs', import.meta.url))) as typeof Allowlist
+  expect(api.resolveLaneSkillAllowlist()).toEqual({ allowed: value ? ['one'] : [], refusals: [] })
+})
+
+it('uses the private default home and environment when materialising skills', () => {
+  const lane = path.join(privateHome, 'lane')
+  const source = path.join(privateHome, '.claude', 'skills', 'one')
+  mkdirSync(source, { recursive: true })
+  writeFileSync(path.join(source, 'SKILL.md'), '---\nname: one\ndescription: private default home\n---\n')
+  const result = materialiseAllowedSkills({ names: ['one'], laneDir: lane })
+  expect(result.materialised).toEqual(['one'])
+  expect(result.failures).toEqual([])
+  expect(readFileSync(path.join(lane, '.lane', 'opencode-skills', 'one', 'SKILL.md'), 'utf8'))
+    .toBe('---\nname: one\ndescription: private default home\n---\n')
+})
+
+it.each([undefined, '', 'configured'])('keeps the CLAUDE_CONFIG_DIR || private-home fallback for %j', (override) => {
+  const lane = path.join(privateHome, 'lane')
+  const config = override ? path.join(privateHome, override) : path.join(privateHome, '.claude')
+  const source = path.join(config, 'skills', 'one')
+  mkdirSync(source, { recursive: true })
+  writeFileSync(path.join(source, 'SKILL.md'), '---\nname: one\ndescription: selected config\n---\n')
+  const env = override === undefined ? {} : { CLAUDE_CONFIG_DIR: override ? config : '' }
+  const result = materialiseAllowedSkills({ names: ['one'], laneDir: lane, env })
+  expect(result.materialised).toEqual(['one'])
+  expect(result.failures).toEqual([])
+  expect(readFileSync(path.join(lane, '.lane', 'opencode-skills', 'one', 'SKILL.md'), 'utf8'))
+    .toBe('---\nname: one\ndescription: selected config\n---\n')
+})
+
 describe('lane skill allow-list', () => {
   it('parses deterministically and preserves empty-config identity', () => {
     expect(resolveLaneSkillAllowlist({ env: {} })).toEqual({ allowed: [], refusals: [] })

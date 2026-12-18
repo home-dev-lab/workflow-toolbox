@@ -2,9 +2,15 @@ import { appendFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const lib = new URL('../../../../plugin/bin/lib/', import.meta.url).href
-const { readLinuxIdleProcProcesses: readLinuxProcProcesses } = await import(new URL('host/linux.mjs', lib).href)
+const process = { pid: 4242, platform: globalThis.process.platform }
+const linux = moduleSandbox({ 'node:fs': fs }, { process, console })
+// @ts-expect-error standalone JavaScript module has no declarations
+const { readLinuxIdleProcProcesses: readLinuxProcProcesses } = linux.load(fileURLToPath(new URL('host/linux.mjs', lib))) as typeof import('../../../../plugin/bin/lib/host/linux.mjs')
 const { createIdleWatch } = await import(new URL('host/lane-idle-worker.mjs', lib).href)
 const { createLaneDeadline } = await import(new URL('host/lane-deadline-worker.mjs', lib).href)
 const { latestWorktreeWrite } = await import(new URL('lane-supervisor-core.mjs', lib).href)

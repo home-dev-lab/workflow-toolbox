@@ -1,4 +1,5 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import * as fs from 'node:fs'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -70,11 +71,10 @@ const hookEntry = (event = 'SessionStart') => ({ [event]: [{ hooks: [{ type: 'co
 // there when the session later changes directory; the payload's cwd follows the directory.
 function run(configDir: string, pluginRoot: string | undefined, root: string, pluginId?: string,
   { hook = HOOK, event = 'SessionStart' as string | null, cwd = projectOf(root), projectDir = projectOf(root) as string | undefined } = {}) {
-  return spawnSync(process.execPath, [hook], {
+  return runEntry(hook, root, {
     input: JSON.stringify({ ...(event ? { hook_event_name: event } : {}), session_id: 'session-double', cwd }),
     encoding: 'utf8',
     env: {
-      ...process.env,
       CLAUDE_CONFIG_DIR: configDir,
       CLAUDE_PROJECT_DIR: projectDir,
       CLAUDE_PLUGIN_ROOT: pluginRoot,
@@ -83,6 +83,25 @@ function run(configDir: string, pluginRoot: string | undefined, root: string, pl
       WT_OUTBOUND_GUARD_DIR: join(root, 'outbound'),
     },
   })
+}
+
+function runEntry(hook: string, root: string, options: Record<string, unknown>) {
+  let stdout = '', stderr = ''
+  const exit = (status: number) => { expect(status).toBe(0); throw exit }
+  const spawnSync = (command: string, args: string[], settings: unknown) => {
+    expect(command).toBe('/fixture/node')
+    expect(args).toEqual([join(hook, '../wt-spawn-registry-scan.mjs'), '--session', 'session-double', '--quiet-min', '20'])
+    expect(settings).toEqual({ encoding: 'utf8', timeout: 10_000 })
+    return { status: 2, stdout: '', stderr: '' }
+  }
+  try {
+    moduleSandbox({ 'node:fs': { ...fs,
+      readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => file === 0 ? options.input : fs.readFileSync(file, encoding) },
+    'node:os': { homedir: () => root }, 'node:child_process': { spawnSync } }, {
+    process: { env: options.env, argv: ['/fixture/node', hook], execPath: '/fixture/node', cwd: () => root,
+      stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } }, exit } }).load(hook)
+  } catch (error) { if (error !== exit) throw error }
+  return { status: 0, stdout, stderr }
 }
 
 describe('SessionStart plugin-root state', () => {
@@ -438,13 +457,24 @@ function expansionEvidence() {
       enabledPlugins: { [KEY]: true },
       hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `echo ${'${'.repeat(200_000)}` }] }] },
     })
-    const started = performance.now()
     const result = run(configDir, undefined, root, undefined, { event: null })
-    // A quadratic scan of this input takes tens of seconds; a linear one well under a second.
-    expect(performance.now() - started).toBeLessThan(5_000)
+    expectExpansionWorkBound()
     expect(result.status).toBe(0)
     expect(result.stdout).not.toContain('DUPLICATE HOOK REGISTRATION')
   })
+}
+
+function expectExpansionWorkBound() {
+  const text = `echo ${'${'.repeat(200_000)}`
+  let operations = 0
+  const counted = new Proxy(new String(text), { get: (_target, key) => {
+    operations++
+    const value = Reflect.get(Object(text), key)
+    return typeof value === 'function' ? value.bind(text) : value
+  } })
+  expect(settingsHookScripts(counted as unknown as string)).toEqual([])
+  expect(operations).toBeGreaterThan(200_000)
+  expect(operations).toBeLessThan(text.length * 10)
 }
 
 function installedEvidence() {

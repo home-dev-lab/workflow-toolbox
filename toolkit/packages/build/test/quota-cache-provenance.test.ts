@@ -10,13 +10,27 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { readQuotaCache, writeQuotaCacheAtomic, quotaCachePathFor, defaultQuotaCachePath } from '../../../../plugin/bin/lib/quota-cache.mjs'
+import { afterEach, describe, expect, it } from 'vitest'
+// @ts-expect-error shared runtime fixture has no declaration
+import { fixedDate } from '../../../test-support/in-process-plugin.mjs'
+import * as fs from 'node:fs'
+import * as promises from 'node:fs/promises'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+
+const Date = fixedDate(1_800_000_000_000)
+
+const { readQuotaCache, writeQuotaCacheAtomic, quotaCachePathFor, defaultQuotaCachePath } = moduleSandbox({
+  'node:fs': fs, 'node:fs/promises': promises,
+  'node:crypto': { randomUUID: () => 'fixture-cache-id' },
+  'node:os': { homedir: () => '/fixture/home' },
+}, { process: { env: {}, platform: 'linux', pid: 41 }, Date }).load(new URL('../../../../plugin/bin/lib/quota-cache.mjs', import.meta.url)) as {
+  readQuotaCache: (file: string, ttl?: number, config?: string, account?: string) => Promise<{ data: Record<string, unknown>, at: number, fresh: boolean } | null>
+  writeQuotaCacheAtomic: (file: string, data: unknown, config?: string, account?: string) => Promise<void>
+  quotaCachePathFor: (config: string, key: unknown) => string
+  defaultQuotaCachePath: (config?: string) => string
+}
 
 const roots: string[] = []
-beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_800_000_000_000) })
-afterEach(() => vi.useRealTimers())
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -34,9 +48,22 @@ function writeRawCache(cachePath: string, at: number, data: unknown) {
 const OWN_CONFIG_DIR = '/home/example/.claude'
 const FOREIGN_CONFIG_DIR = '/fake'
 
+it('resolves an omitted config directory through the isolated home default', () => {
+  expect(defaultQuotaCachePath()).toBe('/fixture/home/.claude/.quota-cache.json')
+})
+
+it.each([[-1, false], [0, true], [299_999, true], [300_000, false], [300_001, false]] as const)('retains the complete cache envelope at age %s', async (age, fresh) => {
+  const file = join(mkRoot(), '.quota-cache.json')
+  writeRawCache(file, 1_800_000_000_000 - age, { configDir: OWN_CONFIG_DIR, five_hour: { pct: 44 } })
+  expect(await readQuotaCache(file, undefined, OWN_CONFIG_DIR)).toEqual({
+    at: 1_800_000_000_000 - age, fresh,
+    data: { configDir: OWN_CONFIG_DIR, five_hour: { pct: 44 } },
+  })
+})
+
 describe('account-key cache provenance', () => {
   it('names login and token files compatibly', () => {
-    expect(quotaCachePathFor(OWN_CONFIG_DIR, 'login')).toBe(defaultQuotaCachePath(OWN_CONFIG_DIR))
+    expect(quotaCachePathFor(OWN_CONFIG_DIR, 'login')).toBe(join(OWN_CONFIG_DIR, '.quota-cache.json'))
     expect(quotaCachePathFor(OWN_CONFIG_DIR, 'token-abc123abc123')).toBe(join(OWN_CONFIG_DIR, '.quota-cache.token-abc123abc123.json'))
   })
   it.each(['../escape', '.', '..', 'bad:key', '', 'a'.repeat(65), null, 12])('refuses unsafe key %s', (key) => {

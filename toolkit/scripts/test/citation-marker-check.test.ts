@@ -1,13 +1,11 @@
-import { execFileSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   checkCitationMarkers,
   formatCitationSweepReport,
   REPO_PROSE_TREES,
-  sha256,
   sweepCitationMarkers,
 } from '../citation-marker-check.ts'
 
@@ -15,6 +13,49 @@ const REPO_ROOT = resolve(import.meta.dirname, '../../..')
 const FIXTURES_ROOT = resolve(import.meta.dirname, 'fixtures/citation-marker-check')
 
 const tempDirs: string[] = []
+const git = vi.hoisted(() => ({ run: vi.fn() }))
+vi.mock('node:child_process', () => ({ execFileSync: git.run }))
+const branches = new Map<string, Record<string, string>>()
+
+beforeEach(() => {
+  branches.clear()
+  git.run.mockReset()
+  git.run.mockImplementation((binary: string, args: string[], options: unknown) => {
+    expect(binary).toBe('git')
+    expect(args.slice(0, 2)).toEqual(['-C', expect.any(String)])
+    const command = args.slice(2)
+    if (command[0] === 'merge-base') {
+      expect(command).toEqual(['merge-base', '--is-ancestor', expect.any(String), 'HEAD'])
+      expect(options).toEqual({ stdio: 'pipe' })
+      throw Object.assign(new Error('unmerged branch'), { status: 1 })
+    }
+    expect(options).toEqual({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    return gitOutput(command)
+  })
+})
+
+function gitOutput(command: string[]): string {
+  if (command[0] === 'rev-parse') {
+    expect(command).toEqual(['rev-parse', '--abbrev-ref', 'HEAD'])
+    return 'main\n'
+  }
+  if (command[0] === 'for-each-ref') {
+    expect(command).toEqual(['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+    return ['main', ...branches.keys()].join('\n') + '\n'
+  }
+  if (command[0] === 'ls-tree') {
+    expect(command).toEqual(['ls-tree', '-r', '--name-only', expect.any(String), '--', 'docs'])
+    const files = branches.get(command[3]!)
+    if (!files) throw new Error('unknown revision')
+    return Object.keys(files).join('\n') + '\n'
+  }
+  expect(command[0]).toBe('show')
+  expect(command).toHaveLength(2)
+  const [branch, file] = command[1]!.split(':')
+  const content = branches.get(branch!)?.[file!]
+  if (content === undefined) throw new Error('unknown file')
+  return content
+}
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
@@ -29,25 +70,12 @@ function copyFixture(name: string): string {
   return dir
 }
 
-function runGit(root: string, args: string[]): string {
-  // The fixture repository must not inherit the machine's commit signing: a signing agent that
-  // cannot answer at that instant would fail the fixture commit, not the code under test.
-  const unsigned = ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false']
-  return execFileSync('git', ['-C', root, ...unsigned, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-}
-
-function commitAll(root: string, message: string): void {
-  runGit(root, ['add', '.'])
-  runGit(root, ['commit', '-m', message])
-}
-
 function writeCitationFixture(root: string, text: string): void {
   mkdirSync(join(root, 'docs'), { recursive: true })
-  const sourceClause = `\n${text}\n`
   const target = [
     '# Target',
     '',
-    `<!-- cite: docs/source.md#canonical-rule sha256:${sha256(sourceClause)} -->`,
+    '<!-- cite: docs/source.md#canonical-rule sha256:84f5febd2b2635eb076750fd70416a9ef898653ebd838cdfff277ef85365d061 -->',
     '',
     '> copied text',
     '',
@@ -65,47 +93,18 @@ function writeCitationFixture(root: string, text: string): void {
 }
 
 function createBranchSweepRepo(): string {
-  const root = mkdtempSync(join(tmpdir(), 'citation-branch-sweep-'))
-  tempDirs.push(root)
-  runGit(root, ['init', '-b', 'main'])
-  runGit(root, ['config', 'user.name', 'Test User'])
-  runGit(root, ['config', 'user.email', 'test@example.com'])
-  runGit(root, ['config', 'core.autocrlf', 'false'])
-
-  writeCitationFixture(root, 'Canonical text that is still current.')
-  commitAll(root, 'seed clean citation')
-
-  runGit(root, ['checkout', '-b', 'feature-stale'])
-  writeFileSync(
-    join(root, 'docs/source.md'),
-    [
-      '# Source',
-      '',
-      '<!-- clause: canonical-rule:start -->',
-      'Canonical text that changed only on this branch.',
-      '<!-- clause: canonical-rule:end -->',
-      '',
-    ].join('\n'),
-  )
-  commitAll(root, 'make citation stale on branch')
-
-  runGit(root, ['checkout', 'main'])
-  runGit(root, ['checkout', '-b', 'feature-clean'])
-  writeFileSync(join(root, 'docs/extra.md'), '# Extra\n\nNo citations here.\n')
-  commitAll(root, 'add unrelated prose')
-  runGit(root, ['checkout', 'main'])
-
+  const root = createSingleBranchRepo()
+  const source = readFileSync(join(root, 'docs/source.md'), 'utf8')
+  const target = readFileSync(join(root, 'docs/target.md'), 'utf8')
+  branches.set('feature-stale', { 'docs/source.md': source.replace('Canonical text that is still current.', 'Canonical text that changed only on this branch.'), 'docs/target.md': target })
+  branches.set('feature-clean', { 'docs/source.md': source, 'docs/target.md': target, 'docs/extra.md': '# Extra\n\nNo citations here.\n' })
   return root
 }
 
 function createSingleBranchRepo(): string {
   const root = mkdtempSync(join(tmpdir(), 'citation-single-branch-'))
   tempDirs.push(root)
-  runGit(root, ['init', '-b', 'main'])
-  runGit(root, ['config', 'user.name', 'Test User'])
-  runGit(root, ['config', 'user.email', 'test@example.com'])
   writeCitationFixture(root, 'Canonical text that is still current.')
-  commitAll(root, 'seed clean citation')
   return root
 }
 

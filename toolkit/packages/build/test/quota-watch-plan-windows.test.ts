@@ -15,13 +15,16 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { quotaCli, QUOTA_NOW } from './helpers/private-quota-cli.js'
+// @ts-expect-error shared runtime fixture has no declaration
+import { fixedDate } from '../../../test-support/in-process-plugin.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const WATCH = join(REPO_ROOT, 'plugin/bin/wt-quota-watch.mjs')
 const process = { execPath: '/fixture/node' }
 const TOKEN = 'token-abc123abc123'
+const Date = fixedDate(QUOTA_NOW)
 const FUTURE = new Date(QUOTA_NOW + 3 * 86_400_000).toISOString()
 const PAST = new Date(QUOTA_NOW - 60_000).toISOString()
 const LOST_WINDOW = { pct: null, pctRaw: null, resets_at: null }
@@ -30,8 +33,6 @@ const FIVE_HOUR_NOT_REPORTED = 'QUOTA WATCH: the 5-hour window is not reported b
 const SEVEN_DAY_NOT_REPORTED = 'QUOTA WATCH: the 7-day window is not reported by the probe'
 
 const roots: string[] = []
-beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(QUOTA_NOW) })
-afterEach(() => vi.useRealTimers())
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })

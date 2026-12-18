@@ -34,3 +34,10 @@ it('uses the private process environment when either environment argument is omi
   expect(exports.sessionRole!()).toBe('relay')
   expect(exports.relaySkipLine!('DEFAULT')).toBe("DEFAULT NOT ARMED: relay session (WT_SESSION_ROLE=relay) — this session only relays; it cannot act on this watcher's events")
 })
+
+it.each([undefined, '', 'principal'])('omitted arguments preserve the principal fallback for %j', (value) => {
+  const env = value === undefined ? {} : { WT_SESSION_ROLE: value }
+  const { exports } = inProcessCli(HELPER, { modules: {}, env })
+  expect(exports.sessionRole!()).toBe('principal')
+  expect(exports.relaySkipLine!('DEFAULT')).toBeNull()
+})

@@ -31,9 +31,10 @@ function runHook(
 ): { status: number | null; stdout: string; context: string } {
   const res = inProcessCli(pathToFileURL(HOOK), {
     env, modules: {
-      'node:fs': { ...fs, readFileSync: (file: unknown, encoding: BufferEncoding) => file === 0
-        ? typeof payload === 'string' ? payload : JSON.stringify(payload)
-        : fs.readFileSync(file as string, encoding) },
+      'node:fs': { ...fs, readFileSync: (file: unknown, encoding: BufferEncoding) => {
+        expect([file, encoding]).toEqual([0, 'utf8'])
+        return typeof payload === 'string' ? payload : JSON.stringify(payload)
+      } },
       'node:os': { homedir: () => env.HOME ?? '/fixture/home' }, 'node:path': path,
     },
   })
@@ -46,6 +47,7 @@ function runHook(
   } catch {
     context = ''
   }
+  if (stdout) expect(JSON.parse(stdout).hookSpecificOutput.hookEventName).toBe('PostToolUse')
   return { status: res.status, stdout, context }
 }
 
