@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { privateJournal as journalFixture } from './helpers/private-journal.js'
+// Real filesystem semantics are exercised only inside the shared per-case private directory.
 let current: ReturnType<typeof journalFixture>
 const api = new Proxy({} as ReturnType<typeof journalFixture>['api'], { get: (_target, key) => current.api[key] })
 
@@ -270,4 +271,13 @@ it('CLI digest: warns before refusing a broken live chain', () => {
 
 it('empty journal: has one explicit no-acts line', () => {
   expect(api.digestJournal(context(fixture()))).toBe('Work journal: no acts recorded yet.')
+})
+
+it('reads a seeded day using the default budget without changing either private copy', () => {
+  const f = fixture()
+  const ctx = seed(f, [row('2026-06-02', { text: 'Private fixture detail' })])
+  const files = [ctx.store, ctx.archive].map((root) => join(root, 'days', '2026-06-02.ndjson'))
+  const before = files.map((file) => readFileSync(file))
+  expect(api.digestJournal(ctx)).toBe('Work journal — detail 2026-06-02; earlier days of the last 14 condensed (full day: wt-work-journal.mjs show --date YYYY-MM-DD)\nWork journal 2026-06-02\nfeature — 1 acts (commit), last 12:00 Private fixture detail')
+  expect(files.map((file) => readFileSync(file))).toEqual(before)
 })

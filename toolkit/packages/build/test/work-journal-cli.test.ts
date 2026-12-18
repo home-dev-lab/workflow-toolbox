@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { privateJournal as journalFixture } from './helpers/private-journal.js'
 
 let current: ReturnType<typeof journalFixture>
 const api = new Proxy({} as ReturnType<typeof journalFixture>['api'], { get: (_target, key) => current.api[key] })
 const commands = new Proxy({} as ReturnType<typeof journalFixture>['commands'], { get: (_target, key) => current.commands[key] })
 const process = { execPath: 'node' }
+// Interpret the legacy call protocol in process; the shared runtime refuses real child processes.
 function spawnSync(binary: string, args: string[], options: { input: string; encoding: string; env: Record<string, string> }) {
   expect(binary).toBe('node')
   expect(args.slice(0, 2)).toEqual(['--input-type=module', '-e'])
@@ -17,7 +18,7 @@ function spawnSync(binary: string, args: string[], options: { input: string; enc
   return current.runtime.output
 }
 const fixtures: ReturnType<typeof journalFixture>[] = []
-afterEach(() => { for (const f of fixtures.splice(0)) f.cleanup() })
+afterEach(() => { vi.restoreAllMocks(); for (const f of fixtures.splice(0)) f.cleanup() })
 function fixture() { const f = journalFixture(); current = f; fixtures.push(f); return f }
 function ctx(f: ReturnType<typeof fixture>) { return api.resolveJournal({}, f.env) }
 function taskFile(f: ReturnType<typeof fixture>, text = '# Work\n\n## 2026-05-01\nCompleted the initial change\n') {
@@ -26,6 +27,14 @@ function taskFile(f: ReturnType<typeof fixture>, text = '# Work\n\n## 2026-05-01
   writeFileSync(file, text)
   return file
 }
+
+it('leaves stdin, status and both output streams untouched on an in-process import', () => {
+  const f = fixture()
+  const read = vi.spyOn(f.io, 'read')
+  f.runtime.load(join(import.meta.dirname, '../../../../plugin/bin/wt-work-journal.mjs'))
+  expect(f.runtime.output).toEqual({ status: 0, stdout: '', stderr: '' })
+  expect(read).not.toHaveBeenCalled()
+})
 
 describe('work journal CLI and retirement', () => {
   it('can import the CLI without consuming stdin or printing a usage message', () => {

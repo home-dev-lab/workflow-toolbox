@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { privateJournal } from './helpers/private-journal.js'
+// Every path below belongs to privateJournal's per-case mkdtemp; clocks and host inputs stay isolated.
 let current: ReturnType<typeof privateJournal>
 const journal = new Proxy({} as ReturnType<typeof privateJournal>['api'], { get: (_target, key) => current.api[key] })
 const io = new Proxy({} as ReturnType<typeof privateJournal>['io'], {
@@ -14,7 +14,7 @@ const io = new Proxy({} as ReturnType<typeof privateJournal>['io'], {
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { parsePushCommand } from '../../../../plugin/bin/lib/git-push.mjs'
 const roots: string[] = []
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { vi.restoreAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture(profile = 'profile') {
   const f = privateJournal(); current = f
   const { root, project, env } = f
@@ -55,8 +55,7 @@ function registerPathTests() {
   })
   it('hashes prev plus canonical JSON, independent of property insertion order', () => {
     const value = { v: 1, prev: 'a'.repeat(64), text: 'one' }
-    const canonical = JSON.stringify({ prev: value.prev, text: value.text, v: value.v })
-    expect(journal.hashLine(value)).toBe(createHash('sha256').update(`${value.prev}\n${canonical}`).digest('hex'))
+    expect(journal.hashLine(value)).toBe('2b63a131010472198c34b6e1d239d2ee5eb29841d5c46635b7357dbc0882efcf')
     expect(journal.hashLine(value)).toBe(journal.hashLine({ text: 'one', prev: value.prev, v: 1 }))
   })
 }
@@ -113,7 +112,7 @@ function registerPendingTests() {
     const id = '1234567890abcdef'
     const value = act('Once', { id })
     journal.appendJournal(f.ctx, value)
-    writeFileSync(join(f.ctx.store, 'pending', 'replay.json'), JSON.stringify(value))
+    writeFileSync(join(f.ctx.store, 'pending', 'replay.json'), JSON.stringify({ ...value, queuedAt: 1780401600000 }))
     journal.appendJournal(f.ctx, act('Later'))
     expect(lines(f.ctx).filter((line) => line.id === id)).toHaveLength(1)
     expect(readdirSync(join(f.ctx.store, 'pending'))).toHaveLength(0)
@@ -208,4 +207,12 @@ describe('work journal durable chain', () => {
   registerCorruptionTests()
   registerRecoveryTests()
   registerDigestTests()
+})
+
+it.each([undefined, ''])('uses the advancing isolated clock when the time override is %s', (override) => {
+  const f = fixture()
+  const env = { ...f.env, WT_WORK_JOURNAL_NOW: override }
+  const ctx = journal.resolveJournal({}, env)
+  expect(ctx.now.toISOString()).toBe('2026-06-02T12:00:00.001Z')
+  expect(ctx.now.toISOString()).toBe('2026-06-02T12:00:00.002Z')
 })
