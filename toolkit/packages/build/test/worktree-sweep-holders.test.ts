@@ -76,10 +76,9 @@ function holderGit(command: string, args: string[], options: { encoding: string;
   it('G15 foreign unreadable and own non-dumpable processes are counted separately', () => {
     const f = setup()
     const denied = () => { throw Object.assign(new Error('EACCES: permission denied, readlink fixture/cwd'), { code: 'EACCES', errno: -13, syscall: 'readlink' }) }
-    f.options.procfs = createProcfs({ root: f.procRoot, platform: 'linux', readlink: denied, readdir: (p: string) => {
-      if (p.endsWith('/fd')) return denied()
-      return ['1', '42', '43', '44']
-    }, stat: (p: string) => ({ uid: p.endsWith('/1') ? -1 : f.options.uid }) })
+    f.options.procfs = { ...f.options.procfs, readWorkingDirectory: denied, readRootDirectory: denied,
+      readExecutable: denied, listDescriptors: denied, listProcesses: () => ['1', '42', '43', '44'],
+      processDirectoryStat: (pid: string) => ({ uid: pid === '1' ? -1 : f.options.uid }) }
     const report = sweep!.scanProject(f.options)
     expect(report).toMatchObject({ entries: [{ verdict: 'ELIGIBLE (report only)' }], summary: { foreignUnreadable: 1, nonDumpable: 3 } })
     expect(reporting!.summaryLine(report)).toContain('3 non-dumpable, 1 foreign-unreadable')

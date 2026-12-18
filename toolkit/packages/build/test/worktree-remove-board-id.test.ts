@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
   removeLifecycleWorktree, resolveBoardPointer, resetFixture, runRemoval, tmpdir } from './helpers/worktree-remove-memory.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { createBoardClient } from '../../../../plugin/bin/lib/board-http-client.mjs'
 
@@ -48,7 +48,7 @@ function run(target = worktree, args: string[] = [], cwd = container) {
 beforeEach(async () => {
   resetFixture()
   container = mkdtempSync(join(tmpdir(), 'wt-remove-board-'))
-  // Every no-pointer case assumes nothing above the temporary directory carries a board pointer.
+  // Pointer ancestry stops at this private root; no case consults machine ancestors.
   expect(resolveBoardPointer(realpathSync(container))).toBeNull()
   project = join(container, 'repo')
   mkdirSync(project); mkdirSync(join(project, '.git')); mkdirSync(join(container, 'trees'))
@@ -58,8 +58,8 @@ beforeEach(async () => {
   calls = []
   cardCalls = []
 })
+afterEach(() => { resetFixture() })
 
-describe('retained worktree board resolution', () => {
   it('A: refuses a null marker without a board, naming the usable flag before any board call', async () => {
     const result = await run()
     expect(result.code).toBe(1)
@@ -388,4 +388,3 @@ describe('retained worktree board resolution', () => {
     expect(calls).toEqual([])
     expect(cardCalls).toEqual([])
   })
-})

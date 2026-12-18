@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -19,12 +19,13 @@ function fixture() {
   mkdirSync(join(dir, 'fdinfo'))
   for (const [name, value] of Object.entries({
     cmdline: 'node\0worker\0', stat: '42 (worker) S 1 42', status: 'Name:\tworker\nPPid:\t1\n',
-    environ: 'CLAUDE_CODE_SESSION_ID=test\0', cwd: 'working-directory',
-    'fd/1': 'task.output', 'fdinfo/1': 'flags:\t0100001\n',
+    environ: 'CLAUDE_CODE_SESSION_ID=test\0', 'fdinfo/1': 'flags:\t0100001\n',
   })) writeFileSync(join(dir, name), value)
+  symlinkSync('working-directory', join(dir, 'cwd'))
+  symlinkSync('task.output', join(dir, 'fd', '1'))
   writeFileSync(join(root, 'uptime'), '123.45 1.00\n')
   writeFileSync(join(root, 'loadavg'), '1.25 2.50 3.00 1/2 42\n')
-  const procfs = host!.createProcfs({ root, platform: 'linux', readlink: (file: string) => readFileSync(file, 'utf8') })
+  const procfs = host!.createProcfs({ root, platform: 'linux' })
   return { root, pid, dir, procfs }
 }
 
