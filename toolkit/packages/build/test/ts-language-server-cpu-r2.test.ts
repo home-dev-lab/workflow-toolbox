@@ -6,23 +6,26 @@ import { PassThrough } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
+vi.useFakeTimers({ now: 0 })
 const plugin = fileURLToPath(new URL('../../../../plugin/', import.meta.url))
 const url = (name: string) => pathToFileURL(join(plugin, `bin/lib/host/${name}.mjs`)).href
-const { createTsCpuBudget } = await import(url('ts-cpu-budget'))
 const forbidden = () => { throw new Error('unexpected external dependency') }
 const processDouble = Object.assign(new EventEmitter(), { env: {}, platform: 'linux' })
 const sandbox = moduleSandbox({ 'node:child_process': { execFile: forbidden }, 'node:fs': { readFileSync: forbidden, readdirSync: forbidden },
-  'node:os': { homedir: forbidden } }, { process: processDouble, performance: { now: () => Date.now() },
+  'node:os': { homedir: forbidden } }, { process: processDouble, Date: { now: () => Date.now() }, performance: { now: () => Date.now() },
   setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args), clearTimeout: (timer: NodeJS.Timeout) => clearTimeout(timer),
   setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args), clearInterval: (timer: NodeJS.Timeout) => clearInterval(timer) })
 const cpu = sandbox.load(fileURLToPath(url('ts-cpu-sample'))) as unknown as CpuModule
+const { createTsCpuBudget } = sandbox.load(fileURLToPath(url('ts-cpu-budget'))) as {
+  createTsCpuBudget: (options?: object) => (sample: object, at: number) => unknown
+}
 interface CpuModule {
   runTsCpuCommand(command: string, args: string[], options: object): Promise<{ status: number; stdout: string }>
   createTsCpuReader(options: object): ((pid: number) => Promise<unknown>) & { tree(pid: number): Promise<unknown> }
 }
 const { monitorTsserverCpu } = sandbox.load(fileURLToPath(url('ts-cpu-watchdog'))) as { monitorTsserverCpu: (...args: unknown[]) => unknown }
 const { monitorTsserverWatches } = sandbox.load(fileURLToPath(url('ts-watch-count'))) as { monitorTsserverWatches: (...args: unknown[]) => unknown }
-afterEach(() => vi.useRealTimers())
+afterEach(() => vi.clearAllTimers())
 const frame = (value: object) => {
   const body = JSON.stringify({ jsonrpc: '2.0', ...value })
   return Buffer.from(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
@@ -33,7 +36,7 @@ const server = { pid: 11, ppid: 10, pgid: 10, identity: '11:birth', state: 'R', 
 const sample = (cpuMs: number) => ({ status: 'measured', parent, servers: [{ ...server, cpuMs }] })
 
 async function monitored() {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ now: 0 })
   let cpuMs = 0
   const child = Object.assign(new EventEmitter(), { pid: 10, exitCode: null })
   const readFamily = vi.fn(() => sample(cpuMs))
@@ -53,7 +56,7 @@ it('pins backend birth identity before the first CPU sample', async () => {
 })
 
 it('leaves the budget unenforced when spawn-time birth identity is unavailable', async () => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ now: 0 })
   const child = Object.assign(new EventEmitter(), { pid: 10, exitCode: null })
   const readIdentity = vi.fn().mockReturnValueOnce({ status: 'unavailable', reason: 'denied' }).mockReturnValue({ status: 'measured', process: parent })
   const readFamily = vi.fn(() => sample(Date.now() * 1.5)), kill = vi.fn(), write = vi.fn()
@@ -85,7 +88,7 @@ it('stops supervision at exit before delayed close and cannot adopt a reused pid
 })
 
 it('also clears watch-count supervision at backend exit before close', async () => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ now: 0 })
   const child = Object.assign(new EventEmitter(), { pid: 10 })
   const read = vi.fn(() => '')
   monitorTsserverWatches(child, { write: vi.fn() }, { platform: 'linux', read, list: vi.fn(() => []) })
@@ -193,7 +196,7 @@ it.each([
   { backpressure: true, answered: true, stderrThrows: false },
   { backpressure: false, answered: true, stderrThrows: true },
 ])('ignores the removed CPU-stop event (backpressure=$backpressure answered=$answered stderrThrows=$stderrThrows)', async ({ backpressure, answered, stderrThrows }) => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ now: 0 })
   const input = new PassThrough(), output = new PassThrough({ highWaterMark: 1 }), stderr = new PassThrough()
   const child = Object.assign(new EventEmitter(), { pid: 10, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, kill: vi.fn() })
   const exitSignal = vi.fn(), exit = vi.fn()

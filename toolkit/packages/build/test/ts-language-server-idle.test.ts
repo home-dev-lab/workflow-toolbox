@@ -1,5 +1,4 @@
 import { EventEmitter } from 'node:events'
-import * as filesystem from 'node:fs'
 import * as streams from 'node:stream'
 import { isDeepStrictEqual } from 'node:util'
 import { PassThrough } from 'node:stream'
@@ -9,6 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { inProcessCli } from './helpers/in-process-cli.mjs'
 import * as launcher from '../../../../plugin/bin/lib/host/ts-language-server.mjs'
 
+vi.useFakeTimers({ now: 0 })
 const root = fileURLToPath(new URL('../../../../plugin/', import.meta.url))
 const moduleUrl = (name: string) => pathToFileURL(join(root, `bin/lib/host/${name}.mjs`)).href
 const priority = await import(moduleUrl('ts-priority'))
@@ -16,7 +16,7 @@ const sessionState = await import(moduleUrl('ts-session-state'))
 const registrations = await import(moduleUrl('ts-session-registrations'))
 const wire = await import(moduleUrl('ts-lsp-wire'))
 const stop = inProcessCli(new URL(moduleUrl('ts-idle-stop')), { modules: {
-  'node:fs': { ...filesystem, readFileSync: (file: string, encoding: string) => {
+  'node:fs': { readFileSync: (file: string, encoding: string) => {
     expect([file, encoding]).toEqual(['/proc/123/stat', 'utf8'])
     throw Object.assign(new Error('fixture process is gone'), { code: 'ENOENT' })
   } },
@@ -50,7 +50,7 @@ function messages(stream: PassThrough) {
   return result
 }
 const disposals: Array<() => void> = []
-afterEach(() => { for (const dispose of disposals.splice(0)) dispose(); vi.restoreAllMocks(); vi.useRealTimers() })
+afterEach(() => { for (const dispose of disposals.splice(0)) dispose(); vi.restoreAllMocks(); vi.clearAllTimers() })
 
 function fixture(overrides: Record<string, unknown> = {}) {
   vi.useFakeTimers({ now: 0 })
