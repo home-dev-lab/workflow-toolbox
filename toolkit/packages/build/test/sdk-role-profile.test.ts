@@ -431,7 +431,7 @@ it('copies every selected skill into the prepared plugin with its committed Mark
     expect(prepared.profile.skills).toEqual(skills)
     expect(prepared.skillPlugin).toEqual(expect.any(String))
     for (const skill of skills) {
-      const committed = readCommittedSkill(join(fixture.pluginRoot, 'skills', skill, 'SKILL.md'), 'utf8')
+      const committed = readCommittedSkill(new URL(`../../../../plugin/skills/${skill}/SKILL.md`, import.meta.url), 'utf8')
       expect(fixture.fs.readFileSync(join(prepared.skillPlugin, 'skills', skill, 'SKILL.md'), 'utf8')).toBe(committed)
     }
   }

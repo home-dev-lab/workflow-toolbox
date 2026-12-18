@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { quotaCli } from './helpers/private-quota-cli.js'
+// @ts-expect-error shared runtime fixture has no declaration
+import { fixedDate } from '../../../test-support/in-process-plugin.mjs'
 
 const TOKEN = 'token-abc123abc123'
 const roots: string[] = []
-beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_800_000_000_000) })
-afterEach(() => vi.useRealTimers())
+const Date = fixedDate(1_800_000_000_000)
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 type Seed = { key: string, fileKey: string, uuid?: string }

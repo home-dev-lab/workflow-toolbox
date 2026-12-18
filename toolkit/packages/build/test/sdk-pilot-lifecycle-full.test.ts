@@ -2,7 +2,7 @@ import { readFileSync as readCommittedFile } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { fullLifecycleFixture } from './helpers/full-lifecycle-fixture.js'
-import { memoryFiles } from './helpers/memory-files.js'
+import { privateFiles } from './helpers/private-files.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { lifecycleSdkFixture } from './helpers/lifecycle-sdk-fixture.js'
 import { createRequire } from 'node:module'
@@ -15,7 +15,8 @@ const statSync = fs.statSync, writeFileSync = fs.writeFileSync
 const tmpdir = () => fixture.root
 afterAll(() => fixture.dispose())
 // @ts-expect-error runtime ESM constants are immutable policy values, not host operations
-import { MAX_CRITIC_ROUNDS, MAX_REVIEW_ROUNDS } from '../../../../plugin/bin/lib/lifecycle-state-machine.mjs'
+import type * as StateMachine from '../../../../plugin/bin/lib/lifecycle-state-machine.mjs'
+const { MAX_CRITIC_ROUNDS, MAX_REVIEW_ROUNDS } = fixture.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-state-machine.mjs')) as typeof StateMachine
 const phaseLaunchPlan = fixture.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-launch.mjs')).phaseLaunchPlan as (...args: unknown[]) => { executor: string }
 
 const plan = readFileSync(new URL('./fixtures/mechanical-cycle-plan.md', import.meta.url), 'utf8')
@@ -41,7 +42,9 @@ it('initial fixture commit fails immediately with Git stderr', () => {
 })
 
 it('registers the routing handler and persists its complete receipt in memory', async () => {
-  const { fs } = memoryFiles(), worktree = '/fixture/worktree', archiveRoot = '/fixture/archive'
+  const files = privateFiles('lifecycle-routing'), { fs } = files
+  const worktree = join(files.root, 'worktree'), archiveRoot = join(files.root, 'archive')
+  roots.push(files.root)
   fs.mkdirSync(worktree, { recursive: true }); fs.mkdirSync(archiveRoot, { recursive: true })
   const require = createRequire(import.meta.url)
   const git = () => 'fixture-head'
