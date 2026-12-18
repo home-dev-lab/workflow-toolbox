@@ -43,6 +43,26 @@ export function windowsShapedFiles(files = realFs) {
     lstatSync: (...args) => shaped(files.lstatSync(...args)), fstatSync: (...args) => shaped(files.fstatSync(...args)) }
 }
 
+const readOnlyOpen = (flags = 'r') => typeof flags === 'number'
+  ? (flags & 3) === realFs.constants.O_RDONLY : !/[wa+]/.test(flags)
+
+// Flushes as Windows refuses them: FlushFileBuffers needs a handle with write access, so fsync of a
+// descriptor opened read-only (a directory included) fails with EPERM there, while POSIX accepts it.
+export function windowsFlushFiles(files = realFs) {
+  const readOnly = new Set()
+  return { ...files,
+    openSync: (file, flags, ...rest) => {
+      const fd = files.openSync(file, flags, ...rest)
+      if (readOnlyOpen(flags)) readOnly.add(fd)
+      return fd
+    },
+    closeSync: (fd) => { readOnly.delete(fd); return files.closeSync(fd) },
+    fsyncSync: (fd) => {
+      if (readOnly.has(fd)) throw Object.assign(new Error('EPERM: operation not permitted, fsync'), { code: 'EPERM', syscall: 'fsync' })
+      return files.fsyncSync(fd)
+    } }
+}
+
 function nativeProcess(target, native, root) {
   target.platform = native.platform
   target.getuid = native.platform === 'win32' ? undefined : () => native.files.statSync(root).uid
