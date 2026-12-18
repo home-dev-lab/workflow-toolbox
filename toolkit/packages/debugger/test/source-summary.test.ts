@@ -1,16 +1,15 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { listRuns, readRunSummary, listRunSummaries } from '../src/source.js'
 
-// readRunSummary/listRunSummaries parse the journal (unlike listRuns) to surface the
-// human-facing header fields. Exercised against a throwaway fixture tree (configDir
-// override), never the real config dir. Covers the full happy path plus every
-// degradation: missing fields, malformed JSON, and a vanished file — all → null,
-// never a throw.
+// Unit fixtures own a private temporary root and a fresh directory per case.
+// Production reads real journals only inside those fixtures; fixed mtimes keep
+// sorting and windows independent of the clock and the operator's configuration.
 
-let configDir: string
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'wt-source-summary-'))
+let configDir = fixtureRoot
 
 function writeJournal(slug: string, session: string, file: string, body: string, mtimeSec: number): string {
   const wfDir = join(configDir, 'projects', slug, session, 'workflows')
@@ -32,7 +31,7 @@ const MISSING = JSON.stringify({ runId: 'wf_missing' }) // valid journal, no hea
 const MALFORMED = '{ not json'
 
 beforeEach(() => {
-  configDir = mkdtempSync(join(tmpdir(), 'wt-source-summary-'))
+  configDir = mkdtempSync(join(fixtureRoot, 'case-'))
   writeJournal('-proj-a', 'sess-1', 'wf_full.json', FULL, 3000)
   writeJournal('-proj-a', 'sess-1', 'wf_missing.json', MISSING, 2000)
   writeJournal('-proj-a', 'sess-1', 'wf_malformed.json', MALFORMED, 1000)
@@ -40,6 +39,10 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(configDir, { recursive: true, force: true })
+})
+
+afterAll(() => {
+  rmSync(fixtureRoot, { recursive: true, force: true })
 })
 
 describe('readRunSummary', () => {

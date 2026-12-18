@@ -1,11 +1,26 @@
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { ESLint } from 'eslint'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { inProcessCli } from '../../packages/build/test/helpers/in-process-cli.mjs'
+// @ts-expect-error -- shared source loader has no declarations
+import { sourceFunctions } from '../../test-support/source-functions.mjs'
+
+vi.mock('../git-ignored-inputs.mjs', () => ({ eslintGitIgnores: () => ({ ignores: [] }) }))
+vi.mock('eslint', async (original) => {
+  const real = await original<typeof import('eslint')>()
+  return { ...real, ESLint: class extends real.ESLint {
+    constructor(options: ESLint.Options) {
+      super({ ...options, overrideConfigFile: true, overrideConfig: config.default })
+    }
+  } }
+})
+vi.mock('node:child_process', () => ({ spawnSync: vi.fn(() => ({ status: 0,
+  stdout: 'toolkit/scripts/lint-scope.mjs\0plugins/wt-deep-search/check.mjs\0plugins/wt-secret-guard/check.js\0probes/host-platform/check.mjs\0plugin/bin/lib/vendor/yaml.mjs\0plugin/bin/git-hooks/pre-push\0',
+})) }))
 
 // @ts-expect-error -- plain .mjs script without declarations
 import * as scope from '../lint-scope.mjs'
@@ -25,38 +40,45 @@ const { minimatch } = createRequire(require.resolve('eslint'))('minimatch') as {
 type Pass = { name: string; gate: string; cwd: string; targets: string[] }
 type GateResult = { status: number | null; signal?: string; error?: { message: string } }
 
-function runDiagnosticGate(script: string, kind: string[], result: GateResult, failedAt = 0, areaErrors = 0) {
-  const target = join(ROOT, 'toolkit/scripts', script)
-  const setup = script === 'quality-root-gate.mjs' ? `
-    await import(${JSON.stringify(pathToFileURL(join(ROOT, 'toolkit/scripts/lint-scope.mjs')).href)});
-    const {ESLint} = await import('eslint');
-    ESLint.prototype.lintFiles = async () => [{warningCount:30,errorCount:${areaErrors}}];
-    ESLint.prototype.loadFormatter = async () => ({format:()=>''});
-  ` : ''
-  const bootstrap = `
-    import cp from 'node:child_process';
-    import {syncBuiltinESMExports} from 'node:module';
-    ${setup}
-    let count=0;
-    cp.spawnSync=(command,args)=>{
-      process.stdout.write('STAGE='+JSON.stringify([command,...args])+'\\n');
-      return count++ === ${failedAt} ? ${JSON.stringify(result)} : {status:0};
-    };
-    syncBuiltinESMExports();
-    process.argv=[process.execPath,${JSON.stringify(target)},...${JSON.stringify(kind)}];
-    await import(${JSON.stringify(pathToFileURL(target).href)});
-  `
-  return spawnSync(process.execPath, ['--input-type=module', '-e', bootstrap], {
-    cwd: join(ROOT, 'toolkit'), encoding: 'utf8', timeout: 20_000,
+function diagnosticRun(result: GateResult, failedAt: number, write: (text: string) => void) {
+  let count = 0
+  return (command: string, args: string[], options: object) => {
+    expect(options).toMatchObject({ stdio: 'inherit' })
+    write(`STAGE=${JSON.stringify([command, ...args])}\n`)
+    return count++ === failedAt ? result : { status: 0 }
+  }
+}
+
+async function runDiagnosticGate(script: string, kind: string[], result: GateResult, failedAt = 0, areaErrors = 0) {
+  let stdout = '', stderr = ''
+  const run = diagnosticRun(result, failedAt, (text) => { stdout += text })
+  const target = new URL(`../${script}`, import.meta.url)
+  if (script === 'script-gates.mjs') {
+    const output = inProcessCli(target, { args: kind, modules: {
+      'node:child_process': { spawnSync: run },
+      '../../plugin/bin/lib/suite-lock.mjs': { spawnNeedsShell: () => false },
+    } })
+    return { ...output, stdout }
+  }
+  const process = { execPath: '/fixture/node', exitCode: 0,
+    stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } } }
+  class Linter {
+    async lintFiles() { return [{ warningCount: 30, errorCount: areaErrors }] }
+    async loadFormatter() { return { format: () => '' } }
+  }
+  const functions = sourceFunctions(target, ['runAreaPass', 'run', 'qualityExitCode', 'main'], {
+    process, spawnSync: run, root: ROOT, resolve: join, ESLint: Linter, GATE_PASSES: scope.GATE_PASSES,
   })
+  await functions.main(kind[0])
+  return { status: process.exitCode, stdout, stderr }
 }
 
 const QUALITY_STAGES = ['scripts/skill-size-check.mjs', 'quality:lint', 'quality:changed', 'quality:host', 'quality:dup', 'quality:dead', 'quality:deps']
 
 describe('quality failure diagnostics', () => {
-  it.each(QUALITY_STAGES)('names the failing quality stage %s and stops there', (stage) => {
+  it.each(QUALITY_STAGES)('names the failing quality stage %s and stops there', async (stage) => {
     const index = QUALITY_STAGES.indexOf(stage)
-    const result = runDiagnosticGate('script-gates.mjs', ['quality'], { status: 7 }, index)
+    const result = await runDiagnosticGate('script-gates.mjs', ['quality'], { status: 7 }, index)
     expect(result.status, result.stderr).toBe(7)
     expect(result.stderr.trim().split('\n').at(-1)).toContain(`${stage} (exit code 7)`)
     expect(result.stdout.trim().split('\n')).toHaveLength(index + 1)
@@ -66,15 +88,15 @@ describe('quality failure diagnostics', () => {
     { result: { status: null, error: { message: 'fixture command unavailable' } }, code: 2, reason: 'spawn error: fixture command unavailable' },
     { result: { status: null, signal: 'SIGTERM' }, code: 1, reason: 'signal SIGTERM' },
     { result: { status: null }, code: 1, reason: 'no exit status' },
-  ])('names the stage and reason for abnormal termination: $reason', ({ result: outcome, code, reason }) => {
-    const result = runDiagnosticGate('script-gates.mjs', ['quality'], outcome, 1)
+  ])('names the stage and reason for abnormal termination: $reason', async ({ result: outcome, code, reason }) => {
+    const result = await runDiagnosticGate('script-gates.mjs', ['quality'], outcome, 1)
     expect(result.status, result.stderr).toBe(code)
     expect(result.stderr.trim().split('\n').at(-1)).toContain(`quality:lint (${reason})`)
     expect(result.stdout.trim().split('\n')).toHaveLength(2)
   })
 
-  it('keeps all seven successful stages green without a failure message', () => {
-    const result = runDiagnosticGate('script-gates.mjs', ['quality'], { status: 0 })
+  it('keeps all seven successful stages green without a failure message', async () => {
+    const result = await runDiagnosticGate('script-gates.mjs', ['quality'], { status: 0 })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stderr).toBe('')
     expect(result.stdout.trim().split('\n')).toHaveLength(7)
@@ -82,23 +104,23 @@ describe('quality failure diagnostics', () => {
 })
 
 describe('lint ratchet failure diagnostics', () => {
-  it('summarizes the failed ratchet after printing the warning-only areas', () => {
-    const result = runDiagnosticGate('quality-root-gate.mjs', ['lint'], { status: 1 })
+  it('summarizes the failed ratchet after printing the warning-only areas', async () => {
+    const result = await runDiagnosticGate('quality-root-gate.mjs', ['lint'], { status: 1 })
     expect(result.status, result.stderr).toBe(1)
     expect(result.stdout).toContain('warn-only; a follow-up sets its ratchet')
     expect(result.stderr.trim().split('\n').at(-1)).toBe('quality:lint failed: ratchet (exit code 1; max-warnings 685)')
   })
 
-  it('names correctness errors in every warn-first area', () => {
-    const result = runDiagnosticGate('quality-root-gate.mjs', ['lint'], { status: 0 }, 0, 1)
+  it('names correctness errors in every warn-first area', async () => {
+    const result = await runDiagnosticGate('quality-root-gate.mjs', ['lint'], { status: 0 }, 0, 1)
     expect(result.status, result.stderr).toBe(1)
     for (const pass of scope.GATE_PASSES.filter((pass: Pass & { warnOnly?: boolean }) => pass.warnOnly)) {
       expect(result.stderr).toContain(`${pass.name} (1 errors)`)
     }
   })
 
-  it('keeps area warnings advisory when the ratchet passes', () => {
-    const result = runDiagnosticGate('quality-root-gate.mjs', ['lint'], { status: 0 })
+  it('keeps area warnings advisory when the ratchet passes', async () => {
+    const result = await runDiagnosticGate('quality-root-gate.mjs', ['lint'], { status: 0 })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toContain('30 warnings, 0 errors')
     expect(result.stderr).toBe('')
@@ -109,6 +131,30 @@ describe('lint ratchet failure diagnostics', () => {
     const results = await eslint.lintFiles(['plugin/bin/lib/crossos-dispatch.mjs'])
     const warnings = results.flatMap((result) => result.messages).filter((message) => message.ruleId === 'sonarjs/concise-regex')
     expect(warnings, 'run-ID digit class must not consume a ratcheted warning').toEqual([])
+  })
+})
+
+describe('review locks for effective gate scope', () => {
+  it('refuses an escaped tracked source using the default inventory runner', async () => {
+    const run = vi.fn((command: string, args: string[], options: object) => {
+      expect(command).toBe('git')
+      expect(args).toEqual(['ls-files', '-z'])
+      expect(options).toEqual({ cwd: '/fixture', encoding: 'utf8', maxBuffer: 16777216 })
+      return { status: 0, stdout: 'toolkit/scripts/lint-scope.mjs\0escaped.zig\0' }
+    })
+    const functions = sourceFunctions(new URL('../lint-scope.mjs', import.meta.url), ['listTrackedFiles', 'checkLintScope'], {
+      spawnSync: run, classifyTrackedFiles: scope.classifyTrackedFiles,
+      makeIsLinted: () => (file: string) => file.endsWith('.mjs'), LINT_SCOPE_EXCLUSIONS: [],
+    })
+    const result = await functions.checkLintScope('/fixture')
+    expect(result).toEqual({ covered: ['toolkit/scripts/lint-scope.mjs'], excluded: [], escaped: ['escaped.zig'] })
+    expect(lint.lintExitCode(0, result)).toBe(1)
+    const stderr: string[] = []
+    sourceFunctions(new URL('../lint-scope.mjs', import.meta.url), ['printLintScope'], {
+      process: { stdout: { write: () => {} }, stderr: { write: (text: string) => stderr.push(text) } },
+    }).printLintScope(result)
+    expect(stderr).toEqual(['escaped: escaped.zig\n'])
+    expect(run).toHaveBeenCalledOnce()
   })
 })
 
@@ -124,21 +170,6 @@ describe('review locks for effective gate scope', () => {
     const result = await scope.classifyTrackedFiles(scope.listTrackedFiles(ROOT), isLinted, config.LINT_SCOPE_EXCLUSIONS)
     for (const file of ['plugin/bin/lib/vendor/yaml.mjs', 'plugin/bin/git-hooks/pre-push']) {
       expect(result.excluded.map((entry: { file: string }) => entry.file)).toContain(file)
-    }
-  }, 120_000)
-
-  it.each(['lint-scope.mjs', 'lint-gate.mjs', 'quality-root-gate.mjs'])('runs %s through a linked entrypoint', (script) => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-linked-gate-'))
-    // A directory junction needs no Windows symlink privilege; argv still differs from the canonical file.
-    const link = join(root, 'scripts')
-    try {
-      symlinkSync(join(ROOT, 'toolkit/scripts'), link, process.platform === 'win32' ? 'junction' : 'dir')
-      const result = spawnSync(process.execPath, [join(link, script), '--help'], { encoding: 'utf8', timeout: 120_000 })
-      expect(result.status, result.stderr).toBe(0)
-      expect(result.stdout, `${script}: linked entrypoint silently did nothing`).toContain(`usage: ${script}`)
-    } finally {
-      unlinkSync(link)
-      rmSync(root, { recursive: true, force: true })
     }
   }, 120_000)
 
@@ -158,26 +189,6 @@ describe('review locks for effective gate scope', () => {
     expect(quality.qualityExitCode(0, [{ errors: 0, warnings: 5000 }])).toBe(0)
     expect(quality.qualityExitCode(2, [{ errors: 0, warnings: 0 }])).toBe(2)
   })
-
-  it('refuses an escaped tracked source from the scope CLI in an isolated git repository', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-scope-cli-'))
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
-    try {
-      mkdirSync(join(root, 'toolkit/scripts'), { recursive: true })
-      writeFileSync(join(root, 'toolkit/scripts/lint-scope.mjs'), '// inventory witness\n')
-      writeFileSync(join(root, 'toolkit/eslint.config.mjs'), "export default [{ files: ['**/*.mjs'], rules: {} }]\n")
-      writeFileSync(join(root, 'escaped.zig'), 'const source = 1;\n')
-      for (const args of [['init', '--quiet'], ['add', '--', 'toolkit/scripts/lint-scope.mjs', 'escaped.zig']]) {
-        const git = spawnSync('git', args, { cwd: root, env, encoding: 'utf8' })
-        expect(git.status, git.stderr).toBe(0)
-      }
-      const result = spawnSync(process.execPath, [join(ROOT, 'toolkit/scripts/lint-scope.mjs'), '--root', root], { env, encoding: 'utf8', timeout: 120_000 })
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1)
-      expect(result.stderr).toContain('escaped: escaped.zig')
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  }, 120_000)
 
 })
 

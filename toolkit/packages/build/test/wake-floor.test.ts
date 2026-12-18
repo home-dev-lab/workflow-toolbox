@@ -22,8 +22,10 @@ const children: { kill: () => void }[] = []
 const laneHostDir = (worktree: string) => nativeLaneHostDir(worktree, { home, platform: 'linux', insideSandbox: false, env: {} })
 function spawnSync(command: string, args: string[], options?: unknown) {
   if (command === 'git') {
-    if (args[0] === 'init') fixture.worktrees.set(fixtureKey(args[1]!), [resolve(args[1]!)])
-    else if (args[2] === 'worktree') fixture.worktrees.get(fixtureKey(args[1]!))!.push(resolve(args.at(-1)!))
+    const project = args[1]!, worktree = args.at(-1)!
+    expect(args).toEqual(['-C', project, 'worktree', 'add', '--detach', worktree])
+    expect(options).toEqual({ env: sealedPluginCliEnv(home, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }) })
+    fixture.worktrees.get(fixtureKey(project))!.push(resolve(worktree))
     return { status: 0, stdout: '', stderr: '' }
   }
   expect(command).toBe('node')
@@ -57,8 +59,7 @@ function scaffold(tag: string) {
   mkdirSync(projectDir, { recursive: true })
   mkdirSync(stateDir, { recursive: true })
   const gitEnv = sealedPluginCliEnv(root, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' })
-  expect(spawnSync('git', ['init', projectDir], { env: gitEnv }).status).toBe(0)
-  expect(spawnSync('git', ['-C', projectDir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'root'], { env: gitEnv }).status).toBe(0)
+  fixture.worktrees.set(fixtureKey(projectDir), [resolve(projectDir)])
   return { gitEnv, mandatePath, projectDir, root, stateDir, stateHome }
 }
 
@@ -303,4 +304,12 @@ describe('monitors.json registers wake-floor', () => {
     expect(entry?.command).toContain('wt-wake-floor.mjs')
     expect(entry?.when).toBe('always')
   })
+})
+
+it('uses native private files for a mandate and does not emit before the first fake cadence', async () => {
+  const state = scaffold('first-cadence')
+  writeFileSync(state.mandatePath, '{"declaredAtMs":1797120000000,"sessionId":"session-under-test"}\n')
+  expect(await observe(state.projectDir, envFor(state.stateHome), 59)).toEqual([])
+  expect(await observe(state.projectDir, envFor(state.stateHome), 60)).toEqual([FLOOR_LINE])
+  expect(readFileSync(state.mandatePath, 'utf8')).toBe('{"declaredAtMs":1797120000000,"sessionId":"session-under-test"}\n')
 })

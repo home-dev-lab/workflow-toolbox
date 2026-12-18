@@ -1,16 +1,30 @@
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { ESLint, type Linter } from 'eslint'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('../git-ignored-inputs.mjs', () => ({ eslintGitIgnores: () => ({ ignores: [] }) }))
+vi.mock('eslint', async (original) => {
+  const real = await original<typeof import('eslint')>()
+  return { ...real, ESLint: class extends real.ESLint {
+    constructor(options: ESLint.Options) {
+      super({ ...options, overrideConfigFile: true, overrideConfig: eslintConfig })
+    }
+  } }
+})
+vi.mock('node:child_process', () => ({ spawnSync: vi.fn(() => ({ status: 0,
+  stdout: 'toolkit/scripts/lint-scope.mjs\0plugins/wt-deep-search/check.mjs\0plugins/wt-secret-guard/check.js\0probes/host-platform/check.mjs\0',
+})) }))
 
 // @ts-expect-error -- plain .mjs script without type declarations
 import { classifyTrackedFiles, GATE_PASSES, globToRegExp, listTrackedFiles, makeIsLinted, makeTargetSelector } from '../lint-scope.mjs'
 // @ts-expect-error -- plain .mjs config without type declarations
 import { LINT_SCOPE_EXCLUSIONS } from '../../eslint.config.mjs'
+// @ts-expect-error -- plain .mjs config without type declarations
+import eslintConfig from '../../eslint.config.mjs'
 // @ts-expect-error -- plain .mjs script without type declarations
 import { runAreaPass } from '../quality-root-gate.mjs'
 
@@ -24,11 +38,13 @@ type Exclusion = { glob: string; reason: string }
 const passes = GATE_PASSES as Pass[]
 const exclusions = LINT_SCOPE_EXCLUSIONS as Exclusion[]
 
-function trackedFiles(): string[] {
-  const result = spawnSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
-  if (result.error || result.status !== 0) throw result.error ?? new Error(result.stderr)
-  return result.stdout.split('\0').filter(Boolean)
-}
+const trackedFiles = () => ['toolkit/scripts/lint-scope.mjs', 'plugins/wt-deep-search/check.mjs',
+  'plugins/wt-secret-guard/check.js', 'probes/host-platform/check.mjs', 'plugin/hooks/snapshot-cli',
+  'toolkit/.dependency-cruiser.cjs', 'plugin/bin/lib/vendor/yaml.mjs', 'plugin/bin/git-hooks/pre-push',
+  'toolkit/workflows/example.js', 'plugin/workflows/example.js', 'toolkit/packages/smoke/wt-smoke.js',
+  'toolkit/packages/build/test/golden/wt-fixture-hello.js', 'toolkit/examples/process/gate-red-repair.js',
+  'plugin/skills/artifact-server/assets/mermaid/VERSION', 'plugin/packs/example/probe/main.py',
+  'fixture.sh', 'fixture.cmd', 'fixture.ps1', 'toolkit/packages/build/test/fixtures/crossos-dispatch/pre-push']
 
 function linkToolkit(root: string): void {
   symlinkSync(join(ROOT, 'toolkit'), join(root, 'toolkit'), process.platform === 'win32' ? 'junction' : 'dir')

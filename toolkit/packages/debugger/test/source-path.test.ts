@@ -1,28 +1,38 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findJournal, scannedProjectDir } from '../src/source.js'
 
-// findJournal is impure (disk), but it takes configDir/cwd overrides — these tests
-// exercise the NEW literal-journal-path branch and the scanned-dir helper
-// against a throwaway fixture tree, never the real config dir.
+// Unit fixtures own a private temporary root and a fresh directory per case.
+// Both configDir and cwd are explicit: literal-path resolution and project
+// discovery never consult the operator's configuration or working directory.
 
 const JOURNAL = JSON.stringify({ status: 'completed', agents: [] })
 
-let configDir: string
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'wt-source-test-'))
+let configDir = fixtureRoot
 let journalPath: string
 
-beforeEach(() => {
-  configDir = mkdtempSync(join(tmpdir(), 'wt-source-test-'))
+function writeJournal(configDir: string): string {
   const wfDir = join(configDir, 'projects', '-some-project', 'sess-1', 'workflows')
   mkdirSync(wfDir, { recursive: true })
-  journalPath = join(wfDir, 'wf_pathtest.json')
+  const journalPath = join(wfDir, 'wf_pathtest.json')
   writeFileSync(journalPath, JOURNAL)
+  return journalPath
+}
+
+beforeEach(() => {
+  configDir = mkdtempSync(join(fixtureRoot, 'case-'))
+  journalPath = writeJournal(configDir)
 })
 
 afterEach(() => {
   rmSync(configDir, { recursive: true, force: true })
+})
+
+afterAll(() => {
+  rmSync(fixtureRoot, { recursive: true, force: true })
 })
 
 describe('findJournal — literal journal path', () => {
