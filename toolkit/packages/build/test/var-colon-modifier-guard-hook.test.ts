@@ -1,8 +1,11 @@
-import { readFileSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { hookSandbox } from './helpers/hook-sandbox.js'
+// @ts-expect-error isolated JavaScript entry loader
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
@@ -14,13 +17,24 @@ function run(command: string, overrides: Record<string, unknown> = {}) {
       tool_input: { command },
       ...overrides,
     }
-  const res = hookSandbox().run('wt-var-colon-modifier-guard-hook.mjs', input, { WT_GUARD_JOURNAL_NOW: '2026-01-15T12:00:00.000Z' })
+  const res = runEntry(input)
   return {
     warned: res.stdout.includes('additionalContext'),
     stdout: res.stdout,
     stderr: res.stderr,
     status: res.status,
   }
+}
+
+function runEntry(input: unknown) {
+  const root = mkdtempSync(join(tmpdir(), 'var-colon-'))
+  try {
+    return runPlugin(new URL('../../../../plugin/bin/wt-var-colon-modifier-guard-hook.mjs', import.meta.url), {
+      realFilesystem: true, fs, cwd: root, input: JSON.stringify(input),
+      env: { HOME: root, CLAUDE_CONFIG_DIR: root, CLAUDE_PLUGIN_DATA: '', XDG_STATE_HOME: root,
+        WT_GUARD_JOURNAL_DIR: join(root, 'journal'), WT_GUARD_JOURNAL_NOW: '2026-01-15T12:00:00.000Z' },
+    })
+  } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
 describe('var-colon entry routing', () => {

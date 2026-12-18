@@ -1,21 +1,58 @@
 import { afterEach, expect, it, vi } from 'vitest'
 // @ts-expect-error test-only isolated module adapter
-import { fixedDate, importPlugin, runVirtualCommand, sandboxEnv } from '../../../test-support/in-process-plugin.mjs'
-import { files as fs } from '../../../test-support/virtual-file-operations.mjs'
+import { fixedDate, importPlugin as loadPlugin, runPlugin } from '../../../test-support/in-process-plugin.mjs'
+import { files as preloadSources } from '../../../test-support/virtual-file-operations.mjs'
+import * as nativeFs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+const fs = { ...nativeFs }
 const { appendFileSync, chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } = fs
 import { readFileSync as readRepositoryFile } from 'node:fs'
-const tmpdir = () => '/virtual/tmp'
 const Date = fixedDate()
-const process = { env: sandboxEnv, execPath: '/virtual/node', platform: 'linux', getuid: () => 1000 }
+const process = { env: { PATH: '' }, execPath: '/virtual/node', platform: 'linux', getuid: () => 1000 }
 const spawnSync: (command: string, args: string[] | Record<string, unknown>, options?: Record<string, unknown>) => {
   stdout: string; stderr: string; status: number; error?: Error
-} = runVirtualCommand
-import { virtualPath } from '../../../test-support/virtual-path.mjs'
-const { join, resolve } = virtualPath()
+} = runCommand
 import { fileURLToPath } from 'node:url'
 const { WAKE_MAX_AGE_MS, announceable, detectRelays, dueRelays, eventBudget, parseTaskNotification, pendingQueueNotifications, readAgents, readNewMain, readThrottle, unresolvedWaits, writeResumed, writeThrottle, classifyRelays } = importPlugin(new URL('../../../../plugin/bin/lib/delegate-wake.mjs', import.meta.url))
 const { bootTime, sessionProcessStart } = importPlugin(new URL('../../../../plugin/bin/lib/host/delegate-wake-restart.mjs', import.meta.url))
 const { DECISION_MAX_AGE_MS, claimDecision, hasDecision, settleAged } = importPlugin(new URL('../../../../plugin/bin/lib/host/delegate-wake-decisions.mjs', import.meta.url))
+
+function importPlugin(file: URL) {
+  return loadPlugin(file, { fs: liveFiles(), realFilesystem: true })
+}
+
+function liveFiles(): typeof nativeFs {
+  return Object.fromEntries(Object.entries(fs).map(([key, value]) => [key,
+    typeof value === 'function' ? (...args: unknown[]) => Reflect.apply(Reflect.get(fs, key), fs, args) : value])) as unknown as typeof nativeFs
+}
+
+type CommandResult = { stdout: string; stderr: string; status: number; error?: Error }
+function runCommand(command: string, args: string[] | Record<string, unknown>, options: Record<string, unknown> = {}): CommandResult {
+  if (!Array.isArray(args)) return runAcknowledgement(command, args)
+  expect(command).toBe('/virtual/node')
+  const preload = args[0] === '--require' ? args[1] : undefined
+  registerPreload(preload)
+  registerPreload((options.env as Record<string, string> | undefined)?.NODE_OPTIONS?.slice('--require '.length))
+  const entry = args[preload ? 2 : 0]!
+  expect(entry).toMatch(/\/plugin\/bin\/wt-(arc-watch|delegate-wake-scan)\.mjs$/)
+  return runPlugin(entry, { ...options, args: args.slice(preload ? 3 : 1), preload, fs: liveFiles(),
+    realFilesystem: true, cwd: temp, env: { HOME: temp, XDG_STATE_HOME: temp, ...options.env as object } })
+}
+
+function runAcknowledgement(command: string, options: Record<string, unknown>): CommandResult {
+  expect(options).toMatchObject({ shell: true, encoding: 'utf8' })
+  const words = command.match(/'[^']*'|[^ ]+/g)!.map(word => word.replace(/^'|'$/g, ''))
+  expect(words.shift()).toBe('/virtual/node')
+  return runCommand('/virtual/node', words, options)
+}
+
+// The loader's source registry holds code only; every application fs operation uses nativeFs.
+function registerPreload(source: string | undefined) {
+  if (!source) return
+  preloadSources.mkdirSync(join(source, '..'), { recursive: true })
+  preloadSources.writeFileSync(source, readFileSync(source, 'utf8'))
+}
 
 function readFileSync(file: string | URL, encoding: 'utf8'): string {
   return file instanceof URL ? readRepositoryFile(file, encoding) : fs.readFileSync(file, encoding)
