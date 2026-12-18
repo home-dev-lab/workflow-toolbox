@@ -1,11 +1,11 @@
-import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
-import { createRequire } from 'node:module'
+import { runInNewContext } from 'node:vm'
+import * as nodePath from 'node:path'
 import { ESLint } from 'eslint'
 import ts from 'typescript'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eslintGitIgnores, listGitIgnoredPaths, pathsRegexSource } from '../git-ignored-inputs.mjs'
 import * as knipModule from '../knip-config.mjs'
 import { scanHostPrimitives, sourceFiles } from '../host-primitive-census.mjs'
@@ -13,8 +13,22 @@ import { scanHostPrimitives, sourceFiles } from '../host-primitive-census.mjs'
 const root = resolve(import.meta.dirname, '../../..')
 const toolkit = join(root, 'toolkit')
 const directories: string[] = []
-const require = createRequire(import.meta.url)
+const git = vi.hoisted(() => ({ run: vi.fn<(binary: string, args: string[], options: unknown) => string>(() => '') }))
+vi.mock('node:child_process', () => ({ execFileSync: git.run }))
+const ignoredListings = new Map<string, string[]>()
+git.run.mockImplementation((binary: string, args: string[], options: unknown) => {
+  expect(binary).toBe('git')
+  const dir = args[1]!
+  expect(args).toEqual(['-C', dir, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'])
+  expect(options).toEqual({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: expect.objectContaining({ LC_ALL: 'C' }) })
+  if (!ignoredListings.has(dir) && dir !== root) throw new Error('fatal: not a git repository')
+  return (ignoredListings.get(dir) ?? []).join('\0')
+})
 const { knipConfigWithIgnored } = knipModule
+
+beforeEach(() => {
+  vi.stubGlobal('process', Object.assign(Object.create(process), { env: {} }))
+})
 
 function put(dir: string, file: string, text: string) {
   const path = join(dir, file)
@@ -32,15 +46,15 @@ function repo(linkedParent = false) {
     symlinkSync(join(parent, 'real'), join(parent, 'linked'), 'junction')
     dir = mkdtempSync(join(parent, 'linked', 'repo-'))
   }
-  execFileSync('git', ['init', dir], { stdio: 'pipe' })
   put(dir, 'tracked.mjs', 'export {}\n')
-  execFileSync('git', ['-C', dir, 'add', '.'])
-  execFileSync('git', ['-C', dir, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'fixture'], { stdio: 'pipe' })
+  ignoredListings.set(dir, ['generated/', 'host/', 'node_modules/', 'nested/node_modules/'])
   return dir
 }
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  ignoredListings.clear()
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -122,11 +136,10 @@ function registerEslintInputTests() {
   it.each(['.', 'toolkit'])('ESLint keeps the tracked same-spelling control from cwd %s', async (cwd) => {
     const dir = repo()
     const control = put(dir, 'toolkit/plugin/generated.mjs', 'export {}')
-    execFileSync('git', ['-C', dir, 'add', 'toolkit/plugin/generated.mjs'])
     put(dir, '.gitignore', '/plugin/generated.mjs\n')
     const ignored = put(dir, 'plugin/generated.mjs', 'export {}')
     const eslint = new ESLint({ cwd: resolve(dir, cwd), overrideConfigFile: true,
-      overrideConfig: [{ files: ['**/*.mjs'] }, eslintGitIgnores(dir)] })
+      overrideConfig: [{ files: ['**/*.mjs'] }, eslintGitIgnores(dir, { list: () => ({ paths: ['plugin/generated.mjs'] }) })] })
     expect(await eslint.isPathIgnored(ignored)).toBe(true)
     expect(await eslint.isPathIgnored(control)).toBe(false)
   })
@@ -151,7 +164,8 @@ function registerCensusInputTests() {
     put(dir, '.gitignore', 'ignored.mjs\n')
     put(dir, 'ignored.mjs', "import fs from 'node:fs'\n")
     const control = put(dir, 'visible/x.mjs', "import fs from 'node:fs'\n")
-    expect(sourceFiles(dir).sort()).toEqual([join(dir, 'tracked.mjs'), control].map((path) => realpathSync(path)).sort())
+    ignoredListings.set(realpathSync(dir), ['hidden/', 'ignored.mjs'])
+    expect(sourceFiles(dir).sort()).toEqual([realpathSync(join(dir, 'tracked.mjs')), realpathSync(control)].sort())
     expect(scanHostPrimitives(dir).findings).toEqual([{ file: 'visible/x.mjs', line: 1, primitive: 'fs import' }])
   })
 
@@ -160,8 +174,10 @@ function registerCensusInputTests() {
     put(dir, '.gitignore', 'literal\\\\name.mjs\n')
     put(dir, 'literal\\name.mjs', "import fs from 'node:fs'\n")
     const control = put(dir, 'control.mjs', "import fs from 'node:fs'\n")
+    ignoredListings.set(dir, ['literal\\name.mjs'])
+    ignoredListings.set(realpathSync(dir), ['literal\\name.mjs'])
     expect(listGitIgnoredPaths(dir).paths).toContain('literal\\name.mjs')
-    expect(sourceFiles(dir).sort()).toEqual([join(dir, 'tracked.mjs'), control].map((path) => realpathSync(path)).sort())
+    expect(sourceFiles(dir).sort()).toEqual([realpathSync(join(dir, 'tracked.mjs')), realpathSync(control)].sort())
     expect(scanHostPrimitives(dir).findings).toEqual([{ file: 'control.mjs', line: 1, primitive: 'fs import' }])
   })
 }
@@ -190,11 +206,19 @@ function registerKnipInputTests() {
     expect(source).not.toContain("'--config', 'knip.json'")
   })
 
-  it('wires the default knip config to Git exclusions without a report filter', () => {
+  it('wires the default knip config to Git exclusions without a report filter', async () => {
     const file = join(root, 'knip.json')
     const original = ts.parseConfigFileTextToJson(file, readFileSync(file, 'utf8')).config
-    expect(knipModule.default).toEqual(knipConfigWithIgnored(original, listGitIgnoredPaths(root).paths))
-    expect(knipModule.default).not.toHaveProperty('ignore')
+    ignoredListings.set(root, ['toolkit/packages/runtime/src/generated.ts'])
+    vi.resetModules()
+    const { default: config } = await import('../knip-config.mjs')
+    const expected = structuredClone(original)
+    expected.workspaces['.'].entry.push('!toolkit/packages/runtime/src/generated.ts')
+    expected.workspaces['.'].project.push('!toolkit/packages/runtime/src/generated.ts')
+    expected.workspaces['toolkit/packages/runtime'].entry.push('!src/generated.ts')
+    expected.workspaces['toolkit/packages/runtime'].project.push('!src/generated.ts')
+    expect(config).toEqual(expected)
+    expect(config).not.toHaveProperty('ignore')
   })
 }
 
@@ -205,23 +229,25 @@ function registerDependencyCruiserInputTests() {
     const ignored = put(dir, 'plugin/generated/index.mjs', 'export {}')
     const control = put(dir, 'plugin/generated-control/index.mjs', 'export {}')
     mkdirSync(join(dir, 'toolkit'))
+    ignoredListings.set(dir, ['plugin/generated/'])
     const regex = new RegExp(pathsRegexSource(listGitIgnoredPaths(dir).paths, dir, join(dir, 'toolkit'))!)
     expect(regex.test(relative(join(dir, 'toolkit'), ignored).split(sep).join('/'))).toBe(true)
     expect(regex.test(relative(join(dir, 'toolkit'), control).split(sep).join('/'))).toBe(false)
   })
 
   it('wires dependency-cruiser exclusion to the real Git listing and regex helper', () => {
+    ignoredListings.set(root, ['plugin/generated/'])
     const file = join(toolkit, '.dependency-cruiser.cjs')
-    delete require.cache[require.resolve(file)]
-    const config = require(file)
-    const paths = listGitIgnoredPaths(root).paths
-    if (paths.length) {
-      expect(typeof config.options.exclude?.path).toBe('string')
-      expect(config.options.exclude.path).toMatch(/^\^\(\?:/)
-      expect(config.options.exclude.path).toBe(pathsRegexSource(paths, root, toolkit))
-    } else {
-      expect(config.options).not.toHaveProperty('exclude')
-    }
+    const module = { exports: {} as { options: { exclude?: { path: string } } } }
+    runInNewContext(readFileSync(file, 'utf8'), { module, __dirname: toolkit, require: (name: string) => {
+      if (name === 'node:path') return nodePath
+      expect(name).toBe('./scripts/git-ignored-inputs.mjs')
+      return { listGitIgnoredPaths, pathsRegexSource }
+    } })
+    const config = module.exports
+    expect(typeof config.options.exclude?.path).toBe('string')
+    expect(config.options.exclude?.path).toMatch(/^\^\(\?:/)
+    expect(config.options.exclude?.path).toBe('^(?:\\.\\./plugin/generated/)')
   })
 }
 
