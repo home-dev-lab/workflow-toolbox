@@ -460,7 +460,7 @@ function registerFallbacks() {
 function gone(pid: number) {
   try { process.kill(pid, 0) } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; throw error }
   try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.startsWith('Z') === true }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true; throw error }
+  catch (error) { if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return true; throw error }
 }
 
 function registerCancellation() {
