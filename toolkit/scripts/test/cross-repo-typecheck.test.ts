@@ -35,7 +35,7 @@ function fixture(producerType: 'string' | 'number'): {
   )
   writeFileSync(
     join(consumerRoot, 'tsconfig.json'),
-    '{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src/**/*.ts"]}\n',
+    '{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","noEmit":true,"types":[],"lib":["es2022"]},"include":["src/**/*.ts"]}\n',
   )
   writeFileSync(
     join(consumerRoot, 'src', 'consumer.ts'),
@@ -50,9 +50,6 @@ function fixture(producerType: 'string' | 'number'): {
 }
 
 function run(consumerRoot: string, producerToolkitRoot: string): { code: number; lines: string[] } {
-  writeFileSync(join(consumerRoot, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
-    strict: true, module: 'esnext', moduleResolution: 'bundler', noEmit: true, types: [], lib: ['es2022'],
-  }, include: ['src/**/*.ts'] }))
   const lines: string[] = []
   const code = runCrossRepoTypecheck({
     cwd: consumerRoot,

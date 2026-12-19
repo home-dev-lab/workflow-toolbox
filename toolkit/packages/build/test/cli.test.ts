@@ -1,28 +1,27 @@
-// cli.test.ts — tests for src/cli.ts exported main() function + spawn test.
-//
-// Tests call the exported main(argv) function directly (fast, in-process).
-// One spawn test exercises `pnpm exec tsx src/cli.ts build ...` end-to-end
-// to verify script wiring (that the bin entry actually works).
+// In-process command orchestration; native bin activation lives in cli.integration.test.ts.
 
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import * as fs from 'node:fs'
-import { createRequire } from 'node:module'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import * as cp from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { lintWorkflowSource } from '../src/lint.js'
 import { main } from '../src/cli.js'
+import { defineWorkflow } from '../src/define-workflow.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+
+vi.mock('esbuild', () => ({ build: async (options: { entryPoints: string[]; globalName: string; write: boolean }) => {
+  expect(options.write).toBe(false)
+  expect(options.entryPoints).toHaveLength(1)
+  expect(options.globalName).toBe('__wt')
+  const fixture = moduleSandbox({ '../../src/define-workflow.js': { defineWorkflow } }, {})
+    .load(options.entryPoints[0]!).default as { meta?: object } | undefined
+  const value = fixture ? `{meta:${JSON.stringify(fixture.meta)},run:async()=>{}}` : 'undefined'
+  return { outputFiles: [{ text: `var __wt={default:${value}};` }], warnings: [], errors: [] }
+} }))
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES = path.join(__dirname, 'fixtures')
-const PACKAGE_ROOT = path.resolve(__dirname, '..')
-
-// Spawn target = node + tsx's OWN JS entry, resolved from this package — NOT
-// `execFile('pnpm', ['exec', 'tsx', ...])`: on Windows the pnpm shim is a .cmd file,
-// which Node (>=18.20, CVE-2024-27980) refuses to spawn without shell:true. node + a
-// resolved .mjs runs identically on every OS (same pattern as observe-cli.ts's tsx spawn).
-const TSX_CLI = createRequire(path.join(PACKAGE_ROOT, 'package.json')).resolve('tsx/cli')
 
 const tmpDirs: string[] = []
 
@@ -138,72 +137,4 @@ describe('cli main() — unknown/missing args', () => {
   it('rejects for empty args array', async () => {
     await expect(main([])).rejects.toBeDefined()
   })
-})
-
-// ---------------------------------------------------------------------------
-// Spawn test — proves the script wiring (cwd = packages/build)
-// ---------------------------------------------------------------------------
-
-describe('cli — spawn test via tsx', () => {
-  it('pnpm exec tsx src/cli.ts build hello fixture exits 0 and writes file', async () => {
-    const outDir = makeTmpDir()
-    await new Promise<void>((resolve, reject) => {
-      const proc = cp.execFile(
-        process.execPath,
-        [
-          TSX_CLI, 'src/cli.ts',
-          'build', path.join(FIXTURES, 'hello.workflow.ts'),
-          '--out-dir', outDir,
-        ],
-        { cwd: PACKAGE_ROOT, timeout: 60_000 },
-        (err, stdout, stderr) => {
-          if (err) {
-            reject(new Error(`spawn failed (exit ${err.code ?? '?'}):\nSTDOUT: ${stdout}\nSTDERR: ${stderr}`))
-          } else {
-            resolve()
-          }
-        },
-      )
-      // Attach no-op handlers so Node doesn't swallow errors
-      proc.stdout?.on('data', () => { /* captured above */ })
-      proc.stderr?.on('data', () => { /* captured above */ })
-    })
-    expect(fs.existsSync(path.join(outDir, 'wt-fixture-hello.js'))).toBe(true)
-  }, 90_000) // generous timeout for cold pnpm+tsx start
-
-  // Regression: the published package exposes cli.ts as the `workflow-toolbox` bin, which npm
-  // installs as a SYMLINK (node_modules/.bin/workflow-toolbox → dist/cli.js). Node sets
-  // process.argv[1] to the symlink path but resolves import.meta.url to the
-  // target's realpath, so a naive URL-equality entry guard silently no-ops and
-  // `workflow-toolbox build` produces nothing (caught by the consumer smoke test, never by the
-  // in-repo `tsx src/cli.ts` path which is invoked directly). This invokes the CLI
-  // through a symlink to reproduce that argv[1]≠import.meta.url condition.
-  it('runs main() when invoked through a symlink (bin-symlink entry-guard regression)', async () => {
-    const outDir = makeTmpDir()
-    const linkDir = makeTmpDir()
-    const link = path.join(linkDir, 'wt-link.ts')
-    fs.symlinkSync(path.join(PACKAGE_ROOT, 'src', 'cli.ts'), link)
-    await new Promise<void>((resolve, reject) => {
-      const proc = cp.execFile(
-        process.execPath,
-        [
-          TSX_CLI, link,
-          'build', path.join(FIXTURES, 'hello.workflow.ts'),
-          '--out-dir', outDir,
-        ],
-        { cwd: PACKAGE_ROOT, timeout: 60_000 },
-        (err, stdout, stderr) => {
-          if (err) {
-            reject(new Error(`spawn failed (exit ${err.code ?? '?'}):\nSTDOUT: ${stdout}\nSTDERR: ${stderr}`))
-          } else {
-            resolve()
-          }
-        },
-      )
-      proc.stdout?.on('data', () => { /* captured above */ })
-      proc.stderr?.on('data', () => { /* captured above */ })
-    })
-    // With the old URL-equality guard, the symlink invocation no-ops → file absent.
-    expect(fs.existsSync(path.join(outDir, 'wt-fixture-hello.js'))).toBe(true)
-  }, 90_000)
 })

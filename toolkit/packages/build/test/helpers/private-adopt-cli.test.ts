@@ -3,14 +3,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { afterEach, expect, it } from 'vitest'
-import { privateAdoptCli, privateAdoptEnv } from './private-adopt-cli.js'
+import { privateAdoptCli, privateAdoptEnv, privateModuleCli, privateOperatorCli } from './private-adopt-cli.js'
+import { withoutRealDeps } from './no-real-deps.js'
 
-const roots: string[] = []
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+const cleanup: Array<() => void> = []
+afterEach(() => { for (const remove of cleanup.splice(0)) remove() })
 function entry(source: string) {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'private-adopt-cli-'))); roots.push(root)
+  const root = mkdtempSync(join(tmpdir(), 'private-adopt-cli-'))
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }))
   const file = join(root, 'install.mjs'); writeFileSync(file, source)
-  return { root, file, env: privateAdoptEnv(root) }
+  return { root, cwd: realpathSync(root), file, env: privateAdoptEnv(root) }
 }
 
 it('runs the complete async entry with exact argv, cwd, environment, clock and output', () => {
@@ -18,7 +20,7 @@ it('runs the complete async entry with exact argv, cwd, environment, clock and o
     cwd: process.cwd(), home: process.env.HOME, at: Date.now() })); process.stderr.write('error'); process.exitCode = 9`)
   expect(privateAdoptCli(process.execPath, [f.file, '', 'λ', '--flag'], { env: f.env })).toEqual({
     status: 9, signal: null, stderr: 'error', stdout: JSON.stringify({ argv: ['', 'λ', '--flag'],
-      cwd: f.root, home: join(f.root, 'home'), at: 1800000000000 }),
+      cwd: f.cwd, home: join(f.root, 'home'), at: 1800000000000 }),
   })
 })
 
@@ -62,4 +64,48 @@ it('keeps serialized launcher function bytes identical to the real ESM module', 
   const expected = original.renderScriptShim('wt-lane.mjs')
   expect(result.status).toBe(0)
   expect(readFileSync(target, 'utf8')).toBe(expected)
+})
+
+it('operator entries keep async completion, descriptor output and immediate exits through promise catches', () => {
+  const f = entry(`import fs from 'node:fs';
+    await Promise.resolve(); fs.writeSync(1, 'λ'); fs.writeSync(2, 'detail');
+    async function main() { process.exit(137) }
+    main().catch(error => process.stdout.write('caught: ' + error.message))`)
+  expect(withoutRealDeps(() => privateOperatorCli(f.file, ['--flag'], f.root))).toEqual({
+    status: 137, signal: null, stdout: 'λ', stderr: 'detail',
+  })
+})
+
+it('operator command overrides receive exact argv and options while the omitted adapter refuses launch', () => {
+  const f = entry(`import { spawnSync } from 'node:child_process';
+    const result = spawnSync('fixture-tool', ['--value', 'λ'], { encoding: 'utf8' });
+    process.stdout.write(JSON.stringify({ status: result.status, code: result.error?.code }))`)
+  expect(privateOperatorCli(f.file, [], f.root).stdout).toBe('{"status":null,"code":"ENOENT"}')
+  const calls: unknown[][] = []
+  const result = privateOperatorCli(f.file, [], f.root, {}, { 'node:child_process': {
+    spawnSync: (...args: unknown[]) => { calls.push(args); return { status: 7 } },
+  } })
+  expect(result.stdout).toBe('{"status":7}')
+  expect(calls).toEqual([['fixture-tool', ['--value', 'λ'], { encoding: 'utf8' }]])
+})
+
+it('module interpreter keeps omitted environment and stdin distinct from explicit input', () => {
+  const f = entry(`import fs from 'node:fs'; process.stdout.write(JSON.stringify({
+    keys: Object.keys(process.env), input: fs.readFileSync(0, 'utf8'), cwd: process.cwd() }))`)
+  expect(privateModuleCli(process.execPath, [f.file], { cwd: f.root })).toEqual({ status: 0, signal: null,
+    stdout: JSON.stringify({ keys: [], input: '', cwd: f.cwd }), stderr: '' })
+  expect(privateModuleCli(process.execPath, [f.file], { cwd: f.root, input: 'λ', env: { HOME: '' } }).stdout)
+    .toBe(JSON.stringify({ keys: ['HOME'], input: 'λ', cwd: f.cwd }))
+})
+
+it.each([undefined, '', 'chosen-home'])('operator HOME fallback stays private for %j', home => {
+  const f = entry(`import os from 'node:os'; process.stdout.write(os.homedir())`)
+  const env = home === undefined ? {} : { HOME: home && join(f.root, home) }
+  expect(privateOperatorCli(f.file, [], f.root, env).stdout).toBe(join(f.root, home || 'home'))
+})
+
+it('operator stream callbacks complete protocol refusals and preserve their exit status', () => {
+  const f = entry(`process.stdin.on('end', () => {});
+    setTimeout(() => process.stdout.write('', () => process.exit(2)), 30000)`)
+  expect(privateOperatorCli(f.file, [], f.root)).toEqual({ status: 2, signal: null, stdout: '', stderr: '' })
 })

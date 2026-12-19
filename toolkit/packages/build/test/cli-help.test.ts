@@ -4,9 +4,7 @@ import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { pathToFileURL } from 'node:url'
-import { runWorkerCli } from '../../../test-support/worker-cli-host.mjs'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { privateOperatorCli } from './helpers/private-adopt-cli.js'
 
 const files = allOperatorCliFiles()
 
@@ -57,33 +55,13 @@ const UNKNOWN_FLAG_PROBES: Record<string, { before?: string[], after?: string[],
   'wt-worktree-sweep.mjs': { after: ['probe-value'], diagnostic: 'Usage: wt-worktree-sweep' },
 }
 
-// Capture synchronous fd diagnostics in this worker only; no process or production edits.
-function unknownFlagWorker(file: string) {
-  const entry = pathToFileURL(join(BIN_DIR, file)).href
-  const source = `import fs from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
-    const original = fs.writeSync;
-    fs.writeSync = (fd, value, ...rest) => {
-      if (fd !== 1 && fd !== 2) return original(fd, value, ...rest);
-      const stream = fd === 1 ? process.stdout : process.stderr;
-      stream.write(value); return Buffer.byteLength(value);
-    };
-    syncBuiltinESMExports();
-    process.argv.splice(1, 0, ${JSON.stringify(join(BIN_DIR, file))});
-    await import(${JSON.stringify(entry)});`
-  return new URL(`data:text/javascript,${encodeURIComponent(source)}`)
-}
-
 async function assertUnknownFlagRefusal(file: string) {
   const root = mkdtempSync(join(tmpdir(), 'wt-cli-unknown-'))
   const probe = UNKNOWN_FLAG_PROBES[file]
   try {
-    const result = await runWorkerCli(unknownFlagWorker(file), {
-      argv: [...(probe?.before ?? []).map(arg => arg === '$FIXTURE' ? root : arg), UNKNOWN_FLAG, ...(probe?.after ?? [])],
-      env: sealedPluginCliEnv(root, { CLAUDECODE: '1', WT_SECOND_OPINION_ADMISSION: undefined }),
-      timeoutMs: 10_000,
-    })
-    expect(result.exited).toBe(true)
+    const result = privateOperatorCli(join(BIN_DIR, file),
+      [...(probe?.before ?? []).map(arg => arg === '$FIXTURE' ? root : arg), UNKNOWN_FLAG, ...(probe?.after ?? [])],
+      root, { HOME: root, CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_STATE_HOME: root, CLAUDECODE: '1' })
     expect(result.status, `${file}: unknown flag must refuse`).not.toBe(0)
     expect(result.stdout + result.stderr, `${file}: own refusal diagnostic`)
       .toContain(probe?.diagnostic ?? UNKNOWN_FLAG)
@@ -96,19 +74,15 @@ async function assertUnknownFlagRefusal(file: string) {
 async function runPolicyCli(file: string, argv: string[]) {
   const root = mkdtempSync(join(tmpdir(), 'wt-cli-policy-'))
   try {
-    const result = await runWorkerCli(pathToFileURL(join(BIN_DIR, file)), {
-      argv,
-      env: sealedPluginCliEnv(root, { WT_GUARD_JOURNAL_DIR: join(root, 'journal') }),
-      timeoutMs: 10_000,
-    })
-    expect(result.exited, `${file}: worker has exited before fixture cleanup`).toBe(true)
+    const result = privateOperatorCli(join(BIN_DIR, file), argv, root,
+      { HOME: root, CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_STATE_HOME: root, WT_GUARD_JOURNAL_DIR: join(root, 'journal') })
     return result
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 }
 
-describe('cli-help — parser and usage policies in isolated Node workers', () => {
+describe('cli-help — parser and usage policies with explicit host adapters', () => {
   it.each(eligible)('%s: -h behaves identically to --help', async file => {
     const result = await runPolicyCli(file, ['-h'])
     expect(result.status, `stderr: ${result.stderr}`).toBe(0)
@@ -129,7 +103,7 @@ describe('cli-help — parser and usage policies in isolated Node workers', () =
   })
 })
 it('plugin/bin contains nonempty quota probe source', () => {
-  expect(readFileSync(join(BIN_DIR, 'wt-quota-probe.mjs'), 'utf8').length).toBeGreaterThan(0)
+  expect(readFileSync(new URL('../../../../plugin/bin/wt-quota-probe.mjs', import.meta.url), 'utf8').length).toBeGreaterThan(0)
 })
 
 describe('cli-help — exclusion reasons are non-empty prose, not a placeholder', () => {

@@ -12,7 +12,7 @@ import { resetCompilerDouble, assertCompilerBoundary } from './helpers/compiler-
 import { defineWorkflow } from '../src/define-workflow.js'
 import { definePipeline } from '../src/define-pipeline.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
-const { tmpDirs } = vi.hoisted(() => ({ tmpDirs: [] as string[] }))
+const { tmpDirs, cleanup } = vi.hoisted(() => ({ tmpDirs: [] as string[], cleanup: [] as Array<() => void> }))
 
 vi.mock('esbuild', () => ({ build: async (options: { entryPoints: string[]; globalName: string; write: boolean }) => {
   expect(options.write).toBe(false)
@@ -57,14 +57,16 @@ const FIXTURES = path.join(__dirname, 'fixtures')
 function makeTmpDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-sub-test-'))
   tmpDirs.push(dir)
+  cleanup.push(() => {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
+  })
   return dir
 }
 
 afterEach(() => {
   vi.restoreAllMocks()
-  for (const dir of tmpDirs.splice(0)) {
-    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
-  }
+  tmpDirs.length = 0
+  for (const remove of cleanup.splice(0)) remove()
 })
 
 const SPEC = {
@@ -448,16 +450,24 @@ describe('cli — TS7 typecheck compatibility (#1823971459928687753)', () => {
     expect(findNearestTsconfig(path.parse(process.cwd()).root)).toBeUndefined()
   })
 
-  // The CLI path uses the CONSUMER's own tsc bin; here the dev toolchain's tsc.
-  const req = createRequire(import.meta.url)
-  const tsVersion = (JSON.parse(fs.readFileSync(req.resolve('typescript/package.json'), 'utf8')) as { version: string }).version
+})
+
+function fixtureCompiler() {
+  const root = makeTmpDir()
+  const packageRoot = path.join(root, 'node_modules', 'typescript')
+  fs.mkdirSync(packageRoot, { recursive: true })
+  fs.writeFileSync(path.join(packageRoot, 'package.json'), '{"name":"typescript","bin":{"tsc":"bin/tsc"}}')
+  return createRequire(path.join(root, 'package.json'))
+}
+
+describe('cli — consumer compiler dispatch', () => {
 
   it('typecheckViaCli: resolves a clean entry (extends the nearest tsconfig)', () => {
     const dir = makeTmpDir()
     fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true } }), 'utf8')
     const entry = path.join(dir, 'clean.ts')
     fs.writeFileSync(entry, 'const x: number = 42\nexport { x }\n', 'utf8')
-    expect(() => typecheckViaCli(req, entry, tsVersion)).not.toThrow()
+    expect(() => typecheckViaCli(fixtureCompiler(), entry, '7.0.2')).not.toThrow()
   })
 
   it('typecheckViaCli: throws on a type error in the entry (fails the build)', () => {
@@ -465,7 +475,7 @@ describe('cli — TS7 typecheck compatibility (#1823971459928687753)', () => {
     fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true } }), 'utf8')
     const entry = path.join(dir, 'bad.ts')
     fs.writeFileSync(entry, 'const x: number = "nope"\nexport { x }\n', 'utf8')
-    expect(() => typecheckViaCli(req, entry, tsVersion)).toThrow(/typecheck/)
+    expect(() => typecheckViaCli(fixtureCompiler(), entry, '7.0.2')).toThrow(/typecheck/)
   })
 
   it('typecheckViaCli: works with no nearby tsconfig (MINIMAL_TSCONFIG fallback)', () => {
@@ -474,7 +484,7 @@ describe('cli — TS7 typecheck compatibility (#1823971459928687753)', () => {
     fs.writeFileSync(bad, 'const x: number = "nope"\nexport { x }\n', 'utf8')
     // findNearestTsconfig may still find an ancestor tsconfig above os.tmpdir in
     // some environments; assert the error path regardless of which branch runs.
-    expect(() => typecheckViaCli(req, bad, tsVersion)).toThrow(/typecheck/)
+    expect(() => typecheckViaCli(fixtureCompiler(), bad, '7.0.2')).toThrow(/typecheck/)
   })
 })
 

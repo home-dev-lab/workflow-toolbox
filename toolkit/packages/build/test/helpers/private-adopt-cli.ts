@@ -4,9 +4,11 @@ import * as url from 'node:url'
 import * as crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { createContext, runInContext } from 'node:vm'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import ts from 'typescript'
 
-type Options = { cwd?: string | undefined; env?: NodeJS.ProcessEnv; input?: string; encoding?: string; timeout?: number }
+type Options = { cwd?: string | undefined; env?: NodeJS.ProcessEnv; input?: string; encoding?: string; timeout?: number;
+  modules?: Record<string, unknown>; operator?: boolean }
 type Result = { status: number; stdout: string; stderr: string; signal: null }
 const nativeRequire = createRequire(import.meta.url)
 const compiled = new Map<string, string>()
@@ -18,7 +20,23 @@ export function privateAdoptEnv(root: string, overrides: NodeJS.ProcessEnv = {})
     XDG_STATE_HOME: path.join(root, 'state'), NPM_CONFIG_PREFIX: path.join(root, 'npm'), ...overrides }
 }
 
-function compile(file: string) {
+export function privateOperatorCli(entry: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {},
+  modules: Record<string, unknown> = {}) {
+  fs.mkdirSync(env.CLAUDE_CONFIG_DIR || path.join(cwd, '.claude'), { recursive: true })
+  return privateModuleCli(process.execPath, [entry, ...args], { operator: true, cwd, env,
+    modules: { 'node:http': {}, 'node:fs/promises': {}, 'node:net': {}, 'node:timers/promises': {},
+      'node:worker_threads': { isMainThread: true }, 'node:async_hooks': { AsyncLocalStorage },
+      'node:os': { homedir: () => env.HOME || path.join(cwd, 'home'), platform: () => 'linux', tmpdir: () => cwd },
+      'node:perf_hooks': { performance: { now: () => NOW } },
+      'node:child_process': { spawnSync: unavailableCommand, execFileSync: unavailableCommand }, ...modules } })
+}
+
+function unavailableCommand(command: string, args: string[]) {
+  if (typeof command !== 'string' || !Array.isArray(args)) throw new Error('unexpected command contract')
+  return { status: null, signal: null, stdout: '', stderr: '', error: Object.assign(new Error('fixture command absent'), { code: 'ENOENT' }) }
+}
+
+function compile(file: string, operator = false) {
   const source = fs.readFileSync(file, 'utf8')
   // This module serializes function.toString(); transpiler formatting would change shipped bytes.
   if (path.basename(file) === 'adopted-script-shim.mjs') {
@@ -26,12 +44,12 @@ function compile(file: string) {
     return importsAsVariables(source).replaceAll('export function ', 'function ') +
       '\n' + names.map(name => `exports.${name} = ${name};`).join('\n')
   }
-  const key = file + '\0' + source
+  const key = file + '\0' + operator + '\0' + source
   if (!compiled.has(key)) compiled.set(key, ts.transpileModule(importsAsVariables(source.replace(/^#![^\n]*\n/, '')
     .replaceAll('import.meta.url', JSON.stringify(url.pathToFileURL(file).href))
     .replaceAll('import.meta.dirname', JSON.stringify(path.dirname(file)))), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-    transformers: { before: [preserveExit] },
+    transformers: { before: [preserveExit, ...(operator ? [preservePromiseExit] : [])] },
   }).outputText)
   return compiled.get(key)!
 }
@@ -87,6 +105,12 @@ export function privateAdoptCli(command: string, args: string[], options: Option
   if (command !== process.execPath) throw new Error(`unexpected executable: ${command}`)
   const entry = args[0]!
   if (path.basename(entry) !== 'install.mjs') throw new Error(`unexpected entry: ${entry}`)
+  return privateModuleCli(command, args, options)
+}
+
+/** The existing interpreter also executes complete operator entries with explicit host adapters. */
+export function privateModuleCli(command: string, args: string[], options: Options): Result {
+  const entry = args[0]!
   const result: Result = { status: 0, stdout: '', stderr: '', signal: null }
   const env = options.env ?? {}
   const cwd = options.cwd ?? path.dirname(env.HOME!)
@@ -95,7 +119,13 @@ export function privateAdoptCli(command: string, args: string[], options: Option
   const realm = createContext({ process: child, Buffer, URL, Error, TextEncoder, TextDecoder, Date: Clock, __exit: stopped,
     console: { log: (text: string) => child.stdout.write(text + '\n') },
     Atomics: { wait: () => 'timed-out' }, SharedArrayBuffer, Int32Array }, { microtaskMode: 'afterEvaluate' })
-  const load = moduleLoader(entry, hostModules(child, options), realm, stopped)
+  if (options.operator) Object.assign(realm, operatorGlobals(child))
+  const modules = { ...hostModules(child, options), ...options.modules }
+  if (options.operator) {
+    modules['node:process'] = child
+    modules['node:fs'] = operatorFilesystem(child)
+  }
+  const load = moduleLoader(entry, modules, realm, stopped, options.operator)
   load(entry)
   return result
 }
@@ -110,22 +140,68 @@ function childProcess(command: string, entry: string, args: string[], env: NodeJ
     exit: (code: number) => { result.status = code; throw stopped } }
 }
 
-function moduleLoader(entry: string, modules: Record<string, unknown>, realm: ReturnType<typeof createContext>, stopped: Error) {
+function moduleLoader(entry: string, modules: Record<string, unknown>, realm: ReturnType<typeof createContext>, stopped: Error, operator = false) {
   const cache = new Map<string, { exports: Record<string, unknown> }>()
   const load = (file: string): Record<string, unknown> => {
     if (cache.has(file)) return cache.get(file)!.exports
     const module = { exports: {} }; cache.set(file, module)
-    const require = (name: string): unknown => Object.hasOwn(modules, name) ? modules[name]
+    const require = (name: string): unknown => name === 'node:module' && operator
+      ? { createRequire: () => require, syncBuiltinESMExports: () => {} } : Object.hasOwn(modules, name) ? modules[name]
       : name.startsWith('node:') ? pureBuiltin(name)
         : load(name.startsWith('file:') ? url.fileURLToPath(name) : path.resolve(path.dirname(file), name))
-    const async = file === entry
-    const fn = runInContext(`(${async ? 'async ' : ''}function(require,module,exports){${compile(file)}\n})`, realm)
+    const async = file === entry || operator
+    const code = operator ? compile(file, true).replaceAll('require(', '__load(') : compile(file)
+    const parameter = operator ? '__load' : 'require'
+    const fn = runInContext(`(${async ? 'async ' : ''}function(${parameter},module,exports){${code}\n})`, realm)
     Object.assign(realm, { __fn: fn, __require: require, __module: module })
     const pending = runInContext('__fn(__require, __module, __module.exports)', realm)
     if (async) finish(pending, realm, stopped)
     return module.exports
   }
   return load
+}
+
+function operatorGlobals(child: ReturnType<typeof childProcess>) {
+  const input = new Map<string, () => void>()
+  for (const stream of [child.stdout, child.stderr]) {
+    const write = stream.write
+    Object.assign(stream, { write: (value: string, done?: () => void) => { write(value); done?.(); return true } })
+  }
+  Object.assign(child, { ppid: 1, uptime: () => 0, on: () => {}, once: () => {}, removeListener: () => {},
+    stdin: { on: (name: string, callback: () => void) => { input.set(name, callback) }, resume: () => {}, setEncoding: () => {} } })
+  return { AbortController, AbortSignal, performance: { now: () => NOW },
+    setTimeout: (callback: () => void) => { if (input.has('end')) callback(); return { unref: () => {} } }, clearTimeout: () => {},
+    console: { log: (...text: unknown[]) => child.stdout.write(text.join(' ') + '\n'),
+      error: (...text: unknown[]) => child.stderr.write(text.join(' ') + '\n') } }
+}
+
+function operatorFilesystem(child: ReturnType<typeof childProcess>) {
+  return { ...fs, writeSync: (fd: number, value: string) => {
+    if (fd !== 1 && fd !== 2) return fs.writeSync(fd, value)
+    child[fd === 1 ? 'stdout' : 'stderr'].write(value)
+    return Buffer.byteLength(value)
+  } }
+}
+
+function preserveCatchCallback(node: ts.CallExpression, context: ts.TransformationContext, visit: ts.Visitor): ts.Node {
+  const callback = node.arguments[0]
+  if (!callback) return ts.visitEachChild(node, visit, context)
+  const factory = context.factory
+  const parameter = factory.createIdentifier('__failure')
+  const guard = factory.createIfStatement(factory.createBinaryExpression(parameter,
+    ts.SyntaxKind.EqualsEqualsEqualsToken, factory.createIdentifier('__exit')), factory.createReturnStatement())
+  const call = factory.createCallExpression(ts.visitNode(callback, visit) as ts.Expression, undefined, [parameter])
+  const updated = factory.createArrowFunction(undefined, undefined,
+    [factory.createParameterDeclaration(undefined, undefined, parameter)], undefined, undefined,
+    factory.createBlock([guard, factory.createReturnStatement(call)], true))
+  return factory.updateCallExpression(node, ts.visitNode(node.expression, visit) as ts.Expression,
+    node.typeArguments, [updated, ...node.arguments.slice(1)])
+}
+
+function preservePromiseExit(context: ts.TransformationContext) {
+  const visit: ts.Visitor = node => ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+    && node.expression.name.text === 'catch' ? preserveCatchCallback(node, context, visit) : ts.visitEachChild(node, visit, context)
+  return (node: ts.SourceFile) => ts.visitNode(node, visit) as ts.SourceFile
 }
 
 function pureBuiltin(name: string) {
