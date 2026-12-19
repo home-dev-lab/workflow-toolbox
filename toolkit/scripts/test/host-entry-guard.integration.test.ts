@@ -9,7 +9,10 @@ import { isolateOpencodeAdmission } from '../../packages/build/test/helpers/seal
 isolateOpencodeAdmission()
 let root: string
 let cachedPluginRoot: string
-let env: Record<string, string>
+// Every child gets an owned HOME and CLAUDE_CONFIG_DIR, spelled where the spawn can see them (adopt-spawn-isolation).
+const isolatedEnv = (dir: string) => ({ HOME: join(dir, 'home'), CLAUDE_CONFIG_DIR: join(dir, 'config'),
+  XDG_STATE_HOME: join(dir, 'state'), WT_GUARD_JOURNAL_DIR: join(dir, 'journal'), WT_SUITE_LOCK_DIR: join(dir, 'lock'),
+  WT_SUITE_LOCK_BROKER: '' })
 const pluginRoot = join(import.meta.dirname, '../../../plugin')
 const entrypoints = [
   { file: 'wt-actionable-snapshot-producer-hook.mjs', input: '{"hook_event_name":"Other"}' },
@@ -30,8 +33,6 @@ beforeAll(() => {
   cachedPluginRoot = join(root, 'workflow-toolbox', '0.0.0')
   mkdirSync(cachedPluginRoot, { recursive: true })
   cpSync(pluginRoot, cachedPluginRoot, { recursive: true })
-  env = { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_STATE_HOME: join(root, 'state'),
-    WT_GUARD_JOURNAL_DIR: join(root, 'journal'), WT_SUITE_LOCK_DIR: join(root, 'lock'), WT_SUITE_LOCK_BROKER: '' }
 })
 afterAll(() => { rmSync(root, { recursive: true, force: true }) })
 
@@ -41,19 +42,19 @@ it.skipIf(process.platform === 'win32').each([
 ])('runs %s invoked through a symlink', (file, arg, output) => {
   const link = join(root, file)
   symlinkSync(join(pluginRoot, 'bin', file), link)
-  const result = spawnSync(process.execPath, [link, arg], { encoding: 'utf8', env })
+  const result = spawnSync(process.execPath, [link, arg], { encoding: 'utf8', env: isolatedEnv(root) })
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout).toContain(output)
 })
 
 it('runs the toolkit/bin copy of wt-observe.mjs directly', () => {
-  const result = spawnSync(process.execPath, [join(import.meta.dirname, '../../bin/wt-observe.mjs'), '--help'], { encoding: 'utf8', env })
+  const result = spawnSync(process.execPath, [join(import.meta.dirname, '../../bin/wt-observe.mjs'), '--help'], { encoding: 'utf8', env: isolatedEnv(root) })
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout).toContain('usage: wt-observe')
 })
 
 it.each(entrypoints)('runs $file from a versioned plugin cache layout', ({ file, args = [], input, output }) => {
-  const result = spawnSync(process.execPath, [join(cachedPluginRoot, 'bin', file), ...args], { encoding: 'utf8', input, env })
+  const result = spawnSync(process.execPath, [join(cachedPluginRoot, 'bin', file), ...args], { encoding: 'utf8', input, env: isolatedEnv(root) })
   expect(result.status, result.stderr).toBe(0)
   if (output) expect(result.stdout).toContain(output)
 })
