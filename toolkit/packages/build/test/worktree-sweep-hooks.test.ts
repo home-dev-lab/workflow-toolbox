@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime module
 import { fingerprint, sweepModule } from '../../../test-support/worktree-sweep-fixture.mjs'
 // @ts-expect-error runtime module
@@ -15,7 +16,11 @@ const worker = await import(/* @vite-ignore */ workerUrl).catch(() => null)
 const stateUrl = sweepModule('bin/lib/worktree-sweep/state.mjs')
 const state = await import(/* @vite-ignore */ stateUrl).catch(() => null)
 const roots: string[] = []
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+beforeEach(() => { vi.useFakeTimers({ now: Date.UTC(2035, 0, 1), toFake: ['Date'] }) })
+afterEach(() => {
+  vi.restoreAllMocks(); vi.useRealTimers()
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'sweep-hooks-')); roots.push(root)
   const project = join(root, 'project'); const procRoot = join(root, 'proc')
@@ -30,13 +35,12 @@ function repository(f: ReturnType<typeof setup>) {
 
 // Keep the real public worker and native private-directory IO; replace only its scanner and clock.
 function reportWorker(project: string, stateDir: string, env: Record<string, string>) {
-  vi.useFakeTimers({ now: Date.UTC(2035, 0, 1), toFake: ['Date'] })
   const scanProject = vi.spyOn(scanner, 'scanProject').mockImplementation(({ project: selected, env: received }: { project: string; env: Record<string, string> }) => {
     expect(selected).toBe(project); expect(received).toBe(env)
     return { mode: 'report', entries: [{ name: 'clean', verdict: 'KEEP' }] }
   })
   try { worker!.reportWorker(project, stateDir, env); return scanProject.mock.calls.length }
-  finally { scanProject.mockRestore(); vi.useRealTimers() }
+  finally { scanProject.mockRestore() }
 }
 
   it('ships report-mode triggers', () => { expect(hooks).not.toBeNull() })
@@ -50,8 +54,9 @@ function reportWorker(project: string, stateDir: string, env: Record<string, str
     expect(result).toBe(true) // An async/await-child implementation returns a Promise here.
     expect(clock() - before).toBeLessThan(50)
     expect(stat).toHaveBeenCalledTimes(1); expect(spawn).toHaveBeenCalledTimes(1)
-    expect(spawn.mock.calls[0]).toEqual(expect.arrayContaining([expect.any(String), expect.arrayContaining(['run', '--mode', 'report']),
-      expect.objectContaining({ detached: true, stdio: 'ignore', windowsHide: true })]))
+    expect(spawn.mock.calls[0]).toEqual([process.execPath, [fileURLToPath(new URL('../../../../plugin/bin/lib/worktree-sweep/worker.mjs', import.meta.url)),
+      'run', '--mode', 'report', '--project', f.project, '--state', f.root],
+    { env: f.env, detached: true, stdio: 'ignore', windowsHide: true }])
     expect(unref).toHaveBeenCalledTimes(1)
   })
   it('G24 recent report or failed exclusive claim spawns nothing', () => {
