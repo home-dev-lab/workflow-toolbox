@@ -1,3 +1,4 @@
+// Integration: each case runs a standalone node:test file under the real `node --test` runner in its own process, which is what it proves.
 import { producerCompletion } from './helpers/producer-completion.js'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'

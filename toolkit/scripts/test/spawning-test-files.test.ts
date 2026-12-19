@@ -121,8 +121,8 @@ describe('standalone Node test scheduling', () => {
     const standalone = spawningTestFiles.filter((file) => file.endsWith('.node.test.mjs'))
     expect(standalone.length).toBeGreaterThan(0)
     expect(spawning.filter((file) => file.endsWith('.node.test.mjs'))).toEqual([])
-    expect(spawning).toContain('packages/build/test/launcher-routing.test.ts')
-    const wrapper = readFileSync(resolve(root, 'packages/build/test/launcher-routing.test.ts'), 'utf8')
+    expect(spawning).toContain('packages/build/test/launcher-routing.integration.test.ts')
+    const wrapper = readFileSync(resolve(root, 'packages/build/test/launcher-routing.integration.test.ts'), 'utf8')
     const names = wrapper.match(/it\.each\(\[([\s\S]*?)\]\)/)?.[1]
     expect(names, 'wrapper must declare its standalone Node test names').toBeDefined()
     const wrapped = [...names!.matchAll(/'([^']+)'/g)]
