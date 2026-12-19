@@ -6,10 +6,11 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
 
 type Case = (root: string, spawn: (command: string, args: string[], options: object) => object) => Promise<void>
-let host: ReturnType<typeof suiteLockPrivateHost>, root: string
+const root = fs.mkdtempSync(join(tmpdir(), 'wt-terminal-host-'))
+let host: ReturnType<typeof suiteLockPrivateHost>
 let terminalReviewCases: Record<string, Case>
 beforeAll(() => {
-  root = fs.mkdtempSync(join(tmpdir(), 'wt-terminal-host-')); host = suiteLockPrivateHost(root)
+  host = suiteLockPrivateHost(root)
   Object.assign(host.globals, { fixtureLoad: (name: string) => host.load(name) })
   const file = resolve(import.meta.dirname, 'suite-lock-terminal-review-cases.mjs')
   host.sources.set(file, fs.readFileSync(file, 'utf8')
@@ -51,10 +52,9 @@ for (const name of names) {
 // Node on Windows reports no owner uid and mode 0o666, whatever mode a directory was created with.
 const windowsStats = (info: fs.Stats | undefined) => info && Object.assign(Object.create(Object.getPrototypeOf(info) as object) as fs.Stats,
   info, { uid: 0, gid: 0, mode: (info.mode & ~0o777) | 0o666 })
-const windowsFiles = { ...fs,
-  statSync: (file: fs.PathLike, options?: fs.StatOptions) => windowsStats(fs.statSync(file, options) as fs.Stats | undefined),
-  lstatSync: (file: fs.PathLike, options?: fs.StatOptions) => windowsStats(fs.lstatSync(file, options) as fs.Stats | undefined),
-} as typeof fs
+type Stat = (file: fs.PathLike, options?: fs.StatOptions) => fs.Stats | fs.BigIntStats | undefined
+const windowsShaped = (real: Stat) => (file: fs.PathLike, options?: fs.StatOptions) => windowsStats(real(file, options) as fs.Stats | undefined)
+const windowsFiles = { ...fs, statSync: windowsShaped(fs.statSync), lstatSync: windowsShaped(fs.lstatSync) } as typeof fs
 
 // The host claims `platform: 'linux'` over a real filesystem; its POSIX mode overlay keeps that claim true on
 // Windows. A raw stat in the overlay's place refuses every park directory there, as case 8 did on the Windows CI.
