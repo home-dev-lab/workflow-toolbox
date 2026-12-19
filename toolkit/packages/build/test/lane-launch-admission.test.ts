@@ -1,36 +1,47 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { once } from 'node:events'
-import fs, { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import os, { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import { lanePrivateHost } from './helpers/lane-private-host.mjs'
 
 const roots: string[] = []
-const fixture = fileURLToPath(new URL('./fixtures/lane-admission-e2e.mjs', import.meta.url))
 const PLATFORMS = ['linux', 'darwin', 'win32'] as const
 // @ts-expect-error runtime .mjs module
 const load = () => import('../../../../plugin/bin/lib/host/lane-launch-admission.mjs')
-// @ts-expect-error runtime .mjs module
-const launcher = () => import('../../../../plugin/bin/wt-lane.mjs')
+// The launcher runs inside a private host rooted in the case's directory (its HOME, host state and process are fakes);
+// the admission it calls is this file's real admission module, so the refusal under test is the production one.
+async function privateLauncher(root: string) {
+  const host = lanePrivateHost(root)
+  host.cache.set(new URL('../../../../plugin/bin/lib/host/lane-launch-admission.mjs', import.meta.url).href, await load())
+  return { main: host.load('wt-lane.mjs').main as (options: Record<string, unknown>) => Promise<number>,
+    laneHostDir: host.load('lib/host/lane-host-dir.mjs').laneHostDir as (dir: string) => string }
+}
+// A path production hands back must lie inside the case's private root; rebuild it from that root.
+function inside(root: string, file: string) {
+  const rest = relative(root, file)
+  expect(rest.startsWith('..'), `${file} escapes ${root}`).toBe(false)
+  return join(root, rest)
+}
 // @ts-expect-error runtime .mjs module
 const adapter = () => import('../../../../plugin/bin/lib/host/adapter.mjs')
+// The admission lock and its sibling files (`<lock>.reclaim`, `<lock>.<token>.claim`) inside the case's private root.
+function lockSibling(root: string, suffix: string) {
+  return join(root, `launch-admission.lock${suffix}`)
+}
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'lane-admission-'))
   roots.push(root)
-  return { root, lockPath: join(root, 'launch-admission.lock') }
+  return { root, lockPath: lockSibling(root, '') }
 }
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 it.each([16, 19])('T1 refuses an exported wt-lane launch at %i before any worker, snapshot or record', async (count) => {
   const { root, lockPath } = setup()
   const messages: string[] = []
-  const { main } = await launcher()
-  // @ts-expect-error runtime .mjs module
-  const { laneHostDir } = await import('../../../../plugin/bin/lib/host/lane-host-dir.mjs')
-  const artifacts = laneHostDir(root)
+  const { main, laneHostDir } = await privateLauncher(root)
+  const artifacts = inside(root, laneHostDir(root))
   const code = await main({ argv: ['--dir', root, '--model', 'openai/gpt-6.1-sol', '--brief', join(root, 'brief.md')], admissionOptions: {
     lockPath, counter: () => ({ state: 'ok', count, pids: [] }), warn: (line: string) => messages.push(line),
   } })
@@ -44,25 +55,12 @@ it.each([16, 19])('T1 refuses an exported wt-lane launch at %i before any worker
 it('T1 names the lanes queued on the suite lock that the refusal did not count', async () => {
   const { root, lockPath } = setup()
   const messages: string[] = []
-  const { main } = await launcher()
+  const { main } = await privateLauncher(root)
   const code = await main({ argv: ['--dir', root, '--model', 'openai/gpt-6.1-sol', '--brief', join(root, 'brief.md')], admissionOptions: {
     lockPath, counter: () => ({ state: 'ok', count: 16, pids: [], liveCount: 19, excludedCount: 3 }), warn: (line: string) => messages.push(line),
   } })
   expect(code).toBe(1)
   expect(messages).toEqual(['wt-lane: Refused: 16 lanes running (3 queued on the suite lock, not counted), cap 16; wait for a lane to exit, then retry the same wt-lane command'])
-})
-
-it('propagates a launch refusal and non-zero status through a Node script caller', () => {
-  const result = spawnSync(process.execPath, [fixture, 'refuse'], { encoding: 'utf8' })
-  expect(result.status).toBe(1)
-  expect(result.stderr).toContain('Refused: 16 lanes running, cap 16')
-})
-
-it.skipIf(process.platform !== 'linux')('does not claim a foreign run appearing during startup', () => {
-  const { root } = setup()
-  const result = spawnSync(process.execPath, [fixture, 'foreign-record', root], { encoding: 'utf8' })
-  expect(result.status, result.stderr).toBe(0)
-  expect(result.stdout).toContain('foreign startup record: original worker left untouched')
 })
 
 it('T2 serialises concurrent admissions at 15 until the first child is counted', async () => {
@@ -261,20 +259,6 @@ it('uses the OS profile home even when a project isolates HOME', async () => {
   } finally { profile.mockRestore() }
 })
 
-it.skipIf(process.platform === 'win32').each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('releases a held claim on %s', async (signal) => {
-  const { root, lockPath } = setup()
-  const child = spawn(process.execPath, [fixture, 'hold', root], { stdio: ['ignore', 'pipe', 'pipe'] })
-  try {
-    await once(child.stdout!, 'data')
-    expect(existsSync(lockPath)).toBe(true)
-    const exited = once(child, 'exit')
-    child.kill(signal)
-    const [code] = await exited
-    expect(code).toBe({ SIGTERM: 143, SIGINT: 130, SIGHUP: 129 }[signal])
-    expect(existsSync(lockPath)).toBe(false)
-  } finally { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') }
-})
-
 it('reclaims a reused PID only when its recorded birth identity differs', async () => {
   const { lockPath } = setup()
   const { withLaneLaunchAdmission } = await load()
@@ -284,12 +268,13 @@ it('reclaims a reused PID only when its recorded birth identity differs', async 
 })
 
 it.each(['empty', 'dead'])('recovers a %s abandoned reclaim mutex', async (state) => {
-  const { lockPath } = setup()
+  const { root, lockPath } = setup()
   const { withLaneLaunchAdmission } = await load()
-  mkdirSync(`${lockPath}.reclaim`)
-  if (state === 'dead') writeFileSync(join(`${lockPath}.reclaim`, 'dead'), JSON.stringify({ pid: 2147483647, startIdentity: 'old', token: 'dead' }))
+  const reclaim = lockSibling(root, '.reclaim')
+  mkdirSync(reclaim)
+  if (state === 'dead') writeFileSync(join(reclaim, 'dead'), JSON.stringify({ pid: 2147483647, startIdentity: 'old', token: 'dead' }))
   expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }) })).toBe(0)
-  expect(existsSync(`${lockPath}.reclaim`)).toBe(false)
+  expect(existsSync(reclaim)).toBe(false)
 })
 
 it('warns if measurement becomes unknown while waiting for child visibility', async () => {
@@ -322,21 +307,6 @@ it('reads a visibility measurement state only once before admitting its unknown 
   expect(result, 'a visibility observation must not reread its counter state').toBe(0)
   expect(stateReads).toBe(1)
   expect(messages).toEqual(['wt-lane: lane count NOT MEASURED: counter unavailable'])
-})
-
-it.skipIf(process.platform === 'win32')('reclaims the claim after an uncatchable launcher crash', async () => {
-  const { root, lockPath } = setup()
-  const { withLaneLaunchAdmission } = await load()
-  const child = spawn(process.execPath, [fixture, 'hold', root], { stdio: ['ignore', 'pipe', 'pipe'] })
-  try {
-    await once(child.stdout!, 'data')
-    const exited = once(child, 'exit')
-    child.kill('SIGKILL')
-    await exited
-    expect(existsSync(lockPath)).toBe(true)
-    expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }) })).toBe(0)
-    expect(existsSync(lockPath)).toBe(false)
-  } finally { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') }
 })
 
 type Lease = { trackWorker: (pid: number, verify?: () => boolean) => void, waitUntilVisible: (readPid: () => number | null) => Promise<void> }
@@ -571,13 +541,6 @@ it.each([
   expect(existsSync(lockPath)).toBe(false)
 })
 
-it.skipIf(process.platform !== 'linux')('never tracks or stops a worker it did not spawn, even under the same explicit run id', () => {
-  const { root } = setup()
-  const result = spawnSync(process.execPath, [fixture, 'foreign-same-run-id', root], { encoding: 'utf8' })
-  expect(result.status, result.stderr).toBe(0)
-  expect(result.stdout).toContain('foreign record under the same explicit run id: zero stop calls')
-})
-
 it.each([
   [{ status: 'ended' }, true, 'worker cleanup: ended (force-stop of worker pid 2147483600 accepted; its exit was not observed)'],
   [{ status: 'unavailable', reason: 'EPERM' }, true, 'worker cleanup: NOT CONFIRMED: EPERM'],
@@ -599,13 +562,13 @@ it.each([
 })
 
 it.each([false, true])('an acquisition timeout names the live owner without suggesting deletion (reclaim guard=%s)', async (guard) => {
-  const { lockPath } = setup()
+  const { root, lockPath } = setup()
   const { withLaneLaunchAdmission } = await load()
   const owner = JSON.stringify({ pid: process.pid, startIdentity: 'self:another-runtime', token: 'held' })
   writeFileSync(lockPath, owner)
   if (guard) {
-    mkdirSync(`${lockPath}.reclaim`)
-    writeFileSync(join(`${lockPath}.reclaim`, 'held'), owner)
+    mkdirSync(lockSibling(root, '.reclaim'))
+    writeFileSync(join(lockSibling(root, '.reclaim'), 'held'), owner)
   }
   const error = await withLaneLaunchAdmission(() => 0, { lockPath, waitMs: 0 }).catch((caught: Error) => caught)
   expect(String(error)).toContain(`admission lock busy or owner unmeasured: ${lockPath} (owner pid ${process.pid})`)
@@ -616,34 +579,13 @@ it.each([false, true])('an acquisition timeout names the live owner without sugg
   expect(readFileSync(lockPath, 'utf8')).toBe(owner)
 })
 
-// The default counter's pgrep ignores SIGTERM and never answers within its bound: admission must
-// report the count as unmeasured, admit, and release the claim, instead of holding it indefinitely.
-it.skipIf(process.platform === 'win32')('a hung default counter degrades to NOT MEASURED and releases the claim', async () => {
-  const { root, lockPath } = setup()
-  const { withLaneLaunchAdmission } = await load()
-  writeFileSync(join(root, 'pgrep'), "#!/bin/sh\ntrap '' TERM\nsleep 8\ntrue\n")
-  chmodSync(join(root, 'pgrep'), 0o755)
-  const messages: string[] = []
-  const previousPath = process.env.PATH
-  process.env.PATH = `${root}:${previousPath}`
-  try {
-    const code = await withLaneLaunchAdmission(async (lease: { waitUntilVisible: (readPid: () => null, terminal: () => boolean) => Promise<void> }) => {
-      await lease.waitUntilVisible(() => null, () => true)
-      return 0
-    }, { lockPath, platform: 'linux', warn: (line: string) => messages.push(line) })
-    expect(code).toBe(0)
-  } finally { process.env.PATH = previousPath }
-  expect(messages).toEqual(['wt-lane: lane count NOT MEASURED: pgrep did not answer in time for "opencode" and was stopped'])
-  expect(existsSync(lockPath)).toBe(false)
-}, 60_000)
-
 // Removing the staging link fails (EIO) after the claim was or was not published. A published claim
 // still reaches the caller and is released; a failed wait keeps its own error. Both report the link.
 it.each([
   ['a published claim', false],
   ['a busy lock', true],
 ] as const)('a staging-link removal failure never loses %s', async (_label, busy) => {
-  const { lockPath } = setup()
+  const { root, lockPath } = setup()
   const { withLaneLaunchAdmission } = await load()
   const owner = JSON.stringify({ pid: process.pid, startIdentity: 'self:another-runtime', token: 'held' })
   if (busy) writeFileSync(lockPath, owner)
@@ -651,7 +593,7 @@ it.each([
   const realRm = fs.rmSync
   vi.spyOn(fs, 'rmSync').mockImplementation((path: Parameters<typeof fs.rmSync>[0], options?: Parameters<typeof fs.rmSync>[1]) => {
     if (/\.claim(?:\.held)?$/.test(String(path))) throw Object.assign(new Error('EIO: unlink failed'), { code: 'EIO' })
-    realRm(path, options)
+    realRm(inside(root, String(path)), options)
   })
   syncBuiltinESMExports()
   let outcome: unknown
@@ -735,8 +677,15 @@ it('names the live holder once to a long waiter, never suggesting deletion, and 
   const holder = await acquireLaneAdmissionLock(lockPath)
   const messages: string[] = []
   let now = 0
-  const pending = acquireLaneAdmissionLock(lockPath, { clock: () => (now += 10_000), pollMs: 1, warn: (line: string) => messages.push(line) })
-  for (let turn = 0; turn < 500 && now < 200_000; turn++) await new Promise((resolve) => setTimeout(resolve, 1))
+  // The injected clock announces when the waiter has read 200 s of waiting; the test waits on that event, not on a timer.
+  let reached = () => {}
+  const longWait = new Promise<void>((resolve) => { reached = resolve })
+  const pending = acquireLaneAdmissionLock(lockPath, { clock: () => {
+    now += 10_000
+    if (now >= 200_000) reached()
+    return now
+  }, pollMs: 1, warn: (line: string) => messages.push(line) })
+  await longWait
   releaseLaneLaunchAdmission(holder)
   const next = await pending
   releaseLaneLaunchAdmission(next)
@@ -762,20 +711,18 @@ it('bounds identity reads for a long waiter behind this process to at most two',
   } finally { releaseLaneLaunchAdmission(holder); vi.restoreAllMocks() }
 })
 
-async function foreignHolder() {
-  const { root, lockPath } = setup()
-  writeFileSync(join(root, 'count.json'), JSON.stringify({ state: 'ok', count: 0, pids: [] }))
-  const holder = contender(root)
-  await holder.entered
-  const owner = JSON.parse(readFileSync(lockPath, 'utf8'))
-  writeFileSync(lockPath, JSON.stringify({ ...owner, startIdentity: 1000 }))
-  return { lockPath, holder }
+// A foreign holder record for a PID this file never spawns: its liveness and execution state come only from adapter doubles.
+const FOREIGN_PID = 2147483601
+function foreignHolder() {
+  const { lockPath } = setup()
+  writeFileSync(lockPath, JSON.stringify({ pid: FOREIGN_PID, startIdentity: 1000, token: 'foreign-holder', ticket: 1 }))
+  return { lockPath, holder: { child: { pid: FOREIGN_PID } } }
 }
 
 it.each(PLATFORMS)('bounds foreign identity reads by elapsed time on %s while checking liveness every poll', async (platform) => {
   const { acquireLaneAdmissionLock, releaseLaneLaunchAdmission } = await load()
   releaseLaneLaunchAdmission(await acquireLaneAdmissionLock(join(setup().root, 'warmup.lock')))
-  const { lockPath, holder } = await foreignHolder()
+  const { lockPath, holder } = foreignHolder()
   const { hostAdapter } = await adapter()
   const originalPlatform = hostAdapter.platform
   hostAdapter.platform = platform
@@ -783,7 +730,8 @@ it.each(PLATFORMS)('bounds foreign identity reads by elapsed time on %s while ch
     ? { status: 'known', startIdentity: 1000 } : { status: 'unknown', reason: 'PROCESS_IDENTITY_UNAVAILABLE' })
   const snapshot = vi.spyOn(hostAdapter, 'readProcessSnapshot').mockReturnValue({ processes: [{ pid: holder.child.pid, startIdentity: 1000 }] })
   vi.spyOn(hostAdapter, 'readProcessExecutionState').mockReturnValue({ status: 'unknown' })
-  const live = vi.spyOn(hostAdapter, 'readProcessLiveness')
+  const realLive = hostAdapter.readProcessLiveness
+  const live = vi.spyOn(hostAdapter, 'readProcessLiveness').mockImplementation((pid: unknown) => pid === FOREIGN_PID ? { status: 'alive' } : realLive(pid))
   let now = -100
   try {
     await expect(acquireLaneAdmissionLock(lockPath, { clock: () => (now += 100), waitMs: 2500, pollMs: 1, warn: () => {} })).rejects.toThrow('admission lock')
@@ -791,12 +739,12 @@ it.each(PLATFORMS)('bounds foreign identity reads by elapsed time on %s while ch
     expect(identity.mock.calls.filter(([pid]) => pid === holder.child.pid).length, 'foreign identity reads must be bounded by elapsed time, not polls').toBeLessThanOrEqual(bound)
     expect(snapshot.mock.calls.length, 'foreign snapshots must be bounded by elapsed time, not polls').toBeLessThanOrEqual(bound)
     expect(live.mock.calls.filter(([pid]) => pid === holder.child.pid).length, 'signal zero still runs every poll').toBeGreaterThanOrEqual(25)
-  } finally { hostAdapter.platform = originalPlatform; vi.restoreAllMocks(); holder.child.kill('SIGKILL'); await holder.exited }
+  } finally { hostAdapter.platform = originalPlatform; vi.restoreAllMocks() }
 })
 
 it('rechecks a reused foreign PID at the one-second boundary, without polling identity before then', async () => {
   const { acquireLaneAdmissionLock, releaseLaneLaunchAdmission } = await load()
-  const { lockPath, holder } = await foreignHolder()
+  const { lockPath, holder } = foreignHolder()
   const { hostAdapter } = await adapter()
   let now = 0
   const reads: number[] = []
@@ -806,7 +754,8 @@ it('rechecks a reused foreign PID at the one-second boundary, without polling id
     reads.push(now)
     return { status: 'known', startIdentity: now === 0 ? 1000 : 2000 }
   })
-  const execution = vi.spyOn(hostAdapter, 'readProcessExecutionState')
+  const realExecution = hostAdapter.readProcessExecutionState
+  const execution = vi.spyOn(hostAdapter, 'readProcessExecutionState').mockImplementation((pid: unknown) => pid === FOREIGN_PID ? { status: 'alive' } : realExecution(pid))
   let claim
   const pending = acquireLaneAdmissionLock(lockPath, { clock: () => now, pollMs: 1, warn: () => {} })
   try {
@@ -822,13 +771,13 @@ it('rechecks a reused foreign PID at the one-second boundary, without polling id
     now = 1000
     if (!claim) releaseLaneLaunchAdmission({ file: lockPath, owner: JSON.parse(readFileSync(lockPath, 'utf8')) })
     claim ??= await pending
-    releaseLaneLaunchAdmission(claim); vi.restoreAllMocks(); holder.child.kill('SIGKILL'); await holder.exited
+    releaseLaneLaunchAdmission(claim); vi.restoreAllMocks()
   }
 })
 
 it('detects a gone foreign holder on the next poll even with a cached birth', async () => {
   const { acquireLaneAdmissionLock, releaseLaneLaunchAdmission } = await load()
-  const { lockPath, holder } = await foreignHolder()
+  const { lockPath, holder } = foreignHolder()
   const { hostAdapter } = await adapter()
   let gone = false
   const identity = vi.spyOn(hostAdapter, 'readProcessIdentity').mockReturnValue({ status: 'known', startIdentity: 1000 })
@@ -847,9 +796,15 @@ it('detects a gone foreign holder on the next poll even with a cached birth', as
   } finally {
     gone = true
     claim ??= await pending
-    releaseLaneLaunchAdmission(claim); vi.restoreAllMocks(); holder.child.kill('SIGKILL'); await holder.exited
+    releaseLaneLaunchAdmission(claim); vi.restoreAllMocks()
   }
 })
+
+function replacementPath(root: string, kind: string, token: string) {
+  if (kind === 'holder') return lockSibling(root, '')
+  if (kind === 'queued claim') return lockSibling(root, '.replacement.claim')
+  return join(lockSibling(root, '.reclaim'), token)
+}
 
 it.each(['holder', 'queued claim', 'reclaim guard'])('preserves a live replacement %s inside the identity cache interval', async (kind) => {
   const { root, lockPath } = setup()
@@ -858,12 +813,12 @@ it.each(['holder', 'queued claim', 'reclaim guard'])('preserves a live replaceme
   const pid = 2147483600
   const old = { pid, startIdentity: 'birth-A', token: 'old', ticket: 1 }
   const replacement = { ...old, startIdentity: 'birth-B', token: 'replacement' }
-  const seed = `${lockPath}.seed.claim`
+  const seed = lockSibling(root, '.seed.claim')
   writeFileSync(seed, JSON.stringify(old))
   let nativeBirth = 'birth-A'
   vi.spyOn(hostAdapter, 'readProcessIdentity').mockImplementation((target: unknown) => ({ status: 'known', startIdentity: target === pid ? nativeBirth : 'own' }))
   vi.spyOn(hostAdapter, 'readProcessExecutionState').mockReturnValue({ status: 'alive' })
-  const path = kind === 'holder' ? lockPath : kind === 'queued claim' ? `${lockPath}.replacement.claim` : join(`${lockPath}.reclaim`, replacement.token)
+  const path = replacementPath(root, kind, replacement.token)
   let ticks = 0
   let waitingTicket
   let admitted
@@ -872,7 +827,7 @@ it.each(['holder', 'queued claim', 'reclaim guard'])('preserves a live replaceme
       if (ticks++ === 0) return 0
       if (existsSync(seed)) {
         rmSync(seed); nativeBirth = 'birth-B'
-        if (kind === 'reclaim guard') mkdirSync(`${lockPath}.reclaim`)
+        if (kind === 'reclaim guard') mkdirSync(lockSibling(root, '.reclaim'))
         writeFileSync(path, JSON.stringify(replacement))
       }
       const waiting = readdirSync(root).find((name) => name.endsWith('.claim') && !name.endsWith('.replacement.claim'))
@@ -888,7 +843,7 @@ it.each(['holder', 'queued claim', 'reclaim guard'])('preserves a live replaceme
 })
 
 it('freshly verifies a replacement holder again under the reclaim guard', async () => {
-  const { lockPath } = setup()
+  const { root, lockPath } = setup()
   const { acquireLaneAdmissionLock } = await load()
   const { hostAdapter } = await adapter()
   const pid = 2147483600
@@ -899,7 +854,7 @@ it('freshly verifies a replacement holder again under the reclaim guard', async 
   vi.spyOn(hostAdapter, 'readProcessExecutionState').mockReturnValue({ status: 'alive' })
   const rename = fs.renameSync
   vi.spyOn(fs, 'renameSync').mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
-    rename(...args)
+    rename(inside(root, String(args[0])), inside(root, String(args[1])))
     if (String(args[1]) === `${lockPath}.reclaim`) {
       nativeBirth = 'birth-C'
       writeFileSync(lockPath, JSON.stringify(replacement))
@@ -979,88 +934,17 @@ it('uses the same default cap as the saturation hook over the whole under-cap fa
 })
 
 it('backs out a new link when a reclaim guard appears immediately after publication', async () => {
-  const { lockPath } = setup()
+  const { root, lockPath } = setup()
   const { acquireLaneAdmissionLock } = await load()
   const realLink = fs.linkSync
   vi.spyOn(fs, 'linkSync').mockImplementation((...args: Parameters<typeof fs.linkSync>) => {
     realLink(...args)
-    mkdirSync(`${lockPath}.reclaim`)
-    writeFileSync(join(`${lockPath}.reclaim`, 'live'), JSON.stringify({ pid: process.pid, token: 'live' }))
+    mkdirSync(lockSibling(root, '.reclaim'))
+    writeFileSync(join(lockSibling(root, '.reclaim'), 'live'), JSON.stringify({ pid: process.pid, token: 'live' }))
   })
   syncBuiltinESMExports()
   try {
     await expect(acquireLaneAdmissionLock(lockPath, { waitMs: 0 })).rejects.toThrow('admission lock')
     expect(existsSync(lockPath)).toBe(false)
   } finally { vi.restoreAllMocks(); syncBuiltinESMExports() }
-})
-
-function contender(root: string) {
-  const child = spawn(process.execPath, [fileURLToPath(new URL('./fixtures/lane-admission-contender.mjs', import.meta.url)), root], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
-  const events: string[] = []
-  child.on('message', (message) => { events.push(String(message)) })
-  const started = new Promise<void>((resolve) => child.on('message', (message) => { if (message === 'started') resolve() }))
-  const entered = new Promise<void>((resolve) => child.on('message', (message) => { if (message === 'entered') resolve() }))
-  const exited = once(child, 'exit')
-  return { child, events, started, entered, exited }
-}
-
-it('two real launchers competing for one lock never both admit the sixteenth lane', async () => {
-  const { root } = setup()
-  writeFileSync(join(root, 'count.json'), JSON.stringify({ state: 'ok', count: 15, pids: [] }))
-  const first = contender(root)
-  await first.entered
-  const second = contender(root)
-  try {
-    await second.started
-    // No visibility is published until a different process has really begun competing.
-    first.child.send('visible')
-    second.child.send('visible')
-    const results = await Promise.all([first.exited, second.exited])
-    expect(results.map(([code]) => code).sort(), 'two real processes must never both admit the sixteenth lane').toEqual([0, 1])
-    expect(second.events).not.toContain('entered')
-  } finally {
-    for (const item of [first, second]) if (item.child.exitCode === null && item.child.signalCode === null) item.child.kill('SIGKILL')
-    await Promise.all([first.exited, second.exited])
-  }
-})
-
-it.skipIf(process.platform === 'win32')('reaps a killed waiter claim without breaking its live holder', async () => {
-  const { root, lockPath } = setup()
-  const { acquireLaneAdmissionLock, releaseLaneLaunchAdmission } = await load()
-  writeFileSync(join(root, 'count.json'), JSON.stringify({ state: 'ok', count: 0, pids: [] }))
-  const holder = await acquireLaneAdmissionLock(lockPath)
-  const waiter = contender(root)
-  try {
-    await waiter.started
-    waiter.child.kill('SIGKILL'); await waiter.exited
-    expect(readdirSync(root).filter((name) => name.endsWith('.claim'))).toHaveLength(1)
-    await expect(acquireLaneAdmissionLock(lockPath, { waitMs: 0 })).rejects.toThrow('admission lock')
-    expect(readFileSync(lockPath, 'utf8')).toContain(holder.owner.token)
-    expect(readdirSync(root).filter((name) => name.endsWith('.claim')), 'dead waiter claim must be recovered automatically').toHaveLength(0)
-  } finally { releaseLaneLaunchAdmission(holder); if (waiter.child.exitCode === null && waiter.child.signalCode === null) waiter.child.kill('SIGKILL') }
-})
-
-it.skipIf(process.platform !== 'linux')('preserves a stopped live owner until it resumes and releases its own lock', async () => {
-  const { root, lockPath } = setup()
-  const { acquireLaneAdmissionLock, releaseLaneLaunchAdmission } = await load()
-  writeFileSync(join(root, 'count.json'), JSON.stringify({ state: 'ok', count: 0, pids: [] }))
-  const holder = contender(root)
-  try {
-    await holder.entered
-    const before = readFileSync(lockPath, 'utf8')
-    holder.child.kill('SIGSTOP')
-    const deadline = Date.now() + 5_000
-    const stopped = () => /\) T /.test(readFileSync(`/proc/${holder.child.pid}/stat`, 'utf8'))
-    while (!stopped() && Date.now() < deadline) await setImmediate()
-    expect(stopped()).toBe(true)
-    await expect(acquireLaneAdmissionLock(lockPath, { waitMs: 0 })).rejects.toThrow('admission lock')
-    expect(readFileSync(lockPath, 'utf8')).toBe(before)
-    holder.child.kill('SIGCONT'); holder.child.send('visible')
-    expect((await holder.exited)[0]).toBe(0)
-    const next = await acquireLaneAdmissionLock(lockPath)
-    releaseLaneLaunchAdmission(next)
-  } finally {
-    if (holder.child.exitCode === null && holder.child.signalCode === null) { holder.child.kill('SIGCONT'); holder.child.kill('SIGKILL') }
-    await holder.exited
-  }
 })

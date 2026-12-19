@@ -1,12 +1,12 @@
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi, type TestContext } from 'vitest'
 import { lanePrivateHost } from './helpers/lane-private-host.mjs'
 import { windowsHost } from './helpers/host-model.mjs'
 import { laneWaitResult } from './helpers/lane-wait-unit.mjs'
-import { advanceVirtualTime, installVirtualTime } from './helpers/virtual-time.js'
+import { advanceVirtualTime, installVirtualTime, virtualInterval } from './helpers/virtual-time.js'
 let host: ReturnType<typeof lanePrivateHost>
 // The fake carries no platform: skip predicates read the runner's own, so the POSIX-only cases skip on a Windows runner.
 const runnerPlatform = globalThis.process.platform
@@ -69,7 +69,8 @@ it.each(['spawn', 'error', 'timeout', 'null-error', 'undefined-error'])('settles
 })
 
 it('appends a launch failure once and leaves existing terminal logs untouched', () => {
-  const log = join(fixture().dir, 'run.log')
+  const { dir } = fixture()
+  const log = join(dir, 'run.log')
   writeFileSync(log, 'stage=starting\n')
   appendLaunchFailure(log, 'worker stopped')
   appendLaunchFailure(log, 'worker stopped again')
@@ -89,7 +90,8 @@ it('reports to a missing log and tolerates unavailable log writes', () => {
 })
 
 it.each(['spawn', 'error', 'throw'])('keeps worker spawn/report ordering for %s', async (event) => {
-  const log = join(fixture().dir, 'run.log')
+  const { dir } = fixture()
+  const log = join(dir, 'run.log')
   writeFileSync(log, '')
   const child = new EventEmitter()
   const calls: string[] = []
@@ -120,7 +122,8 @@ it.each(['spawn', 'error', 'throw'])('keeps worker spawn/report ordering for %s'
 it('still logs and kills a timed-out child when writing supervision fails', async () => {
   vi.useFakeTimers()
   try {
-    const log = join(fixture().dir, 'run.log')
+    const { dir } = fixture()
+  const log = join(dir, 'run.log')
     const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => { throw new Error('already gone') }) })
     const failure = new Error('record unavailable')
     const result = spawnAndReportOpencode({
@@ -138,7 +141,8 @@ it('still logs and kills a timed-out child when writing supervision fails', asyn
 })
 
 it('retains the spawn reason when cleanup throws', async () => {
-  const log = join(fixture().dir, 'run.log')
+  const { dir } = fixture()
+  const log = join(dir, 'run.log')
   const reasons: string[] = []
   const result = await spawnAndReportOpencode({
     spawnOpencode: () => { throw new Error('spawn denied') }, onChild: () => {}, onSpawn: () => {},
@@ -186,7 +190,7 @@ it('reports a worker failure even when its host state cannot be resolved', () =>
 it.each([false, true])('bounds a never-spawning worker child with live handle=%s', async (liveHandle) => {
   const { dir } = fixture()
   const log = join(dir, 'run.log'), record = join(dir, 'record.json')
-  const handle = liveHandle ? setInterval(() => {}, 1000) : null
+  const handle = liveHandle ? virtualInterval(() => {}) : null
   writeFileSync(log, ''); writeFileSync(record, JSON.stringify({ state: 'launching' }))
   const child = Object.assign(new EventEmitter(), { kill(signal: string) {
     if (handle !== null) clearInterval(handle)
@@ -234,12 +238,26 @@ it.skipIf(runnerPlatform === 'win32')('keeps the host-state key when a worktree 
   expect(laneHostDir(worktree, options)).toBe(before)
 })
 
+// A path production hands back must lie inside the case's private root; rebuild it from that root.
+function inside(root: string, file: string) {
+  const rest = relative(root, file)
+  expect(rest.startsWith('..'), `${file} escapes ${root}`).toBe(false)
+  return join(root, rest)
+}
+
+function writeTerminalRecord(root: string, worktree: string) {
+  const paths = supervisionPaths(worktree, '1-1') as { dir: string, pointer: string, record: string }
+  mkdirSync(inside(root, paths.dir), { recursive: true })
+  writeFileSync(inside(root, paths.pointer), JSON.stringify({ runId: '1-1' }))
+  writeFileSync(inside(root, paths.record), JSON.stringify({ runId: '1-1', state: 'exited', exit: 7 }))
+}
+
 it('reads an existing terminal host record after the worktree is removed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lane-host-module-')); dirs.push(root)
+  host = lanePrivateHost(root)
+  process.env = host.process.env
   const { worktree } = fixture()
-  const paths = supervisionPaths(worktree, '1-1')
-  mkdirSync(paths.dir, { recursive: true })
-  writeFileSync(paths.pointer, JSON.stringify({ runId: '1-1' }))
-  writeFileSync(paths.record, JSON.stringify({ runId: '1-1', state: 'exited', exit: 7 }))
+  writeTerminalRecord(root, worktree)
   rmSync(worktree, { recursive: true })
   expect(readCurrentSupervision(worktree)).toMatchObject({ runId: '1-1', exit: 7 })
 })
@@ -251,10 +269,7 @@ it('ensures and reads a terminal host record on a modelled Windows host', () => 
   process.env = host.process.env
   const { worktree } = fixture()
   expect(() => ensureLaneHostDir(worktree)).not.toThrow()
-  const paths = supervisionPaths(worktree, '1-1')
-  mkdirSync(paths.dir, { recursive: true })
-  writeFileSync(paths.pointer, JSON.stringify({ runId: '1-1' }))
-  writeFileSync(paths.record, JSON.stringify({ runId: '1-1', state: 'exited', exit: 7 }))
+  writeTerminalRecord(root, worktree)
   expect(readCurrentSupervision(worktree)).toMatchObject({ runId: '1-1', exit: 7 })
 })
 
@@ -417,7 +432,7 @@ async function refusedLaunch(dir: string, argv: string[]) {
 it.skipIf(runnerPlatform !== 'linux')('waiter ignores a lane-written EXIT=0 while the host record is running', () => {
   const { dir, worktree } = fixture()
   const stateRoot = join(dir, 'state')
-  const host = laneHostDir(worktree, { env: { WT_LANE_HOST_STATE: stateRoot } })
+  const host = inside(stateRoot, laneHostDir(worktree, { env: { WT_LANE_HOST_STATE: stateRoot } }))
   const supervision = join(host, 'supervision')
   mkdirSync(supervision, { recursive: true })
   const identity = inspectProcess(process.pid)

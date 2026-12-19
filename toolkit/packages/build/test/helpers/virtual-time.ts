@@ -16,9 +16,11 @@ export function installVirtualTime() {
     return id
   })
   vi.stubGlobal('clearTimeout', (id: number) => { timers.delete(id) })
-  vi.stubGlobal('setInterval', (callback: () => void) => { const id = ++serial; intervals.set(id, callback); return id })
+  vi.stubGlobal('setInterval', virtualInterval)
   vi.stubGlobal('clearInterval', (id: number) => { intervals.delete(id) })
 }
+// A virtual interval handle: registered like the stubbed setInterval, never run by a real clock.
+export function virtualInterval(callback: () => void) { const id = ++serial; intervals.set(id, callback); return id }
 export async function advanceVirtualTime(delay: number) {
   instant += delay
   for (const [id, timer] of timers) if (timer.due <= instant) {

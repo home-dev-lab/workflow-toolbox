@@ -69,9 +69,18 @@ describe('lane deadline core', () => {
   })
 })
 
+// The fake wall clock moves with the fake timers; wall jumps are recorded so the monotonic reading excludes them.
+let wallJumpMs = 0
+function fakeMonotonicMs() { return vi.getMockedSystemTime()!.getTime() - wallJumpMs }
+function jumpWallClock(ms: number) {
+  wallJumpMs += ms
+  vi.setSystemTime(vi.getMockedSystemTime()!.getTime() + ms)
+}
+
 function idleHarness(createWatch = createIdleWatch, idleTimeout = 2) {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(0)
+  wallJumpMs = 0
   const root = mkdtempSync(join(tmpdir(), 'lane-idle-core-'))
   const log = join(root, 'run.log')
   writeFileSync(log, '')
@@ -79,7 +88,7 @@ function idleHarness(createWatch = createIdleWatch, idleTimeout = 2) {
   const writeState = vi.fn()
   const readSnapshot = vi.fn((): unknown => ({ processes: [{ pid: 4, parentPid: 1, cpuTicks: 0 }] }))
   const latestWrite = vi.fn(() => ({ status: 'known', at: 0, bounded: false }))
-  const monotonicNow = vi.fn(() => performance.now())
+  const monotonicNow = vi.fn(fakeMonotonicMs)
   const appendLine = vi.fn((line: string) => { appendFileSync(log, `${line}\n`); return true })
   const watch = createWatch({ opts: { dir: root, log, idleWindow: 1, idleTimeout }, childPid: 4, launchedAtMs: 0, monotonicNow, writeState, stop, readSnapshot, latestWrite, appendLine })
   const cleanup = () => { watch.clear(); vi.useRealTimers(); rmSync(root, { recursive: true, force: true }) }
@@ -137,8 +146,8 @@ describe('process CPU progress', () => {
     const h = idleHarness()
     try {
       h.readSnapshot.mockImplementation(() => ({ processes: [
-        { pid: 4, ppid: 1, cpuTicks: kind !== 'descendant' ? performance.now() : 0 },
-        ...(kind === 'unsandboxed' ? [] : [{ pid: 5, ppid: 4, cpuTicks: 0 }, { pid: 6, ppid: 5, cpuTicks: kind === 'descendant' ? performance.now() : 0 }]),
+        { pid: 4, ppid: 1, cpuTicks: kind !== 'descendant' ? fakeMonotonicMs() : 0 },
+        ...(kind === 'unsandboxed' ? [] : [{ pid: 5, ppid: 4, cpuTicks: 0 }, { pid: 6, ppid: 5, cpuTicks: kind === 'descendant' ? fakeMonotonicMs() : 0 }]),
       ] }))
       vi.advanceTimersByTime(10_000)
       expect(h.stop).not.toHaveBeenCalled()
@@ -211,11 +220,11 @@ describe('CPU progress across process churn', () => {
   it('protects zero-CPU descendants while ignoring unrelated CPU work after they exit', () => {
     const h = idleHarness()
     try {
-      h.readSnapshot.mockImplementation(() => ({ processes: [{ pid: 4, ppid: 1, cpuTicks: 0 }, { pid: 5, ppid: 4, cpuTicks: 0 }, { pid: 9, ppid: 1, cpuTicks: performance.now() }] }))
+      h.readSnapshot.mockImplementation(() => ({ processes: [{ pid: 4, ppid: 1, cpuTicks: 0 }, { pid: 5, ppid: 4, cpuTicks: 0 }, { pid: 9, ppid: 1, cpuTicks: fakeMonotonicMs() }] }))
       vi.advanceTimersByTime(2000)
       expect(h.stop).not.toHaveBeenCalled()
       expect(readFileSync(h.log, 'utf8')).not.toMatch(/LANE_IDLE_(WARN|STOP)/)
-      h.readSnapshot.mockImplementation(() => ({ processes: [{ pid: 4, ppid: 1, cpuTicks: 0 }, { pid: 9, ppid: 1, cpuTicks: performance.now() }] }))
+      h.readSnapshot.mockImplementation(() => ({ processes: [{ pid: 4, ppid: 1, cpuTicks: 0 }, { pid: 9, ppid: 1, cpuTicks: fakeMonotonicMs() }] }))
       vi.advanceTimersByTime(1750)
       expect(h.stop).not.toHaveBeenCalled()
       vi.advanceTimersByTime(250)
@@ -293,7 +302,7 @@ describe('monotonic idle silence', () => {
     const h = idleHarness()
     try {
       vi.advanceTimersByTime(500)
-      vi.setSystemTime(Date.now() + 3600_000)
+      jumpWallClock(3600_000)
       vi.advanceTimersByTime(250)
       expect(h.watch.refresh()).toMatchObject({ silentSeconds: 0.75, warn: false, stop: false })
       expect(h.stop).not.toHaveBeenCalled()
@@ -332,6 +341,7 @@ describe('monotonic idle silence', () => {
 function deadlineHarness(active = true, createDeadline = createLaneDeadline, idleTimeout = 0, persisted = false) {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(0)
+  wallJumpMs = 0
   const root = mkdtempSync(join(tmpdir(), 'lane-deadline-worker-'))
   const log = join(root, 'run.log')
   const decisionFile = join(root, persisted ? 'test-run.decision.json' : 'decision.json')
@@ -342,7 +352,10 @@ function deadlineHarness(active = true, createDeadline = createLaneDeadline, idl
   writeFileSync(log, '')
   const initial = { runId: 'test-run', state: 'running', extensions: [] }
   let state: Record<string, unknown> = initial
-  const owned = createLaneWorkerState(initial, stateFile, (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value)))
+  const owned = createLaneWorkerState(initial, stateFile, (file: string, value: unknown) => {
+    expect(file).toBe(stateFile)
+    writeFileSync(stateFile, JSON.stringify(value))
+  })
   const current = () => persisted ? owned.current() : state
   const writeState = vi.fn((extra: Record<string, unknown>) => { if (persisted) owned.writeState(extra); else state = { ...state, ...extra } })
   const endGroup = vi.fn((exit: number, result: { terminal: Record<string, unknown> }) => { if (persisted) writeState({ ...result.terminal, exit }) })
@@ -353,7 +366,7 @@ function deadlineHarness(active = true, createDeadline = createLaneDeadline, idl
   // Construction runs under the guard too: only the injected fake clock and scheduler may be reached.
   const deadline = persisted ? withoutRealDeps(() => createDeadline(options)) : createDeadline(options)
   const cleanup = () => { deadline.clear(); vi.useRealTimers(); rmSync(root, { recursive: true, force: true }) }
-  return { root, log, stateFile, decisionFile, current, writeState, endGroup, appendLine, readProcessSnapshot, cleanup }
+  return { root, log, stateFile, decisionFile, current, writeState, endGroup, appendLine, readProcessSnapshot, monotonicNow, cleanup }
 }
 
 describe('host-owned deadline authority without real dependencies', () => {
@@ -523,7 +536,7 @@ describe('deadline grace activity refresh', () => {
     try {
       await vi.advanceTimersByTimeAsync(2000)
       expect(h.current()).toMatchObject({ state: 'decision-needed', defaultDecision: 'abandon' })
-      h.readProcessSnapshot.mockImplementation(() => ({ processes: [{ pid: 4, parentPid: 1, cpuTicks: 0 }, { pid: 5, parentPid: 4, cpuTicks: performance.now() }] }))
+      h.readProcessSnapshot.mockImplementation(() => ({ processes: [{ pid: 4, parentPid: 1, cpuTicks: 0 }, { pid: 5, parentPid: 4, cpuTicks: h.monotonicNow() }] }))
       await vi.advanceTimersByTimeAsync(5000)
       expect(h.current()).toMatchObject({ state: 'running', extensionCount: 1, decisionSource: 'grace-default' })
       expect(readFileSync(h.log, 'utf8')).toContain('LANE_EXTENDED count=1/3 source=grace-default')
@@ -537,7 +550,7 @@ describe('deadline grace activity refresh', () => {
       await vi.advanceTimersByTimeAsync(1250)
       appendFileSync(h.log, 'child progress\n')
       await vi.advanceTimersByTimeAsync(250)
-      vi.setSystemTime(Date.now() + 3600_000)
+      jumpWallClock(3600_000)
       await vi.advanceTimersByTimeAsync(500)
       expect(h.current()).toMatchObject({ state: 'decision-needed', defaultDecision: 'extend' })
       await vi.advanceTimersByTimeAsync(5000)
