@@ -9,6 +9,7 @@ import { createContext, runInContext } from 'node:vm'
 import ts from 'typescript'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
+// Owned filesystem fixtures are real; process, HOME, procfs and clock are isolated below.
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const WATCH = join(REPO_ROOT, 'plugin/bin/wt-autonomy-watch.mjs')
 const MONITORS_JSON = join(REPO_ROOT, 'plugin/monitors/monitors.json')

@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
+// The local spawnSync executes a VM, with real fs restricted to owned roots and committed inputs.
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const process = { env: {} as NodeJS.ProcessEnv, execPath: '/fixture/node', platform: 'linux' }
 const MONITOR = join(REPO_ROOT, 'plugin/bin/wt-cache-keepalive.mjs')

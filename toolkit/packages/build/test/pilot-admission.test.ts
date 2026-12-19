@@ -1,12 +1,32 @@
+import * as fs from 'node:fs'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { afterAll, describe, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 
-// @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
-// @ts-expect-error Runtime .mjs helper under plugin/bin/lib/.
-const admissionModule = await import('../../../../plugin/bin/lib/pilot-admission.mjs').catch(() => null)
+const source = new URL('../../../../plugin/bin/lib/pilot-admission.mjs', import.meta.url)
+const home = mkdtempSync(join(tmpdir(), 'pilot-admission-home-'))
+const process = { pid: 4242, platform: 'linux', env: {} }
+let instant = 1_800_000_000_000
+const laneHostDir = (worktree: string) => join(worktree, '..', 'host')
+const admissionModule = moduleSandbox(fileURLToPath(source), {
+  process,
+  clock: () => instant++,
+  modules: {
+    'node:fs': fs,
+    'node:os': { homedir: () => home, availableParallelism: () => 8, loadavg: () => [1, 0, 0] },
+    './host/lane-host-dir.mjs': { ensureLaneHostDir: (worktree: string) => {
+      const host = laneHostDir(worktree)
+      mkdirSync(host, { recursive: true })
+      return host
+    } },
+    './host/process-signal-boundary.mjs': { retainProcessOwner: (pid: number) => pid === 4242 },
+  },
+// @ts-expect-error Runtime ESM module.
+}) as typeof import('../../../../plugin/bin/lib/pilot-admission.mjs')
+afterAll(() => rmSync(home, { recursive: true, force: true }))
 
 describe('SDK pilot admission queue', () => {
   it('ships the admission queue core', () => {
@@ -93,4 +113,24 @@ describe('SDK pilot admission queue', () => {
       await admissionModule!.pilotAdmission.finishPilotAdmission(lease)
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
+})
+
+it('uses the sandboxed default clock, process owner and pid throughout the lease', async () => {
+  instant = 1_800_000_000_000
+  const root = mkdtempSync(join(tmpdir(), 'pilot-admission-defaults-'))
+  const worktree = join(root, 'worktree')
+  mkdirSync(worktree)
+  try {
+    const lease = await admissionModule.pilotAdmission.awaitPilotAdmission({
+      root: join(root, 'queue'), worktree, card: 'fixture', maxActive: 1,
+      measureLoad: () => ({ available: true, load: 1, cores: 8, source: 'fixture' }),
+    })
+    expect(lease.record).toMatchObject({ id: 'fixture-4242-1800000000000', pid: 4242,
+      enqueuedAt: 1_800_000_000_000, admittedAt: 1_800_000_000_001, state: 'active' })
+    expect(lease.record.statusFile).toBe(join(root, 'host', 'admission.json'))
+    await admissionModule.pilotAdmission.finishPilotAdmission(lease)
+    expect(JSON.parse(readFileSync(lease.record.statusFile, 'utf8'))).toMatchObject({
+      state: 'finished', position: null, waiting: null, finishedAt: 1_800_000_000_002,
+    })
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })

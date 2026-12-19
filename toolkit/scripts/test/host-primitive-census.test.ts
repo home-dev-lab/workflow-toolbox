@@ -2,10 +2,20 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from 'node:os'
 import { join, resolve, sep, win32 } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi, type TestContext } from 'vitest'
+import { listGitIgnoredPaths } from '../git-ignored-inputs.mjs'
 
 // Unconditional, including when the scanner is restored or mutated for red proofs.
 vi.stubGlobal('fetch', () => { throw new Error('Network is disabled in census fixtures') })
 afterAll(() => vi.unstubAllGlobals())
+vi.mock('../git-ignored-inputs.mjs', async (original) => ({
+  ...await original<typeof import('../git-ignored-inputs.mjs')>(),
+  // Fixture trees contain no ignored inputs; scanning them must never invoke Git.
+  listGitIgnoredPaths: vi.fn((root: string) => {
+    expect(root).toEqual(expect.any(String))
+    expect(root.length).toBeGreaterThan(0)
+    return { status: 'listed', paths: [] }
+  }),
+}))
 const {
   checkHostPrimitives,
   formatHostPrimitiveRefusal,
@@ -20,6 +30,14 @@ const {
 const TOOLKIT_ROOT = resolve(import.meta.dirname, '../..')
 const PLUGIN_ROOT = resolve(TOOLKIT_ROOT, '../plugin')
 const temporaryDirectories: string[] = []
+
+it('asks the injected ignore discovery for the exact fixture root', () => {
+  const root = fixturePlugin()
+  writeFileSync(join(root, 'probe.mjs'), 'export const pure = true')
+  vi.mocked(listGitIgnoredPaths).mockClear()
+  expect(sourceFiles(root)).toEqual([join(root, 'probe.mjs')])
+  expect(listGitIgnoredPaths).toHaveBeenCalledExactlyOnceWith(root)
+})
 
 function fixturePlugin(temporaryRoot = tmpdir()): string {
   const root = realpathSync(mkdtempSync(join(temporaryRoot, 'host-primitive-census-')))

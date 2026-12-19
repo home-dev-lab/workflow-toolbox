@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import * as fs from 'node:fs'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,6 +26,7 @@ const suiteLockEnv = (root?: string, extra: NodeJS.ProcessEnv = {}) => ({ ...hos
 beforeEach(() => {
   const root = mkdtempSync(join(tmpdir(), 'wt-park-host-')); scratch.push(root)
   host = suiteLockPrivateHost(root); installSuiteCommandDouble(host)
+  Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
   process = host.process; Date = host.globals.Date as typeof globalThis.Date
   ;({ acquireSuiteLock, readSuiteLockStatus, releaseSuiteLock } = load('suite-lock.mjs'))
   ;({ queuedTickets, readTicket, takeTicket } = load('host/suite-lock-queue.mjs'))

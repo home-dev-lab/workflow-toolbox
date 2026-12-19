@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -20,6 +21,7 @@ let claimJournalRotation: typeof Rotation.claimJournalRotation
 let readSavedIdentity: typeof Identity.readSavedIdentity, savedIdentitySuffix: typeof Identity.savedIdentitySuffix
 beforeEach(() => {
   host = suiteLockPrivateHost(scratch())
+  Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
   ;({ acquireSuiteLock, operatorReleaseSuiteLock } = host.load('lib/suite-lock.mjs'))
   ;({ ensureLightCounter, readLightCounter, recordLightGrant, setLockAside } = host.load('lib/host/suite-lock-queue.mjs'))
   ;({ claimJournalRotation } = host.load('lib/host/suite-lock-journal-rotation.mjs'))

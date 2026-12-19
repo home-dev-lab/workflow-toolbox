@@ -1,16 +1,15 @@
 import { readFileSync } from 'node:fs'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { ESLint } from 'eslint'
 import { expect, it } from 'vitest'
 
-const root = fileURLToPath(new URL('../../../..', import.meta.url))
-const shimSource = process.env.WT_SHIM_QUALITY_SOURCE ?? `${root}/plugin/bin/lib/host/adopted-script-shim.mjs`
-const { renderScriptShim } = await import(pathToFileURL(shimSource).href)
-const installer = readFileSync(`${root}/plugin/skills/adopt/scripts/install.mjs`, 'utf8')
+const shimSource = new URL('../../../../plugin/bin/lib/host/adopted-script-shim.mjs', import.meta.url)
+const { renderScriptShim } = await import(shimSource.href)
+const installer = readFileSync(new URL('../../../../plugin/skills/adopt/scripts/install.mjs', import.meta.url), 'utf8')
 const scripts = installer.match(/scripts: \{ kind: 'scripts'.*resolveItems:.*\n/)![0]
 const names = [...scripts.matchAll(/file: '([^']+)'/g)].map((match) => match[1]!)
 if (!names.length) throw new Error('installer scripts set must expose its launcher names')
-const eslint = new ESLint({ overrideConfigFile: true, allowInlineConfig: false,
+const eslint = new ESLint({ cwd: fileURLToPath(new URL('../../../..', import.meta.url)), overrideConfigFile: true, allowInlineConfig: false,
   overrideConfig: { rules: { complexity: ['error', 10],
     'max-lines-per-function': ['error', { max: 40, skipBlankLines: true, skipComments: true }] } } })
 
