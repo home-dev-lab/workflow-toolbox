@@ -3,13 +3,27 @@ import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
+vi.useFakeTimers({ now: 0 })
 const plugin = fileURLToPath(new URL('../../../../plugin/', import.meta.url))
 const moduleUrl = (name: string) => pathToFileURL(join(plugin, `bin/lib/host/${name}.mjs`)).href
-const { createTsCpuReader } = await import(moduleUrl('ts-cpu-sample'))
-const { createTsCpuBudget, TS_CPU_BUDGET_PCT, TS_CPU_WINDOW_MS, TS_CPU_SAMPLE_MS } = await import(moduleUrl('ts-cpu-budget'))
-const { monitorTsserverCpu } = await import(moduleUrl('ts-cpu-watchdog'))
-afterEach(() => vi.useRealTimers())
+const forbidden = () => { throw new Error('unexpected host dependency') }
+const sandbox = moduleSandbox({ 'node:fs': { readFileSync: forbidden, readdirSync: forbidden },
+  'node:child_process': { execFile: forbidden } }, { process: { platform: 'linux', env: {} },
+  performance: { now: () => Date.now() }, setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args),
+  clearInterval: (timer: NodeJS.Timeout) => clearInterval(timer) })
+const { createTsCpuReader } = sandbox.load(fileURLToPath(moduleUrl('ts-cpu-sample'))) as {
+  createTsCpuReader: (options: object) => (pid: number) => Promise<{ status: string; servers: object[] }>
+}
+const { createTsCpuBudget, TS_CPU_BUDGET_PCT, TS_CPU_WINDOW_MS, TS_CPU_SAMPLE_MS } = sandbox.load(fileURLToPath(moduleUrl('ts-cpu-budget'))) as {
+  createTsCpuBudget: (options?: object) => (sample: object, at: number) => unknown
+  TS_CPU_BUDGET_PCT: number; TS_CPU_WINDOW_MS: number; TS_CPU_SAMPLE_MS: number
+}
+const { monitorTsserverCpu } = sandbox.load(fileURLToPath(moduleUrl('ts-cpu-watchdog'))) as {
+  monitorTsserverCpu: (...args: unknown[]) => unknown
+}
+afterEach(() => vi.clearAllTimers())
 
 function stat(pid: number, ppid: number, user = 100, system = 50, start = 123) {
   const fields = ['S', String(ppid), ...Array<string>(18).fill('0')]

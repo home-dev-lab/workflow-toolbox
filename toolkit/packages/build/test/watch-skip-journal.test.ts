@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,13 +9,18 @@ class Clock extends Date {
   constructor(value: string | number = 1_797_120_000_000) { super(value) }
   static now() { return 1_797_120_000_000 }
 }
-const journal = moduleSandbox({ 'node:fs': fs }, { Date: Clock, Object }).load(fileURLToPath(new URL('../../../../plugin/bin/lib/watch-skip-journal.mjs', import.meta.url)))
+const home = mkdtempSync(join(tmpdir(), 'watch-skips-home-'))
+const environment = { WT_WATCH_SKIP_JOURNAL_DIR: home }
+const journal = moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => home } }, {
+  Date: Clock, Object, process: { env: environment, cwd: () => home, stderr: { write: () => true } },
+}).load(fileURLToPath(new URL('../../../../plugin/bin/lib/watch-skip-journal.mjs', import.meta.url)))
 const { recordSkippedWake, skipJournalPath } = journal as {
   recordSkippedWake: (options: unknown) => boolean
   skipJournalPath: (options: unknown) => string
 }
 
 const roots: string[] = []
+afterAll(() => rmSync(home, { recursive: true, force: true }))
 it('does not rotate a journal one byte below the size threshold', () => {
   const f = fixture()
   writeFileSync(f.path, 'x'.repeat(1024 * 1024 - 1))
@@ -26,7 +31,8 @@ it('does not rotate a journal one byte below the size threshold', () => {
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'watch-skips-'))
   roots.push(dir)
-  const path = skipJournalPath({ env: { WT_WATCH_SKIP_JOURNAL_DIR: dir }, sessionId: '../a/b', watcher: 'arc' })
+  const path = join(dir, '---a-b.arc.jsonl')
+  expect(skipJournalPath({ env: { WT_WATCH_SKIP_JOURNAL_DIR: dir }, sessionId: '../a/b', watcher: 'arc' })).toBe(path)
   return { dir, path, watcher: 'arc', reason: 'observer-transcript', line: 'STALE: exact text', nowMs: 0 }
 }
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }) })
@@ -59,6 +65,17 @@ describe('skipped-wake journal', () => {
     expect(recordSkippedWake({ ...f, path: join(f.dir, 'blocked', 'wake.jsonl') })).toBe(false)
     expect(recordSkippedWake({ ...f, nowMs: NaN })).toBe(false)
     expect(recordSkippedWake(null)).toBe(false)
+  })
+})
+
+describe('journal defaults stay inside the private host', () => {
+  it('uses the host environment when env is omitted', () => {
+    expect(skipJournalPath({ sessionId: 'session', watcher: 'arc' })).toBe(join(home, 'session.arc.jsonl'))
+  })
+
+  it.each([{}, { WT_WATCH_SKIP_JOURNAL_DIR: '' }])('falls back for an unset or empty override: %j', (env) => {
+    expect(skipJournalPath({ env, sessionId: 'session', watcher: 'arc' }))
+      .toBe(join(home, '.local', 'state', 'wt-watch-skips', 'watch-skips', 'session.arc.jsonl'))
   })
 })
 

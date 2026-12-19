@@ -1,22 +1,25 @@
 import { EventEmitter } from 'node:events'
-import * as filesystem from 'node:fs'
+import type * as filesystem from 'node:fs'
 import * as urls from 'node:url'
 import * as events from 'node:events'
 import ts from 'typescript'
 import { afterEach, expect, it, vi } from 'vitest'
 import { inProcessCli } from './helpers/in-process-cli.mjs'
-import * as installedCounts from '../../../../plugin/bin/lib/host/ts-watch-count.mjs'
-import * as installedPolicy from '../../../../plugin/bin/lib/host/ts-watch-policy.mjs'
+import type * as installedCounts from '../../../../plugin/bin/lib/host/ts-watch-count.mjs'
+import type * as installedPolicy from '../../../../plugin/bin/lib/host/ts-watch-policy.mjs'
 
+vi.useFakeTimers({ now: 0 })
 const counts = inProcessCli(new URL('../../../../plugin/bin/lib/host/ts-watch-count.mjs', import.meta.url), {
-  modules: { 'node:fs': filesystem },
+  modules: { 'node:fs': { readFileSync: () => { throw new Error('unexpected host read') },
+    readdirSync: () => { throw new Error('unexpected host listing') } } },
   globals: { setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args), clearInterval: (timer: NodeJS.Timeout) => clearInterval(timer) },
 }).exports as unknown as typeof installedCounts
 const policy = inProcessCli(new URL('../../../../plugin/bin/lib/host/ts-watch-policy.mjs', import.meta.url), {
-  modules: { 'node:fs': filesystem, 'node:events': events }, globals: { setTimeout, clearTimeout },
+  modules: { 'node:fs': { watch: () => { throw new Error('unexpected native watch') } }, 'node:events': events },
+  globals: { setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args), clearTimeout: (timer: NodeJS.Timeout) => clearTimeout(timer) },
   env: { WT_TSLS_NATIVE_WATCH_BUDGET: '1' },
 }).exports as unknown as typeof installedPolicy
-afterEach(() => vi.useRealTimers())
+afterEach(() => vi.clearAllTimers())
 
 function proc(watches: number, max = 1000) {
   return {

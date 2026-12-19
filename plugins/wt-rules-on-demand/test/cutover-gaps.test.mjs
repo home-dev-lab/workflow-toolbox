@@ -1,11 +1,17 @@
-import { test } from 'node:test';
+import { after, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { register, resetForSelftest } from '../hooks/hooks.js';
+
+mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+mock.method(performance, 'now', () => 0);
+const { register, resetForSelftest } = await import('../hooks/hooks.js');
+after(() => { mock.timers.reset(); mock.restoreAll(); });
 
 const ruleText = (trigger, compliance) => `---\non-demand:\n  triggers:\n${trigger}\n  compliance:\n${compliance}\n---\nFollow this rule.\n`;
 const toolTrigger = '    - kind: tool\n      tool: ^Agent$\n      unconditional: true';
 const bashTrigger = '    - kind: bash\n      regex: git push';
 const bashCompliance = '    kind: bash-command\n    act-regex: git push\n    require-regex: origin\n    window: 1\n    on-close: not applicable';
+
+beforeEach(() => mock.timers.setTime(1_800_000_000_000));
 
 function host(rules, options = {}) {
   resetForSelftest();
@@ -92,13 +98,10 @@ test('served declarative rules judge each governed act once, including ride-alon
 
 test('a re-served declarative rule measured by its own retry leaves no second verdict behind', async () => {
   const f = host({ 'refuse.md': ruleText('    - kind: bash\n      regex: git push\n      before-first-act: true', bashCompliance.replace('window: 1', 'window: 3')) }, { time_reserve: true });
-  const realNow = Date.now;
-  try {
-    await f.call({ tool: 'Bash', command: 'git push origin main' });
-    Date.now = () => realNow() + 31 * 60_000;
-    await f.call({ tool: 'Bash', command: 'git push origin main' });
-    await f.finish();
-  } finally { Date.now = realNow; }
+  await f.call({ tool: 'Bash', command: 'git push origin main' });
+  mock.timers.tick(31 * 60_000);
+  await f.call({ tool: 'Bash', command: 'git push origin main' });
+  await f.finish();
   assert.deepEqual(f.verdicts().map((row) => row.verdict), ['followed'], 'the retry is one act: one verdict, nothing left pending');
 });
 

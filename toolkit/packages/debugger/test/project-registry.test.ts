@@ -9,6 +9,7 @@ import { readProjectRegistry, readRegistryFile, resolveProjectSlug } from '../sr
 // reader here is TOLERANT (never throws), like the rest of this package's fs layer.
 
 let tmp: string
+// Only the reader cases need disk fixtures; slug resolution remains pure.
 it.each([null, [], 'registry', 7])('rejects a non-object registry root: %j', (body) => {
   const path = join(tmp, 'invalid-root.json')
   writeRegistry(path, body)
@@ -159,4 +160,13 @@ it('keeps an unrelated registry present when a sibling registry is missing', () 
   writeRegistry(present, { projects: { '/synthetic/project': {} } })
   expect(readRegistryFile(join(tmp, 'missing.json'))).toEqual([])
   expect(readRegistryFile(present)).toEqual(['/synthetic/project'])
+})
+
+it.each(['projects', 0, false])('rejects a scalar projects value without dropping a valid sibling: %j', (projects) => {
+  const invalid = join(tmp, 'invalid.json')
+  const valid = join(tmp, 'valid.json')
+  writeRegistry(invalid, { projects })
+  writeRegistry(valid, { projects: { '/synthetic/sibling': {} } })
+  expect(readRegistryFile(invalid)).toEqual([])
+  expect(readRegistryFile(valid)).toEqual(['/synthetic/sibling'])
 })

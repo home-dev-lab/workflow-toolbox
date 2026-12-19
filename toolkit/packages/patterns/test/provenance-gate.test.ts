@@ -59,7 +59,18 @@ afterEach(() => {
   for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
   pendingScanner = undefined
   pendingWrite = undefined
+  pendingWriteAt = 0
   instant = 1_800_000_000_000
+})
+
+it('advances the scanner clock to the exact missing-label deadline', () => {
+  const { root } = makeRunDir('clock-anchor', 'present', 'negative')
+  const expectation = externalGateExpectation('workflow-toolbox:opencode-verifier')!
+  const before = instant
+  expect(runScanner(buildProvenanceScannerSource(expectation, 'clock-anchor', ['vote']), root, {
+    WT_PROVENANCE_POLL_DEADLINE_MS: '600', WT_PROVENANCE_POLL_INTERVAL_MS: '100',
+  })).toEqual({ anchored: true, results: [{ label: 'vote', cliSeen: null }] })
+  expect(instant - before).toBe(600)
 })
 
 function executeScanner(file: string, env: NodeJS.ProcessEnv): string {

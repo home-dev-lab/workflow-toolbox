@@ -1,31 +1,18 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+// @ts-expect-error Shared JavaScript entry loader has no declaration file.
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-git-commit-backtick-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
 function run(command: string) {
-  const res = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({
-      hook_event_name: 'PreToolUse',
-      tool_name: 'Bash',
-      tool_input: { command },
-    }),
-    encoding: 'utf8',
-  })
-  return {
-    // This guard ships WARN-ONLY — it never emits a "deny" decision.
-    warned: res.stdout.includes('hookSpecificOutput'),
-    denied: res.stdout.includes('"deny"'),
-    stdout: res.stdout,
-    stderr: res.stderr,
-    status: res.status,
-  }
+  return runJournaled(command)
 }
 
 function readJournal(journalDir: string): Record<string, unknown>[] {
@@ -39,45 +26,68 @@ function readJournal(journalDir: string): Record<string, unknown>[] {
     )
 }
 
-// Same hook, with the guard journal redirected to a scratch directory so a warning's journal
-// rows can be read back; `extraEnv` and `agentId` drive observe mode and subagent payloads. HOME
-// and the config dir are sealed to the same scratch root, so no run reads or writes the account's.
 function runJournaled(command: string, extraEnv: Record<string, string> = {}, agentId?: string) {
+  return runInput({ hook_event_name: 'PreToolUse', tool_name: 'Bash',
+    tool_input: { command }, ...(agentId ? { agent_id: agentId } : {}) }, extraEnv)
+}
+
+// Keep the real journal writer and notice adapter, rooted only in this case's private directory.
+function runInput(input: unknown, extraEnv: Record<string, string> = {}) {
   const scratch = mkdtempSync(join(tmpdir(), 'wt-commit-backtick-journal-'))
   const journalDir = join(scratch, 'journal')
+  const configDir = join(scratch, 'claude-config')
   mkdirSync(journalDir)
+  mkdirSync(join(configDir, 'plugins', 'store'), { recursive: true })
+  writeFileSync(join(configDir, 'plugins', 'store', 'wt-secret-guard.json'),
+    JSON.stringify({ salt: 'fixture', detections: { entries: [] } }))
   try {
-    const res = spawnSync(process.execPath, [HOOK], {
-      input: JSON.stringify({
-        hook_event_name: 'PreToolUse',
-        tool_name: 'Bash',
-        tool_input: { command },
-        ...(agentId ? { agent_id: agentId } : {}),
-      }),
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        HOME: join(scratch, 'home'),
-        USERPROFILE: join(scratch, 'home'),
-        CLAUDE_CONFIG_DIR: join(scratch, 'claude-config'),
-        ...extraEnv,
-        WT_GUARD_JOURNAL_DIR: journalDir,
-      },
-    })
-    const entries = readJournal(journalDir)
-    const parsed = res.stdout ? (JSON.parse(res.stdout) as { hookSpecificOutput?: { additionalContext?: string } }) : null
-    return {
-      warned: res.stdout.includes('hookSpecificOutput'),
-      denied: res.stdout.includes('"deny"'),
-      stdout: res.stdout,
-      context: parsed?.hookSpecificOutput?.additionalContext ?? '',
-      status: res.status,
-      entries,
-    }
+    const res = runPlugin(HOOK, { input: typeof input === 'string' ? input : JSON.stringify(input),
+      realFilesystem: true, fs, cwd: scratch, env: {
+        HOME: join(scratch, 'home'), USERPROFILE: join(scratch, 'home'),
+        CLAUDE_CONFIG_DIR: configDir, XDG_STATE_HOME: join(scratch, 'state'), TMPDIR: scratch,
+        WT_GUARD_JOURNAL_NOW: '2026-01-15T12:00:00.000Z', WT_GUARD_JOURNAL_TEST_ORIGIN: '1',
+        ...extraEnv, WT_GUARD_JOURNAL_DIR: journalDir,
+      } })
+    const parsed = res.stdout ? JSON.parse(res.stdout) as { hookSpecificOutput?: { additionalContext?: string } } : null
+    return { warned: res.stdout.includes('hookSpecificOutput'), denied: res.stdout.includes('"deny"'),
+      stdout: res.stdout, stderr: res.stderr, context: parsed?.hookSpecificOutput?.additionalContext ?? '',
+      status: res.status, entries: readJournal(journalDir) }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
 }
+
+it.each([
+  { hook_event_name: 'PostToolUse' }, { tool_name: 'Read' },
+  { tool_input: null }, { tool_input: {} }, { tool_input: { command: 7 } },
+  { tool_input: { command: '' } }, { tool_input: { command: 'git status' } },
+])('ignores irrelevant input before warning on a matching hazard: %j', (fields) => {
+  const r = runInput({ hook_event_name: 'PreToolUse', tool_name: 'Bash',
+    tool_input: { command: 'git commit --allow-empty -m "ship the `thing`"' }, ...fields })
+  expect(r).toMatchObject({ stdout: '', stderr: '', status: 0, entries: [] })
+})
+
+it.each(['{malformed', 'null', ''])('fails open silently on unreadable input: %j', (input) => {
+  expect(runInput(input)).toMatchObject({ stdout: '', stderr: '', status: 0, entries: [] })
+})
+
+it.each(['', 'enforce', 'observe'])('uses the explicit %j mode without ambient environment', (mode) => {
+  const r = runJournaled('git commit --allow-empty -m "ship it"', { WT_GUARD_MODE: mode })
+  expect(r.warned).toBe(mode !== 'observe')
+  expect(r.entries[0]).toMatchObject({ mode: mode === 'observe' ? 'observe' : 'enforce',
+    decision: mode === 'observe' ? 'silent' : 'warned' })
+})
+
+it('preserves the full journal metadata through the original entry and real writer', () => {
+  const r = runInput({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 'session-1',
+    agent_id: 'agent-1', tool_input: { command: 'git commit --allow-empty -m "ship it"' } })
+  expect(r.entries).toEqual([{ ts: '2026-01-15T12:00:00.000Z',
+    guard: 'wt-git-commit-backtick-guard-hook.mjs', decision: 'warned', mode: 'enforce', origin: 'test',
+    class: 'empty-commit-claims-delivery', cwd: expect.any(String), session: 'session-1', agent: 'agent-1',
+    pid: 123, ppid: 1, evidence: { flag: '--allow-empty' } }])
+  expect(JSON.parse(r.stdout).hookSpecificOutput.hookEventName).toBe('PreToolUse')
+  expect(r.stderr).toBe('')
+})
 
 describe('wt-git-commit-backtick-guard-hook', () => {
   it('WARN: an unescaped backtick pair in a plain double-quoted -m is flagged (the real, measured 2026-08-04 case)', () => {

@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -13,7 +12,8 @@ const made: string[] = []
 let root: string
 const servers: Server[] = []
 const process = { ...globalThis.process, env: {} as NodeJS.ProcessEnv, ...fixtureProcess,
-  cwd: () => root, stdout: { write: () => true }, stderr: { write: () => true } }
+  cwd: () => root, stdout: { write: (text: string) => typeof text === 'string' },
+  stderr: { write: (text: string) => typeof text === 'string' } }
 
 const transport = vi.hoisted(() => ({
   handler: null as null | ((request: { url: string }, response: {
@@ -122,8 +122,8 @@ function touch(path: string, body = '{}'): void {
 }
 
 function runGit(args: string[], cwd?: string): void {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true })
-  expect(result.status, result.stderr || result.stdout).toBe(0)
+  // Fixture setup changes only the scripted Git state; it never launches Git.
+  expect(fakeGit('git', args, { ...(cwd === undefined ? {} : { cwd }), encoding: 'utf8' })).toBe('')
 }
 
 function pidfile(overrides: Partial<ObservePidfile> = {}): ObservePidfile {
@@ -417,4 +417,15 @@ describe('wt-observe entry dispatch', () => {
 it('records transport routes without opening a socket or spawning git', async () => {
   expect(await main(['status'])).toBe(0)
   expect(transport.calls).toEqual(['GET /api/health'])
+})
+
+it('persists config changes through the public dispatcher in the owned directory', async () => {
+  const source = join(root, 'recorded-source')
+  mkdirSync(source)
+  expect(await main(['config', 'add-source', source])).toBe(0)
+  const output = vi.spyOn(process.stdout, 'write')
+  output.mockClear()
+  expect(await main(['config', 'show'])).toBe(0)
+  expect(output.mock.calls.map(([text]) => String(text)).join('')).toContain(source)
+  expect(transport.calls).toEqual([])
 })
