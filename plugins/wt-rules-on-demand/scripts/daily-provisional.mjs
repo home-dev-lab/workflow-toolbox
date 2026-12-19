@@ -41,8 +41,9 @@ function failedCheck(result, scope, run, error) {
   return run.status === 3 ? 3 : 1;
 }
 
-export function checkRollbackScope(result, scope, args, { timeout = 120_000, maxBuffer = 16 * 1024 * 1024 } = {}) {
-  const run = spawnSync(process.execPath, args, { encoding: 'utf8', timeout, maxBuffer });
+// `runner` starts the rollback-check child (node's spawnSync by default); a test hands in a double that answers it.
+export function checkRollbackScope(result, scope, args, { timeout = 120_000, maxBuffer = 16 * 1024 * 1024, runner = spawnSync } = {}) {
+  const run = runner(process.execPath, args, { encoding: 'utf8', timeout, maxBuffer });
   try {
     if (run.error) throw run.error;
     const outcomes = JSON.parse(run.stdout);
@@ -137,7 +138,7 @@ export async function provisionalPass(options, active, result, journalPath) {
   let code = result.failed.length ? 1 : 0;
   for (const { scope, root, rulesDir } of scopes) {
     const args = provisionalArgs(scope, root, options, journalPath);
-    code = Math.max(code, checkRollbackScope(result, { scope, root, rulesDir }, args));
+    code = Math.max(code, checkRollbackScope(result, { scope, root, rulesDir }, args, { runner: options.provisionalRunner }));
   }
   return code;
 }

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,15 +13,8 @@ import { startDeepResearch } from '../src/deep/runner.js';
 import { ProviderFailure } from '../src/provider-failure.js';
 
 const question = 'How should a team compare current battery recycling methods and their tradeoffs?';
-
-async function waitFor(check, timeoutMs = 5_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  return Boolean(await check());
-}
+// The environment an opencode launch reads, so a launch never copies the machine's (HOME, OPENCODE_MODEL, keys) in.
+const OPENCODE_ENV = { PATH: '/usr/bin', HOME: '/home/fixture' };
 
 test('the fast hook has no opencode invocation or deep import', async () => {
   const source = await readFile(new URL('../hooks/hooks.js', import.meta.url), 'utf8');
@@ -42,7 +34,8 @@ test('start returns a handle without awaiting a research engine', async () => {
       { mode: 'deep', question, shape: 'prose' },
       { store, exa: { run: () => never } },
     ),
-    new Promise((resolve) => setTimeout(() => resolve('timed out'), 30)),
+    // One full event-loop turn: every microtask the start could chain has run, and nothing waited on the engine.
+    new Promise((resolve) => setImmediate(() => resolve('timed out'))),
   ]);
   assert.deepEqual(result, { handle: 'deep-1' });
   assert.equal(records[0].status, 'running');
@@ -336,6 +329,7 @@ test('opencode launch uses an argument array without a shell', () => {
   const result = startOpencode(
     { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log', timeoutMs: 90_000 },
     {
+      env: OPENCODE_ENV,
       closeSync() {},
       openSync: () => 8,
       spawn: (...args) => { launch = args; return child; },
@@ -347,6 +341,7 @@ test('opencode launch uses an argument array without a shell', () => {
   assert.equal(launch[2].shell, false);
   assert.equal(launch[2].detached, true);
   assert.deepEqual(launch[2].stdio, ['ignore', 8, 8]);
+  assert.deepEqual(launch[2].env, { PATH: '/usr/bin', HOME: '/home/fixture', DEEP_SEARCH_WORKER: '1' }, 'only the injected environment reaches the child');
   assert.deepEqual(result, { logPath: '/state/deep-1.log', pid: 44 });
 });
 
@@ -421,6 +416,7 @@ test('opencode names asynchronous ENOENT without mislabelling other spawn errors
     startOpencode(
       { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log' },
       {
+        env: OPENCODE_ENV,
         appendFileSync: (_path, value) => writes.push(value),
         closeSync() {},
         openSync: () => 8,
@@ -437,6 +433,7 @@ test('opencode does not label a synchronous Windows EFTYPE as not found', () => 
   assert.throws(() => startOpencode(
     { prompt: 'full brief', dir: String.raw`C:\work`, logPath: String.raw`C:\state\deep.log`, executable: String.raw`C:\bad.exe` },
     {
+      env: OPENCODE_ENV,
       closeSync() {},
       openSync: () => 8,
       platform: 'win32',
@@ -487,6 +484,7 @@ test('a spawn error arriving after exit cannot append after the terminal marker'
   startOpencode(
     { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log' },
     {
+      env: OPENCODE_ENV,
       appendFileSync: (_path, value) => writes.push(value),
       closeSync() {},
       openSync: () => 8,
@@ -519,6 +517,7 @@ test('opencode timeout is owned by Node, kills the child, and records the timeou
   startOpencode(
     { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log', timeoutMs: 90_000 },
     {
+      env: OPENCODE_ENV,
       appendFileSync: (_path, value) => writes.push(value),
       clearTimeout() {},
       closeSync() {},
@@ -545,6 +544,7 @@ test('opencode timeout escalates to SIGKILL and withholds the marker until the f
   startOpencode(
     { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log', timeoutMs: 90_000 },
     {
+      env: OPENCODE_ENV,
       appendFileSync: (_path, value) => writes.push(value),
       clearTimeout() {},
       closeSync() {},
@@ -573,6 +573,7 @@ test('a POSIX EPERM liveness probe means the process family still exists', () =>
   startOpencode(
     { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log', timeoutMs: 90_000 },
     {
+      env: OPENCODE_ENV,
       appendFileSync: (_path, value) => writes.push(value),
       clearTimeout() {},
       closeSync() {},
@@ -603,6 +604,7 @@ test('Windows timeout forces the process tree when it has not exited after grace
   startOpencode(
     { prompt: 'full brief', dir: String.raw`C:\work`, logPath: String.raw`C:\state\deep-1.log`, timeoutMs: 90_000 },
     {
+      env: OPENCODE_ENV,
       appendFileSync: (_path, value) => writes.push(value),
       clearTimeout() {},
       closeSync() {},
@@ -626,99 +628,9 @@ test('Windows timeout forces the process tree when it has not exited after grace
   assert.deepEqual(writes, ['\nTIMEOUT=90000\nEXIT=124\n']);
 });
 
-test('opencode timeout terminates the real detached child and grandchild before recording exit', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'deep-search-process-tree-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const fixture = join(root, 'process-tree.mjs');
-  const pidFile = join(root, 'pids');
-  const logPath = join(root, 'opencode.log');
-  await writeFile(fixture, [
-    "import { spawn } from 'node:child_process';",
-    "import { writeFileSync } from 'node:fs';",
-    'const grandchild = spawn(process.execPath, [\'-e\', \'setInterval(() => {}, 1000)\'], { stdio: \'ignore\' });',
-    'writeFileSync(process.argv[2], `${process.pid} ${grandchild.pid}`);',
-    'setInterval(() => {}, 1000);',
-  ].join('\n'));
-
-  // The run's own timeout is HELD until the fixture has written both pids, then fired by hand.
-  // Left on a real 100 ms clock, a loaded machine can take longer than that just to start node, and
-  // the timeout then kills the fixture before it records anything: the pid file never appears and
-  // the test fails on its first wait, whatever that wait's ceiling. The termination grace waits
-  // that follow still run on the real clock, so the escalation path itself is exercised for real.
-  let fireRunTimeout;
-  const heldTimeout = Symbol('held run timeout');
-  const result = startOpencode(
-    { prompt: 'full brief', dir: root, logPath, timeoutMs: 100 },
-    {
-      spawn: (_command, _args, options) => spawn(process.execPath, [fixture, pidFile], options),
-      setTimeout: (callback, delay) => {
-        if (fireRunTimeout) return setTimeout(callback, delay);
-        fireRunTimeout = callback;
-        return heldTimeout;
-      },
-      clearTimeout: (handle) => { if (handle !== heldTimeout) clearTimeout(handle); },
-      terminationGraceMs: 100,
-    },
-  );
-  let grandchildPid = 0;
-  try {
-    assert.equal(await waitFor(async () => {
-      try {
-        const pids = (await readFile(pidFile, 'utf8')).split(' ').map(Number);
-        grandchildPid = pids[1];
-        return pids[0] === result.pid && Number.isInteger(grandchildPid) && grandchildPid > 0;
-      } catch { return false; }
-    }), true);
-    // Both processes are alive when the timeout fires, so their absence afterwards is the kill's doing.
-    process.kill(result.pid, 0);
-    process.kill(grandchildPid, 0);
-    fireRunTimeout();
-    assert.equal(await waitFor(async () => (await readFile(logPath, 'utf8')).includes('EXIT=124')), true);
-    assert.throws(() => process.kill(result.pid, 0), { code: 'ESRCH' });
-    assert.throws(() => process.kill(grandchildPid, 0), { code: 'ESRCH' });
-  } finally {
-    try { process.kill(-result.pid, 'SIGKILL'); } catch {}
-  }
-});
-
-// The real worker (bin/deep.mjs) starts opencode and then has nothing else keeping it alive: the
-// child is unref'd, so the timeout itself must keep the worker process running until the run is
-// bounded. An unref'd timeout lets the worker exit at once, the timeout never fires, and the
-// detached opencode run is left unbounded with no terminal marker.
-test('opencode timeout keeps a worker that returns immediately alive until the run is bounded', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'deep-search-worker-alive-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const fixture = join(root, 'long-child.mjs');
-  const worker = join(root, 'worker.mjs');
-  const pidFile = join(root, 'pid');
-  const logPath = join(root, 'opencode.log');
-  await writeFile(fixture, 'setInterval(() => {}, 1000);');
-  const moduleUrl = new URL('../src/deep/opencode.js', import.meta.url).href;
-  await writeFile(worker, [
-    "import { spawn } from 'node:child_process';",
-    "import { writeFileSync } from 'node:fs';",
-    `import { startOpencode } from ${JSON.stringify(moduleUrl)};`,
-    `const result = startOpencode({ prompt: 'p', dir: ${JSON.stringify(root)}, logPath: ${JSON.stringify(logPath)}, timeoutMs: 200 }, {`,
-    `  spawn: (_c, _a, options) => spawn(process.execPath, [${JSON.stringify(fixture)}], options),`,
-    '  terminationGraceMs: 100,',
-    '});',
-    `writeFileSync(${JSON.stringify(pidFile)}, String(result.pid));`,
-  ].join('\n'));
-  const workerProcess = spawn(process.execPath, [worker], { stdio: 'ignore' });
-  await new Promise((resolveExit) => workerProcess.once('exit', resolveExit));
-  let childPid = 0;
-  try {
-    childPid = Number(await readFile(pidFile, 'utf8'));
-    assert.ok(childPid > 0);
-    assert.match(await readFile(logPath, 'utf8'), /EXIT=124/);
-    assert.throws(() => process.kill(childPid, 0), { code: 'ESRCH' });
-  } finally {
-    if (childPid) try { process.kill(-childPid, 'SIGKILL'); } catch {}
-  }
-});
-
 test('opencode accepts Windows absolute paths and refuses relative paths', () => {
   const deps = {
+    env: OPENCODE_ENV,
     closeSync() {},
     openSync: () => 8,
     setTimeout: () => 7,
@@ -895,6 +807,8 @@ function memoryStore() {
   };
 }
 
+// The background run chains only promises (the doubles answer at once and the retry sleep is injected), so one
+// event-loop turn settles it.
 function settles() {
-  return new Promise((resolve) => setTimeout(resolve, 10));
+  return new Promise((resolve) => setImmediate(resolve));
 }

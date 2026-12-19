@@ -1,138 +1,94 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, relative } from 'node:path'
 import test from 'node:test'
 
 import { bestPages, register } from '../hooks/hooks.js'
 
-const mirrorPath = `${homedir()}/.claude-code-docs`
+// The mirror here is a fixture under a private HOME: two pages and a manifest, read through the real filesystem. The
+// calibration against the machine's real mirror is opt-in and lives in hooks-ranking.integration.test.js.
+const PAGES = {
+  'hooks.md': {
+    title: 'Hooks reference',
+    url: 'https://docs.example/hooks',
+    body: '# Hooks reference\n\n## Register a PostToolUse hook\n\nA PostToolUse hook receives the tool input on stdin.\n',
+  },
+  'memory.md': {
+    title: 'How Claude remembers your project',
+    url: 'https://docs.example/memory',
+    body: '# Memory\n\n## Project instructions in CLAUDE.md\n\nInstructions load at startup.\n',
+  },
+}
 
-// ⚠ This file CALIBRATES the scorer against the REAL 189-page mirror on the machine running it —
-// which is why it is worth having and why it cannot be a shipped lock. Measured 2026-09-21 01:05
-// +01:00: under the clean-HOME certification, and on any adopter's machine without the mirror, it
-// failed every case for the honest reason that there was nothing to rank. It now SKIPS, loudly, and
-// the skip names the missing mirror rather than passing silently.
-//
-// Say plainly what that costs: on a clean machine this file proves nothing. The locks that hold
-// everywhere are the fixture-driven ones in the other test files.
-//
-// It is also OPT-IN (WT_DEEP_SEARCH_CALIBRATE=1). Measured 2026-09-29: the mirror refreshed itself
-// at 08:21 +01:00, and the same tree that gated green at 07:54 turned the suite red at 09:20 with
-// no code change — the gate was certifying the documentation, not the scorer.
-const calibrate = process.env.WT_DEEP_SEARCH_CALIBRATE === '1'
-const mirrorInstalled = existsSync(`${mirrorPath}/docs_manifest.json`)
-const needsMirror = !calibrate
-  ? { skip: 'calibration against the live mirror runs only with WT_DEEP_SEARCH_CALIBRATE=1' }
-  : mirrorInstalled
-    ? {}
-    : { skip: 'the local Claude Code documentation mirror is not installed on this machine' }
-const $ = { fs: { read: (path) => readFile(path, 'utf8') } }
+async function mirrorHome(t, pages = PAGES) {
+  const home = await mkdtemp(join(tmpdir(), 'deep-search-mirror-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const mirror = join(home, '.claude-code-docs')
+  await mkdir(mirror)
+  const files = Object.fromEntries(Object.entries(pages).map(([name, page]) => [name, { title: page.title, original_url: page.url }]))
+  await writeFile(join(mirror, 'docs_manifest.json'), JSON.stringify({ files }))
+  for (const [name, page] of Object.entries(pages)) await writeFile(join(mirror, name), page.body)
+  return { home, mirror }
+}
 
-// Each expected page and title comes from the real mirror manifest. The reason records why a
-// reader would choose it; these authored judgments await arbiter review at integration.
-const fixtures = [
-  {
-    query: 'Search the web for what a PostToolUse hook receives on stdin in Claude Code, then summarise what you found',
-    expected: 'hooks.md',
-    reason: 'Hooks reference documents event input schemas and command-hook stdin.',
-  },
-  {
-    query: 'how do I register a PostToolUse hook',
-    expected: 'hooks-guide.md',
-    reason: 'Automate actions with hooks is the setup guide for registering hooks.',
-  },
-  {
-    query: 'How does Claude Code remember project instructions in CLAUDE.md?',
-    expected: 'memory.md',
-    reason: 'How Claude remembers your project explains CLAUDE.md and auto memory.',
-  },
-  {
-    query: 'Comment connecter Claude Code a un serveur MCP externe ?',
-    expected: 'mcp.md',
-    reason: 'Connect to external tools with MCP is the full MCP connection reference.',
-  },
-  {
-    query: 'Ou configurer les permissions fines dans Claude Code ?',
-    expected: 'permissions.md',
-    reason: 'Configure permissions defines fine-grained permission rules and modes.',
-  },
-  {
-    query: 'How do I create a custom subagent in Claude Code?',
-    expected: 'sub-agents.md',
-    reason: 'Create custom subagents is the dedicated custom-subagent guide.',
-  },
-  {
-    query: 'Comment etendre un agent Claude Code avec des skills ?',
-    expected: 'skills.md',
-    reason: 'Extend agents with skills documents Agent SDK skills.',
-  },
-  {
-    query: 'How can I discover and install Claude Code plugins from a marketplace?',
-    expected: 'discover-plugins.md',
-    reason: 'Discover and install prebuilt plugins through marketplaces covers that workflow.',
-  },
-  {
-    query: 'Comment configurer le Bash sandbox de Claude Code ?',
-    expected: 'sandboxing.md',
-    reason: 'Configure the sandboxed Bash tool is the sandbox configuration guide.',
-  },
-  {
-    query: 'How do I customize the Claude Code status line?',
-    expected: 'statusline.md',
-    reason: 'Customize your status line is the dedicated status-line page.',
-  },
-  {
-    query: 'Ou trouver les options CLI et le print mode de Claude Code ?',
-    expected: 'cli-reference.md',
-    reason: 'CLI reference lists command-line flags and print mode.',
-  },
-  {
-    query: 'How do I use Claude Code inside VS Code?',
-    expected: 'vs-code.md',
-    reason: 'Use Claude Code in VS Code documents the editor integration.',
-  },
-  {
-    query: 'Comment utiliser Claude Code avec Amazon Bedrock ?',
-    expected: 'amazon-bedrock.md',
-    reason: 'Claude Code on Amazon Bedrock is the provider-specific setup page.',
-  },
-  {
-    query: 'How can I manage Claude Code API costs effectively?',
-    expected: 'costs.md',
-    reason: 'Manage costs effectively covers cost tracking and reduction.',
-  },
-]
+// The engine's filesystem is the real one, confined to the fixture HOME: a path outside it is refused, never read.
+function confined(root, path) {
+  const inside = relative(root, path)
+  if (inside.startsWith('..') || isAbsolute(inside)) throw new Error(`outside the fixture HOME: ${path}`)
+  return join(root, inside)
+}
 
-test('real bilingual questions rank the reader-selected page first or second', needsMirror, async (t) => {
-  let hits = 0
-  for (const fixture of fixtures) {
-    await t.test(`${fixture.expected}: ${fixture.reason}`, async () => {
-      const pages = await bestPages($, mirrorPath, fixture.query)
-      const rank = pages.findIndex(({ name }) => name === fixture.expected)
-      if (rank >= 0 && rank < 2) hits += 1
-      assert.ok(rank >= 0 && rank < 2, `${fixture.expected} ranked ${rank < 0 ? 'outside the results' : rank + 1}; got ${pages.map(({ name }) => name).join(', ')}`)
-    })
-  }
-  console.log(`mirror scorer fixture: ${hits}/${fixtures.length} expected pages ranked first or second`)
-  assert.ok(hits > fixtures.length / 2, `${hits}/${fixtures.length} is not a majority`)
-})
-
-test('a Claude Code question with no relevant mirror page returns nothing', needsMirror, async () => {
-  assert.deepEqual(await bestPages($, mirrorPath, 'What is Claude Code\'s favorite color?'), [])
-})
-
-test('the hook falls through when the mirror has no relevant page', async () => {
-  let handler
-  register((_event, _filter, callback) => { handler = callback })
-  const engine = {
-    env: { get: async (name) => name === 'HOME' ? homedir() : undefined },
+function engineFor(home) {
+  return {
+    env: { get: async (name) => (name === 'HOME' ? home : undefined) },
     fs: {
-      exists: async () => true,
-      read: (path) => readFile(path, 'utf8'),
+      exists: (path) => access(confined(home, path)).then(() => true, () => false),
+      read: (path) => readFile(confined(home, path), 'utf8'),
     },
   }
+}
+
+function hookHandler() {
+  let handler
+  register((_event, _filter, callback) => { handler = callback })
+  return handler
+}
+
+test('the hook falls through when the mirror has no relevant page', async (t) => {
+  const { home } = await mirrorHome(t)
   const event = { query: 'What is Claude Code\'s favorite color?' }
-  const result = await handler(engine, event, (forwarded) => ({ forwarded }))
+  const result = await hookHandler()(engineFor(home), event, (forwarded) => ({ forwarded }))
   assert.deepEqual(result, { forwarded: event })
+})
+
+test('the hook answers from the mirror when a page is relevant, so the fall-through above is the scorer\'s doing', async (t) => {
+  const { home, mirror } = await mirrorHome(t)
+  const query = 'how do I register a PostToolUse hook in Claude Code'
+  const result = await hookHandler()(engineFor(home), { query }, () => assert.fail('a relevant page must not fall through'))
+  assert.equal(result.result.query, query)
+  assert.equal(result.result.searchCount, 0)
+  assert.equal(typeof result.result.durationSeconds, 'number')
+  assert.equal(result.result.results.length, 1)
+  assert.equal(result.result.results[0], `Answered from the local Claude Code documentation mirror (${mirror}) — no web search was performed.\n\n### Hooks reference — https://docs.example/hooks\n\n${PAGES['hooks.md'].body}`)
+})
+
+test('the scorer ranks the fixture page a reader would choose, and returns nothing for an unrelated question', async (t) => {
+  const { home, mirror } = await mirrorHome(t)
+  const $ = { fs: { read: (path) => readFile(confined(home, path), 'utf8') } }
+  assert.deepEqual((await bestPages($, mirror, 'How does Claude Code remember project instructions in CLAUDE.md?')).map(({ name }) => name), ['memory.md'])
+  assert.deepEqual((await bestPages($, mirror, 'how do I register a PostToolUse hook')).map(({ name, title, url }) => [name, title, url]),
+    [['hooks.md', 'Hooks reference', 'https://docs.example/hooks']])
+  assert.deepEqual(await bestPages($, mirror, 'What is Claude Code\'s favorite color?'), [])
+  assert.deepEqual(await bestPages($, join(mirror, 'absent'), 'how do I register a PostToolUse hook'), [], 'no manifest: nothing')
+  assert.throws(() => confined(home, join(home, '..', 'elsewhere')), /outside the fixture HOME/)
+})
+
+test('two pages answer the same question: the stronger match ranks first, and the limit keeps only the best', async (t) => {
+  const guide = { title: 'Get started with hooks', url: 'https://docs.example/hooks-guide', body: '# Get started with hooks\n\nA first hook prints a line.\n' }
+  const { home, mirror } = await mirrorHome(t, { ...PAGES, 'hooks-guide.md': guide })
+  const $ = { fs: { read: (path) => readFile(confined(home, path), 'utf8') } }
+  const question = 'how do I register a PostToolUse hook'
+  assert.deepEqual((await bestPages($, mirror, question)).map(({ name }) => name), ['hooks.md', 'hooks-guide.md'], 'the reference page outscores the guide')
+  assert.deepEqual((await bestPages($, mirror, question, 1)).map(({ name }) => name), ['hooks.md'], 'limit 1: only the best page')
 })
