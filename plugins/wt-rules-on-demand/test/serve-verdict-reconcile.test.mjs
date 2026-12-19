@@ -9,7 +9,10 @@ import { mergeSessions } from '../scripts/delivery-join.mjs';
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'serve-verdict-store.json');
 const archives = dirname(fixture);
-const input = ['--store', fixture, '--archives', archives];
+// Every run names its config dir: the ambient CLAUDE_CONFIG_DIR or HOME is never consulted. With a named store it is never
+// read either, so it names a path that does not exist.
+const unreadConfig = join(archives, 'absent-config-dir');
+const input = ['--store', fixture, '--archives', archives, '--config-dir', unreadConfig];
 const store = JSON.parse(await readFile(fixture, 'utf8'));
 const rows = store['compliance-verdicts-jsonl'].trim().split('\n').map(JSON.parse);
 
@@ -109,7 +112,7 @@ test('reconcile prints exact buckets and checks four independent seeded controls
     const serves = [10, 20, 30].map((seq) => ({ rule: 'r.md', ruleIdentity: 'user:r.md', deliveryId: `t-${seq}`, deliverySeq: seq, servingSeq: seq - 1, at: at(seq) }));
     const rows = serves.map((item) => ({ ...item, verdictId: `t-${item.deliverySeq + 1}`, actSeq: item.deliverySeq + 1, sessionId: 's', agentId: null, verdict: 'followed', injectedAt: item.at, decidedAt: at(item.deliverySeq + 2) }));
     await writeFile(file, JSON.stringify({ sessions: { s: { contexts: { 0: { complianceInjected: serves, lastClose: { token: 't', seq: 40, at: at(40) } } } } }, 'compliance-verdicts-jsonl': rows.map(JSON.stringify).join('\n') }));
-    const { code, lines } = await capture(['--store', file, '--archives', root, '--seed-control']);
+    const { code, lines } = await capture(['--store', file, '--archives', root, '--config-dir', unreadConfig, '--seed-control']);
     assert.equal(code, 0, lines.join('\n'));
     const exact = JSON.parse(lines.find((line) => line.startsWith('EXACT ')).slice(6));
     assert.equal(exact.withId, 3);
@@ -136,12 +139,13 @@ test('multiple stores preserve shared-session journals in either order: anomaly 
     const serves = [10, 20].map((seq) => ({ rule: 'r.md', ruleIdentity: 'user:r.md', deliveryId: `t-${seq}`, deliverySeq: seq, servingSeq: seq - 1, at: at(seq) }));
     const judged = { ...serves[1], sessionId: 's', verdictId: 't-21', actSeq: 21, verdict: 'followed', decidedAt: at(22) };
     const files = [join(root, 'a.json'), join(root, 'b.json')];
-    for (const [index, file] of files.entries()) await writeFile(file, JSON.stringify({
+    const mergeStore = (index) => ({
       sessions: { s: { contexts: { 0: { complianceInjected: [serves[index]], lastClose: { token: 't', seq: 30 + index, at: at(30 + index) } } } } },
       'compliance-verdicts-jsonl': index ? JSON.stringify(judged) : '',
-    }));
+    });
+    for (const file of files) await writeFile(file, JSON.stringify(mergeStore(files.indexOf(file))));
     for (const order of [files, [...files].reverse()]) {
-      const { lines } = await capture([...order.flatMap((file) => ['--store', file]), '--archives', root, '--json']);
+      const { lines } = await capture([...order.flatMap((file) => ['--store', file]), '--archives', root, '--config-dir', unreadConfig, '--json']);
       assert.deepEqual(JSON.parse(lines[0]).exact.anomaly, { count: 1, denominator: 2, rate: 0.5 }, 'shared session keeps both deliveries');
     }
   } finally { await rm(root, { recursive: true, force: true }); }

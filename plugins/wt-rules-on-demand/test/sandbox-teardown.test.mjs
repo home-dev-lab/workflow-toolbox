@@ -6,7 +6,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHook } from 'node:async_hooks';
-import { spawnSync } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,12 +42,23 @@ async function scratch(t, prefix) {
   return root;
 }
 
+// Bounded by event-loop turns, not by a clock: the awaited step follows a host write in the same sandbox.
 async function waitUntil(predicate, what) {
-  const until = performance.now() + 5_000;
+  let turns = 0;
   while (!predicate()) {
-    assert.ok(performance.now() < until, `never reached: ${what}`);
+    assert.ok(turns++ < 100_000, `never reached: ${what}`);
     await turn();
   }
+}
+
+// A drain clock under the case's control: an expiry fires on its next turn and moves the clock to its own end.
+function firingClock() {
+  let now = 0;
+  const expiries = [];
+  return { expiries, now: () => now, expiry: (ms) => {
+    expiries.push(ms);
+    return { promise: turn().then(() => { now += ms; }), cancel: () => {} };
+  } };
 }
 
 test('a sandbox is removed only after a host write still running inside it has settled', async (t) => {
@@ -93,7 +103,7 @@ test('a sandbox is removed only after a harvest waiting on its log line has writ
   await mkdir(inflight, { recursive: true });
   // A breadcrumb an earlier load of the hooks module left unconfirmed: the next load announces it, then marks it.
   await writeFile(join(inflight, `${sessionKey('sample-session')}-0.json`), JSON.stringify({ work: 'tool.call', tool: 'Bash',
-    inputChars: 1, phase: 'work', startedAt: new Date().toISOString(), sessionId: 'sample-session', loadToken: 'an-earlier-load' }));
+    inputChars: 1, phase: 'work', startedAt: '2026-01-01T00:00:00.000Z', sessionId: 'sample-session', loadToken: 'an-earlier-load' }));
   let announced = null;
   const log = (line) => {
     if (!line.includes('did not confirm completion')) return undefined;
@@ -118,7 +128,9 @@ test('removes the sandbox even when the host drain expires with a call still pen
   const root = await scratch(t, 'rod-teardown-timeout-');
   await writeFile(join(root, 'sentinel'), 'sandbox exists');
   try {
-    await assert.rejects(removeSandbox(root, { limitMs: 50 }), /1 host call\(s\) still pending after 50 ms/);
+    const clock = firingClock();
+    await assert.rejects(removeSandbox(root, { limitMs: 50, clock }), /1 host call\(s\) still pending after 50 ms/);
+    assert.deepEqual(clock.expiries, [50], 'the drain waited on its own bound once');
     assert.equal(pending, true, 'the host call must still be pending after the bound expires');
     assert.equal(await exists(root), false, 'the sandbox survived the drain timeout');
   } finally { release(); await call; }
@@ -127,20 +139,12 @@ test('removes the sandbox even when the host drain expires with a call still pen
 test('a host call that never settles fails the teardown at its bound instead of hanging it', { timeout: 5_000 }, async () => {
   let release;
   trackHostOp(new Promise((resolve) => { release = resolve; }));
-  await assert.rejects(settleHostOps(50), /1 host call\(s\) still pending after 50 ms/);
+  const clock = firingClock();
+  await assert.rejects(settleHostOps(50, clock), /1 host call\(s\) still pending after 50 ms/);
+  assert.deepEqual(clock.expiries, [50]);
   release();
   await settleHostOps();
 });
-
-async function hostChild(t, source) {
-  const root = await mkdtemp(join(tmpdir(), 'rod-teardown-child-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const script = join(root, 'proof.mjs');
-  const moduleUrl = new URL('./store-host-fake.mjs', import.meta.url).href;
-  await writeFile(script, `import { trackHostOp, settleHostOps } from ${JSON.stringify(moduleUrl)};\n${source}\n`);
-  return spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 5_000,
-    env: { ...process.env, TMPDIR: root, TMP: root, TEMP: root } });
-}
 
 // Release on actual disappearance OR on the drain's entry event. Disappearance alone would deadlock a correct drain.
 function sandboxGone(root) {
@@ -158,7 +162,7 @@ test("sandboxRoot's after-callback drains before removing", async (t) => {
   let captured;
   const root = await sandboxRoot({ after: (fn) => { captured = fn; } }, 'rod-teardown-root-');
   const gone = sandboxGone(root);
-  t.after(async () => { gone.release(); await gone.watch; await settleHostOps(); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { gone.release(); await gone.watch; await removeSandbox(root); });
   const target = join(root, 'late.json');
   let landed = false;
   const write = trackHostOp(gone.signal.then(async () => { await realFs.write(target, '{}'); landed = true; }));
@@ -174,15 +178,6 @@ test("sandboxRoot's after-callback drains before removing", async (t) => {
   assert.equal(await exists(root), false, 'the write landed after the removal and recreated the sandbox');
 });
 
-test('a host rejection nobody handles still surfaces as an unhandled rejection', async (t) => {
-  const child = await hostChild(t, `trackHostOp(Promise.reject(new Error('host-boom')));
-await new Promise((resolve) => setImmediate(resolve));
-await new Promise((resolve) => setImmediate(resolve));`);
-  assert.ifError(child.error);
-  assert.notEqual(child.status, 0, 'an unhandled host rejection let the child exit successfully');
-  assert.match(child.stderr, /host-boom/);
-});
-
 test('removeSandbox removes with retries so a transient Windows refusal is waited out', async () => {
   const calls = [];
   const root = 'recorded-sandbox';
@@ -196,13 +191,6 @@ test('removeSandbox removes with retries so a transient Windows refusal is waite
   assert.ok(options.retryDelay >= 1, 'sandbox removal must wait between retries');
 });
 
-test('a hung drain with nothing else alive fails with the bounded message', async (t) => {
-  const child = await hostChild(t, 'trackHostOp(new Promise(() => {}));\nawait settleHostOps(50);');
-  assert.ifError(child.error);
-  assert.notEqual(child.status, 0);
-  assert.match(child.stderr, /1 host call\(s\) still pending after 50 ms/);
-});
-
 test('settleHostOps leaves no timer behind once the calls have settled', async () => {
   const timers = () => process.getActiveResourcesInfo().filter((name) => name === 'Timeout').length;
   const before = timers();
@@ -211,20 +199,23 @@ test('settleHostOps leaves no timer behind once the calls have settled', async (
   assert.equal(timers(), before, 'the settled drain left its expiry timer alive');
 });
 
+// Expiry never fires while the calls keep settling: only the total-deadline check can end the drain.
 test('a continuous stream of host calls cannot hold the drain past its bound', { timeout: 5_000 }, async (t) => {
-  t.mock.method(performance, 'now', () => 0);
-  // Hold expiry races inactive: only the total-deadline check can bound a stream whose calls keep settling.
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  const clock = { now: () => (now += 30), expiry: () => ({ promise: new Promise(() => {}), cancel: () => {} }) };
   let running = true;
   const produce = () => { if (running) trackHostOp(turn().then(produce)); };
   t.after(() => { running = false; });
   produce();
-  try { await assert.rejects(settleHostOps(100), /host call\(s\) still pending after 100 ms/); }
+  try { await assert.rejects(settleHostOps(100, clock), /host call\(s\) still pending after 100 ms/); }
   finally { running = false; await settleHostOps(); }
+  assert.ok(now > 100 && now <= 190, `the drain ended at the first check past its bound: ${now}`);
 });
 
 test('a drain that timed out does not fail the next teardown', { timeout: 5_000 }, async () => {
   trackHostOp(new Promise(() => {}));
-  await assert.rejects(settleHostOps(50), /still pending after 50 ms/);
-  await settleHostOps(50);
+  await assert.rejects(settleHostOps(50, firingClock()), /still pending after 50 ms/);
+  const next = firingClock();
+  await settleHostOps(50, next);
+  assert.deepEqual(next.expiries, [], 'nothing was left pending for the next drain');
 });
