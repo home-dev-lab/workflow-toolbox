@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register, resetForSelftest, parseRuntimeRule } from '../hooks/hooks.js';
 import { ruleDirectories, configDirectory } from '../paths.js';
+import { nextTurn } from './compaction-clock.mjs';
 
 const rule = (before = false) => `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Agent$'\n      unconditional: 'true'\n      before-first-act: '${before}'\n  compliance:\n    kind: 'none'\n    reason: 'no mechanical check'\n---\nFollow this rule.\n`;
 function fixture({ options = { enabled: true }, staticNames = [], userNames = ['sample.md'], projectNames = [], clock } = {}) {
@@ -57,7 +58,7 @@ test('concurrent matching prompts deliver only one claimed context', async () =>
   const delivered = [];
   const submit = () => f.handlers.get('prompt.submit')(f.$, { text: 'ready', cwd: '/sample-project' }, async (input) => { delivered.push(input.context ?? []); await waiting; return {}; });
   const one = submit(), two = submit();
-  while (delivered.length < 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  while (delivered.length < 1) await nextTurn();
   release();
   await Promise.all([one, two]);
   assert.deepEqual(delivered.map((context) => context.length).sort(), [0, 1]);
@@ -76,7 +77,7 @@ test('competing prompt waits for rejected reservation, but does not double-serve
     const first = handler(f.$, { text: 'ready', cwd: '/sample-project' }, async (input) => { contexts.push(input.context ?? []); entered(); await waiting; return firstOutcome; });
     await started;
     const second = handler(f.$, { text: 'ready', cwd: '/sample-project' }, async (input) => { contexts.push(input.context ?? []); return {}; });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTurn();
     assert.equal(contexts.length, 1);
     release(); await Promise.all([first, second]);
     assert.deepEqual(contexts.map((item) => item.length), 'deny' in firstOutcome ? [1, 1] : [1, 0]);
@@ -114,7 +115,7 @@ test('compaction during a prompt wait claims exactly the context delivered', asy
   const a = submit(async (event) => { deliveries.push(event.context?.length ?? 0); entered(); await waiting; return {}; });
   await started;
   const b = submit(async (event) => { deliveries.push(event.context?.length ?? 0); return {}; });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await nextTurn();
   await f.handlers.get('session.compact')(f.$, {}, async () => ({}));
   release(); await a; await b;
   await submit(async (event) => { deliveries.push(event.context?.length ?? 0); return {}; });
@@ -135,7 +136,7 @@ test('compaction preserves an in-flight prompt reservation for a new waiter', as
   await started;
   await f.handlers.get('session.compact')(f.$, {}, async () => ({}));
   const b = submit(async (event) => { delivered.push(event.context?.length ?? 0); return {}; });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await nextTurn();
   assert.deepEqual(delivered, [1]);
   release(); await Promise.all([a, b]);
   assert.deepEqual(delivered, [1, 0]);
@@ -176,9 +177,9 @@ test('concurrent first calls of a new agent during an eviction share one context
     return get(name);
   };
   const one = f.call({ agentId: 'agent-new' });
-  while (!held) await new Promise((resolve) => setTimeout(resolve, 0));
+  while (!held) await nextTurn();
   const two = f.call({ agentId: 'agent-new' });
-  for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let i = 0; i < 20; i++) await nextTurn();
   release();
   await Promise.all([one, two]);
   await f.handlers.get('turn.complete')(f.$, { agentId: 'agent-new' }, async () => ({}));
@@ -212,7 +213,7 @@ function holdNextVerdict(f) {
   };
   return { held, release };
 }
-const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
+const settle = async () => { for (let i = 0; i < 20; i++) await nextTurn(); };
 
 for (const [kind, { compliance, judged }] of Object.entries(windowed)) {
   test(`two concurrent calls judge one ${kind} window once`, async () => {
@@ -395,7 +396,7 @@ test('concurrent ride-along serves once after the first result', async () => {
   const next = async () => { entered++; await held; return {}; };
   const first = f.call({}, next);
   const second = f.call({}, next);
-  while (entered < 2) await new Promise((resolve) => setTimeout(resolve, 0));
+  while (entered < 2) await nextTurn();
   release();
   const results = await Promise.all([first, second]);
   assert.equal(results.filter((result) => result.context?.length).length, 1);
@@ -436,19 +437,23 @@ test('empty deny result stops delivery', async () => {
   assert.deepEqual(await f.call({}, async () => ({ deny: '' })), { deny: '' });
 });
 
-test('model sees governed arguments while persisted verdict stores only a summary', async () => {
+test('model sees governed arguments while persisted verdict stores only a summary', async (t) => {
+  // A frozen wall clock that moves only when the test ticks it: the two calls are 5 ms apart, whatever the machine load.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-01T10:00:00.000Z') });
   const f = fixture();
   f.files.set('/sample-config/rules-on-demand/sample.md', rule(false).replace("kind: 'none'\n    reason: 'no mechanical check'", "kind: 'model'\n    model: 'haiku'\n    prompt: 'Judge the call'\n    window: '1'\n    on-close: 'not applicable'"));
   let prompt = '';
   f.$.model = { classify: async (text) => { prompt = text; return 'followed'; } };
   await f.call({ tool: 'Agent', input: { prompt: 'private argument', file_path: '/path/to/example.ts' } });
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  t.mock.timers.tick(5);
   await f.call({ tool: 'Agent', input: { prompt: 'different private argument', file_path: '/path/to/next.ts' } });
   assert.match(prompt, /different private argument/);
   const record = JSON.parse(f.stored.get('compliance-verdicts-jsonl'));
   assert.doesNotMatch(JSON.stringify(record), /private argument/);
   assert.equal(record.trigger, 'tool.call:Agent');
   assert.notEqual(record.injectedAt, record.decidedAt);
+  assert.deepEqual([record.injectedAt, record.decidedAt], ['2026-10-01T10:00:00.000Z', '2026-10-01T10:00:00.005Z'],
+    'the window opens at the first call and is decided at the second');
 });
 
 test('turn closure records turn ended, not window closed', async () => {
@@ -506,22 +511,26 @@ const triggerRule = (lines, before = false) => `---\non-demand:\n  triggers:\n${
 const errorsFor = (f) => f.stored.get('sessions')?.['sample-session']?.contexts?.['0']?.triggerErrors ?? [];
 
 test('over-budget Bash trigger serves a refusal and records rule, source and command length', async () => {
-  const f = fixture();
+  // Frozen clock, as for the trigger kinds below: only the per-regex step limit can bound this one rule.
+  const f = fixture({ clock: () => 0 });
   f.files.set('/sample-config/rules-on-demand/sample.md', triggerRule(`    - kind: 'bash'\n      regex: '${overBudget}'`, true));
   const result = await f.call({ tool: 'Bash', command: longMiss });
   assert.match(result.deny, /Budget rule body/);
-  assert.ok(errorsFor(f).some((row) => row.rule === 'sample.md' && row.pattern === overBudget && row.length === 16000));
+  assert.ok(errorsFor(f).some((row) => row.rule === 'sample.md' && row.pattern === overBudget && row.length === 16000
+    && /^regex work budget exceeded; verdict unresolved$/.test(row.error)), JSON.stringify(errorsFor(f)));
 });
 
 test('over-budget prompt trigger injects the rule and journals its subject length', async () => {
-  const f = fixture();
+  // Frozen clock, as for the trigger kinds below: only the per-regex step limit can bound this one rule.
+  const f = fixture({ clock: () => 0 });
   f.files.set('/sample-config/rules-on-demand/sample.md', triggerRule(`    - kind: 'prompt'\n      regex: '${overBudget}'`));
   let delivered;
   await f.handlers.get('prompt.submit')(f.$, { text: longMiss, cwd: '/sample-project' }, async (event) => {
     delivered = event.context; return {};
   });
   assert.match(delivered[0], /Budget rule body/);
-  assert.ok(errorsFor(f).some((row) => row.rule === 'sample.md' && row.pattern === overBudget && row.length === 16000));
+  assert.ok(errorsFor(f).some((row) => row.rule === 'sample.md' && row.pattern === overBudget && row.length === 16000
+    && /^regex work budget exceeded; verdict unresolved$/.test(row.error)), JSON.stringify(errorsFor(f)));
 });
 
 for (const [name, lines, event, pattern, length] of [
@@ -563,18 +572,21 @@ test('one hook call exhausts a shared clock budget and serves and journals all u
   assert.deepEqual(f.logs.flatMap((line) => [...line.matchAll(budgetNotice)].map((match) => Number(match[1]))), [names.length]);
 });
 
-test('crowded real-clock call has one shared step ceiling and publishes raw timing', async (t) => {
+// Frozen clock: the shared step ceiling alone, in rule order, decides which rules reach their private limit (captured
+// once: seven) and which are served unevaluated (five); no wall deadline can take part, whatever the machine load.
+test('crowded frozen-clock call spends one shared step ceiling after seven private limits', async () => {
   const names = Array.from({ length: 12 }, (_, index) => `real-${index}.md`);
-  const f = fixture({ userNames: names });
+  const f = fixture({ userNames: names, clock: () => 0 });
   for (const name of names) f.files.set(`/sample-config/rules-on-demand/${name}`, triggerRule(`    - kind: 'bash'\n      regex: '${overBudget}'`, true));
-  const started = performance.now(), cpuStarted = process.cpuUsage();
   await f.call({ tool: 'Bash', command: longMiss });
-  const cpu = process.cpuUsage(cpuStarted);
   const count = new Set(errorsFor(f).filter((row) => /shared.*budget/i.test(row.error)).map((row) => row.rule)).size;
-  t.diagnostic(JSON.stringify({ case: 'real-clock-shared-exhaustion', ms: performance.now() - started,
-    cpuMs: (cpu.user + cpu.system) / 1000, servedUnevaluated: count, journalRows: errorsFor(f).length }));
   assert.ok(count > 0, 'shared limit must exhaust before all patterns reach their private limit');
   assert.deepEqual(f.logs.flatMap((line) => [...line.matchAll(budgetNotice)].map((match) => Number(match[1]))), [count]);
+  assert.deepEqual(errorsFor(f).map((row) => [row.rule, row.error]), [
+    ...names.slice(0, 7).map((name) => [name, 'regex work budget exceeded; verdict unresolved']),
+    ['real-7.md', 'shared regex call budget exhausted; verdict unresolved'],
+    ...names.slice(8).map((name) => [name, 'shared regex call budget exhausted; trigger unevaluated']),
+  ]);
 });
 
 test('prompt hook also shares its clock budget and reports the unevaluated count once', async () => {

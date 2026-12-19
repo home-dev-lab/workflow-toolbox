@@ -7,11 +7,11 @@ import { describe, expect, it } from 'vitest'
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_ROOT = join(ROOT, 'plugin')
 
-function productionModules(dir: string): string[] {
-  const files: string[] = []
+// One accumulator through the recursion, in the same depth-first order: every path stays rooted at PLUGIN_ROOT.
+function productionModules(dir: string, files: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const candidate = join(dir, name)
-    if (statSync(candidate).isDirectory()) files.push(...productionModules(candidate))
+    if (statSync(candidate).isDirectory()) productionModules(candidate, files)
     else if (name.endsWith('.mjs')) files.push(candidate)
   }
   return files
@@ -24,9 +24,11 @@ describe('plugin usage manifest', () => {
     }
     const declaredEntries = manifest.env.filter(({ name }) => /^WT_[A-Z0-9_]*_TEST_[A-Z0-9_]*$/.test(name))
     const declared = declaredEntries.map(({ name }) => name).sort()
-    const used = [...new Set(productionModules(join(PLUGIN_ROOT, 'bin')).flatMap((file) =>
+    const modules = productionModules(join(PLUGIN_ROOT, 'bin'))
+    const names = modules.flatMap((file) =>
       [...readFileSync(file, 'utf8').matchAll(/\bWT_[A-Z0-9_]*_TEST_[A-Z0-9_]*\b/g)].map((match) => match[0]),
-    ))].sort()
+    )
+    const used = [...new Set(names)].sort()
 
     expect(new Set(declared).size).toBe(declared.length)
     expect(declared).toEqual(used)

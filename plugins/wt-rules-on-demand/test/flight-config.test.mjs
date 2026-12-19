@@ -20,14 +20,15 @@ function host() {
   return { $, call, env, writes };
 }
 
+// Whether the work settled before the mocked clock passed `ms`. Every caller mocks setTimeout, so the tick fires only fake
+// timers, synchronously: work that has not settled by then cannot settle inside the tick, and the answer is false.
 async function promptResult(t, work, ms) {
-  let timer;
-  const result = Promise.race([work.then(() => true),
-    new Promise(resolve => { timer = setTimeout(() => resolve(false), ms); })]);
+  let state = { settled: false };
+  work.then(() => { state = { settled: true }; }, (error) => { state = { settled: true, error }; });
   await new Promise(setImmediate);
   t.mock.timers.tick(ms);
-  try { return await result; }
-  finally { clearTimeout(timer); }
+  if (state.error) throw state.error;
+  return state.settled;
 }
 
 test('recorder adds no environment reads beside one engine load', async () => {
