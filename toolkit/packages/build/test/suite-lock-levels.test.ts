@@ -300,7 +300,7 @@ function inRoot(root: string, path: string): string {
   return rest
 }
 
-describe('declared P0 order in a queue older than one hour (bounded P0 bypass): counter reads and queue-only fields', () => {
+describe('declared P0 order in a queue older than one hour (bounded P0 bypass): counter reads', () => {
   it('the private-root read guard maps a path under the root to its part below the root and refuses the root, a parent and an outside path', () => {
     const root = temp()
     expect(inRoot(root, join(root, 'p0-grants'))).toBe('p0-grants')
@@ -325,6 +325,9 @@ describe('declared P0 order in a queue older than one hour (bounded P0 bypass): 
     let corrupt = 0
     expect(readP0Counter(root, (file: string, encoding: BufferEncoding) => { corrupt += 1; return readFileSync(join(root, inRoot(root, file)), encoding) })).toEqual({ generation: null, grants: 0 }); expect(corrupt).toBe(1)
   })
+})
+
+describe('declared P0 order in a queue older than one hour (bounded P0 bypass): queue-only fields', () => {
   it('B9b a queued P1 still acquires when the P0 counter cannot be created, and its queued ticket records no P0 fields', async () => {
     useWaitingClock(); stubLockPauses()
     const root = temp(); const holder = await lock.acquireSuiteLock({ root, env: envFor(root), priority: 'P0' }); mkdirSync(join(root, 'p0-grants'))

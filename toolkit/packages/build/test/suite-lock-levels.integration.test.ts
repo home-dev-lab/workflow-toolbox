@@ -423,6 +423,9 @@ describe('read-only status snapshot', () => {
     expect(readFileSync(file, 'utf8').trim()).toBe(JSON.stringify(primitive))
     expect(orderSuiteLockTickets([{ number, record: primitive }], { generation: null, grants: 0 }, Date.now()).tickets[0].record).toBeNull()
   })
+})
+
+describe('read-only status snapshot: aged holders and service order', () => {
   it('C9 reports holder age and level, aged service order, stale last, safe argv and queue-time waits', async () => {
     const root = temp(); const now = Date.now()
     const held = await lock.acquireSuiteLock({ root, env: envFor(root), startedAt: new Date(now - 3_840_000).toISOString() })
@@ -444,6 +447,9 @@ describe('read-only status snapshot', () => {
       expect(records(root)).toHaveLength(3); expect(readFileSync(join(root, 'light-grants'), 'utf8')).toBe(before)
     } finally { lock.releaseSuiteLock(held) }
   })
+})
+
+describe('read-only status snapshot: unknowns and sanitising', () => {
   it('C9b names compatible order, unspecified levels, free waiters and invalid bound safely', () => {
     const root = temp(); seed(root, { level: undefined, argv: ['old'] }); seed(root, { level: 0, light: true })
     const text = cli(root, ['status'], { WT_SUITE_LOCK_LONG_HOLD_S: 'bad\n\u001b' })
