@@ -3,11 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { assertProfiles } from '../scripts/profile-check.mjs';
 import { enabledSettings, engineId, installFixture } from '../test-support/profile-fixture.mjs';
-import { cleanEnv, managedPolicyArgs } from './clean-env.mjs';
+import { runRulesCli } from '../test-support/rules-run.mjs';
 
 async function fixture(t) {
   const root = await fs.mkdtemp(join(tmpdir(), 'rod-static-policy-'));
@@ -16,13 +14,12 @@ async function fixture(t) {
   await fs.writeFile(managedFile, '{}');
   const profile = join(root, 'primary');
   await addProfile(profile);
-  const env = cleanEnv({ WT_ROD_TEST_MANAGED_SETTINGS: managedFile, CLAUDE_CONFIG_DIR: profile, CLAUDE_CODE_EXECPATH: '/v/2.1.287' });
+  const env = { CLAUDE_CONFIG_DIR: profile, CLAUDE_CODE_EXECPATH: '/v/2.1.287' };
   const spec = join(root, 'spec.json');
   await fs.writeFile(spec, JSON.stringify({ 'on-demand': { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }] }, compliance: { kind: 'none', reason: 'fixture' } }));
   const check = () => assertProfiles(profile, [], [], env, { managedFile, warn: () => {} });
-  const run = (mirrors = []) => spawnSync(process.execPath, [...managedPolicyArgs,
-    fileURLToPath(new URL('../scripts/rules.mjs', import.meta.url)), 'migrate', 'sample.md', '--user', '--config-dir', profile,
-    '--spec', spec, '--no-proof', 'fixture', ...mirrors.flatMap((dir) => ['--mirror-dir', dir])], { encoding: 'utf8', env });
+  const run = (mirrors = []) => runRulesCli(['migrate', 'sample.md', '--user', '--config-dir', profile,
+    '--spec', spec, '--no-proof', 'fixture', ...mirrors.flatMap((dir) => ['--mirror-dir', dir])], { env, cwd: root, policy: { managedFile } });
   return { root, managedFile, profile, check, run };
 }
 
@@ -31,6 +28,14 @@ async function addProfile(profile) {
   await fs.writeFile(join(profile, 'rules', 'sample.md'), 'Keep this rule.\n');
   await fs.writeFile(join(profile, 'settings.json'), JSON.stringify({ ...enabledSettings, env: { CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' } }));
   await installFixture(profile);
+}
+
+// The manifest installFixture writes, checked against the registry entry that names it.
+async function installedManifest(profile) {
+  const installPath = join(profile, 'plugins', 'cache', 'local', 'wt-rules-on-demand', '1.0.0');
+  const registry = JSON.parse(await fs.readFile(join(profile, 'plugins', 'installed_plugins.json'), 'utf8'));
+  assert.equal(registry.plugins[engineId][0].installPath, installPath);
+  return join(installPath, '.claude-plugin', 'plugin.json');
 }
 
 async function hiddenPolicy(p, base, hidden) {
@@ -60,12 +65,11 @@ test('name-present but unloadable manifests migrate provisionally for every chec
   await fs.rm(join(mirror, 'rules', 'sample.md'));
   await fs.symlink(join(p.profile, 'rules', 'sample.md'), join(mirror, 'rules', 'sample.md'));
   for (const profile of [p.profile, mirror]) {
-    const registry = JSON.parse(await fs.readFile(join(profile, 'plugins', 'installed_plugins.json'), 'utf8'));
-    const manifest = join(registry.plugins[engineId][0].installPath, '.claude-plugin', 'plugin.json');
+    const manifest = await installedManifest(profile);
     // Plugins reference: "a `keywords` value that is a string instead of an array is a load error".
     await fs.writeFile(manifest, JSON.stringify({ name: 'wt-rules-on-demand', keywords: 'unloadable' }));
   }
-  const run = p.run([mirror]);
+  const run = await p.run([mirror]);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, `migrated sample.md to ${join(p.profile, 'rules-on-demand', 'sample.md')}\n`);
   for (const profile of [p.profile, mirror]) {
@@ -82,9 +86,8 @@ test('name-present but unloadable manifests migrate provisionally for every chec
 
 test('no installed or inline engine manifest refuses migration and preserves the static rule', async (t) => {
   const p = await fixture(t);
-  const registry = JSON.parse(await fs.readFile(join(p.profile, 'plugins', 'installed_plugins.json'), 'utf8'));
-  await fs.rm(join(registry.plugins[engineId][0].installPath, '.claude-plugin', 'plugin.json'));
-  const run = p.run();
+  await fs.rm(await installedManifest(p.profile));
+  const run = await p.run();
   assert.notEqual(run.status, 0, 'missing engine manifest must refuse migration');
   assert.match(run.stderr, /installed or inline engine source cannot be established/);
   assert.doesNotMatch(run.stderr, /migration is provisional/);

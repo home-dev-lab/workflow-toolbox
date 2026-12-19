@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawnSync as processSpawn } from 'node:child_process';
 import { appendFile, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -8,7 +8,7 @@ import { atomicLatest, qualityCheck } from './quality-check.mjs';
 import { measureStaticPrefix } from './prefix-size.mjs';
 import { appendPrefixHistory, historyRecord } from './prefix-history.mjs';
 import { assertSafeDataDir, qualityDataDir } from './rule-lifecycle-lib.mjs';
-import { provisionalPass, provisionalProjectRoots, reportExcludedProjects, checkRollbackScope, rollbackWindowArgs, mirrorDirArgs, persistRevertNotification } from './daily-provisional.mjs';
+import { provisionalPass, provisionalProjectRoots, reportExcludedProjects, checkRollbackScope as checkScope, rollbackWindowArgs, mirrorDirArgs, persistRevertNotification } from './daily-provisional.mjs';
 import { rollbackOutcomeLines } from './rollback-output.mjs';
 import { serveWindowHours } from './serve-confirmation.mjs';
 
@@ -18,7 +18,20 @@ async function recordStaticPrefix(target, result) {
   await appendPrefixHistory(join(target, 'static-prefix-history.jsonl'), historyRecord(result.staticPrefix, result.finishedAt));
 }
 
-export async function dailyRollback(options) {
+// Spawn seam: dailyRollback below stays byte-identical, so its own spawn and scope-check names
+// resolve to these dispatchers, which follow the runner of the call in flight (process spawn otherwise).
+let activeRunner = processSpawn;
+const spawnSync = (...args) => activeRunner(...args);
+const checkRollbackScope = (result, scope, args) => checkScope(result, scope, args, { runner: activeRunner });
+
+// Every call names its runner, so no earlier call's runner can leak into the next one.
+async function dailyRollbackWithRunner(options) {
+  activeRunner = options?.runner ?? processSpawn;
+  return dailyRollback(options);
+}
+export { dailyRollbackWithRunner as dailyRollback };
+
+async function dailyRollback(options) {
   const startedAt = new Date().toISOString();
   const config = options.configDirs[0];
   // Seen before anything is created: the data dirs below would otherwise make a mistyped profile look real.
