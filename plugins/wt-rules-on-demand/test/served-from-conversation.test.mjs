@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { hostStore, hookFixture, bashRule, sandboxRoot } from './store-host-fake.mjs';
+import { hostStore, hookFixture, bashRule, sandboxRoot, realFs } from './store-host-fake.mjs';
 
 const PUSH = { command: 'git push origin main' };
 const LIST = { command: 'ls' };
@@ -46,6 +46,35 @@ async function servedBlock(t) {
   return result.context[0];
 }
 const notices = (f) => f.logs.filter((line) => /conversation unavailable/.test(line));
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+// A conversation read held open until the case releases it; `entered` counts the reads that reached the host.
+function heldAnswer(block) {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const held = { entered: 0, release };
+  held.answer = async (args) => { held.entered++; await gate; return args?.as === 'api' ? holding(block) : [{ role: 'assistant' }]; };
+  return held;
+}
+// The real disk under the sandbox, counting the operations the hook has in flight.
+function countingFs() {
+  let pending = 0;
+  const fs = Object.fromEntries(Object.entries(realFs).map(([name, operation]) => [name, (...args) => {
+    pending++;
+    return operation(...args).finally(() => { pending--; });
+  }]));
+  return { fs, busy: () => pending > 0 };
+}
+// Until the hook has run every step it can before the held read settles: `ready` holds and no disk operation was in
+// flight for 20 consecutive turns. Bounded by turns, not by a clock.
+async function quiesce(ready, busy) {
+  let turns = 0;
+  let still = 0;
+  while (still < 20) {
+    assert.ok(turns++ < 1_000_000, 'the hook never came to rest');
+    await turn();
+    still = ready() && !busy() ? still + 1 : 0;
+  }
+}
 
 test('A. restart: a fresh register over a conversation that holds the exact block does not serve it again', async (t) => {
   const block = await servedBlock(t);
@@ -113,9 +142,14 @@ test('E. messages that throw, refuse or return no list restore nothing: the rule
 
 test('F. two concurrent calls on a context being filled both wait for it', async (t) => {
   const block = await servedBlock(t);
-  const world = conversations({ answer: async (args) => { await new Promise((resolve) => setTimeout(resolve, 100)); return args?.as === 'api' ? holding(block) : [{ role: 'assistant' }]; } });
-  const f = await hookFixture(await sandbox(t), hostStore(), { messages: world.messages });
-  const results = await Promise.all([f.call({ ...PUSH, agentId: 'late' }), f.call({ ...PUSH, agentId: 'late' })]);
+  const held = heldAnswer(block);
+  const disk = countingFs();
+  const world = conversations({ answer: held.answer });
+  const f = await hookFixture(await sandbox(t), hostStore(), { messages: world.messages, fs: disk.fs });
+  const both = Promise.all([f.call({ ...PUSH, agentId: 'late' }), f.call({ ...PUSH, agentId: 'late' })]);
+  await quiesce(() => held.entered > 0, disk.busy);
+  held.release();
+  const results = await both;
   assert.deepEqual(results.map(served), [false, false]);
   assert.equal(world.calls.filter((args) => args?.agentId === 'late').length, 1, 'the conversation is read once per context');
 });
@@ -160,10 +194,15 @@ test('a compaction forgets what the context held: the rule is served again, what
 
 test('H. a compaction that lands while the conversation is still being read leaves nothing held from that read', async (t) => {
   const block = await servedBlock(t);
-  const world = conversations({ answer: async (args) => { await new Promise((resolve) => setTimeout(resolve, 150)); return args?.as === 'api' ? holding(block) : [{ role: 'assistant' }]; } });
-  const f = await hookFixture(await sandbox(t), hostStore(), { messages: world.messages });
+  const held = heldAnswer(block);
+  const disk = countingFs();
+  const world = conversations({ answer: held.answer });
+  const f = await hookFixture(await sandbox(t), hostStore(), { messages: world.messages, fs: disk.fs });
   const call = f.call({ ...PUSH });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  await f.handlers.get('session.compact')(f.$, { cwd: f.project }, idle);
+  await quiesce(() => held.entered > 0, disk.busy);
+  const compaction = f.handlers.get('session.compact')(f.$, { cwd: f.project }, idle);
+  await quiesce(() => true, disk.busy);
+  held.release();
+  await compaction;
   assert.ok(served(await call), 'the read began before the compaction: it describes a conversation that no longer exists');
 });

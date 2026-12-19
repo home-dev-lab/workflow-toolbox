@@ -1,3 +1,4 @@
+// Integration: each sibling test file run as a real Node test process with its own real temporary directory is what this case checks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
