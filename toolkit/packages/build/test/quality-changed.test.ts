@@ -10,6 +10,8 @@ import tseslint from 'typescript-eslint'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { pathModels } from './helpers/windows-path-model.js'
 import { readFileSync } from 'node:fs'
+import { isAbsolute, relative, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 // @ts-expect-error Node ESM quality module
 import { functionEvidence } from '../../../scripts/quality-changed-functions.mjs'
 // @ts-expect-error Node ESM quality module
@@ -20,7 +22,15 @@ const violation = (count: number) => `export function legacy(x) {\n${'if (x) x++
 const callback = (statements: number) => `items.forEach(() => {\n${'console.log(1)\n'.repeat(statements)}})\n`
 const linter = new Linter()
 // The sandbox invokes the exported CLI explicitly; its native entry activation is covered in integration.
-const policySource = (file: string) => readFileSync(file, 'utf8').replace(/^if \(process\.argv\[1\].*$/m, '')
+// Sandboxed modules are committed sources of this checkout, resolved from this file; any other path is refused unread.
+const checkoutRoot = new URL('../../../../', import.meta.url)
+function committedSource(file: string) {
+  const inside = relative(fileURLToPath(checkoutRoot), file)
+  const url = new URL(inside.split(sep).join('/'), checkoutRoot)
+  if (!inside || inside.startsWith('..') || isAbsolute(inside) || fileURLToPath(url) !== file) throw new Error(`not a committed source of this checkout: ${file}`)
+  return readFileSync(url, 'utf8')
+}
+const policySource = (file: string) => committedSource(file).replace(/^if \(process\.argv\[1\].*$/m, '')
 function evidence(text: string) {
   const messages = linter.verify(text, [{ languageOptions: { parser: tseslint.parser, parserOptions: { tsconfigRootDir: resolve(import.meta.dirname, '../../../..') } },
     plugins: { owner: { rules: { function: functionEvidence } }, '@typescript-eslint': tseslint.plugin },
@@ -164,7 +174,7 @@ const exclusions = moduleSandbox({ './scripts/git-ignored-inputs.mjs': { eslintG
 async function selected(file: string) {
   const sandbox = moduleSandbox({ '../eslint.config.mjs': { LINT_SCOPE_EXCLUSIONS: exclusions },
     eslint: { ESLint: class { async isPathIgnored() { return false } } } }, { process: { env: {} } },
-  file => readFileSync(file, 'utf8').replace('const require =', 'const scopeRequire =').replace("require.resolve('eslint')", "scopeRequire.resolve('eslint')"))
+  file => committedSource(file).replace('const require =', 'const scopeRequire =').replace("require.resolve('eslint')", "scopeRequire.resolve('eslint')"))
   const select = sandbox.load(resolve(import.meta.dirname, '../../../scripts/quality-changed-scope.mjs')).selectChangedScope as
     (root: string, files: { path: string }[]) => Promise<{ selected: { path: string }[]; skipped: { path: string; reason: string }[] }>
   return select('/fixture', [{ path: file }])

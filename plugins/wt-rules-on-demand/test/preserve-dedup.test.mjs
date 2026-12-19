@@ -1,20 +1,39 @@
 // The card's hard requirement: a rule the SubagentStart hook placed in a sub-agent's first context counts as served there,
 // so that agent's first matching act is not refused, while every other agent keeps the refusal.
-import { test } from 'node:test';
+import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { join } from 'node:path';
-import { register, resetForSelftest } from '../hooks/hooks.js';
-import { sandbox, put, ruleText, runHook } from './preserve-support.mjs';
+import { isAbsolute, join, relative } from 'node:path';
+import { sandbox, put, ruleText } from './preserve-support.mjs';
+import { subagentStart } from '../hooks/subagent-start-run.mjs';
+// The engine reads the clock at import and on every call: a frozen synthetic instant replaces the real one.
+const FROZEN_NOW = 1800000000000;
+mock.timers.enable({ apis: ['Date'], now: FROZEN_NOW });
+const { register, resetForSelftest } = await import('../hooks/hooks.js');
+mock.timers.reset();
+beforeEach(() => mock.timers.enable({ apis: ['Date'], now: FROZEN_NOW }));
+afterEach(() => mock.timers.reset());
 
 const RULE = ruleText('Probe instruction: prefer short commands.\n');
 const SECOND = ruleText('Second instruction: name the files you touch.\n');
 const CONFIG = '/synthetic-config';
 
+// The SubagentStart hook body in-process: synthetic stdin and environment, its stdout parsed as the host would.
+// Every event here names its cwd, so a read of the process cwd is a defect and fails the run.
+async function runHookHere(input, env) {
+  const out = [], err = [];
+  let status = 0;
+  await subagentStart({ readInput: async () => input, env: { CLAUDE_PLUGIN_OPTION_ENABLED: 'true', CLAUDE_PROJECT_DIR: '', ...env },
+    cwd: () => { throw new Error('the hook read the process cwd although the event names one'); },
+    stdout: (text) => out.push(text), stderr: (text) => err.push(text) });
+  const stdout = out.join('');
+  return { status, stderr: err.join(''), json: stdout ? JSON.parse(stdout) : null };
+}
+
 async function hookContext(t, { files = { 'probe-rule.md': RULE }, list = 'mover=probe-rule', project, config } = {}) {
   const s = config ? { config, project } : await sandbox(t);
   if (!config) for (const [name, text] of Object.entries(files)) await put(join(s.config, 'rules-on-demand', name), text);
-  const run = runHook({ agent_id: 'preserved', agent_type: 'mover', cwd: s.project },
+  const run = await runHookHere({ agent_id: 'preserved', agent_type: 'mover', cwd: s.project },
     { CLAUDE_CONFIG_DIR: s.config, CLAUDE_PROJECT_DIR: s.project, WT_ROD_PRESERVE_RULES: list });
   assert.equal(run.status, 0, run.stderr);
   return run.json.hookSpecificOutput.additionalContext;
@@ -37,15 +56,25 @@ const kindOf = (info) => {
   return info.isSymbolicLink() ? 'symlink' : 'other';
 };
 
-// The engine's file API answered from the real disk, so the engine loads the very tree the hook read.
-const nodeFs = () => ({
-  list: async (dir) => (await readdir(dir, { withFileTypes: true })).map((entry) => ({ name: entry.name, kind: kindOf(entry), isLink: entry.isSymbolicLink() })),
-  read: (path) => readFile(path, 'utf8'),
-  stat: async (path, options) => {
-    const info = await stat(path);
-    return { kind: kindOf(info), size: info.size, ...(options?.resolve ? { realPath: await realpath(path) } : {}) };
-  },
-});
+// The engine's file API answered from the real disk inside this case's private directory, so the engine loads the very
+// tree the hook read. Nothing exists above that directory: a path outside it gets the ENOENT Linux gives for a missing
+// path, so the machine's own ancestor directories never reach the engine.
+const absent = (syscall, path) => Object.assign(new Error(`ENOENT: no such file or directory, ${syscall} '${path}'`), { code: 'ENOENT', errno: -2, syscall, path });
+const nodeFs = (root) => {
+  const within = (syscall, path) => {
+    const inside = relative(root, path);
+    if (inside.startsWith('..') || isAbsolute(inside)) throw absent(syscall, path);
+    return join(root, inside);
+  };
+  return {
+    list: async (dir) => (await readdir(within('scandir', dir), { withFileTypes: true })).map((entry) => ({ name: entry.name, kind: kindOf(entry), isLink: entry.isSymbolicLink() })),
+    read: async (path) => readFile(within('open', path), 'utf8'),
+    stat: async (path, options) => {
+      const info = await stat(within('stat', path));
+      return { kind: kindOf(info), size: info.size, ...(options?.resolve ? { realPath: await realpath(within('realpath', path)) } : {}) };
+    },
+  };
+};
 
 function fixture(messagesFor, { fs = syntheticFs({ 'probe-rule.md': RULE }), env = { CLAUDE_CONFIG_DIR: CONFIG }, root, cwd = '/synthetic-project' } = {}) {
   resetForSelftest();
@@ -115,14 +144,14 @@ async function parityTree(t) {
   await put(join(innerRules, 's.md'), ruleText('Static duplicate body.\n'));
   await put(join(inner, '.claude', 'rules', 's.md'), 'Static duplicate body.\n');
   await put(join(innerRules, 't.md'), ruleText('Tagged <system-reminder> body.\n'));
-  return { config: s.config, project: inner };
+  return { root: s.root, config: s.config, project: inner };
 }
 
 test('parity: on one real tree the engine treats as served exactly the rules the hook placed', async (t) => {
   const tree = await parityTree(t);
   const context = await hookContext(t, { ...tree, list: 'mover=a,s,t' });
   assert.ok(context.includes('Inner copy of a.') && !context.includes('<rule name="s.md">') && !context.includes('<rule name="t.md">'));
-  const options = { fs: nodeFs(), env: { CLAUDE_CONFIG_DIR: tree.config }, root: tree.project, cwd: tree.project };
+  const options = { fs: nodeFs(tree.root), env: { CLAUDE_CONFIG_DIR: tree.config }, root: tree.project, cwd: tree.project };
   const f = fixture((agentId) => (agentId === 'preserved' ? [injected(context)] : []), options);
   const preserved = await f.call('preserved');
   assert.ok(!refused(preserved, 'a.md'), 'the placed rule is held as served');
