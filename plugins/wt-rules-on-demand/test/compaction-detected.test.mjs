@@ -2,17 +2,17 @@
 // every plugin a person installs. The host records every compaction as a `compact_boundary` row in the session's
 // transcript; the main loop notes where the transcript ends when its context is created, then reads the rows added since
 // its last look, at every turn end and when the live window gives a sign (its input tokens absent, then lower), and a
-// boundary it has not seen resets the context. These tests write a real transcript file and run the plugin's real
-// scanner as a child process, the way the host runs it.
+// boundary it has not seen resets the context. These tests write a real transcript file in a private temporary
+// directory and answer the host's child run with the shipped scanner's own command (scanCommand), in-process; the wall
+// clock the hooks read stands still at NOW. The real child run has its own smoke in compaction-detected.integration.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { appendFile, mkdir, writeFile, rm, readFile, rename, link } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hostStore, hookFixture, sandboxRoot, bashRule } from './store-host-fake.mjs';
 import { sumContexts, joinContexts } from '../scripts/delivery-join.mjs';
-import { scanTranscript, boundaryRows, parseArgs, consume, identityOf, MAX_LINE_BYTES } from '../scripts/compact-boundary.mjs';
+import { scanTranscript, scanCommand, boundaryRows, parseArgs, consume, identityOf, MAX_LINE_BYTES } from '../scripts/compact-boundary.mjs';
 import { shippedFile } from '../paths.js';
 import { externalTest } from './external-test.mjs';
 import { rescanPlansSettledForSelftest } from '../hooks/hooks.js';
@@ -25,35 +25,37 @@ const served = (result) => JSON.stringify(result ?? {}).includes('<rule name=\\"
 const idle = async () => ({});
 let ids = 0;
 
-// `$.process.run` as the host runs it: the real executable, a time limit, every exit code answered. Every run is
-// recorded (its argv and options, and the answer), so a test can read what the hook asked for.
-function realRun(state) {
+const SCANNER = fileURLToPath(new URL('../scripts/compact-boundary.mjs', import.meta.url)).replace(/\\/g, '/');
+// The instant the hooks' wall clock (Date) stands at for a whole case; `$.clock` and performance.now move only by hand.
+const NOW = Date.parse('2027-01-15T12:00:00.000Z');
+const frozen = new WeakSet();
+function freezeWallClock(t) {
+  if (frozen.has(t)) return;
+  frozen.add(t);
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+}
+
+// `$.process.run` as the host runs it, every exit code answered, but in-process: the hook must ask for `node` on the
+// shipped scanner, and the answer is that scanner's own command-line answer. Every run is recorded (its argv and
+// options, and the answer), so a test can read what the hook asked for.
+function shippedScan(state) {
   return (argv, init = {}) => {
     state.scans++;
     state.runs.push({ argv, init });
-    return state.hangScans ? new Promise((resolve) => state.hung.push(resolve)) : scanChild(state, argv);
+    return state.hangScans ? new Promise((resolve) => state.hung.push(resolve)) : scanInProcess(state, argv);
   };
 }
-function scanChild(state, argv) {
-  return new Promise((resolve, reject) => {
-    // Failure-only child bound: record the hook's requested timeout above, but let a starved scanner start.
-    // Tests of scan expiry use hangScans and release the injected host deadline instead.
-    execFile(process.execPath, argv.slice(1), { timeout: 60_000 }, async (error, stdout, stderr) => {
-      try {
-        if (!error) state.answers.push(JSON.parse(stdout));
-        const afterAnswer = state.afterAnswer;
-        state.afterAnswer = undefined;
-        await afterAnswer?.();
-        resolve({ exitCode: exitCodeOf(error), stdout, stderr });
-      } catch (failure) { reject(failure); }
-    });
-  });
+async function scanInProcess(state, argv) {
+  assert.deepEqual(argv.slice(0, 2), ['node', SCANNER], 'the hook runs node on the shipped scanner');
+  const answer = scanCommand(argv.slice(2));
+  const stdout = answer.exitCode === 0 ? `${answer.line}\n` : '';
+  if (answer.exitCode === 0) state.answers.push(JSON.parse(stdout));
+  const afterAnswer = state.afterAnswer;
+  state.afterAnswer = undefined;
+  await afterAnswer?.();
+  return { exitCode: answer.exitCode, stdout, stderr: answer.exitCode === 0 ? '' : `${answer.message}\n` };
 }
 const request = (run) => parseArgs(run.argv.slice(2));
-function exitCodeOf(error) {
-  if (!error) return 0;
-  return typeof error.code === 'number' ? error.code : 1;
-}
 // A host whose live-window reading and history are set by the test; scans and usage readings are counted.
 function world() {
   const state = { tokens: undefined, scans: 0, usageCalls: 0, hung: [], hangScans: false, runs: [], answers: [] };
@@ -62,16 +64,19 @@ function world() {
   return state;
 }
 async function fixture(t, state, extra = {}) {
+  freezeWallClock(t);
   const store = hostStore();
-  const f = await hookFixture(await sandboxRoot(t, 'rod-compact-'), store, {
-    messages: (args) => state.messages(args), usage: () => state.usage(), processRun: realRun(state), ...extra });
-  const transcript = join(f.config, 'projects', f.project.replace(/[^A-Za-z0-9-]/g, '-'), 'sample-session.jsonl');
+  const root = await sandboxRoot(t, 'rod-compact-');
+  const f = await hookFixture(root, store, {
+    messages: (args) => state.messages(args), usage: () => state.usage(), processRun: shippedScan(state), ...extra });
+  const config = join(root, 'config');
+  const transcript = join(config, 'projects', f.project.replace(/[^A-Za-z0-9-]/g, '-'), 'sample-session.jsonl');
   await mkdir(dirname(transcript), { recursive: true });
   await writeFile(transcript, `${JSON.stringify({ type: 'user', uuid: 'u0', message: { role: 'user', content: 'go' } })}\n`);
-  return { ...f, store, transcript };
+  return { ...f, config, store, transcript };
 }
 // What the host writes after a compaction; `sidechain` is a sub-agent's own.
-async function compacted(f, { at = new Date(), sidechain = false } = {}) {
+async function compacted(f, { at = new Date(NOW), sidechain = false } = {}) {
   const uuid = `boundary-${++ids}`;
   await appendFile(f.transcript, `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', isSidechain: sidechain, uuid, timestamp: at.toISOString(), compactMetadata: { trigger: 'manual' } })}\n`);
   return uuid;
@@ -308,8 +313,9 @@ test('B. the same boundary read again, from a replaced or truncated transcript, 
   await appendFile(f.transcript, `${JSON.stringify({ type: 'user', uuid: 'u-after' })}\n`);
   const text = await readFile(f.transcript, 'utf8');
   // Another file (a new inode: written beside, then renamed over), as long as the old one: read again from 0.
-  await writeFile(`${f.transcript}.new`, text);
-  await rename(`${f.transcript}.new`, f.transcript);
+  const replacement = join(dirname(f.transcript), 'sample-session.jsonl.new');
+  await writeFile(replacement, text);
+  await rename(replacement, f.transcript);
   await turnEnd(f);
   // Shorter than the last offset, the boundary row still whole: read again from 0.
   await writeFile(f.transcript, text.slice(0, text.length - 5));
@@ -321,11 +327,11 @@ test('B. the same boundary read again, from a replaced or truncated transcript, 
 test('B. a boundary already in the transcript when the context is created is an earlier context\'s', async (t) => {
   const state = world();
   const f = await fixture(t, state);
-  await compacted(f, { at: new Date(Date.now() - 60_000) });
+  await compacted(f, { at: new Date(NOW - 60_000) });
   await servedOnce(f, state);
   await turnEnd(f);
   await writeFile(f.transcript, `${JSON.stringify({ type: 'user', uuid: 'u1' })}\n`);
-  await compacted(f, { at: new Date(Date.now() - 60_000) });
+  await compacted(f, { at: new Date(NOW - 60_000) });
   await turnEnd(f);
   assert.deepEqual(resets(f), {}, 'neither the boundary before the snapshot nor an old one in a rewritten file resets');
 });
@@ -347,7 +353,7 @@ test('B. a clock set back: a boundary dated before the context, written after it
   const state = world();
   const f = await fixture(t, state);
   await servedOnce(f, state);
-  await compacted(f, { at: new Date(Date.now() - 3_600_000) });
+  await compacted(f, { at: new Date(NOW - 3_600_000) });
   await turnEnd(f);
   assert.deepEqual(resets(f), { 'compaction-detected': 1 }, 'the cursor decides, never the row\'s date');
 });
@@ -357,7 +363,7 @@ test('B. a row a re-read from the start rejected for its age is not remembered: 
   const f = await fixture(t, state);
   await servedOnce(f, state);
   const size = (await readFile(f.transcript)).length;
-  const old = JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'old-row', timestamp: new Date(Date.now() - 3_600_000).toISOString() });
+  const old = JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'old-row', timestamp: new Date(NOW - 3_600_000).toISOString() });
   // The same file, rewritten in place: other bytes before the cursor, so the scan reads it again from 0.
   await writeFile(f.transcript, `${old}\n${'x'.repeat(size)}\n`);
   await turnEnd(f);
@@ -377,7 +383,7 @@ test('B. a transcript truncated, then written again past the cursor (1029 then 2
   await servedOnce(f, state);
   assert.equal(request(state.runs[0]).snapshot, true);
   assert.equal(state.answers[0].offset, 1029, 'the cursor starts at 1029');
-  const boundary = `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'regrown', timestamp: new Date().toISOString() })}\n`;
+  const boundary = `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'regrown', timestamp: new Date(NOW).toISOString() })}\n`;
   const rest = 2143 - boundary.length;
   await writeFile(f.transcript, `${boundary}${line(rest - line(0).length)}`);
   assert.equal((await readFile(f.transcript)).length, 2143);
@@ -502,7 +508,7 @@ test('E. a host without child runs reads nothing and says nothing; session.compa
 
 test('E. a scan that fails is told once and loses nothing: the next readable scan finds the boundary', async (t) => {
   const state = world();
-  const run = realRun(state);
+  const run = shippedScan(state);
   let broken = false;
   const f = await fixture(t, state, { processRun: (argv, init) => (broken ? Promise.resolve({ exitCode: 2, stdout: '', stderr: 'disk said no' }) : run(argv, init)) });
   await servedOnce(f, state);
@@ -519,7 +525,7 @@ test('E. a scan that fails is told once and loses nothing: the next readable sca
 
 test('E. a transcript unreadable when the context is created: the cursor opens at the first readable scan, and what came before it is not read', async (t) => {
   const state = world();
-  const run = realRun(state);
+  const run = shippedScan(state);
   let broken = true;
   const f = await fixture(t, state, { processRun: (argv, init) => (broken ? Promise.resolve({ exitCode: 2, stdout: '', stderr: 'disk said no' }) : run(argv, init)) });
   await servedOnce(f, state);
@@ -660,7 +666,7 @@ test('P. a session that changes (/clear without a prompt.context): the next scan
   const state = world();
   const f = await fixture(t, state);
   const other = join(dirname(f.transcript), 'other-session.jsonl');
-  await writeFile(other, `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'other-old', timestamp: new Date().toISOString() })}\n`);
+  await writeFile(other, `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'other-old', timestamp: new Date(NOW).toISOString() })}\n`);
   let session = 'sample-session';
   f.$.session.id = async () => session;
   await servedOnce(f, state);
@@ -711,7 +717,7 @@ test('P. a large transcript already there when the context is created is never r
   const state = world();
   const f = await fixture(t, state);
   const filler = `${JSON.stringify({ type: 'user', pad: 'p'.repeat(1_000) })}\n`;
-  await writeFile(f.transcript, `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'earlier', timestamp: new Date().toISOString() })}\n${filler.repeat(4_000)}`);
+  await writeFile(f.transcript, `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'earlier', timestamp: new Date(NOW).toISOString() })}\n${filler.repeat(4_000)}`);
   const size = (await readFile(f.transcript)).length;
   await servedOnce(f, state);
   await turnEnd(f);
@@ -723,7 +729,7 @@ test('P. a large transcript already there when the context is created is never r
 // A host run whose next scan after `armed` is set (a snapshot excepted) reads in 1 KiB chunks under a 2 ms budget, so it
 // stops part-way; every other run is the real one.
 function budgetCut(state) {
-  const run = realRun(state);
+  const run = shippedScan(state);
   const cut = { armed: false };
   cut.run = (argv, init) => {
     if (!cut.armed || argv.includes('--snapshot')) return run(argv, init);
@@ -783,7 +789,7 @@ test('P. a scan that never answers plus a concurrent turn end: one child, one de
 
 test('P. session.compact while a detection scan runs waits for it: the boundary it finds is the reset, the dispatched one skips', async (t) => {
   const state = world();
-  const run = realRun(state);
+  const run = shippedScan(state);
   let hold = null, release, entered;
   const started = new Promise((resolve) => { entered = resolve; });
   const f = await fixture(t, state, { processRun: (argv, init) => {
@@ -831,7 +837,7 @@ const sessionResets = (f, session = 'sample-session') => Object.values(f.store.s
     for (const [reason, n] of Object.entries(ctx.resets ?? {})) { sum[reason] = (sum[reason] ?? 0) + n; }
     return sum;
   }, {});
-const hourAgo = () => new Date(Date.now() - 3_600_000).toISOString();
+const hourAgo = () => new Date(NOW - 3_600_000).toISOString();
 
 test('H. a compaction between the cursor and the history read of a new context: the held block is dropped and the rule served again', async (t) => {
   const state = world();
@@ -974,7 +980,7 @@ test('P. the same transcript under another session id: the id is adopted, the cu
 // A filesystem that reports device 0 and inode 0 for every file: every answer says `0:0`, and the scanner, asked to
 // compare with `0:0`, would see the same `0:0` (so the comparison is left out of the real run).
 function zeroIdentityRun(state) {
-  const run = realRun(state);
+  const run = shippedScan(state);
   return async (argv, init) => {
     const at = argv.indexOf('--identity');
     const asked = at >= 0 && argv[at + 1] === '0:0' ? [...argv.slice(0, at), ...argv.slice(at + 2)] : argv;
@@ -1044,7 +1050,7 @@ test('P. a re-read from 0 counts a boundary dated a few seconds before the previ
   const f = await fixture(t, state);
   await servedOnce(f, state);
   const size = (await readFile(f.transcript)).length;
-  const began = Date.now();
+  const began = NOW;
   await turnEnd(f);
   const near = JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'near', timestamp: new Date(began - 2_000).toISOString() });
   await writeFile(f.transcript, `${near}\n${'x'.repeat(size)}\n`);
@@ -1085,8 +1091,9 @@ test('S. the scanner reads only complete lines past its offset, and restarts on 
   assert.deepEqual(boundaryRows(`${JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'c', isSidechain: true })}\n`), []);
   // Another file as long as the offset (written beside, renamed over): its earlier rows are read too.
   const third = scanTranscript({ file, from: second.offset, identity: second.identity });
-  await writeFile(`${file}.new`, `${row('z')}\n${'x'.repeat(third.offset)}\n`);
-  await rename(`${file}.new`, file);
+  const replacement = join(root, 't.jsonl.new');
+  await writeFile(replacement, `${row('z')}\n${'x'.repeat(third.offset)}\n`);
+  await rename(replacement, file);
   assert.deepEqual(scanTranscript({ file, from: third.offset, identity: third.identity }).boundaries.map((item) => item.uuid), ['z']);
 });
 
@@ -1166,4 +1173,21 @@ test('S. the scanner is found beside the hooks module, from the module URL on ev
   for (const url of [undefined, 'https://x/p/hooks/hooks.js', 'file:///p%E0%A4%A/hooks/hooks.js']) assert.equal(shippedFile(url, 'scripts/s.mjs'), null, String(url));
   const hooks = pathToFileURL(fileURLToPath(new URL('../hooks/hooks.js', import.meta.url))).href;
   assert.equal(shippedFile(hooks, 'scripts/compact-boundary.mjs'), fileURLToPath(new URL('../scripts/compact-boundary.mjs', import.meta.url)).replace(/\\/g, '/'));
+});
+
+test('S. the scanner command answers one JSON line with exit 0, a missing transcript included, and refuses bad arguments with exit 2', async (t) => {
+  const root = await sandboxRoot(t, 'rod-scan-');
+  const file = join(root, 't.jsonl');
+  await writeFile(file, `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'b' })}\n`);
+  const found = scanCommand(['--transcript', file, '--from', '0']);
+  assert.deepEqual([found.exitCode, JSON.parse(found.line).boundaries.map((item) => item.uuid)], [0, ['b']]);
+  assert.equal(found.line, JSON.stringify(scanTranscript({ file, from: 0 })), 'the line is the scan itself');
+  const missing = join(root, 'absent.jsonl');
+  assert.deepEqual(scanCommand(['--transcript', missing]),
+    { exitCode: 0, line: JSON.stringify({ path: missing, offset: 0, size: 0, identity: null, tail: '', restarted: false, partial: false, boundaries: [], missing: true }) });
+  const usage = 'usage: compact-boundary.mjs --transcript <file> [--snapshot] [--from <offset>] [--identity <dev:ino>] [--tail <base64>] [--budget-ms <ms>] [--projects <dir> --session <id>]';
+  for (const args of [[], ['--from', '0'], ['--transcript', file, '--from', '-1'], ['--transcript', file, '--from', 'x'], ['--transcript', file, '--budget-ms', '-1']]) {
+    assert.deepEqual(scanCommand(args), { exitCode: 2, message: usage }, JSON.stringify(args));
+  }
+  assert.equal(scanCommand(['--transcript', file, '--budget-ms', '0']).exitCode, 0, 'a zero budget is allowed');
 });
