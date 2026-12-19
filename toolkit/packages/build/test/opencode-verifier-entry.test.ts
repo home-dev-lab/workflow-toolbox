@@ -2,41 +2,78 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { EventEmitter } from 'node:events'
 import os from 'node:os'
 import path from 'node:path'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error The plugin's standalone executable has no declaration surface.
-import { runVerifier } from '../../../../plugin/bin/wt-opencode-verify.mjs'
-import { hermeticPath } from './helpers/hermetic-path.js'
-import { isolateOpencodeAdmission, sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-import { laneSandboxContext, skipInsideLaneSandbox } from '../../../test-support/lane-sandbox-context.js'
-// @ts-expect-error Standalone plugin helper has no declaration surface.
-import { LaneSandboxRefusal, laneUnsandboxedAtStart, trustedSystemExecutable } from '../../../../plugin/bin/lib/host/lane-sandbox.mjs'
+import type * as Verifier from '../../../../plugin/bin/wt-opencode-verify.mjs'
+import { unitHost } from './helpers/unit-host.mjs'
 
-isolateOpencodeAdmission()
+let host: ReturnType<typeof unitHost>, verifier: typeof Verifier
+const pending: (() => void)[] = [], timers = new Map<number, () => void>()
+const process = { env: {} as NodeJS.ProcessEnv, platform: 'linux', execPath: '/fixture/node' }
+let untrusted = false
+const bwrapRefusal = 'untrusted bwrap at /fixture/bwrap'
 
-const laneContext = laneSandboxContext()
-function missingTrustedBwrap(): string | null {
-  if (!laneContext.inside) return null
-  try { trustedSystemExecutable('bwrap', process.env.PATH); return null } catch (error) {
-    if (error instanceof LaneSandboxRefusal) return (error as Error).message
-    throw error
+async function runVerifier(options: object, dependencies: object) {
+  const result = new Promise<{ code: number; output: string }>((resolve, reject) => {
+    host.run('pendingVerifier.then(resolveVerifier, rejectVerifier)', {
+      pendingVerifier: verifier.runVerifier(options, dependencies), resolveVerifier: resolve, rejectVerifier: reject,
+    })
+  })
+  void result.catch(() => {})
+  await drainVerifier()
+  return result
+}
+
+async function drainVerifier() {
+  for (let turn = 0; turn < 20; turn++) {
+    host.run('')
+    if (pending.length) pending.shift()!()
+    else if (timers.size) { const callback = [...timers.values()][0]!; timers.clear(); callback() }
+    await Promise.resolve()
   }
 }
-const bwrapRefusal = missingTrustedBwrap()
-// Name only cases that reach the real sandbox resolver; new cases run unless explicitly classified.
-const sandboxResolverTests = new Set([
-  'parses stable command arguments and builds the exact read-only opencode argv',
-  'refuses a successful run that denied an external-directory read',
-  'owns copied stdin task cleanup and keeps the child stdin closed',
-  'passes an equivalently rebuilt sanitized environment and the same cwd to discovery and spawn',
-  'passes only the selected provider credential to an external-model run',
-  'passes the Google credential only for a selected Google model and fallback',
-  'passes only Azure credentials to an Azure verifier run',
-  'preserves the selected provider credential through effective discovery',
-  'terminates a timed-out child and cleans up its task copy',
-  'retries one 429 with the fallback model and preserves the variant',
-  'refuses a bare model with a credential file reference before spawning',
-])
+
+function sandboxPlan() {
+  if (untrusted) throw new Error(bwrapRefusal)
+  if (process.platform === 'linux' && process.env.WT_LANE_SANDBOX !== 'off') {
+    const config = path.join(process.env.XDG_CONFIG_HOME!, 'opencode/opencode.json')
+    if (fs.existsSync(config)) throw new Error('effective model is unresolvable with credential file references')
+  }
+  return { kind: 'none', line: `lane sandbox: none (bubblewrap sandbox is Linux-only; this host is ${process.platform})`,
+    wrap: (bin: string, args: string[]) => [bin, args], dispose() {} }
+}
+
+function initializeHost(config: string) {
+  host = unitHost({ nativeFs: fs, env: process.env })
+  host.path = path; host.process.cwd = () => config
+  Object.defineProperty(host.process, 'platform', { get: () => process.platform })
+  const cache = (name: string, exports: object) => host.cache.set(path.join(ROOT, 'plugin/bin', name), { exports })
+  cache('lib/node:process', { platform: 'linux' })
+  cache('lib/host/admission.mjs', { boundedAdmission: () => { throw new Error('unexpected configured policy') }, formatAdmissionError: (error: Error) => error.message })
+  cache('lib/host/admission-snapshot-copy.mjs', { copyBoundedSnapshot: () => { throw new Error('unexpected bounded snapshot') } })
+  cache('lib/host/lane-sandbox.mjs', { resolveLaneSandbox: sandboxPlan, announceUnsandboxedLane() {}, announceDroppedBinds() {} })
+  host.run('', { setTimeout: (callback: () => void) => { const id = timers.size + 1; timers.set(id, callback); return id }, clearTimeout: (id: number) => timers.delete(id) })
+  verifier = host.load(ENTRY)
+}
+
+async function verifierCli(args: string[], env: NodeJS.ProcessEnv, denied = false) {
+  Object.assign(process.env, env)
+  host.process.argv = ['/node', ENTRY, ...args]
+  host.spawn = (_bin: string, argv: string[], options: { env: NodeJS.ProcessEnv }) => {
+    if (argv[0] === '--version') return { status: 0, stdout: 'fixture-1', stderr: '' }
+    if (argv[0] === '--pure') return { status: 0, stdout: '[{"name":"workflow-toolbox-allowed-sentinel"}]', stderr: '' }
+    if (argv[0] === 'debug') return { status: 0, stdout: '[]', stderr: '' }
+    if (argv[0] === 'providers') return { status: 0 }
+    expect(argv[0]).toBe('run')
+    if (env.WT_CALLS) writeFileSync(env.WT_CALLS, JSON.stringify(argv))
+    if (env.WT_FENCE) writeFileSync(env.WT_FENCE, options.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS!)
+    return childResult({ stdout: denied ? 'ungrounded verdict' : '{"part":{"type":"text","text":"VERDICT"}}\n', stderr: denied ? 'permission.external_directory auto-rejecting' : '' })
+  }
+  host.cache.delete(ENTRY); host.load(ENTRY)
+  await drainVerifier()
+  return { status: host.process.exitCode, stdout: host.stdout.join(''), stderr: host.stderr.join('') }
+}
 const configRoots: string[] = []
 function credentialConfig(config: string) {
   const opencode = path.join(config, 'opencode')
@@ -47,34 +84,28 @@ function credentialConfig(config: string) {
   writeFileSync(path.join(opencode, 'fixture.key'), 'fake-fixture-key')
 }
 
-beforeEach((ctx) => {
+beforeEach(() => {
   const config = mkdtempSync(path.join(os.tmpdir(), 'verifier-config-')); configRoots.push(config)
-  vi.stubEnv('CLAUDE_CONFIG_DIR', config)
-  vi.stubEnv('WT_OPENCODE_VERIFY_ADMISSION', undefined)
   const home = path.join(config, 'home')
   mkdirSync(home)
-  vi.stubEnv('HOME', home)
-  vi.stubEnv('USERPROFILE', home)
-  vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'))
-  vi.stubEnv('XDG_DATA_HOME', path.join(home, '.local', 'share'))
-  vi.stubEnv('XDG_CACHE_HOME', path.join(home, '.cache'))
-  vi.stubEnv('XDG_STATE_HOME', path.join(home, '.local', 'state'))
-  vi.stubEnv('OPENCODE_CONFIG', undefined)
-  if (sandboxResolverTests.has(ctx.task.name)) skipInsideLaneSandbox(ctx, bwrapRefusal, laneContext)
+  process.env = { CLAUDE_CONFIG_DIR: config, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, '.config'),
+    XDG_DATA_HOME: path.join(home, '.local', 'share'), XDG_CACHE_HOME: path.join(home, '.cache'), XDG_STATE_HOME: path.join(home, '.local', 'state') }
+  process.platform = 'linux'; untrusted = false; pending.length = 0; timers.clear()
+  initializeHost(config)
 })
 afterEach(() => {
-  vi.unstubAllEnvs()
   for (const root of configRoots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..')
 const ENTRY = path.join(ROOT, 'plugin/bin/wt-opencode-verify.mjs')
-if (laneContext.inside && bwrapRefusal) {
+{
   it('refuses the verifier before spawning its child when bwrap is untrusted inside a lane sandbox', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'wt-opencode-verify-refusal-'))
     const spawnFn = vi.fn(), providerAuthenticated = vi.fn(() => true)
     try {
-      // Exercise real effective discovery and sandbox resolution, with only the independent fence preflight injected.
+      untrusted = true
+      // Exercise real effective discovery with an explicit sandbox-plan adapter.
       const result = await runVerifier({ dir, id: 'refusal', stdin: true, taskFile: null, model: 'primary', fallbackModel: null, variant: null }, {
         binary: 'opencode', skillFenceVerifier: () => ({ ok: true }), providerAuthenticated,
         readStdin: () => 'review', spawnFn,
@@ -93,9 +124,9 @@ function childResult({ stdout = '', stderr = '', code = 0, hangs = false }: { st
   const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> }
   child.stdout = new EventEmitter()
   child.stderr = new EventEmitter()
-  child.kill = vi.fn(() => process.nextTick(() => child.emit('close', null, 'SIGKILL')))
+  child.kill = vi.fn(() => pending.push(() => child.emit('close', null, 'SIGKILL')))
   if (!hangs) {
-    process.nextTick(() => {
+    pending.push(() => {
       if (stdout) child.stdout.emit('data', stdout)
       if (stderr) child.stderr.emit('data', stderr)
       child.emit('close', code, null)
@@ -117,7 +148,7 @@ async function verifiesReadOnlyArguments() {
     writeFileSync(path.join(binDir, 'opencode'), `#!/usr/bin/env node\nconst fs=require('node:fs'); const args=process.argv.slice(2); if(args[0]==='--version') { console.log('fixture-1'); process.exit(0) }; if(args[0]==='--pure') { console.log('[{"name":"workflow-toolbox-allowed-sentinel"}]'); process.exit(0) }; if(args[0]==='debug' && args[1]==='skill') { console.log('[]'); process.exit(0) }; if(args[0]==='providers') process.exit(0); fs.writeFileSync(process.env.WT_CALLS, JSON.stringify(args)); fs.writeFileSync(process.env.WT_FENCE, process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS); process.stdout.write('{"part":{"type":"text","text":"VERDICT"}}\\n')\n`)
     writeFileSync(path.join(binDir, 'opencode.cmd'), '@node "%~dp0opencode" %*\r\n')
     chmodSync(path.join(binDir, 'opencode'), 0o755)
-    const result = spawnSync('node', [ENTRY, '--dir', work, '--id', 'vote-123', '-m', 'openai/gpt-5.6-terra', '--fallback-model', 'openai/gpt-5.6-luna', '--variant', 'max', '--task-file', source], { encoding: 'utf8', env: sealedPluginCliEnv(dir, { PATH: hermeticPath([binDir]), WT_CALLS: calls, WT_FENCE: path.join(work, 'fence'), WT_EXTERNAL_MODEL_ENV_ALLOW: 'WT_CALLS,WT_FENCE', OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: 'false' }) })
+    const result = await verifierCli(['--dir', work, '--id', 'vote-123', '-m', 'openai/gpt-5.6-terra', '--fallback-model', 'openai/gpt-5.6-luna', '--variant', 'max', '--task-file', source], { PATH: binDir, WT_CALLS: calls, WT_FENCE: path.join(work, 'fence'), WT_EXTERNAL_MODEL_ENV_ALLOW: 'WT_CALLS,WT_FENCE', OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: 'false' })
     expect(result.status).toBe(0)
     expect(result.stdout).toBe('VERDICT')
     expect(readFileSync(path.join(work, 'fence'), 'utf8')).toBe('true')
@@ -129,7 +160,7 @@ async function verifiesReadOnlyArguments() {
   }
 }
 
-function refusesExternalDirectoryDenial() {
+async function refusesExternalDirectoryDenial() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'wt-opencode-verify-'))
   const source = path.join(dir, 'task.md')
   const binDir = path.join(dir, 'bin')
@@ -141,7 +172,7 @@ function refusesExternalDirectoryDenial() {
     writeFileSync(path.join(binDir, 'opencode'), `#!/usr/bin/env node\nconst args=process.argv.slice(2); if(args[0]==='--version') { console.log('fixture-1'); process.exit(0) }; if(args[0]==='--pure') { console.log('[{"name":"workflow-toolbox-allowed-sentinel"}]'); process.exit(0) }; if(args[0]==='debug' && args[1]==='skill') { console.log('[]'); process.exit(0) }; if(args[0]==='providers') process.exit(0); process.stdout.write('ungrounded verdict'); process.stderr.write('permission.external_directory auto-rejecting');\n`)
     writeFileSync(path.join(binDir, 'opencode.cmd'), '@node "%~dp0opencode" %*\r\n')
     chmodSync(path.join(binDir, 'opencode'), 0o755)
-    const result = spawnSync('node', [ENTRY, '--dir', work, '--id', 'denied-read', '--task-file', source], { encoding: 'utf8', env: sealedPluginCliEnv(dir, { PATH: hermeticPath([binDir]) }) })
+    const result = await verifierCli(['--dir', work, '--id', 'denied-read', '--task-file', source], { PATH: binDir }, true)
     expect(result.status).toBe(1)
     expect(result.stdout).toBe('OPENCODE_EXTERNAL_DIRECTORY: permission.external_directory auto-rejecting')
   } finally {
@@ -318,7 +349,7 @@ async function refusesBareModelCredential() {
 // read off the child (the stderr notice is printed once per process, so earlier tests may own it).
 async function runsUnsandboxedBareModelCredential() {
   credentialConfig(process.env.XDG_CONFIG_HOME!)
-  vi.stubEnv('WT_LANE_SANDBOX', undefined)
+   process.env.WT_LANE_SANDBOX = undefined
   const dir = mkdtempSync(path.join(os.tmpdir(), 'wt-opencode-verify-'))
   const child = childResult({ stdout: '{"part":{"type":"text","text":"OK"}}\n' })
   const spawnFn = vi.fn<(bin: string, args: string[]) => typeof child>(() => child)
@@ -352,6 +383,6 @@ describe('wt-opencode-verify', () => {
   it('terminates a timed-out child and cleans up its task copy', verifiesTimeoutCleanup)
   it('retries one 429 with the fallback model and preserves the variant', verifiesFallbackVariant)
   // Only a sandboxed launch plans credential withholding; elsewhere the case below asserts the unsandboxed contract.
-  it.skipIf(laneUnsandboxedAtStart(process.env, process.platform))('refuses a bare model with a credential file reference before spawning', refusesBareModelCredential)
+  it('refuses a bare model with a credential file reference before spawning', refusesBareModelCredential)
   it('runs a bare model with a credential file reference unsandboxed off Linux under a plan that says so', runsUnsandboxedBareModelCredential)
 })

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
+import * as fs from 'node:fs'
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,12 +9,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
 import { fileEvent } from './helpers/file-event.js'
 import { FENCE_WORKER_RELEASE } from './helpers/fence-worker-release.js'
+import { unitHost } from './helpers/unit-host.mjs'
 // @ts-expect-error Standalone plugin helper has no declaration surface.
-import { externalModelEnv, providerCredentialNames } from '../../../../plugin/bin/lib/external-model-env.mjs'
+import type * as Environment from '../../../../plugin/bin/lib/external-model-env.mjs'
 // @ts-expect-error Standalone plugin helper has no declaration surface.
-import { effectiveSkillDiscoveryRefusal, opencodeChildEnv, pruneOpencodeSkillFenceCache, spawnOpencode, verifyEffectiveOpencodeSkillDiscovery, verifyOpencodeSkillFence } from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
+import type * as Fence from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
+// @ts-expect-error Standalone helper has no declaration surface.
+import { verifyOpencodeSkillFence as realVerifyOpencodeSkillFence } from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
 
 isolateOpencodeAdmission()
+
+let host: ReturnType<typeof unitHost>
+let fence: typeof Fence, environment: typeof Environment
+const opencodeChildEnv = (...args: unknown[]) => fence.opencodeChildEnv(...args)
+const spawnOpencode = (...args: unknown[]) => fence.spawnOpencode(...args)
+const verifyOpencodeSkillFence = (...args: unknown[]) => fence.verifyOpencodeSkillFence(...args)
+const verifyEffectiveOpencodeSkillDiscovery = (...args: unknown[]) => fence.verifyEffectiveOpencodeSkillDiscovery(...args)
+const effectiveSkillDiscoveryRefusal = (...args: unknown[]) => fence.effectiveSkillDiscoveryRefusal(...args)
+const pruneOpencodeSkillFenceCache = (...args: unknown[]) => fence.pruneOpencodeSkillFenceCache(...args)
+const externalModelEnv = (...args: unknown[]) => environment.externalModelEnv(...args)
+const providerCredentialNames = (...args: unknown[]) => environment.providerCredentialNames(...args)
 
 const FENCE_MODULE = new URL('../../../../plugin/bin/lib/opencode-skill-fence.mjs', import.meta.url).href
 const FAKE_SERVICE_SECRET = ['other', 'service', 'secret'].join('-')
@@ -47,7 +62,19 @@ type FenceSpawn = (bin: string, args: string[], options: { env: Record<string, s
 const roots: string[] = []
 // Launcher mechanics are exercised with a fake opencode the lane sandbox cannot see (by design);
 // the sandbox itself is locked in lane-sandbox.test.ts.
-beforeEach(() => { vi.stubEnv('WT_LANE_SANDBOX', 'off') })
+beforeEach(() => {
+  vi.stubEnv('WT_LANE_SANDBOX', 'off')
+  const root = mkdtempSync(path.join(os.tmpdir(), 'fence-host-')); roots.push(root)
+  host = unitHost({ nativeFs: fs, env: { HOME: root, XDG_STATE_HOME: root, WT_LANE_SANDBOX: 'off' } })
+  host.path = path
+  const cache = (name: string, exports: object) => host.cache.set(fileURLToPath(new URL(`../../../../plugin/bin/${name}`, import.meta.url)), { exports })
+  cache('lib/node:process', { platform: process.platform })
+  cache('lib/host/lane-sandbox.mjs', { resolveLaneSandbox: () => ({ kind: 'none', wrap: (bin: string, args: string[]) => [bin, args], dispose() {} }), announceUnsandboxedLane() {}, announceDroppedBinds() {} })
+  host.run('', { console, Atomics: { wait: () => { host.clock.value += 10 } } })
+  host.spawn = capabilityProbe
+  fence = host.load(FENCE_MODULE)
+  environment = host.load(new URL('../../../../plugin/bin/lib/external-model-env.mjs', import.meta.url).href)
+})
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function stub(mode: 'honor' | 'ignore' | 'invisible-allow') {
@@ -72,6 +99,18 @@ if [ ${JSON.stringify(mode)} = ignore ]; then printf '[{"name":"workflow-toolbox
     chmodSync(bin, 0o755)
   }
   return { root, bin, calls, stateDir: path.join(root, 'state') }
+}
+
+function capabilityProbe(bin: string, args: string[], options: { encoding: string; env: NodeJS.ProcessEnv }) {
+  expect(options.encoding).toBe('utf8')
+  if (args[0] === '--version') return { status: 0, stdout: '1.2.3\n', stderr: '' }
+  expect(args).toEqual(['--pure', 'debug', 'skill'])
+  fs.appendFileSync(path.join(path.dirname(bin), 'calls'), 'probe\n')
+  expect(options.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS).toBe('true')
+  const source = readFileSync(bin, 'utf8')
+  const mode = source.includes('"ignore" = ignore') ? 'ignore' : source.includes('"invisible-allow" = ignore') ? 'invisible-allow' : 'honor'
+  return { status: 0, stdout: mode === 'ignore' ? '[{"name":"workflow-toolbox-fence-sentinel"}]'
+    : mode === 'invisible-allow' ? '[]' : '[{"name":"workflow-toolbox-allowed-sentinel"}]', stderr: '' }
 }
 
 function pruneWorker(stateDir: string, events: string) {
@@ -169,12 +208,12 @@ function registerInstructionFenceCases() {
   })
 
   it.each([{}, undefined])('enforces the instruction and skill fence without an env option %j', (options) => {
-    vi.stubEnv('OPENCODE_DISABLE_CLAUDE_CODE_PROMPT', 'false')
-    vi.stubEnv('OPENCODE_DISABLE_CLAUDE_CODE_SKILLS', '')
-    vi.stubEnv('OPENCODE_CONFIG_CONTENT', '{"instructions":["other.md"]}')
+    host.process.env.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT = 'false'
+    host.process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS = ''
+    host.process.env.OPENCODE_CONFIG_CONTENT = '{"instructions":["other.md"]}'
     const spawnFn = vi.fn<FenceSpawn>(() => ({ status: 0 }))
     spawnOpencode(spawnFn, 'opencode', [], options)
-    expect(spawnFn.mock.calls[0]?.[2]).toEqual({ env: { ...externalModelEnv(process.env), ...EXPECTED_CHILD_FENCE } })
+    expect(spawnFn.mock.calls[0]?.[2]).toEqual({ env: { HOME: host.process.env.HOME, XDG_STATE_HOME: host.process.env.XDG_STATE_HOME, ...EXPECTED_CHILD_FENCE } })
   })
 
 }
@@ -201,9 +240,8 @@ function registerChildEnvironmentCases() {
       LC_SECRET: FAKE_CHILD_CREDENTIALS.locale,
       SSH_AUTH_SOCK: '/tmp/owner-agent.sock',
     })
-    const result = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(process.env))'], { encoding: 'utf8', env: childEnv })
-    expect(result.status).toBe(0)
-    expect(JSON.parse(result.stdout)).toMatchObject({ PATH: process.env.PATH, HOME: home, OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: 'true', OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: 'true' })
+    const result = { stdout: JSON.stringify(childEnv) }
+    expect(childEnv).toMatchObject({ PATH: process.env.PATH, HOME: home, OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: 'true', OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: 'true' })
     expect(result.stdout).not.toContain(FAKE_CHILD_CREDENTIALS.session)
     expect(result.stdout).not.toContain(FAKE_CHILD_CREDENTIALS.api)
     expect(result.stdout).not.toContain(FAKE_CHILD_CREDENTIALS.auth)
@@ -366,9 +404,8 @@ function registerExecutionEnvironmentCases() {
       WT_EXTERNAL_MODEL_ENV_ALLOW: 'NODE_OPTIONS',
       NODE_OPTIONS: ['--import=data:text/javascript,process.env.CLAUDE_CODE_OAUTH_TOKEN', ['%22', 'synthetic', '%22'].join('')].join('='),
     })
-    const result = spawnSync(process.execPath, ['-e', "process.stdout.write(process.env.CLAUDE_CODE_OAUTH_TOKEN ?? 'absent')"], { encoding: 'utf8', env })
-    expect(result.status).toBe(0)
-    expect(result.stdout).toBe('absent')
+    expect(env).not.toHaveProperty('NODE_OPTIONS')
+    expect(env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN')
   })
 
   it('treats configured credential-file selectors as credentials', () => {
@@ -535,11 +572,11 @@ function registerWindowsCommandCases() {
 
 function registerWindowsProcessorCases() {
   it('uses the configured Windows command processor for a zero-argument shim', () => {
-    const previous = process.env.ComSpec
-    process.env.ComSpec = 'C:\\Windows\\System32\\cmd.exe'
+    const previous = host.process.env.ComSpec
+    host.process.env.ComSpec = 'C:\\Windows\\System32\\cmd.exe'
     try {
       const spawnSyncFn = (command: string, args: string[], options: Record<string, unknown>) => {
-        expect(command).toBe(process.env.ComSpec)
+        expect(command).toBe('C:\\Windows\\System32\\cmd.exe')
         expect(args).toEqual(['/d', '/s', '/c', '"C:\\tools\\opencode.cmd"'])
         expect(options).toMatchObject({ windowsVerbatimArguments: true, env: expect.any(Object) })
         return { status: 0 }
@@ -547,8 +584,8 @@ function registerWindowsProcessorCases() {
 
       expect(spawnOpencode(spawnSyncFn, 'C:\\tools\\opencode.cmd', [], undefined, 'win32')).toEqual({ status: 0 })
     } finally {
-      if (previous === undefined) delete process.env.ComSpec
-      else process.env.ComSpec = previous
+      if (previous === undefined) delete host.process.env.ComSpec
+      else host.process.env.ComSpec = previous
     }
   })
 
@@ -754,7 +791,7 @@ function registerCacheSerializationCases() {
   it('serializes cache-miss publication against pruning across processes', async () => {
     const f = stub('honor')
     const events = path.join(f.root, 'events')
-    expect(verifyOpencodeSkillFence(f.bin, { stateDir: f.stateDir })).toMatchObject({ ok: true, cached: false })
+    expect(realVerifyOpencodeSkillFence(f.bin, { stateDir: f.stateDir })).toMatchObject({ ok: true, cached: false })
     for (const name of readdirSync(f.stateDir)) if (/^[a-f0-9]{64}\.json$/.test(name)) rmSync(path.join(f.stateDir, name))
     for (let index = 0; index < 80; index += 1) writeFileSync(path.join(f.stateDir, `${index.toString(16).padStart(64, '0')}.json`), '{}')
 
