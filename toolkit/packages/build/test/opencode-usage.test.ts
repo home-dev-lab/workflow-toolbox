@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { join, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { unitHost } from './helpers/unit-host.mjs'
 
@@ -20,7 +21,7 @@ const roots: string[] = []
 beforeEach(() => {
   host = unitHost({ nativeFs: fs, clock: { value: 1_700_000_000_000 }, env: {} })
   host.path = path
-  const cache = (file: string, exports: object) => host.cache.set(new URL(`../../../../plugin/bin/${file}`, import.meta.url).pathname, { exports })
+  const cache = (file: string, exports: object) => host.cache.set(fileURLToPath(new URL(`../../../../plugin/bin/${file}`, import.meta.url)), { exports })
   cache('lib/node:process', { platform: globalThis.process.platform })
   cache('lib/host/lane-sandbox.mjs', { resolveLaneSandbox: () => fake.sandbox, announceUnsandboxedLane() {}, announceDroppedBinds() {} })
   launcher = host.load(new URL('../../../../plugin/bin/lib/opencode-skill-fence.mjs', import.meta.url).href)
