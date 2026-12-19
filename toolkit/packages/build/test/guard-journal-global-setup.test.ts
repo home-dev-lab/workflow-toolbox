@@ -1,7 +1,7 @@
-// guard-journal-global-setup.test.ts — locks the fix for card 1843667432-journal-soletest: the
+// guard-journal-global-setup.test.ts — locks the attribution contract of the
 // mechanical journal-pollution backstop in test-support/guard-journal-isolation.global-setup.ts
-// must throw only when this run can reasonably believe it is the journal's sole writer (CI, or
-// the opt-in WT_GUARD_JOURNAL_ISOLATION_STRICT), and must warn-without-failing otherwise — because
+// must throw on run-attributable or unattributable changes in CI or with the opt-in
+// WT_GUARD_JOURNAL_ISOLATION_STRICT, and must warn-without-failing otherwise — because
 // the watched directory (~/.local/state/wt-guard-journal by default) is MACHINE-GLOBAL, not
 // per-run, and a `pnpm test` exit code must not depend on what another session on the same
 // machine writes there while this run is in flight.
@@ -11,7 +11,7 @@
 // (watchedJournalDirs) holds only directories the case owns.
 //
 // Every case exercises the SAME exported setupBackstop()/teardown() pair the real vitest globalSetup
-// delegates to, with only the home list injected — a direct import, not a subprocess, so a future
+// delegates to, with owned homes and run roots injected through a module sandbox, so a future
 // edit that reintroduces "throw unconditionally" or "never throw" breaks one of these
 // deterministically instead of only showing up as a machine-dependent flake in someone's local run.
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -53,7 +53,7 @@ function appendAttributionFixture(file: string, kind: string, root: string): voi
   const records: Record<string, object> = {
     foreign: { session: 'foreign-session', cwd: `${root}-sibling` },
     run: { session: 'run-session', cwd: join(root, 'child') },
-    missing: { guard: 'fixture' },
+    missing: { guard: 'fixture', origin: 'unknown' },
     marker: { origin: 'test', session: 'marked-session' },
     session: { session: 'suite-session' },
     temp: { cwd: join(root, 'temp', 'worker') },
@@ -122,12 +122,96 @@ function freshJournalDir(): string {
 let isolatedHome = ''
 /** The backstop as vitest runs it, with the home list injected so only throw-away directories are watched. */
 function setup(): () => void {
-  return setupBackstop({ dirs: watchedJournalDirs({ homes: [isolatedHome] }) })
+  return setupBackstop({ dirs: watchedJournalDirs({ homes: [isolatedHome] }), runRoots: [isolatedHome] })
 }
 
 function simulateGrowth(dir: string): void {
-  writeFileSync(join(dir, 'leak.ndjson'), '{"guard":"fake"}\n')
+  writeFileSync(join(dir, 'leak.ndjson'), '{"guard":"fake","origin":"test"}\n')
 }
+
+function foreignRecords(root: string): object[] {
+  return [
+    { ts: '2026-01-01T00:00:00.000Z', guard: 'fixture-pre-commit', decision: 'silent', mode: 'enforce', class: 'clean', evidence: { fromHook: '1' } },
+    { guard: 'fixture-live-hook', decision: 'silent', mode: 'enforce', origin: 'real', cwd: `${root}-live`, session: 'live-session', pid: 123, ppid: 122 },
+    { guard: 'fixture-older-hook', decision: 'silent', mode: 'enforce', session: 'older-session' },
+    { guard: 'fixture-other-worktree', decision: 'warned', mode: 'enforce', class: 'inconclusive', reason: 'fixture', cwd: `${root}-other` },
+  ]
+}
+
+const liveWriterCases = [
+  { name: 'four foreign writer shapes appended', existing: true, kind: 'foreign', counts: 'run=0 foreign=4 unattributable=0' },
+  { name: 'new week file containing only foreign writers', existing: false, kind: 'foreign', counts: 'run=0 foreign=4 unattributable=0' },
+  { name: 'foreign writers followed by an in-flight partial line', existing: true, kind: 'partial', counts: 'run=0 foreign=4 unattributable=0' },
+  { name: 'real origin with run cwd', existing: true, kind: 'real', counts: 'run=1 foreign=0 unattributable=0' },
+  { name: 'no origin with run cwd takes precedence over foreign rule', existing: true, kind: 'no-origin', counts: 'run=1 foreign=0 unattributable=0' },
+  { name: 'foreign writers followed by a run record name that run record', existing: true, kind: 'mixed', counts: 'run=1 foreign=4 unattributable=0' },
+] as const
+
+function checkLiveWriterCase({ existing, kind, counts }: typeof liveWriterCases[number]): void {
+  delete process.env.CI
+  process.env.WT_GUARD_JOURNAL_ISOLATION_STRICT = '1'
+  const dir = freshJournalDir()
+  const root = join(dir, 'run')
+  const file = join(dir, 'week.ndjson')
+  if (existing) writeFileSync(file, 'old content excluded\n')
+  const teardown = setupBackstop({ dirs: [dir], runRoots: [root] })
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const run = { cwd: join(root, 'child'), session: 'identified-run-session' }
+  const throws = ['real', 'no-origin', 'mixed'].includes(kind)
+  const records = kind === 'real' ? [{ ...run, origin: 'real' }] : kind === 'no-origin' ? [run] : foreignRecords(root)
+  if (kind === 'mixed') records.push({ ...run, origin: 'test' })
+  appendFileSync(file, records.map((record) => JSON.stringify(record) + '\n').join(''))
+  if (kind === 'partial') appendFileSync(file, '{"origin":"te')
+  if (throws) {
+    expect(teardown).toThrow('GUARD JOURNAL CHANGED')
+    expect(teardown).toThrow(counts)
+    expect(teardown).toThrow('identified-run-session')
+    expect(warn).not.toHaveBeenCalled()
+  } else {
+    expect(teardown).not.toThrow()
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(counts))
+    if (kind === 'partial') expect(warn.mock.calls[0]?.[0]).toContain('partial=1')
+  }
+}
+
+describe('guard journal live writers', () => {
+  it.each(liveWriterCases)('$name', checkLiveWriterCase)
+})
+
+// A writer may be mid-line when the setup snapshot is taken: the record that crosses the snapshot
+// boundary must be judged whole, never as the fragment that follows the old size.
+const longSession = `long-${'x'.repeat(5000)}`
+const crossingLineCases = [
+  { name: 'foreign record completed after the snapshot', head: '{"session":"live', tail: (root: string) => `-session","cwd":${JSON.stringify(`${root}-live`)}}\n`, throws: false, counts: 'run=0 foreign=1 unattributable=0 partial=0' },
+  { name: 'foreign record whose only missing byte is the newline', head: '{"session":"live-session"}', tail: () => '\n', throws: false, counts: 'run=0 foreign=1 unattributable=0 partial=0' },
+  { name: 'test-origin record completed after the snapshot', head: '{"session":"live', tail: () => '-session","origin":"test"}\n', throws: true, counts: 'run=1 foreign=0 unattributable=0 partial=0' },
+  { name: 'test-origin record longer than one read window', head: `{"origin":"test","session":"${longSession}`, tail: () => '-end"}\n', throws: true, counts: 'run=1 foreign=0 unattributable=0 partial=0', identity: `session=${longSession.slice(0, 160)}` },
+] as const
+
+describe('guard journal record crossing the setup snapshot', () => {
+  it.each(crossingLineCases)('$name', (crossing) => {
+    const { head, tail, throws, counts } = crossing
+    delete process.env.CI
+    process.env.WT_GUARD_JOURNAL_ISOLATION_STRICT = '1'
+    const dir = freshJournalDir()
+    const root = join(dir, 'run')
+    const file = join(dir, 'week.ndjson')
+    // The historical line is unparsable, so a scan that rewinds past the crossing record counts it.
+    writeFileSync(file, `not-json history\n${head}`)
+    const teardown = setupBackstop({ dirs: [dir], runRoots: [root] })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    appendFileSync(file, tail(root))
+    if (throws) {
+      let message = ''
+      try { teardown() } catch (error) { message = (error as Error).message }
+      expect(message).toContain(counts)
+      if ('identity' in crossing) expect(message).toContain(crossing.identity)
+    } else {
+      expect(teardown).not.toThrow()
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(counts))
+    }
+  })
+})
 
 describe('guard-journal-isolation.global-setup: sole-writer-conditional throw', () => {
   it('CI truthy + journal growth: teardown throws', () => {

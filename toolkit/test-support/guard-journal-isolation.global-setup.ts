@@ -2,11 +2,13 @@
 // start; at teardown read ONLY appended bytes (all bytes for a new/replaced file), as NDJSON.
 // Attribute records by cwd inside the repository or suite OS temp root, injected session ids,
 // or the existing worker-injected origin=test marker. Foreign sessions/cwds warn, even in CI.
-// Malformed records and records without usable session/cwd are UNATTRIBUTABLE. With CI or
+// After run checks, records without an own origin key are foreign (this writer always sets it).
+// Malformed complete records and origin-bearing records without usable session/cwd are
+// UNATTRIBUTABLE. A final segment without a newline is ignored and counted as partial. With CI or
 // WT_GUARD_JOURNAL_ISOLATION_STRICT truthy, run-attributable and unattributable changes fail
 // closed; without either signal every change only warns. Truncation, replacement and deletion
 // are reported as unattributable, never silently skipped. Warnings show counts and at most three
-// identity examples, never full records. A session alone is foreign unless explicitly injected.
+// identity examples (run evidence first), never full records. A session alone is foreign unless explicitly injected.
 // This is attribution evidence, not proof of process identity: another suite under the same
 // temp root or using origin=test also counts as test activity. Covered destinations and remaining
 // blind spots (same-size in-place rewrites, restored sizes, late writes) are described below.
@@ -26,8 +28,8 @@ import { canonicalPluginDataDir, pluginName } from '../../plugin/bin/lib/plugin-
  *  of the outer override (when set) and the canonical and legacy dirs under both this process's home and the OS
  *  account's home (os.userInfo(), which an `env: {}` child still reaches), each with its config dir and the default
  *  `<home>/.claude`. Covered: those environment variants. NOT covered: a child that picks some other HOME, config
- *  dir or explicit journal dir of its own; this detector compares sizes before and after, so it also misses writes
- *  later deleted or restored to the same size, and writes landing after teardown. The set is computed ONCE, at
+ *  dir or explicit journal dir of its own; comparing file identity and size misses same-identity rewrites restored
+ *  to the prior size, files created then deleted between snapshots, and writes after teardown. The set is computed ONCE, at
  *  setup: a registry (installed_plugins.json) that starts naming the plugin mid-run, or a relative override that a
  *  child resolves against a different cwd, points the writer at a directory this watch never listed.
  *  Card 1878424989787490016: watching only the legacy dir left the backstop blind on every installed machine.
@@ -73,7 +75,7 @@ function isTruthyEnv(value: string | undefined): boolean {
 type FileState = { size: number; ino: number; dev: number }
 type Snapshot = Record<string, FileState>
 type Attribution = 'run' | 'foreign' | 'unattributable'
-type Summary = Record<Attribution, number> & { examples: string[]; changes: string[] }
+type Summary = Record<Attribution, number> & { partial: number; examples: string[]; changes: string[] }
 type BackstopOptions = { dirs?: string[]; runRoots?: string[]; sessions?: string[] }
 
 function snapshot(dirs: string[]): Snapshot {
@@ -100,7 +102,7 @@ export function setupBackstop({ dirs = watchedJournalDirs(), runRoots = defaultR
   return function teardown() {
     const summary = summarizeChanges(before, snapshot(dirs), roots, sessions)
     if (summary.changes.length === 0) return
-    const message = `GUARD JOURNAL CHANGED: run=${summary.run} foreign=${summary.foreign} unattributable=${summary.unattributable}. ` +
+    const message = `GUARD JOURNAL CHANGED: run=${summary.run} foreign=${summary.foreign} unattributable=${summary.unattributable} partial=${summary.partial}. ` +
       `Changes: ${JSON.stringify(summary.changes)}. Example sessions/cwds: ${JSON.stringify(summary.examples)}. ` +
       'Run leaks: pass WT_GUARD_JOURNAL_DIR to every guard-hook child. Foreign activity is warning-only.'
     if (soleWriterAssumptionHolds() && summary.run + summary.unattributable > 0) throw new Error(message)
@@ -131,6 +133,8 @@ function classify(line: string, roots: string[], sessions: string[]): { attribut
   if (record.origin === 'test' || belongsToRun(cwd, session, roots, sessions)) {
     return { attribution: 'run', example }
   }
+  // This tree's writer always supplies origin; older or external writers may omit it.
+  if (!Object.hasOwn(record, 'origin')) return { attribution: 'foreign', example }
   return { attribution: cwd || session ? 'foreign' : 'unattributable', example }
 }
 
@@ -148,7 +152,7 @@ function belongsToRun(cwd: string, session: string, roots: string[], sessions: s
   return Boolean(cwd && roots.some((root) => insideRoot(cwd, root)))
 }
 
-function visitAppendedLines(file: string, start: number, end: number, visit: (line: string) => void): void {
+function visitAppendedLines(file: string, start: number, end: number, visit: (line: string) => void): number {
   const fd = openSync(file, 'r')
   const decoder = new StringDecoder('utf8')
   const buffer = Buffer.alloc(64 * 1024)
@@ -163,8 +167,38 @@ function visitAppendedLines(file: string, start: number, end: number, visit: (li
       for (const line of lines) visit(line)
     }
     pending += decoder.end()
-    if (pending) visit(pending)
+    return pending ? 1 : 0
   } finally { closeSync(fd) }
+}
+
+/** Offset where the record that was unfinished at the setup snapshot begins (`offset` itself when the
+ *  snapshot ended on a newline): a writer mid-line at setup finishes that record later, and the record
+ *  is judged whole, not as its tail. */
+function recordStart(file: string, offset: number): number {
+  const fd = openSync(file, 'r')
+  const buffer = Buffer.alloc(4096)
+  try {
+    for (let end = offset; end > 0;) {
+      const begin = Math.max(0, end - buffer.length)
+      const count = readWindow(fd, buffer, end - begin, begin)
+      const newline = buffer.subarray(0, count).lastIndexOf(0x0a)
+      if (newline !== -1) return begin + newline + 1
+      end = begin
+    }
+    return 0
+  } finally { closeSync(fd) }
+}
+
+/** Fills `length` bytes from `position`; a premature EOF means the file changed under the scan,
+ *  which the caller's catch counts as unattributable rather than guessing a record boundary. */
+function readWindow(fd: number, buffer: Buffer, length: number, position: number): number {
+  let filled = 0
+  while (filled < length) {
+    const count = readSync(fd, buffer, filled, length - filled, position + filled)
+    if (count === 0) throw new Error('journal shrank during the record-boundary scan')
+    filled += count
+  }
+  return filled
 }
 
 function changedRange(before: FileState | undefined, after: FileState | undefined): { start: number; change: string; uncertain: boolean } | null {
@@ -177,20 +211,33 @@ function changedRange(before: FileState | undefined, after: FileState | undefine
 }
 
 function summarizeChanges(before: Snapshot, after: Snapshot, roots: string[], sessions: string[]): Summary {
-  const summary: Summary = { run: 0, foreign: 0, unattributable: 0, examples: [], changes: [] }
+  const summary: Summary = { run: 0, foreign: 0, unattributable: 0, partial: 0, examples: [], changes: [] }
   for (const file of new Set([...Object.keys(before), ...Object.keys(after)])) {
     const range = changedRange(before[file], after[file])
     if (!range) continue
     summary.changes.push(`${file}: ${range.change} ${before[file]?.size ?? 0} -> ${after[file]?.size ?? 0} bytes`)
     if (range.uncertain) summary.unattributable++
-    if (!after[file]) continue
-    try {
-      visitAppendedLines(file, range.start, after[file].size, (line) => {
-        const { attribution, example } = classify(line, roots, sessions)
-        summary[attribution]++
-        if (example && summary.examples.length < 3 && !summary.examples.includes(example)) summary.examples.push(example)
-      })
-    } catch { summary.unattributable++ }
+    const current = after[file]
+    if (current) summarizeAppended(summary, file, range, current.size, { roots, sessions })
   }
   return summary
+}
+
+function summarizeAppended(summary: Summary, file: string, range: { start: number; change: string }, end: number,
+  { roots, sessions }: { roots: string[]; sessions: string[] }): void {
+  try {
+    const start = range.change === 'grown' ? recordStart(file, range.start) : range.start
+    summary.partial += visitAppendedLines(file, start, end, (line) => {
+      const { attribution, example } = classify(line, roots, sessions)
+      summary[attribution]++
+      addExample(summary.examples, example, attribution)
+    })
+  } catch { summary.unattributable++ }
+}
+
+function addExample(examples: string[], example: string | undefined, attribution: Attribution): void {
+  if (!example || examples.includes(example)) return
+  if (attribution === 'run') examples.unshift(example)
+  else if (examples.length < 3) examples.push(example)
+  if (examples.length > 3) examples.pop()
 }
