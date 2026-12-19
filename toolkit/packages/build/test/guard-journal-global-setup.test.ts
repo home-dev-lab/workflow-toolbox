@@ -23,7 +23,9 @@ import { moduleSandbox } from './helpers/module-sandbox.js'
 import type * as Backstop from '../../../test-support/guard-journal-isolation.global-setup'
 
 const environment: NodeJS.ProcessEnv = {}
-const process = { env: environment }
+// The sandboxed module sees no real cwd either: defaultRunRoots() reads process.cwd(), so the sandbox owns it,
+// as it owns os.homedir(); a case that calls the public default() wrapper must not reach the host's cwd.
+const process = { env: environment, cwd: () => isolatedHome }
 const runtime = moduleSandbox({ 'node:fs': fs, 'node:os': { ...os, homedir: () => isolatedHome,
   userInfo: () => ({ homedir: isolatedHome }) } }, { process, console })
 const { setupBackstop, watchedJournalDirs } = runtime.load(new URL('../../../test-support/guard-journal-isolation.global-setup.ts', import.meta.url)) as typeof Backstop
