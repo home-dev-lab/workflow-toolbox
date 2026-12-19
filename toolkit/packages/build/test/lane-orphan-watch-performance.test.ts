@@ -1,24 +1,39 @@
-import { files } from '../../../test-support/virtual-file-operations.mjs'
+import * as nativeFiles from 'node:fs'
+const files = { ...nativeFiles }
+import { tmpdir } from 'node:os'
 // @ts-expect-error test-only isolated module adapter
-import { fixedDate, importPlugin } from '../../../test-support/in-process-plugin.mjs'
+import { fixedDate } from '../../../test-support/in-process-plugin.mjs'
 const { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } = files
-const tmpdir = () => '/virtual/tmp'
 const Date = fixedDate()
-const process = { platform: 'linux' }
-import { posix, win32 } from 'node:path'
-const { join } = posix
+import path, { posix, win32 } from 'node:path'
+const { join } = path
 import { afterEach, expect, it } from 'vitest'
-import { isolatedModule } from './helpers/isolated-module.js'
-// @ts-expect-error test-only source adapter
-import { sourceFunctions } from '../../../test-support/source-functions.mjs'
-const { createWatcherRecordReader } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-watch-records.mjs', import.meta.url))
-const { laneHostDir } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url))
-const { createLaneRecordCache } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-record-cache.mjs', import.meta.url))
-const { createExitNoticeStore } = importPlugin(new URL('../../../../plugin/bin/lib/host/lane-exit-store.mjs', import.meta.url))
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { hostProcessFields, runnerHost } from './helpers/host-model.mjs'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+// @ts-expect-error runtime host module
+import type * as Records from '../../../../plugin/bin/lib/host/lane-watch-records.mjs'
+// @ts-expect-error runtime host module
+import type * as HostDir from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+// @ts-expect-error runtime host module
+import type * as RecordCache from '../../../../plugin/bin/lib/host/lane-record-cache.mjs'
+// @ts-expect-error runtime host module
+import type * as ExitStore from '../../../../plugin/bin/lib/host/lane-exit-store.mjs'
+function importPlugin<T>(file: URL): T {
+  const context = moduleSandbox({ 'node:fs': files, 'node:os': { userInfo: () => ({ homedir: '/fixture/home' }), tmpdir },
+    'node:child_process': { spawnSync: () => { throw new Error('unexpected child') } } },
+  { process: { env: {}, pid: 4242, ...hostProcessFields(runnerHost()) }, Date, console })
+  return context.load(file) as T
+}
+const { createWatcherRecordReader } = importPlugin<typeof Records>(new URL('../../../../plugin/bin/lib/host/lane-watch-records.mjs', import.meta.url))
+const { laneHostDir } = importPlugin<typeof HostDir>(new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url))
+const { createLaneRecordCache } = importPlugin<typeof RecordCache>(new URL('../../../../plugin/bin/lib/host/lane-record-cache.mjs', import.meta.url))
+const { createExitNoticeStore } = importPlugin<typeof ExitStore>(new URL('../../../../plugin/bin/lib/host/lane-exit-store.mjs', import.meta.url))
 
 const roots: string[] = []
-// Virtual file stamps and the reader share one fixed epoch.
-const later = () => Date.now() + 60_000
+// The cache observes a controlled instant beyond its private fixture's native stamps.
+let fixtureStamp = 0
+const later = () => fixtureStamp + 60_000
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'lane-watch-cache-')); roots.push(root)
@@ -29,6 +44,7 @@ function fixture() {
   const file = join(dir, '10-20.json')
   writeFileSync(file, JSON.stringify({ runId: '10-20', state: 'exited', worktree, childPid: 99 }))
   writeFileSync(join(dir, 'current.json'), JSON.stringify({ runId: '10-20' }))
+  fixtureStamp = Math.max(statSync(dir).ctimeMs, statSync(file).ctimeMs, statSync(stateRoot).ctimeMs)
   return { root, stateRoot, worktree, hostDir, dir, file }
 }
 
@@ -122,24 +138,26 @@ it('never opens a record whose modification time is older than the cutoff', () =
 })
 
 it('re-lists a directory and re-reads a record whose stamps are inside the racy window', () => {
-  let lists = 0, reads = 0, clock = 10_000
-  const info = { dev: 1, ino: 2, size: 3, mtimeMs: 9_000, ctimeMs: 9_000 }
-  const cache = createLaneRecordCache({ now: () => clock, stat: () => info,
-    readdir: () => { lists++; return ['1-2.json'] }, readFile: () => { reads++; return '{"runId":"1-2"}' } })
-  cache.entries('/d'); cache.entries('/d'); cache.read('/d/1-2.json'); cache.read('/d/1-2.json')
+  const f = fixture()
+  let lists = 0, reads = 0, clock = fixtureStamp + 1_000
+  const cache = createLaneRecordCache({ now: () => clock,
+    readdir: (dir: string) => { lists++; return readdirSync(dir) },
+    readFile: (file: string, encoding: BufferEncoding) => { reads++; return readFileSync(file, encoding) } })
+  cache.entries(f.dir); cache.entries(f.dir); cache.read(f.file); cache.read(f.file)
   expect({ lists, reads }, 'a stamp one second old may hide a change made in the same tick').toEqual({ lists: 2, reads: 2 })
-  clock = 12_000; cache.entries('/d'); cache.read('/d/1-2.json'); cache.entries('/d'); cache.read('/d/1-2.json')
+  clock = fixtureStamp + 3_000; cache.entries(f.dir); cache.read(f.file); cache.entries(f.dir); cache.read(f.file)
   expect({ lists, reads }, 'a stamp older than the window is read once more, then reused').toEqual({ lists: 3, reads: 3 })
 })
 
 it('forgets a record whose stat failed, so an identical re-creation is parsed and classified again', () => {
+  const f = fixture()
   let present = true, reads = 0
-  const info = { dev: 1, ino: 2, size: 3, mtimeMs: 1, ctimeMs: 1 }
-  const cache = createLaneRecordCache({ now: () => 60_000, readFile: () => { reads++; return '{"runId":"1-2","state":"exited"}' },
-    stat: () => { if (!present) throw Object.assign(new Error('gone'), { code: 'ENOENT' }); return info } })
-  cache.read('/d/1-2.json').settled = true
-  present = false; expect(() => cache.read('/d/1-2.json')).toThrow('gone')
-  present = true; const again = cache.read('/d/1-2.json')
+  const cache = createLaneRecordCache({ now: later,
+    readFile: (file: string, encoding: BufferEncoding) => { reads++; return readFileSync(file, encoding) },
+    stat: (file: string) => { if (!present) throw Object.assign(new Error('gone'), { code: 'ENOENT' }); return statSync(file) } })
+  cache.read(f.file).settled = true
+  present = false; expect(() => cache.read(f.file)).toThrow('gone')
+  present = true; const again = cache.read(f.file)
   expect(reads, 'the re-created record is parsed again').toBe(2)
   expect(again.settled, 'the earlier settled verdict does not survive the deletion').toBe(false)
 })
@@ -163,16 +181,11 @@ it('refuses a state root inside a swept worktree or a marked lane worktree', () 
 })
 
 async function windowsHostReader() {
-  const adapter = new URL('../../../test-support/in-process-plugin.mjs', import.meta.url)
-  const { virtualPath } = await import('../../../test-support/virtual-path.mjs')
-  const { builtin } = sourceFunctions(adapter, ['builtin', 'contextPath'], {
-    virtualPath: (cwd: () => string, root: string) => virtualPath(cwd, root, win32), pluginRoot: '',
-  })
-  const path = builtin('path', { process: { cwd: () => '/virtual' } })
-  const reader = await isolatedModule(new URL('../../../../plugin/bin/lib/host/lane-watch-records.mjs', import.meta.url), {
+  const path = virtualPath(() => '/virtual', '', win32)
+  const reader = moduleSandbox({
     'node:path': path, 'node:fs': files,
     './lane-host-dir.mjs': { laneHostDir }, './lane-record-cache.mjs': { createLaneRecordCache },
-  }, { process: { platform: 'linux', getuid: () => 1000 } }) as { createWatcherRecordReader: typeof createWatcherRecordReader }
+  }, { process: { ...hostProcessFields(runnerHost()) }, Date }).load(new URL('../../../../plugin/bin/lib/host/lane-watch-records.mjs', import.meta.url)) as { createWatcherRecordReader: typeof createWatcherRecordReader }
   return { ...reader, path }
 }
 

@@ -3,9 +3,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './helpers/module-sandbox.js'
-import { hostProcessFields, windowsHost, type HostModel } from './helpers/host-model.mjs'
+import { hostProcessFields, runnerHost, windowsHost, type HostModel } from './helpers/host-model.mjs'
+import { privateFiles } from './helpers/private-files.js'
 // @ts-expect-error Test-only memory host has no declaration surface.
-import { memoryHost, fixtureCrypto } from './helpers/tc-fs-3-memory.mjs'
+import { fixtureCrypto } from './helpers/tc-fs-3-memory.mjs'
 // @ts-expect-error Shared standalone clock helper has no declaration surface.
 import { fixedDate } from './helpers/unit-host-clock.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -14,17 +15,11 @@ import type * as Core from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import type * as Host from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
 let home = '', now = 1_800_000_000_000
-let storage = memoryHost().fs
+const storage = runnerHost().fs
 const writeFileSync = (file: string, text: string) => storage.writeFileSync(file, text)
-const readFileSync = (file: string, encoding: string) => storage.readFileSync(file, encoding)
-const virtualHost = (): HostModel => ({ platform: 'linux', getuid: () => 1000,
-  fs: new Proxy({} as typeof fs, { get: (_target, key) => {
-    if (key === 'realpathSync') return Object.assign((...args: unknown[]) => storage.realpathSync(...args),
-      { native: (...args: unknown[]) => storage.realpathSync.native(...args) })
-    return typeof storage[key] === 'function' ? (...args: unknown[]) => storage[key](...args) : storage[key]
-  } }) })
+const readFileSync = (file: string, encoding: BufferEncoding) => storage.readFileSync(file, encoding)
 // The fake process takes platform and getuid from the host model: Node on Windows has no getuid.
-function supervisorRuntime(model: HostModel = virtualHost(), env: Record<string, string> = {}) {
+function supervisorRuntime(model: HostModel = runnerHost(), env: Record<string, string> = {}) {
   const privateFs = new Proxy(model.fs, { get(target, key) {
     if (key !== 'readFileSync') return target[key as keyof typeof fs]
     return ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
@@ -41,18 +36,17 @@ function supervisorRuntime(model: HostModel = virtualHost(), env: Record<string,
 }
 const { core: { argvSummary, laneHardBoundAt, readCurrentSupervision, readCurrentSupervisions, readLogTail, shellQuote, supervisionPaths, supervisionSlots, terminalExit, writeJsonAtomic }, hostDir: { laneHostDir } } = supervisorRuntime()
 
-const roots: string[] = []
+const roots: ReturnType<typeof privateFiles>[] = []
 const tempRoot = () => {
-  storage = memoryHost().fs
-  const root = '/supervisor-fixture'; roots.push(root)
-  storage.mkdirSync(root)
+  const fixture = privateFiles('lane-supervisor-utils'); roots.push(fixture)
+  const { root } = fixture
   home = join(root, 'home'); storage.mkdirSync(home)
   const worktree = join(root, 'worktree'); storage.mkdirSync(worktree)
   return worktree
 }
 
 afterEach(() => {
-  for (const root of roots.splice(0)) storage.rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0)) root.dispose()
 })
 
 describe('lane supervisor utilities', () => {

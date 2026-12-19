@@ -3,9 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
-import * as os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error Shared standalone clock helper has no declaration surface.
@@ -20,14 +19,20 @@ vi.setSystemTime(1_800_000_000_000)
 class ProviderDate extends fixedDate(() => Date.now()) {
   static parse(value: string) { return Date.parse(/^[A-Z][a-z]{2} [A-Z][a-z]{2} /.test(value) ? `${value} UTC` : value) }
 }
-const isolated = moduleSandbox({ 'node:fs': fs, 'node:os': os,
+const fixtureFs = { ...fs, readFileSync: ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+  if (String(file).startsWith('/proc/')) throw Object.assign(new Error('fixture has no procfs'), { code: 'ENOENT' })
+  return Reflect.apply(fs.readFileSync, fs, [file, ...args])
+}) as typeof fs.readFileSync, realpathSync: Object.assign((file: fs.PathLike) => {
+  if (String(file).startsWith('/lane')) throw Object.assign(new Error('fixture has no directory'), { code: 'ENOENT' })
+  return Reflect.apply(fs.realpathSync, fs, [file])
+}, { native: fs.realpathSync.native }) }
+const isolated = moduleSandbox({ 'node:fs': fixtureFs, 'node:os': { userInfo: () => ({ homedir: '/fixture/home' }), homedir: () => '/fixture/home', tmpdir },
   'node:child_process': { spawn: () => { throw new Error('unexpected child') }, spawnSync: () => { throw new Error('unexpected child') } } },
 { process: { env: {}, pid: 4242, platform: 'linux', execPath: '/node', argv: ['/node'], uptime: () => 0, stderr: { on() {}, write() {} } },
   Date: ProviderDate, performance: { timeOrigin: 1_800_000_000_000, now: () => 0 }, console })
 const { appendSupervisorJournal, classifyLane, inspectProcess, latestWorktreeWrite, processEvidenceStatus, sameIdentity, supervisionUnavailableMessage, terminateLane } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/lane-supervisor-core.mjs', import.meta.url))) as typeof Core
 const { inspectLauncherProcess, inspectStartedProcess } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))) as typeof Launcher
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_800_000_000_000) })
-afterEach(() => { vi.useRealTimers() })
 
 // A hang remains a failure; provider selection and budgets are asserted by calls,
 // never by the time this worker happens to receive on a busy host.
@@ -154,7 +159,7 @@ function registerDarwinSnapshotAgeCases() {
       // Both snapshots remain fresh when the provider duration is below the shared TTL.
       expect(execFile.mock.calls.filter(([program]) => program === 'ps')).toHaveLength(1)
       expect(execFile.mock.calls.filter(([program]) => program === 'lsof')).toHaveLength(1)
-    } finally { vi.useRealTimers() }
+    } finally { vi.clearAllTimers() }
   })
 
   it('names the Windows evidence source when PowerShell cannot be read', () => {
@@ -210,7 +215,7 @@ function registerDarwinSnapshotRefreshCases() {
       }
       expect(execFile.mock.calls.filter(([program]) => program === 'ps')).toHaveLength(2)
       expect(execFile.mock.calls.filter(([program]) => program === 'lsof')).toHaveLength(2)
-    } finally { vi.useRealTimers() }
+    } finally { vi.clearAllTimers() }
   })
 
   it('refreshes a cached Darwin snapshot when a requested pid appeared within its TTL', () => {
@@ -228,7 +233,7 @@ function registerDarwinSnapshotRefreshCases() {
       expect(inspectProcess(432, { platform: 'darwin', spawnSync: execFile })).toMatchObject({ pid: 432, cwd: '/Users/runner/work/lane' })
       expect(execFile.mock.calls.filter(([program]) => program === 'ps')).toHaveLength(2)
       expect(execFile.mock.calls.filter(([program]) => program === 'lsof')).toHaveLength(2)
-    } finally { vi.useRealTimers() }
+    } finally { vi.clearAllTimers() }
   })
 
 }
@@ -243,7 +248,7 @@ function registerDarwinUnavailableCases() {
         vi.advanceTimersByTime(10)
       }
       expect(execFile).toHaveBeenCalledTimes(2)
-    } finally { vi.useRealTimers() }
+    } finally { vi.clearAllTimers() }
   })
 
   it('keeps a Darwin identity readable when lsof is absent and marks cwd unreadable', () => {
@@ -320,7 +325,7 @@ function registerWindowsTimeoutCases() {
       expect(withinContainment(() => inspectProcess(432, { platform: 'win32', spawnSync: execFile, timeoutMs: 100 }))).toBeNull()
       expect(execFile).toHaveBeenCalledTimes(1)
       expect(execFile).toHaveBeenCalledWith('powershell.exe', expect.arrayContaining(['-Command', expect.stringContaining('Get-Process -Id 432')]), expect.objectContaining({ timeout: 100 }))
-    } finally { vi.useRealTimers() }
+    } finally { vi.clearAllTimers() }
   }, CONTAINMENT_TEST_BUDGET_MS)
 
   it('retries a transient empty Windows process read within one total timeout budget', () => {
@@ -366,7 +371,7 @@ function registerWindowsSpawnIdentityCases() {
       expect(execFile).toHaveBeenCalledTimes(2)
       expect(execFile).toHaveBeenCalledWith('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', expect.stringContaining('Get-Process -Id 432')], expect.objectContaining({ timeout: 50 }))
       expect(execFile.mock.calls.reduce((total, call) => total + call[2].timeout, 0)).toBe(100)
-    } finally { vi.useRealTimers() }
+    } finally { vi.clearAllTimers() }
   }, CONTAINMENT_TEST_BUDGET_MS)
 
 }
@@ -385,7 +390,7 @@ function registerWindowsCachedIdentityCases() {
       vi.advanceTimersByTime(501)
       expect(inspectProcess(432, { platform: 'win32', spawnSync: execFile })).toBeNull()
       expect(execFile).toHaveBeenCalledTimes(2)
-    } finally { vi.useRealTimers() }
+    } finally { vi.clearAllTimers() }
   })
 
   it('classifies both Windows lane pids from bounded per-pid native reads', () => {
@@ -527,7 +532,7 @@ function registerSupervisorJournalCase() {
     const journal = join(dir, 'lane-supervisor.jsonl')
     writeFileSync(journal, Buffer.alloc(10 * 1024 * 1024))
     appendSupervisorJournal(dir, { event: 'test' })
-    expect(readFileSync(`${journal}.1`)).toHaveLength(10 * 1024 * 1024)
+    expect(readFileSync(join(dir, 'lane-supervisor.jsonl.1'))).toHaveLength(10 * 1024 * 1024)
     expect(readFileSync(journal, 'utf8')).toContain('"event":"test"')
     rmSync(dir, { recursive: true, force: true })
   })
