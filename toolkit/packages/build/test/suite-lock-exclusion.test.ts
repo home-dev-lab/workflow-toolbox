@@ -2,8 +2,8 @@ import childProcess from 'node:child_process'
 import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { isAbsolute, join, relative, sep } from 'node:path'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { suiteLockEnv } from './helpers/suite-lock-env.js'
 
 // Mutual exclusion of the suite lock: one holder at a time, even when an acquirer is suspended
@@ -36,9 +36,15 @@ afterAll(() => {
   syncBuiltinESMExports()
 })
 
+// The lock reads Date and measures waits and holds on performance.now: every case starts with both faked (timers stay
+// real unless onFakeTimers fakes them). Date starts at the real instant, as onFakeTimers' own clock does without `at`,
+// because the lock compares it with the kernel's mtimes of the files the case writes.
+const useMonotonicClock = () => vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+beforeEach(useMonotonicClock)
 afterEach(() => {
   for (const lease of leases.splice(0)) lock.releaseSuiteLock(lease)
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  vi.useRealTimers()
 })
 
 function tempRoot(tag: string): string {
@@ -138,7 +144,7 @@ describe('Windows identity probe: what counts as proof', () => {
     const root = tempRoot('win-reused')
     placeHolder(root, liveHolder('win-reused'))
     const { options } = windowsOptions([{ pid: process.pid, startTime: START + 60_000 }], { staleS: 0, now: undefined })
-    const lease = await acquire(root, { ...options, waitS: 60 })
+    const { result: lease } = await onFakeTimers(() => acquire(root, { ...options, waitS: 60 }))
     expect(lock.readSuiteLock({ root }).holder?.leaseId).toBe(lease.holder.leaseId)
   })
 
@@ -216,10 +222,9 @@ const asides = (root: string) => readdirSync(root).filter((name) => name.startsW
 
 // POSIX only: Windows refuses to rename lock.d while holder.json is open.
 // Runs an acquisition on fake timers: a poll interval elapses only when the test advances it, never in real time.
-// `sleeps` counts the timers the acquisition scheduled; `clock: ['Date']` also moves Date.now with them,
-// from `at` when given.
-async function onFakeTimers<T>(start: () => Promise<T>, clock: 'Date'[] = [], at?: number) {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', ...clock], ...(at === undefined ? {} : { now: at }) })
+// `sleeps` counts the timers the acquisition scheduled; Date.now and performance.now move with them, from `at` when given.
+async function onFakeTimers<T>(start: () => Promise<T>, at?: number) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'], ...(at === undefined ? {} : { now: at }) })
   const scheduled = vi.spyOn(globalThis, 'setTimeout')
   try {
     const pending = start()
@@ -228,23 +233,30 @@ async function onFakeTimers<T>(start: () => Promise<T>, clock: 'Date'[] = [], at
     return { result: await pending, sleeps: scheduled.mock.calls.length }
   } finally {
     scheduled.mockRestore()
-    vi.useRealTimers()
+    useMonotonicClock()
   }
 }
 
 describe('the fake clock of onFakeTimers', () => {
-  // A faked Date with no start time stays on the wall clock: an epoch-0 start would put every age bound out of reach.
-  it('starts at the current time when no start is given', async () => {
-    const before = Date.now()
-    const { result } = await onFakeTimers(async () => Date.now(), ['Date'])
-    expect(result).toBeGreaterThanOrEqual(before)
+  // A faked Date with no start time keeps Vitest's own start (the current time): an epoch-0 start would put every age
+  // bound out of reach. So the helper passes `now` only when a start is given, and never invents one.
+  it('passes no start time when none is given, and exactly the given one otherwise', async () => {
+    const install = vi.spyOn(vi, 'useFakeTimers')
+    try {
+      await onFakeTimers(async () => undefined)
+      await onFakeTimers(async () => undefined, 1_767_225_600_000)
+      expect(install.mock.calls.map(([options]) => options)).toEqual([
+        { toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] }, { toFake: ['Date', 'performance'] },
+        { toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'], now: 1_767_225_600_000 }, { toFake: ['Date', 'performance'] },
+      ])
+    } finally { install.mockRestore() }
   })
 })
 
 describe.skipIf(process.platform === 'win32')('a publication whose lock.d was moved aside mid-write', () => {
   it('is adopted once recovery puts that lock.d back', async () => {
     const root = tempRoot('adopt')
-    const { result: lease, sleeps } = await onFakeTimers(() => acquire(root, { waitS: 0.2, staleS: 0.2, pollMs: 1, afterHolderOpen: moveAsideOnce(root) }), ['Date'])
+    const { result: lease, sleeps } = await onFakeTimers(() => acquire(root, { waitS: 0.2, staleS: 0.2, pollMs: 1, afterHolderOpen: moveAsideOnce(root) }))
     expect(sleeps, "the adoption needs no poll sleep").toBe(0)
     expect(lock.readSuiteLock({ root }).holder?.leaseId).toBe(lease.holder.leaseId)
     expect(asides(root)).toEqual([])
@@ -256,7 +268,7 @@ describe.skipIf(process.platform === 'win32')('a publication whose lock.d was mo
     const afterHolderOpen = moveAsideOnce(root, () => controller.abort())
     await expect(onFakeTimers(() => acquire(root, { waitS: 60, signal: controller.signal, afterHolderOpen }))).rejects.toMatchObject({ code: 'ABORT_ERR' })
     expect(existsSync(join(root, 'lock.d'))).toBe(false)
-    const { result: next, sleeps } = await onFakeTimers(() => acquire(root, { waitS: 0.2, staleS: 0.2, pollMs: 1 }), ['Date'])
+    const { result: next, sleeps } = await onFakeTimers(() => acquire(root, { waitS: 0.2, staleS: 0.2, pollMs: 1 }))
     expect(sleeps, "the next acquisition needs no poll sleep").toBe(0)
     expect(lock.readSuiteLock({ root }).holder?.leaseId).toBe(next.holder.leaseId)
   })
@@ -297,7 +309,7 @@ describe('a failed publication leaves only what the half-created bound clears', 
     expect(holderText(root), 'the failed write leaves only an empty holder file').toBe('')
     const created = statSync(join(root, 'lock.d')).mtimeMs
     // waitS 0 judges once, at 59 999 ms; waitS 1 lets the waiter take the lock right after its reclaim.
-    const waiter = (waitS: number, at: number) => onFakeTimers(() => acquire(root, { waitS }), ['Date'], at)
+    const waiter = (waitS: number, at: number) => onFakeTimers(() => acquire(root, { waitS }), at)
     await expect(waiter(0, Math.floor(created) + 59_999)).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
     expect(holderText(root), 'nothing reclaims it before the bound').toBe('')
     const { result: lease, sleeps } = await waiter(1, Math.ceil(created) + 60_000)
@@ -326,7 +338,7 @@ describe('a failed publication leaves only what the half-created bound clears', 
     const refuse = (real: (...args: unknown[]) => unknown) => (...args: unknown[]) =>
       String(args[0]).startsWith(join(root, 'lock.d')) ? (() => { throw failure('EACCES') })() : real(...args)
     const start = () => acquire(root, { waitS: 60 })
-    await expect(withFsStub('openSync', refuse, () => onFakeTimers(start, ['Date']))).rejects.toMatchObject({ code: 'EACCES' })
+    await expect(withFsStub('openSync', refuse, () => onFakeTimers(start))).rejects.toMatchObject({ code: 'EACCES' })
     expect(existsSync(join(root, 'lock.d'))).toBe(false)
   })
 })
@@ -360,7 +372,7 @@ describe('a failed close is not a grant', () => {
     const close = closeFailsOnce(() => events.push('close failed'))
     const start = () => acquire(root, { waitS: 0.2, staleS: 0.2, pollMs: 1, afterHolderOpen: close.arm,
       onQueuePlace: () => events.push('poll'), afterPublish: () => events.push('grant') })
-    const { result: lease } = await withFsStub('closeSync', close.stub, () => onFakeTimers(start, ['Date']))
+    const { result: lease } = await withFsStub('closeSync', close.stub, () => onFakeTimers(start))
     expect(events.slice(events.indexOf('close failed'), events.indexOf('grant') + 1), 'a poll runs between the failed close and the grant')
       .toEqual(['close failed', 'poll', 'grant'])
     expect(lock.readSuiteLock({ root }).holder?.leaseId).toBe(lease.holder.leaseId)
@@ -484,6 +496,25 @@ function abortedPendingPublication(root: string, onAbort: () => void = () => und
   return { clock, run }
 }
 
+// The injected rename may only move entries inside the case's private root; any other path is refused, never renamed.
+function insideRoot(root: string, path: string): string {
+  const rest = relative(root, path)
+  if (rest === '' || rest === '..' || rest.startsWith(`..${sep}`) || isAbsolute(rest)) throw new Error(`rename outside the private root refused: ${path}`)
+  return join(root, rest)
+}
+
+describe('the private-root rename guard', () => {
+  it('maps a path under the root to itself and refuses the root, a parent and an outside path', () => {
+    const root = tempRoot('inside-root')
+    expect(insideRoot(root, join(root, 'lock.d'))).toBe(join(root, 'lock.d'))
+    expect(insideRoot(root, join(root, 'a', 'b'))).toBe(join(root, 'a', 'b'))
+    expect(insideRoot(root, join(root, '..inside'))).toBe(join(root, '..inside'))
+    for (const outside of [root, join(root, '..'), join(root, '..', 'other'), join(tmpdir(), 'elsewhere')]) {
+      expect(() => insideRoot(root, outside)).toThrow('rename outside the private root refused')
+    }
+  })
+})
+
 describe.skipIf(process.platform === 'win32')('abandoning a canonical pending publication retries until it is removed', () => {
   it('retries while the lock section is busy', async () => {
     const root = tempRoot('abandon-section-busy')
@@ -497,7 +528,7 @@ describe.skipIf(process.platform === 'win32')('abandoning a canonical pending pu
   it('retries when moving the lock directory aside stays busy', async () => {
     const root = tempRoot('abandon-rename-busy')
     let refusals = 4
-    const reclaimRename = (from: string, to: string) => { if (refusals-- > 0) throw failure('EBUSY'); renameSync(from, to) }
+    const reclaimRename = (from: string, to: string) => { if (refusals-- > 0) throw failure('EBUSY'); renameSync(insideRoot(root, from), insideRoot(root, to)) }
     // The rename retry's own short pause is stubbed, so the test never sleeps.
     const wait = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out')
     const pending = abortedPendingPublication(root)
