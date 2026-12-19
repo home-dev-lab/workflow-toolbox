@@ -35,8 +35,8 @@ export const fixedWaitAllowList = new Map([
   // packages/build/test/lane-egress-proxy.test.ts
   // packages/build/test/lane-host-state.test.ts
   [FIXED_WAIT_MODEL_FINGERPRINT, { class: 'duration-bound', reason: 'Real FIFO negative hang proof: the launcher must return without blocking on the planted FIFO.' }],
-  // packages/build/test/lane-sandbox.test.ts
-  ["packages/build/test/lane-sandbox.test.ts:short-deadline:spawnSync timeout: 10000 ms:expect(spawnSync('/usr/bin/bwrap', args, { timeout: 10_000 }).status).toBe(0)", {"class":"duration-bound","reason":"The sandboxed child attempts two forbidden socket connections and must exit rather than hanging when neither can connect; the cap detects a missing exit."}],
+  // packages/build/test/lane-sandbox.integration.test.ts
+  ["packages/build/test/lane-sandbox.integration.test.ts:short-deadline:spawnSync timeout: 10000 ms:expect(spawnSync('/usr/bin/bwrap', args, { timeout: 10_000 }).status).toBe(0)", {"class":"duration-bound","reason":"The sandboxed child attempts two forbidden socket connections and must exit rather than hanging when neither can connect; the cap detects a missing exit."}],
   // packages/build/test/lane-launch-admission.test.ts
   ["packages/build/test/lane-launch-admission.integration.test.ts:short-deadline:now() + 5000 ms:const deadline = Date.now() + 5_000", { class: 'duration-bound', reason: 'Upper bound on polling /proc until the SIGSTOPped holder reports stopped state; the loop exits the moment the state is observed.' }],
   // packages/build/test/lane-probe.test.ts
