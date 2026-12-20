@@ -373,7 +373,7 @@ describe('pilot decision store — production defaults', () => {
     try { decidePilotRun({ runId: 'default-now', requestId: 'r', criterion: 1, reading: 'answer', root }) } finally { clock.mockRestore() }
     expect(readPilotDecisions(file)[0].decidedAt).toBe('1970-01-01T00:00:01.234Z')
   })
-  it('the default state root comes from process.env, process.platform and homedir()', () => {
+  it('the default state root comes from process.env, process.platform and the injected home directory', () => {
     const state = mkdtempSync(join(tmpdir(), 'wt-decide-default-root-'))
     expect(sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' }).pilotDecisionStateRoot()).toBe(`${state}/workflow-toolbox/pilot-runs`)
     expect(sandboxStore({ env: { XDG_STATE_HOME: '' }, home: () => state }).pilotDecisionStateRoot()).toBe(`${state}/.local/state/workflow-toolbox/pilot-runs`)
