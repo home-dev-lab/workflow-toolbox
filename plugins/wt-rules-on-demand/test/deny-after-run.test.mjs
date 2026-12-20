@@ -125,12 +125,14 @@ test('further guard notes after the redaction note do not hide that the call ran
 });
 
 const { normalize } = await import('../scripts/transcript-verdicts.mjs');
-const resultRecord = (text, isError = true) => ({ type: 'user', timestamp: new Date().toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: 'use-1', is_error: isError, content: text }] } });
+// A fixed synthetic instant: the reader copies the record timestamp, it never compares it with the clock.
+const resultRecord = (text, isError = true) => ({ type: 'user', timestamp: '2026-10-01T10:00:00.000Z', message: { content: [{ type: 'tool_result', tool_use_id: 'use-1', is_error: isError, content: text }] } });
 
 test('the transcript reader counts a rule carried by the guard\'s refusal as delivered, and the call as run', () => {
   const events = normalize(resultRecord(`${ranRefusal.deny}\n\n${ruleBlock}\nSynthetic instruction.\n</rule>`), 1);
   assert.deepEqual(events.filter((event) => event.kind === 'delivery').map((event) => event.name), ['sample.md']);
   assert.equal(events.find((event) => event.kind === 'result').refused, undefined);
+  assert.deepEqual(events.map((event) => event.at), events.map(() => '2026-10-01T10:00:00.000Z'), 'every event keeps the record instant');
 });
 
 test('the transcript reader ignores a rule block quoted by an error the guard did not answer', () => {

@@ -31,9 +31,8 @@ let createSuiteLockBroker: typeof Broker.createSuiteLockBroker, parseSuiteRunOpt
 let staticLaneStatusLines: typeof Static.staticLaneStatusLines, readSuiteLockJournal: typeof Journal.readSuiteLockJournal, journalCommand: typeof Journal.journalCommand
 let claimJournalRotation: typeof Rotation.claimJournalRotation, readStaticSemaphore: typeof Semaphore.readStaticSemaphore
 
-let hostRoot: string
+const hostRoot = mkdtempSync(join(tmpdir(), 'wt-static-host-'))
 beforeAll(() => {
-  hostRoot = mkdtempSync(join(tmpdir(), 'wt-static-host-'))
   host = suiteLockPrivateHost(hostRoot); process = host.process
   Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
   Object.assign(host.globals, { fixtureNet: brokerTransport() })
@@ -114,7 +113,7 @@ function scratch() {
   return root
 }
 const envFor = (root: string) => ({ ...process.env, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '', WT_SUITE_LOCK: '1', WT_SUITE_LOCK_STATIC_LANE: '1', WT_SUITE_LOCK_PRIORITY: 'P1' })
-afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 it('API static wait budget defaults to process.env without options.env or waitS', async () => {
   const root = scratch(), env = envFor(root)
@@ -127,7 +126,7 @@ it('API static wait budget defaults to process.env without options.env or waitS'
     await vi.advanceTimersByTimeAsync(100)
     controller.abort()
     expect(await waiting).toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
-  } finally { vi.useRealTimers(); releaseSuiteLock(holder) }
+  } finally { releaseSuiteLock(holder) }
 })
 
 it.each([
@@ -152,7 +151,7 @@ it.each([
     }
     if (code === 'ABORT_ERR') controller.abort()
     expect(await waiting).toMatchObject({ code })
-  } finally { controller.abort(); vi.useRealTimers(); releaseSuiteLock(holder) }
+  } finally { controller.abort(); releaseSuiteLock(holder) }
 })
 
 it.each(['0', '1'])('quality:host switch %s completes beside an exclusive holder with its original fallback', async (enabled) => {

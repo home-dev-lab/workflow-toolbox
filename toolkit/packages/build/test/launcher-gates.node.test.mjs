@@ -131,7 +131,8 @@ test('suite-lock actual park yields do not publish completions', (t) => {
   assert.equal(first.status, 17, first.stderr)
   assert.match(readFileSync(path.join(f.root, 'park-a/outcome'), 'utf8'), /^parked /)
   const queue = path.join(f.root, 'queue/queue.d')
-  const parkedFile = path.join(queue, readdirSync(queue).find((name) => name.endsWith('.parked')))
+  const parkedName = readdirSync(queue).find((name) => name.endsWith('.parked'))
+  const parkedFile = path.join(queue, parkedName)
   const parked = JSON.parse(readFileSync(parkedFile, 'utf8'))
   parked.record.pid = process.pid
   parked.record.startTime = processStartTime(process.pid)

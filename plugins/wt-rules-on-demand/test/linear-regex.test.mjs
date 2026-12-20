@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Worker } from 'node:worker_threads';
 import { readFile, readdir } from 'node:fs/promises';
 import { safeRegex } from '../hooks/evidence.js';
 import { toolInputVerdict } from '../hooks/declarative-checks.js';
@@ -28,56 +27,16 @@ const semanticCases = [
   ['lazy boundary repetition', '\\S+?(?:\\b ??){2}', '', 'a 1'],
 ];
 
-const nativeCode = `const {parentPort} = require('node:worker_threads'); parentPort.on('message', ({source, flags, subject}) => {
-  try { const regex = new RegExp(source, flags); const matched = regex.test(subject); const exec = regex.exec(subject);
-    parentPort.postMessage({matched, index: exec?.index, text: exec?.[0], group: exec?.[1]}); }
-  catch(error) { parentPort.postMessage({error: error.message}); }
-});`;
-
-// Native RegExp answers come from one worker, asked case by case. The timer starts once the
-// worker is online and only detects a HANG: a case left unanswered for stallMs rejects, naming
-// the case. It is never skipped, so machine load can slow a run but cannot shrink what it compares.
-// A worker that throws or exits rejects at once with its own cause. `slowestMs` is reported so a
-// run shows how far its slowest answer stayed from the stall threshold.
-async function nativeOracle(stallMs, code = nativeCode) {
-  const worker = new Worker(code, { eval: true });
-  await new Promise((resolve, reject) => { worker.once('online', resolve); worker.once('error', reject); });
-  const oracle = { slowestMs: 0, close: () => worker.terminate() };
-  oracle.ask = (source, flags, subject) => new Promise((resolve, reject) => {
-    const label = `/${source}/${flags} ${JSON.stringify(subject)}`;
-    const started = performance.now();
-    let timer;
-    const settle = (finish, value) => {
-      clearTimeout(timer);
-      worker.off('message', onMessage).off('error', onError).off('exit', onExit);
-      finish(value);
-    };
-    const onMessage = (answer) => { oracle.slowestMs = Math.max(oracle.slowestMs, performance.now() - started); settle(resolve, answer); };
-    const onError = (error) => settle(reject, new Error(`native oracle worker failed on ${label}: ${error.message}`));
-    const onExit = (exitCode) => settle(reject, new Error(`native oracle worker exited with code ${exitCode} on ${label}`));
-    timer = setTimeout(() => {
-      settle(reject, new Error(`native oracle stalled ${stallMs} ms on ${label}: a native hang, never a skipped case`));
-      void worker.terminate();
-    }, stallMs);
-    worker.on('message', onMessage).on('error', onError).on('exit', onExit);
-    worker.postMessage({ source, flags, subject });
-  });
-  return oracle;
+// Native RegExp answers for the differential cases, computed in-process: every subject here is at most 21
+// code units and the corpus holds no catastrophic native case. The worker oracle that isolates a native
+// hang, and its stall and failure reports, are integration cases in linear-regex.integration.test.mjs.
+function nativeOracle() {
+  return { ask: (source, flags, subject) => {
+    try { const regex = new RegExp(source, flags); const matched = regex.test(subject); const exec = regex.exec(subject);
+      return { matched, index: exec?.index, text: exec?.[0], group: exec?.[1] }; }
+    catch (error) { return { error: error.message }; }
+  } };
 }
-
-test('a native oracle worker that fails after start reports its cause, never a hang', async () => {
-  for (const [code, cause] of [
-    ["require('node:worker_threads').parentPort.on('message', () => { throw new Error('injected failure'); });", /injected failure/],
-    ["require('node:worker_threads').parentPort.on('message', () => process.exit(3));", /exited with code 3/],
-  ]) {
-    const oracle = await nativeOracle(10000, code);
-    const started = Date.now();
-    try {
-      await assert.rejects(oracle.ask('a', '', 'a'), (error) => cause.test(error.message) && !/stalled/.test(error.message));
-      assert.ok(Date.now() - started < 10000, 'the failure is reported when it happens, not when the stall timer fires');
-    } finally { await oracle.close(); }
-  }
-});
 
 test('membership matchers expose test but refuse match extents', () => {
   const matcher = safeRegex('membership', '(a)', '');
@@ -126,9 +85,8 @@ for (const [name, source, flags, subject] of semanticCases) test(`native semanti
   }
 });
 
-test('seeded short-subject lookaround and repetition differential, both matcher contracts', async (t) => {
-  const compile = process.env.ROD_ARCHIVED_MATCHER ? (await import(process.env.ROD_ARCHIVED_MATCHER)).linearRegex : (source, flags, options) => safeRegex('seeded', source, flags, options);
-  // The same grammar, alphabet, seed and flags as the larger independent fuzz.
+// The same grammar, alphabet, seed and flags as the larger independent fuzz.
+function seededGrammar() {
   let seed = 12345;
   const random = (n) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n; };
   const atoms = ['a', 'b', 'c', ' ', '.', '[ab]', '[^a]', '\\s', '\\S', '\\w', '\\W', '\\d', '\\b', '\\B', '^', '$', 'x'];
@@ -143,47 +101,57 @@ test('seeded short-subject lookaround and repetition differential, both matcher 
   };
   const sequence = (depth) => Array.from({ length: 1 + random(3) }, () => item(depth)).join('');
   const body = (depth) => random(3) === 0 ? `${sequence(depth)}|${sequence(depth)}` : sequence(depth);
+  return { random, body };
+}
+
+function seededPatterns() {
+  const { random, body } = seededGrammar();
   const alphabet = ['a', 'b', 'c', ' ', '\n', 'x', 'A', '_', '1', 'é'];
   const patterns = semanticCases.map(([, source, flags, subject]) => [source, flags, [subject]]);
-  for (const source of ['(?:x??){2}', '(?:[^a]*?)*', '(?:^)+', '(?:\\B[ab]{0,2}|x)?', '(?:\\s*?)*'])
-    assert.throws(() => compile(source, '', { capture: true }), /nullable quantified body/, `capture refusal /${source}/`);
   for (let k = 0; k < 48; k++) {
     const source = body(0), flags = ['', 'i', 'm', 's', 'u', 'im', 'su'][random(7)];
     patterns.push([source, flags, Array.from({ length: 6 }, () => Array.from({ length: random(9) }, () => alphabet[random(alphabet.length)]).join(''))]);
   }
-  // Subjects are at most eight code units, so a native answer takes microseconds; 10 s without
-  // one is a hang, and it fails the test instead of silently shrinking the comparison.
-  const oracle = await nativeOracle(10000);
-  let cases = 0, nativeErrors = 0, compared = 0, captureCompared = 0, captureRefusals = 0;
+  return patterns;
+}
+
+function compareSeededCase(compile, expected, [source, flags, subject], counts) {
+  if (expected.error) {
+    // A pattern native RegExp rejects must be rejected by the linear engine too, never skipped.
+    assert.throws(() => compile(source, flags), `native rejects /${source}/${flags}: ${expected.error}`);
+    counts.nativeErrors++;
+    return;
+  }
+  const regex = compile(source, flags);
+  assert.equal(regex.test(subject), expected.matched, `test /${source}/${flags} ${JSON.stringify(subject)}`);
   try {
-    for (const [source, flags, subjects] of patterns) for (const subject of subjects) {
-      cases++;
-      const expected = await oracle.ask(source, flags, subject);
-      if (expected.error) {
-        // A pattern native RegExp rejects must be rejected by the linear engine too, never skipped.
-        assert.throws(() => compile(source, flags), `native rejects /${source}/${flags}: ${expected.error}`);
-        nativeErrors++;
-        continue;
-      }
-      const regex = compile(source, flags);
-      assert.equal(regex.test(subject), expected.matched, `test /${source}/${flags} ${JSON.stringify(subject)}`);
-      try {
-        const captureRegex = compile(source, flags, { capture: true });
-        assert.equal(captureRegex.test(subject), expected.matched, `capture test /${source}/${flags} ${JSON.stringify(subject)}`);
-        const match = captureRegex.exec(subject);
-        assert.deepEqual([match?.index, match?.[0], match?.[1]], [expected.index, expected.text, expected.group], `capture exec /${source}/${flags} ${JSON.stringify(subject)}`);
-        captureCompared++;
-      } catch (error) {
-        if (!/nullable quantified body|group 1 inside repetition/.test(error.message)) throw error;
-        captureRefusals++;
-      }
-      compared++;
-    }
-  } finally { await oracle.close(); }
-  t.diagnostic(`seeded patterns=${patterns.length} cases=${cases} compared=${compared} native errors=${nativeErrors} capture compared=${captureCompared} capture refusals=${captureRefusals} slowest native answer=${oracle.slowestMs.toFixed(1)} ms`);
-  assert.ok(compared >= 280);
-  assert.ok(captureCompared > 0);
-  assert.ok(captureRefusals > 0);
+    const captureRegex = compile(source, flags, { capture: true });
+    assert.equal(captureRegex.test(subject), expected.matched, `capture test /${source}/${flags} ${JSON.stringify(subject)}`);
+    const match = captureRegex.exec(subject);
+    assert.deepEqual([match?.index, match?.[0], match?.[1]], [expected.index, expected.text, expected.group], `capture exec /${source}/${flags} ${JSON.stringify(subject)}`);
+    counts.captureCompared++;
+  } catch (error) {
+    if (!/nullable quantified body|group 1 inside repetition/.test(error.message)) throw error;
+    counts.captureRefusals++;
+  }
+  counts.compared++;
+}
+
+test('seeded short-subject lookaround and repetition differential, both matcher contracts', async (t) => {
+  const compile = process.env.ROD_ARCHIVED_MATCHER ? (await import(process.env.ROD_ARCHIVED_MATCHER)).linearRegex : (source, flags, options) => safeRegex('seeded', source, flags, options);
+  const patterns = seededPatterns();
+  for (const source of ['(?:x??){2}', '(?:[^a]*?)*', '(?:^)+', '(?:\\B[ab]{0,2}|x)?', '(?:\\s*?)*'])
+    assert.throws(() => compile(source, '', { capture: true }), /nullable quantified body/, `capture refusal /${source}/`);
+  const oracle = nativeOracle();
+  const counts = { cases: 0, nativeErrors: 0, compared: 0, captureCompared: 0, captureRefusals: 0 };
+  for (const [source, flags, subjects] of patterns) for (const subject of subjects) {
+    counts.cases++;
+    compareSeededCase(compile, oracle.ask(source, flags, subject), [source, flags, subject], counts);
+  }
+  t.diagnostic(`seeded patterns=${patterns.length} cases=${counts.cases} compared=${counts.compared} native errors=${counts.nativeErrors} capture compared=${counts.captureCompared} capture refusals=${counts.captureRefusals}`);
+  assert.ok(counts.compared >= 280);
+  assert.ok(counts.captureCompared > 0);
+  assert.ok(counts.captureRefusals > 0);
 });
 
 test('tool-input iteration error belongs to its verdict, not the shared compiled compliance', () => {
@@ -197,40 +165,27 @@ test('tool-input iteration error belongs to its verdict, not the shared compiled
   assert.equal(Object.hasOwn(compliance, 'matchError'), false);
 });
 
-// The worker owns compilation AND execution; broken engines cannot stall the test runner.
-function run(source, flags, subject, deadline = 30000) {
-  return new Promise((resolve) => {
-    const worker = new Worker(`
-      const { parentPort, workerData } = require('node:worker_threads');
-      (async () => {
-        try {
-          const { safeRegex } = await import(workerData.module);
-          const regex = safeRegex('pumped', workerData.source, workerData.flags);
-           const start = performance.now();
-           const cpuStart = process.cpuUsage();
-           const matched = regex.test(workerData.subject);
-           const cpu = process.cpuUsage(cpuStart);
-           parentPort.postMessage({ matched, ms: performance.now() - start, cpuMs: (cpu.user + cpu.system) / 1000, steps: regex.steps, native: regex instanceof RegExp });
-        } catch (error) { parentPort.postMessage({ error: error.message }); }
-      })();
-    `, { eval: true, workerData: { source, flags, subject, module: new URL('../hooks/evidence.js', import.meta.url).href } });
-    const timer = setTimeout(() => { void worker.terminate(); resolve({ error: 'worker deadline exceeded' }); }, deadline);
-    worker.once('message', (result) => { clearTimeout(timer); void worker.terminate(); resolve(result); });
-    worker.once('error', (error) => { clearTimeout(timer); resolve({ error: error.message }); });
-  });
+// The matcher's work count is deterministic, so these cases run in-process; the real-CPU backstop at 16,384
+// units is measured on a worker thread in linear-regex.integration.test.mjs. A native RegExp is reported
+// before it runs: on these pumped subjects it could backtrack for hours, and the case must fail, not hang.
+function run(source, flags, subject) {
+  try {
+    const regex = safeRegex('pumped', source, flags);
+    if (regex instanceof RegExp) return { native: true };
+    const matched = regex.test(subject);
+    return { matched, steps: regex.steps, native: regex instanceof RegExp };
+  } catch (error) { return { error: error.message }; }
 }
 
-for (const [name, source, flags, unit, positive] of cases) test(`${name}: accepted and bounded on 16,384 code units`, async () => {
+for (const [name, source, flags, unit, positive] of cases) test(`${name}: accepted and bounded on 16,384 code units`, () => {
   for (const length of [2048, 4096, 8192, 16384]) {
     const negative = unit.repeat(Math.ceil((length - 1) / unit.length)).slice(0, length - 1) + '!';
-    const result = await run(source, flags, negative);
+    const result = run(source, flags, negative);
     assert.equal(result.error, undefined, `${name}: ${result.error}`);
     assert.equal(result.native, false, `${name}: safeRegex must not return native RegExp`);
     assert.equal(result.matched, false, `${name}: negative subject`);
     assert.ok(result.steps <= 64 * length * source.length, `${name}: ${result.steps} steps exceeds linear budget at ${length}`);
-    // Backstop: ~5x the worst CI figure, 3,225 CPU ms on windows-latest (cross-OS run 36454983764, 2026-09-28).
-    if (length === 16384) assert.ok(result.cpuMs < 16000, `${name}: ${result.cpuMs} CPU ms exceeds backstop`);
-    const yes = await run(source, flags, unit === 'a' ? 'a'.repeat(length) : unit.repeat(Math.floor((length - positive.length) / unit.length)) + positive);
+    const yes = run(source, flags, unit === 'a' ? 'a'.repeat(length) : unit.repeat(Math.floor((length - positive.length) / unit.length)) + positive);
     assert.equal(yes.error, undefined, `${name}: positive: ${yes.error}`);
     assert.equal(yes.matched, true, `${name}: positive subject`);
     assert.ok(yes.steps <= 64 * length * source.length, `${name}: positive exceeds linear step budget at ${length}`);
@@ -256,13 +211,13 @@ test('capture contract, ordered alternatives, flags, lookarounds and empty itera
   assert.throws(() => safeRegex('capture', '(?:(?:a|)(?:|b))*', '', { capture: true }), /nullable quantified body/);
 });
 
-test('unbounded lookaround tables align on all 16,384 positions', async () => {
+test('unbounded lookaround tables align on all 16,384 positions', () => {
   for (const [source, yes, no] of [
     ['(?=[\\s\\S]*z)a', 'a'.repeat(16383) + 'z', 'a'.repeat(16383) + '!'],
     ['(?<=a+)z', 'a'.repeat(16383) + 'z', 'a'.repeat(16383) + '!'],
   ]) {
     for (const [subject, expected] of [[yes, true], [no, false]]) {
-      const result = await run(source, '', subject);
+      const result = run(source, '', subject);
       assert.equal(result.error, undefined, `${source}: ${result.error}`);
       assert.equal(result.matched, expected, `${source}: ${subject.length} units`);
       assert.ok(result.steps < 64 * subject.length * source.length, `${source}: ${result.steps} steps`);
@@ -270,49 +225,21 @@ test('unbounded lookaround tables align on all 16,384 positions', async () => {
   }
 });
 
-test('iteration work exhaustion becomes an explicit unknown verdict, never a partial match list', async () => {
-  const outcome = await new Promise((resolve) => {
-    const worker = new Worker(`
-      const {parentPort, workerData} = require('node:worker_threads');
-      (async () => {
-        const {safeRegex} = await import(workerData.evidence);
-        const {toolInputVerdict} = await import(workerData.checks);
-        const c = {tool: safeRegex('fixture', '^Write$'), matchBlock: safeRegex('fixture', 'a.*b|(a)', '', {capture: true}), required: [], inputField: 'content'};
-        parentPort.postMessage(toolInputVerdict(c, {tool: 'Write', input: {content: 'a'.repeat(16384)}}));
-      })().catch(error => parentPort.postMessage({error: error.message}));
-    `, { eval: true, workerData: { evidence: new URL('../hooks/evidence.js', import.meta.url).href, checks: new URL('../hooks/declarative-checks.js', import.meta.url).href } });
-    const timer = setTimeout(() => { void worker.terminate(); resolve({ error: 'worker deadline exceeded' }); }, 30000);
-    worker.once('message', (value) => { clearTimeout(timer); void worker.terminate(); resolve(value); });
-    worker.once('error', (error) => { clearTimeout(timer); resolve({ error: error.message }); });
-  });
+test('iteration work exhaustion becomes an explicit unknown verdict, never a partial match list', () => {
+  const c = { tool: safeRegex('fixture', '^Write$'), matchBlock: safeRegex('fixture', 'a.*b|(a)', '', { capture: true }), required: [], inputField: 'content' };
+  const outcome = toolInputVerdict(c, { tool: 'Write', input: { content: 'a'.repeat(16384) } });
   assert.equal(outcome.error, undefined, outcome.error);
   assert.equal(outcome.verdict, 'unknown');
   assert.match(outcome.matchError, /regex iteration work budget exceeded/);
 });
 
-test('whole iteration over 16,384 simple matches completes without rescanning the subject', async () => {
-  const outcome = await new Promise((resolve) => {
-    const worker = new Worker(`
-      const { parentPort, workerData } = require('node:worker_threads');
-      (async () => {
-        const {safeRegex} = await import(workerData.module);
-        const regex = safeRegex('iteration', '(a)', 'g', {capture: true});
-        let count = 0;
-        const start = performance.now();
-        const cpuStart = process.cpuUsage();
-        for (const match of regex.matchAll('a'.repeat(16384))) { if (match[1] !== 'a') throw new Error('wrong group'); count++; }
-        const cpu = process.cpuUsage(cpuStart);
-        parentPort.postMessage({count, steps: regex.steps, ms: performance.now() - start, cpuMs: (cpu.user + cpu.system) / 1000});
-      })().catch(error => parentPort.postMessage({error: error.message}));
-    `, { eval: true, workerData: { module: new URL('../hooks/evidence.js', import.meta.url).href } });
-    const timer = setTimeout(() => { void worker.terminate(); resolve({ error: 'worker deadline exceeded' }); }, 10000);
-    worker.once('message', (value) => { clearTimeout(timer); void worker.terminate(); resolve(value); });
-    worker.once('error', (error) => { clearTimeout(timer); resolve({ error: error.message }); });
-  });
-  assert.equal(outcome.error, undefined, outcome.error);
+test('whole iteration over 16,384 simple matches completes without rescanning the subject', () => {
+  const regex = safeRegex('iteration', '(a)', 'g', { capture: true });
+  let count = 0;
+  for (const match of regex.matchAll('a'.repeat(16384))) { if (match[1] !== 'a') throw new Error('wrong group'); count++; }
+  const outcome = { count, steps: regex.steps };
   assert.equal(outcome.count, 16384);
   assert.ok(outcome.steps > 0 && outcome.steps <= 64 * 16384 * '(a)'.length, `${outcome.steps} iteration steps exceed linear bound`);
-  assert.ok(outcome.cpuMs < 16000, `${outcome.cpuMs} CPU ms exceeds backstop`);
 });
 
 test('global/sticky lastIndex and empty match advancement agree with native', () => {
@@ -386,7 +313,7 @@ specsTest('shipped specs compile and each has a firing and non-firing trigger th
   }
 });
 
-test('seeded generated patterns compare test in membership and exec in capture mode with a per-case native oracle deadline', async (t) => {
+test('seeded generated patterns compare test in membership and exec in capture mode against a native oracle', (t) => {
   const make = generator(20260927);
   const patterns = new Set([
     '(a+?)a', '(a|aa)', '(?:(?:a|)(?:|b))*', '\\b(K)\\b',
@@ -395,40 +322,27 @@ test('seeded generated patterns compare test in membership and exec in capture m
   while (patterns.size < 16) patterns.add(make());
   let compared = 0, captureCompared = 0, captureRefusals = 0;
   const subjects = ['', 'aab', 'ab ba', 'a'.repeat(20) + '!'];
-  // Subjects are at most 21 code units and the corpus holds no catastrophic native case, so
-  // 10 s without an answer is a hang; it fails the test rather than dropping the case.
-  const oracle = await nativeOracle(10000);
-  try {
-    for (const source of patterns) for (const subject of subjects) {
-      const flags = source.includes('(K)') ? 'iu' : '';
-      const expected = await oracle.ask(source, flags, subject);
-      assert.equal(expected.error, undefined, `${source}: ${expected.error}`);
-      const linear = safeRegex('generated', source, flags);
-      assert.equal(linear.test(subject), expected.matched, `${source}: ${JSON.stringify(subject)}`);
-      try {
-        const captured = safeRegex('generated', source, flags, { capture: true });
-        assert.equal(captured.test(subject), expected.matched, `${source}: capture test ${JSON.stringify(subject)}`);
-        const match = captured.exec(subject);
-        assert.deepEqual([match?.index, match?.[0], match?.[1]], [expected.index, expected.text, expected.group], `${source}: ${JSON.stringify(subject)}`);
-        captureCompared++;
-      } catch (error) {
-        if (!/nullable quantified body|group 1 inside repetition/.test(error.message)) throw error;
-        captureRefusals++;
-      }
-      compared++;
+  const oracle = nativeOracle();
+  for (const source of patterns) for (const subject of subjects) {
+    const flags = source.includes('(K)') ? 'iu' : '';
+    const expected = oracle.ask(source, flags, subject);
+    assert.equal(expected.error, undefined, `${source}: ${expected.error}`);
+    const linear = safeRegex('generated', source, flags);
+    assert.equal(linear.test(subject), expected.matched, `${source}: ${JSON.stringify(subject)}`);
+    try {
+      const captured = safeRegex('generated', source, flags, { capture: true });
+      assert.equal(captured.test(subject), expected.matched, `${source}: capture test ${JSON.stringify(subject)}`);
+      const match = captured.exec(subject);
+      assert.deepEqual([match?.index, match?.[0], match?.[1]], [expected.index, expected.text, expected.group], `${source}: ${JSON.stringify(subject)}`);
+      captureCompared++;
+    } catch (error) {
+      if (!/nullable quantified body|group 1 inside repetition/.test(error.message)) throw error;
+      captureRefusals++;
     }
-  } finally { await oracle.close(); }
-  t.diagnostic(`native oracle compared=${compared} capture compared=${captureCompared} capture refusals=${captureRefusals} slowest native answer=${oracle.slowestMs.toFixed(1)} ms`);
+    compared++;
+  }
+  t.diagnostic(`native oracle compared=${compared} capture compared=${captureCompared} capture refusals=${captureRefusals}`);
   assert.equal(compared, patterns.size * subjects.length);
-});
-
-test('a native oracle case that never answers fails the comparison and is never counted as skipped', async () => {
-  // A deliberately catastrophic native case: load can only make it slower, never faster,
-  // so the stall is certain on any machine and the verdict does not depend on its speed.
-  const oracle = await nativeOracle(500);
-  try {
-    await assert.rejects(oracle.ask('^(?:a*){24}b$', '', 'a'.repeat(24)), /native oracle stalled 500 ms on \/\^\(\?:a\*\)\{24\}b\$\/ "a{24}"/);
-  } finally { await oracle.close(); }
 });
 
 test('capture-mode refusals tell the rule author what to write instead', () => {

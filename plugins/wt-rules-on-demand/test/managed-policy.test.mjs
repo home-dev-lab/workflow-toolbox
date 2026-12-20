@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { assertProfiles, managedSettingsPath } from '../scripts/profile-check.mjs';
 import { installFixture } from '../test-support/profile-fixture.mjs';
 
@@ -72,20 +72,30 @@ test('production platform lookup reads the real policy despite the old environme
   }
 });
 
-test('CLI environment override alone cannot redirect production policy', async () => {
-  const url = new URL('../scripts/profile-check.mjs', import.meta.url).href;
-  const probe = `import fs from 'node:fs/promises'; import {syncBuiltinESMExports} from 'node:module';
-    const reads=[]; fs.readFile=async p=>{reads.push(p);return '{"disableAllHooks":true}'};
-    fs.readdir=async()=>[]; syncBuiltinESMExports();
-    const {assertProfiles,managedSettingsPath}=await import(${JSON.stringify(url)});
-    try {await assertProfiles('/unused',[],['/unused']);process.exitCode=2} catch(e){console.log(e.message)}
-    console.log(JSON.stringify({reads,expected:managedSettingsPath()}));`;
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
-    encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', WT_ROD_TEST_MANAGED_SETTINGS: '/absent/bypass.json' },
-  });
-  assert.equal(run.status, 0, run.stderr);
-  const evidence = JSON.parse(run.stdout.trim().split('\n').at(-1));
-  assert.deepEqual(evidence.reads, [evidence.expected, join('/unused', 'settings.json')], 'CLI must ignore environment policy redirection while reconstructing user and managed settings');
+// The production defaults (real policy path for this platform, the real fs module, console.error) are reached
+// with every option omitted; the fs module is patched in place, so no real policy file is read.
+const productionPolicy = { linux: '/etc/claude-code/managed-settings.json', darwin: '/Library/Application Support/ClaudeCode/managed-settings.json',
+  win32: 'C:\\Program Files\\ClaudeCode\\managed-settings.json' };
+const productionDropIns = { linux: '/etc/claude-code/managed-settings.d', darwin: '/Library/Application Support/ClaudeCode/managed-settings.d',
+  win32: 'C:\\Program Files\\ClaudeCode\\managed-settings.d' };
+async function withPatchedPolicyIo(run) {
+  const saved = { readFile: fs.readFile, readdir: fs.readdir, error: console.error };
+  const calls = { reads: [], dirs: [], warnings: [] };
+  fs.readFile = async (path) => { calls.reads.push(path); return '{"disableAllHooks":true}'; };
+  fs.readdir = async (path) => { calls.dirs.push(path); return []; };
+  console.error = (message) => { calls.warnings.push(message); };
+  syncBuiltinESMExports();
+  try { return { outcome: await run().then(() => 'resolved', (error) => error.message), calls }; }
+  finally { Object.assign(fs, { readFile: saved.readFile, readdir: saved.readdir }); console.error = saved.error; syncBuiltinESMExports(); }
+}
+
+test('environment override alone cannot redirect production policy under the default options', async () => {
+  const expected = productionPolicy[process.platform];
+  const { outcome, calls } = await withPatchedPolicyIo(() => assertProfiles('/unused', [], ['/unused'], { WT_ROD_TEST_MANAGED_SETTINGS: '/absent/bypass.json' }));
+  assert.match(outcome, /disableAllHooks/, 'the production policy read must refuse');
+  assert.deepEqual(calls.reads, [expected, join('/unused', 'settings.json')], 'defaults must ignore environment policy redirection while reconstructing user and managed settings');
+  assert.deepEqual(calls.dirs, [productionDropIns[process.platform]], 'the drop-in directory beside the production policy is enumerated once');
+  assert.ok(calls.warnings.some((message) => /unexamined/.test(message)), 'the default warning sink is console.error');
 });
 
 for (const processEvidence of [

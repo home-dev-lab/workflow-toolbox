@@ -2,13 +2,14 @@ import fs from 'node:fs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { hostProcessFields, runnerHost, windowsHost, type HostModel } from './helpers/host-model.mjs'
 
 const selftest = fileURLToPath(new URL('./lifecycle-recovery.selftest.mjs', import.meta.url))
+const repository = fileURLToPath(new URL('../../../../', import.meta.url))
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 
@@ -27,7 +28,7 @@ function recoveryRuntime(model: HostModel = runnerHost()) {
     constructor(value?: string | number) { super(value ?? instant); if (value === undefined) instant += 1000 }
     static override now() { return instant++ }
   }
-  const childProcess = { execFileSync: fakeGit, spawn: fakeSpawn }
+  const childProcess = { execFileSync: fakeGit(root), spawn: fakeSpawn }
   const globals = { process, Date: Clock, console, structuredClone,
     setTimeout: (callback: () => void, ms: number) => { instant += ms; queueMicrotask(callback) }, clearTimeout() {} }
   const modules = { 'node:fs': io, 'node:assert/strict': { ...assert, deepEqual: equalAcrossRealms },
@@ -43,7 +44,7 @@ function recoveryRuntime(model: HostModel = runnerHost()) {
         stdout: { write: (text: string) => fs.writeSync(options!.stdio[1], text) },
         stderr: { write: (text: string) => fs.writeSync(options!.stdio[2], text) } }
       try {
-        moduleSandbox(modules, { ...globals, process: context }, (file) => fs.readFileSync(file, 'utf8')).load(args[0]!)
+        moduleSandbox(modules, { ...globals, process: context }, caseSource(root)).load(args[0]!)
         child.emit('close', context.exitCode, null)
       } catch (error) { child.emit('error', error) }
     })
@@ -53,8 +54,32 @@ function recoveryRuntime(model: HostModel = runnerHost()) {
   return loaded.recoveryChecks as Record<string, () => Promise<void>>
 }
 
+// Real reads stay inside the committed checkout and real writes inside the case's own temporary root.
+function contained(base: string, file: string) {
+  const path = relative(base, file)
+  return path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path) ? null : path
+}
+
+function inside(base: string, file: string) {
+  const path = contained(base, file)
+  if (path === null) throw new Error(`outside ${base}: ${file}`)
+  return path
+}
+
+// A spawned script is either committed source or a script the case wrote into its own root.
+function caseSource(root: string) {
+  return (file: string) => {
+    const path = contained(root, file)
+    return path === null ? repositorySource(file) : fs.readFileSync(join(root, path), 'utf8')
+  }
+}
+
+function repositorySource(file: string) {
+  return fs.readFileSync(join(repository, inside(repository, file)), 'utf8')
+}
+
 function recoverySource(file: string) {
-  const source = fs.readFileSync(file, 'utf8')
+  const source = repositorySource(file)
   return file === selftest ? source.slice(0, source.indexOf('\nif (process.argv[1]')) : source
 }
 
@@ -74,16 +99,23 @@ import { createRequire as nativeCreateRequire } from 'node:module'
 function createRequire(file: string | URL) { return nativeCreateRequire(file) }
 const sdkRequire = Object.assign(nativeCreateRequire(import.meta.url), { resolve: nativeCreateRequire(import.meta.url).resolve })
 
-function fakeGit(command: string, args: string[], options: { cwd: string }) {
-  expect(command).toBe('git')
-  expect(fs.statSync(options.cwd).isDirectory()).toBe(true)
-  if (args[0] === 'init') { fs.mkdirSync(join(options.cwd, '.git')); return '' }
+function fakeGit(root: string) {
+  return (command: string, args: string[], options: { cwd: string }) => {
+    expect(command).toBe('git')
+    const cwd = join(root, inside(root, options.cwd))
+    expect(fs.statSync(cwd).isDirectory()).toBe(true)
+    if (args[0] === 'init') { fs.mkdirSync(join(cwd, '.git')); return '' }
+    return gitReply(args, options.cwd)
+  }
+}
+
+function gitReply(args: string[], cwd: string) {
   if (args[0] === 'status' || args[0] === 'ls-files' || args[0] === 'check-ignore') return ''
-  if (args[1] === '--show-toplevel') return options.cwd
-  if (args[1] === '--git-common-dir') return join(options.cwd, '.git')
+  if (args[1] === '--show-toplevel') return cwd
+  if (args[1] === '--git-common-dir') return join(cwd, '.git')
   if (args[0] === 'rev-parse') return '0123456789abcdef0123456789abcdef01234567\n'
   if (args[0] === 'show') throw Object.assign(new Error('missing committed fixture'), { status: 128 })
-  throw new Error(`unscripted git: ${JSON.stringify(args)} in ${dirname(options.cwd)}`)
+  throw new Error(`unscripted git: ${JSON.stringify(args)} in ${dirname(cwd)}`)
 }
 
 const names = Object.keys(recoveryRuntime())

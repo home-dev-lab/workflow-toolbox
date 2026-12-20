@@ -3,7 +3,8 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirS
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
 import { competitorArgs, POSIX_STALENESS } from './helpers/suite-lock-platform.js'
 import { hermeticPath } from './helpers/hermetic-path.js'
 // @ts-expect-error ESM test module linker
@@ -17,7 +18,7 @@ import { spawnHeld, stopHeld } from '../../../test-support/held-processes.mjs'
 import * as certification from '../../../scripts/release-certify.mjs'
 const { certify, sampleLoad } = certification
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { acquireSuiteLock as acquireAmbientSuiteLock, formatSuiteLockHolder, hasSuiteLeaseAsync, readSuiteLock, releaseSuiteLock, spawnNeedsShell, windowsShimArgumentRefusal } from '../../../../plugin/bin/lib/suite-lock.mjs'
+import { acquireSuiteLock as acquireAmbientSuiteLock, formatSuiteLockHolder, readSuiteLock, releaseSuiteLock, spawnNeedsShell, windowsShimArgumentRefusal } from '../../../../plugin/bin/lib/suite-lock.mjs'
 
 // The FIFO fixture has four sequential queue witnesses, followed by cleanup.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
@@ -154,7 +155,14 @@ async function waitFor(predicate: () => boolean, timeoutMs: number = HOOK_SPAWN_
   }
 }
 
+// The library cases run the real suite-lock module on the private host: fake clock and timers, pid 4242,
+// a fixed boot clock and PID namespace, over a real filesystem rooted in mkdtemp directories.
+const libraryRoot = mkdtempSync(join(tmpdir(), 'wt-suite-lock-library-host-'))
+let library: ReturnType<typeof suiteLockPrivateHost>
+let lib: ReturnType<ReturnType<typeof suiteLockPrivateHost>['load']>
 describe('suite lock library', () => {
+  beforeAll(() => { library = suiteLockPrivateHost(libraryRoot); lib = library.load('lib/suite-lock.mjs') })
+  afterAll(() => rmSync(libraryRoot, { recursive: true, force: true }))
   registerLibraryJournal()
   registerLibraryBasics()
   registerLibraryReclaim()
@@ -165,8 +173,8 @@ describe('suite lock library', () => {
 function registerLibraryJournal() {
   it('records declared metadata and served duration in the lease journal', async () => {
     const root = tempRoot('rank-journal')
-    const lease = await acquireSuiteLock({ root, project: 'alpha', size: 'M' })
-    releaseSuiteLock(lease, { served: true, exit: 0, heldMs: 123.456 })
+    const lease = await lib.acquireSuiteLock({ root, project: 'alpha', size: 'M' })
+    lib.releaseSuiteLock(lease, { served: true, exit: 0, heldMs: 123.456 })
     const events = readFileSync(join(root, 'journal.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
     expect(events[0]).toMatchObject({ project: 'alpha', size: 'M', tier: 2 })
     expect(events[2]).toMatchObject({ served: true, heldMs: 123.456 })
@@ -176,39 +184,32 @@ function registerLibraryJournal() {
 function registerLibraryBasics() {
   it('recognizes a matching marker while held, and refuses it once the holder is gone', async () => {
     const root = tempRoot('inherited-identity')
-    const lease = await acquireSuiteLock({ root })
-    const env = { ...process.env, PATH: hermeticPath([]), WT_SUITE_LOCK_PRIORITY: undefined, WT_SUITE_LOCK_LONG_HOLD_S: undefined, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: `${root}|${lease.holder.leaseId}` }
+    const lease = await lib.acquireSuiteLock({ root })
+    const env = { HOME: libraryRoot, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: `${root}|${lease.holder.leaseId}` }
     try {
-      expect(await hasSuiteLeaseAsync(env)).toBe(true)
-    } finally { releaseSuiteLock(lease) }
-    await expect(hasSuiteLeaseAsync(env)).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_UNAVAILABLE' })
+      expect(await lib.hasSuiteLeaseAsync(env)).toBe(true)
+    } finally { lib.releaseSuiteLock(lease) }
+    await expect(lib.hasSuiteLeaseAsync(env)).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_UNAVAILABLE' })
   })
 
   it('writes the holder shape and gives the lock to a waiter after release', async () => {
-    const root = tempRoot('handoff')
-    const first = await acquireSuiteLock({ root, argv: ['pnpm', 'test'] })
-    expect(readSuiteLock({ root }).holder).toEqual({
-      journal: first.journal.base,
-      leaseId: expect.any(String),
-      level: 1,
-      project: expect.any(String), size: 'L',
-      pid: process.pid,
-      argv: ['pnpm', 'test'],
-      cwd: process.cwd(),
-      startedAt: expect.any(String),
-      startedUptimeMs: expect.any(Number),
-      bootId: process.platform === 'linux' ? expect.stringMatching(/^[a-f0-9-]+$/) : null,
-      platform: process.platform,
-      pidNamespace: process.platform === 'linux' ? expect.stringMatching(/^pid:\[\d+\]$/) : null,
-      startTime: process.platform === 'linux' ? expect.any(Number) : null,
+    const root = tempRoot('handoff'), startedAt = new Date(library.clock.value).toISOString()
+    const first = await lib.acquireSuiteLock({ root, argv: ['pnpm', 'test'] })
+    expect(lib.readSuiteLock({ root }).holder).toEqual({
+      journal: first.journal.base, leaseId: expect.stringMatching(/^11111111-2222-4333-8444-\d{12}$/),
+      level: 1, project: 'fixture', size: 'L', pid: 4242, argv: ['pnpm', 'test'], cwd: libraryRoot, startedAt,
+      startedUptimeMs: 1_000_000, bootId: 'fixture-boot', platform: 'linux', pidNamespace: 'pid:[42]', startTime: 123,
     })
-    let acquired = false
-    const secondPromise = acquireSuiteLock({ root, pollMs: 10, noticeMs: 10, waitS: 1 }).then((lease: unknown) => { acquired = true; return lease })
-    await new Promise((resolve) => setTimeout(resolve, 40))
-    expect(acquired).toBe(false)
-    expect(releaseSuiteLock(first)).toBe(true)
-    const second = await secondPromise
-    expect(releaseSuiteLock(second)).toBe(true)
+    let acquired = false, released: boolean | undefined
+    const waited: string[] = []
+    const second = await lib.acquireSuiteLock({ root, pollMs: 10, noticeMs: 10, waitS: 1, onWait: (line: string) => {
+      waited.push(line)
+      if (released === undefined) { expect(acquired).toBe(false); released = lib.releaseSuiteLock(first) }
+    } }).then((lease: { holder: { leaseId: string } }) => { acquired = true; return lease })
+    expect(released).toBe(true)
+    expect(waited[0]).toMatch(/^waiting for suite lock: position 1 of 1, holder pid 4242 \(pnpm test\)/)
+    expect(second.holder.leaseId).not.toBe(first.holder.leaseId)
+    expect(lib.releaseSuiteLock(second)).toBe(true)
   })
 }
 
@@ -216,27 +217,30 @@ function registerLibraryReclaim() {
   it('reclaims a holder whose pid is dead', async () => {
     const root = tempRoot('stale')
     const lock = join(root, 'lock.d')
-    const seeded = await acquireSuiteLock({ root })
+    const seeded = await lib.acquireSuiteLock({ root })
     writeFileSync(join(lock, 'holder.json'), `${JSON.stringify({ ...seeded.holder, pid: 2_147_483_647 })}\n`)
-    const replacement = await acquireSuiteLock({ root, waitS: 0.1, pollMs: 10 })
-    expect(replacement.holder.pid).toBe(process.pid)
-    expect(releaseSuiteLock(replacement)).toBe(true)
+    const replacement = await lib.acquireSuiteLock({ root, waitS: 0.1, pollMs: 10 })
+    expect(replacement.holder.pid).toBe(4242)
+    expect(replacement.holder.leaseId).not.toBe(seeded.holder.leaseId)
+    expect(lib.releaseSuiteLock(replacement)).toBe(true)
   })
 
   it('reclaims a lock.d whose holder was never published, after its grace', async () => {
     const root = tempRoot('unpublished')
     mkdirSync(join(root, 'lock.d'), { recursive: true })
-    const old = new Date(Date.now() - 61_000)
+    const old = new Date(library.clock.value - 61_000)
     utimesSync(join(root, 'lock.d'), old, old)
-    const lease = await acquireSuiteLock({ root, waitS: 0.5, pollMs: 5 })
-    expect(lease.holder.pid).toBe(process.pid)
-    releaseSuiteLock(lease)
+    const lease = await lib.acquireSuiteLock({ root, waitS: 0.5, pollMs: 5 })
+    expect(lease.holder.pid).toBe(4242)
+    lib.releaseSuiteLock(lease)
   })
 
   it('keeps a lock.d whose holder is still being published', async () => {
     const root = tempRoot('publishing')
     mkdirSync(join(root, 'lock.d'), { recursive: true })
-    await expect(acquireSuiteLock({ root, waitS: 0.2, staleS: 0.2, pollMs: 5 })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
+    const now = new Date(library.clock.value)
+    utimesSync(join(root, 'lock.d'), now, now)
+    await expect(lib.acquireSuiteLock({ root, waitS: 0.2, staleS: 0.2, pollMs: 5 })).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
     expect(existsSync(join(root, 'lock.d'))).toBe(true)
   })
 }
@@ -245,10 +249,9 @@ function registerLibraryPublication() {
   it('does not delete a replacement holder that wins the publication race', async () => {
     const root = tempRoot('publish-replaced')
     const lockDir = join(root, 'lock.d')
-    const replacement = { pid: process.pid, argv: ['replacement'], startedAt: new Date().toISOString() }
+    const replacement = { pid: 4242, argv: ['replacement'], startedAt: new Date(library.clock.value).toISOString() }
     let replaced = false
-    // Windows uses staleS as the head wait budget and, past it, reads the real process table; fail fast so neither applies.
-    await expect(acquireSuiteLock({ root, waitS: process.platform === 'win32' ? 0 : 0.2, staleS: process.platform === 'win32' ? 2 : 0.2, pollMs: 10, beforePublish: () => {
+    await expect(lib.acquireSuiteLock({ root, waitS: 0.2, staleS: 0.2, pollMs: 10, beforePublish: () => {
       if (replaced) return
       replaced = true
       rmSync(lockDir, { recursive: true })
@@ -264,7 +267,7 @@ function registerLibraryPublication() {
       const root = tempRoot(`abort-${afterPublish}`)
       let reads = 0
       const signal = { get aborted() { reads += 1; return afterPublish ? reads >= 2 : true }, addEventListener() {}, removeEventListener() {} }
-      await expect(acquireSuiteLock({ root, signal })).rejects.toMatchObject({ code: 'ABORT_ERR' })
+      await expect(lib.acquireSuiteLock({ root, signal })).rejects.toMatchObject({ code: 'ABORT_ERR' })
       expect(existsSync(join(root, 'lock.d'))).toBe(false)
     }
   })
@@ -274,12 +277,12 @@ function registerLibraryIdentity() {
   it('uses leaseId so a late release cannot remove a same-millisecond replacement', async () => {
     const root = tempRoot('lease-id')
     const startedAt = '2026-09-27T00:00:00.000Z'
-    const first = await acquireSuiteLock({ root, startedAt })
+    const first = await lib.acquireSuiteLock({ root, startedAt })
     rmSync(first.lockDir, { recursive: true })
-    const second = await acquireSuiteLock({ root, startedAt })
-    expect(releaseSuiteLock(first)).toBe(false)
-    expect(readSuiteLock({ root }).holder?.leaseId).toBe(second.holder.leaseId)
-    releaseSuiteLock(second)
+    const second = await lib.acquireSuiteLock({ root, startedAt })
+    expect(lib.releaseSuiteLock(first)).toBe(false)
+    expect(lib.readSuiteLock({ root }).holder?.leaseId).toBe(second.holder.leaseId)
+    lib.releaseSuiteLock(second)
   })
 
   it('sanitises untrusted holder fields and caps argv elements', () => {
