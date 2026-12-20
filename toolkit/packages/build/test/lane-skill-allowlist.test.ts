@@ -18,7 +18,7 @@ const { REFUSED_LANE_SKILLS, resolveLaneSkillAllowlist } = isolated.load(fileURL
 const { materialiseAllowedSkills } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/opencode-skill-fence.mjs', import.meta.url))) as typeof Fence
 
 const roots: string[] = []
-// A fresh private home per test; the module sandboxes read it through their injected os.homedir().
+// A fresh private home per test; the module sandboxes read it through their injected node:os home directory.
 function freshPrivateHome() {
   const home = mkdtempSync(path.join(os.tmpdir(), 'wt-skill-config-')); roots.push(home)
   privateHome = home
