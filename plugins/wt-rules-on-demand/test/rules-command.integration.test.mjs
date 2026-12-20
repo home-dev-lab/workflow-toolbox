@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cleanEnv, managedPolicyArgs } from './clean-env.mjs';
+import { managedSettingsPath } from '../scripts/managed-policy.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/rules.mjs', import.meta.url));
 const spec = { 'on-demand': { triggers: [{ kind: 'bash', regex: '^runner run', 'command-head': true }] }, compliance: { kind: 'none', reason: 'fixture' } };
@@ -56,6 +57,6 @@ test('the entry checks the platform managed policy and the process environment p
     { encoding: 'utf8', env: cleanEnv({ CLAUDE_CONFIG_DIR: profile, WT_ROD_TEST_MANAGED_SETTINGS: managed }) });
   assert.equal(run.status, 1);
   assert.equal(run.stdout, '');
-  assert.equal(run.stderr, 'rules: managed settings /etc/claude-code/managed-settings.json: invalid JSON; Cannot read --settings or launch flags --safe-mode, --bare, --setting-sources (which may exclude user settings); other managed sources (MDM, registry, server-delivered policy) are unexamined. Verify the effective settings of each intended launch.\n');
+  assert.equal(run.stderr, `rules: managed settings ${managedSettingsPath()}: invalid JSON; Cannot read --settings or launch flags --safe-mode, --bare, --setting-sources (which may exclude user settings); other managed sources (MDM, registry, server-delivered policy) are unexamined. Verify the effective settings of each intended launch.\n`);
   assert.equal(await readFile(join(profile, 'rules', 'sample.md'), 'utf8'), 'Body\n');
 });
