@@ -29,7 +29,7 @@ describe('hermeticPath', () => {
   })
 
   it.each([
-    'lane-sandbox.test.ts',
+    'lane-sandbox.integration.test.ts',
     'wt-lane-launcher.test.ts',
     'suite-lock.test.ts',
     'sdk-pilot-lifecycle-server.test.ts',
