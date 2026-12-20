@@ -3,7 +3,6 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { projectSlug } from '../src/source.js'
 import { privateModule } from '../../../test-support/private-module.mjs'
 
 // The entry still runs at import; its entire process object belongs to this case.
@@ -18,13 +17,23 @@ afterEach(() => {
   for (const path of made.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
-async function runHook(input: string, setup?: (root: string) => void): Promise<{ stdout: string; stderr: string }> {
+// Case setup, applied inside the case's private root: an extra env value, or a completed
+// workflow journal copied from the committed fixture into that session's workflows directory.
+// The project directory name is a literal slug, never computed by the code under test.
+type Setup = { env?: Record<string, string>; journal?: { slug: string; sessionId: string } }
+
+async function runHook(input: string, setup: Setup = {}): Promise<{ stdout: string; stderr: string }> {
   const root = mkdtempSync(join(systemTmp, 'wt-stop-entry-'))
   made.push(root)
   process.env['TMPDIR'] = root
   process.env['CLAUDE_CONFIG_DIR'] = join(root, '.claude')
   delete process.env['DWT_WORKFLOW_LOG_DIR']
-  setup?.(root)
+  Object.assign(process.env, setup.env)
+  if (setup.journal) {
+    const dir = join(root, '.claude', 'projects', setup.journal.slug, setup.journal.sessionId, 'workflows')
+    mkdirSync(dir, { recursive: true })
+    copyFileSync(COMPLETED, join(dir, 'wf_characterized.json'))
+  }
 
   const output = { stdout: '', stderr: '' }
   let exited!: () => void
@@ -61,9 +70,7 @@ describe('Stop-hook source entry', () => {
   })
 
   it('fails open when the entry self-test forces an asynchronous rejection', async () => {
-    const result = await runHook('{}', () => {
-      process.env['WT_FAIL_OPEN_TRACE_SELF_TEST'] = 'wt-stop-hook.mjs'
-    })
+    const result = await runHook('{}', { env: { WT_FAIL_OPEN_TRACE_SELF_TEST: 'wt-stop-hook.mjs' } })
     expect(result.stdout).toBe('{}')
     expect(result.stderr).toContain('FAILED OPEN - forced fail-open self-test')
     delete process.env['WT_FAIL_OPEN_TRACE_SELF_TEST']
@@ -88,11 +95,7 @@ describe('Stop-hook source entry', () => {
       cwd,
       stop_hook_active: false,
       background_tasks: [{ id: 'wsmktx6hv', type: 'workflow', status: 'completed', name: 'characterized' }],
-    }), (root) => {
-      const dir = join(root, '.claude', 'projects', projectSlug(cwd), sessionId, 'workflows')
-      mkdirSync(dir, { recursive: true })
-      copyFileSync(COMPLETED, join(dir, 'wf_characterized.json'))
-    })
+    }), { journal: { slug: '-tmp-stop-hook-full-characterization', sessionId } })
     expect(result.stdout).toContain('wf_characterized')
     expect(result.stderr).toBe('')
   })
