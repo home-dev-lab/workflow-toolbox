@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, chmod, stat, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, chmod, stat, readdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { judgeCli } from './judge-cli.mjs';
 
-const script = fileURLToPath(new URL('../scripts/judge-cases.mjs', import.meta.url));
 const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
 const rule = (kind, regex) => `---\non-demand:\n  triggers:\n    - kind: ${kind}\n      regex: '${regex}'\n  compliance:\n    kind: none\n    reason: judgment\n---\nFollow the instruction.`;
 const toolRule = `---\non-demand:\n  triggers:\n    - kind: tool\n      tool: '^Agent$'\n      unconditional: true\n  compliance:\n    kind: none\n    reason: judgment\n---\nRead-only delegate.`;
@@ -15,7 +15,7 @@ const use = (id, n, input = { subagent_type: 'reader' }) => row('assistant', n, 
 const result = (id, n, content = 'done') => row('user', n, { message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } });
 const delivery = (name, id, n, body) => row('attachment', n, { attachment: { type: 'hook_additional_context', toolUseID: `${id}-context`, content: `<rule name="${name}">${body}</rule>` } });
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'judge-fixture-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'judge-fixture-')));
   t.after(async () => { const { rm } = await import('node:fs/promises'); await rm(root, { recursive: true, force: true }); });
   const projects = join(root, 'projects');
   const session = join(projects, 'session.jsonl');
@@ -34,7 +34,8 @@ async function fixture(t) {
     row('assistant', 11, { message: { content: [{ type: 'text', text: 'Checkpoint saved.' }] } })];
   await writeFile(session, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
   await writeFile(join(subagents, 'agent-reader.jsonl'), [delivery('executor-delegation-briefs-read-only.md', 's', 1, 'Subagent text.'), use('s', 2), result('s', 3)].map((r) => JSON.stringify(r)).join('\n') + '\n');
-  return { root, projects, session, rules };
+  // An empty config dir of the case's own stands for the caller's, so no real HOME or CLAUDE_CONFIG_DIR is read.
+  return { root, projects, session, rules, config: join(root, 'caller-config') };
 }
 const lines = async (path) => {
   if ((await stat(path)).isDirectory()) {
@@ -46,8 +47,8 @@ const lines = async (path) => {
 
 test('extract uses served text and shared triggers across gaps and compactions, subagents and prompt answers', async (t) => {
   const f = await fixture(t); const out = join(f.root, 'cases.jsonl');
-  const run = spawnSync(process.execPath, [script, 'extract', '--projects-dir', f.projects, '--rules-dir', f.rules, '--out', out], { encoding: 'utf8' });
-  assert.equal(run.status, 0, run.stderr);
+  const run = await judgeCli(t, ['extract', '--projects-dir', f.projects, '--rules-dir', f.rules, '--config-dir', f.config, '--out', out]);
+  assert.match(run.stdout, /^extracted 4 cases to /);
   const cases = await lines(out);
   assert.equal(cases.length, 4);
   const first = cases.find((c) => c.serveLine === 2);
@@ -65,8 +66,7 @@ test('extract uses served text and shared triggers across gaps and compactions, 
 test('unmatched verdict rows are reported, and duplicate refusal and attachment delivery is one case', async (t) => {
   const f = await fixture(t); const input = join(f.root, 'verdicts.jsonl'); const out = join(f.root, 'cases.jsonl');
   await writeFile(input, [JSON.stringify({ rule: 'executor-delegation-briefs-read-only.md', sessionId: 'session', agentId: 'main', injectedAt: new Date(Date.UTC(2026, 0, 1, 0, 1)).toISOString() }), JSON.stringify({ rule: 'absent.md', sessionId: 'session', injectedAt: '2026-01-01' })].join('\n'));
-  const run = spawnSync(process.execPath, [script, 'extract', '--transcript', f.session, '--rules-dir', f.rules, '--from-verdicts', input, '--out', out], { encoding: 'utf8' });
-  assert.equal(run.status, 0, run.stderr);
+  const run = await judgeCli(t, ['extract', '--transcript', f.session, '--rules-dir', f.rules, '--config-dir', f.config, '--from-verdicts', input, '--out', out]);
   assert.equal((await lines(out)).length, 1);
   assert.match(run.stderr, /absent.md.*no matching serve/);
 });
@@ -76,8 +76,10 @@ test('a refusal serve includes its preceding triggering call and deduplicates th
   const refusal = 'wt-rules-on-demand: read the rule below before this action\n<rule name="executor-delegation-briefs-read-only.md">Refusal text.</rule>';
   const records = [use('refused', 0), result('refused', 1, refusal), delivery('executor-delegation-briefs-read-only.md', 'refused', 2, 'Refusal text.'), use('retry', 3)];
   await writeFile(f.session, records.map(JSON.stringify).join('\n') + '\n');
-  const run = spawnSync(process.execPath, [script, 'extract', '--transcript', f.session, '--rules-dir', f.rules, '--out', out], { encoding: 'utf8' });
-  assert.equal(run.status, 0, run.stderr);
+  const run = await judgeCli(t, ['extract', '--transcript', f.session, '--rules-dir', f.rules, '--config-dir', f.config, '--out', out]);
+  assert.match(run.stdout, /^extracted 1 cases to /);
+  // The CLI hands its git seam to extraction: the rule history is asked for at the refusal's own time (its tool result, minute 1).
+  assert.deepEqual(run.git.calls, [['git', '-C', f.rules, 'log', '-1', '--until=2026-01-01T00:01:00.000Z', '--format=%H', '--', 'executor-delegation-briefs-read-only.md']]);
   const cases = await lines(out);
   assert.equal(cases.length, 1);
   assert.equal(cases[0].governedActs, 2, 'the call that caused the refusal is governed even though it precedes delivery');
@@ -94,7 +96,10 @@ test('judge resumes from a prior file into a new file and never code-decides not
   const second = await judgeCases({ casesFile, out, previous: first.path, model: 'requested-model', concurrency: 2, runner });
   assert.equal(calls, 1);
   assert.equal(second.skipped, 2);
-  const judged = await lines(first.path);
+  // Read back from the case's own output directory: the first run's file, named by the path judgeCases returned.
+  const firstFile = join(out, basename(dirname(first.path)), basename(first.path));
+  assert.equal(firstFile, first.path);
+  const judged = await lines(firstFile);
   assert.equal(judged.length, 2);
   assert.equal(judged.find((row) => row.caseId === 'one').verdict, 'undecidable');
   assert.equal(judged.find((row) => row.caseId === 'one').model, 'reported-model');
@@ -134,8 +139,8 @@ test('score counts agree/disagree and class denominators', async (t) => {
   const f = await fixture(t); const judges = join(f.root, 'judges.jsonl'); const labels = join(f.root, 'labels.jsonl');
   await writeFile(judges, ['a', 'b'].map((caseId) => JSON.stringify({ caseId, rule: 'a.md', verdict: 'followed' })).join('\n'));
   await writeFile(labels, [['a', 'followed', 'first'], ['a', 'followed', 'second'], ['b', 'followed', 'first'], ['b', 'not followed', 'second']].map(([caseId, label, labeller]) => JSON.stringify({ caseId, label, labeller })).join('\n'));
-  const run = spawnSync(process.execPath, [script, 'score', '--judges', judges, '--labels', labels], { encoding: 'utf8' });
-  assert.equal(run.status, 0, run.stderr);
+  const run = await judgeCli(t, ['score', '--judges', judges, '--labels', labels]);
+  assert.equal(run.stderr, '');
   assert.match(run.stdout, /disagree.*b/si);
   assert.match(run.stdout, /small/);
   assert.match(run.stdout, /precision.*recall/si);
@@ -145,9 +150,8 @@ test('score refuses mixed model runs that duplicate a case', async (t) => {
   const f = await fixture(t); const judges = join(f.root, 'judges.jsonl'); const labels = join(f.root, 'labels.jsonl');
   await writeFile(judges, [JSON.stringify({ caseId: 'a', rule: 'a.md', verdict: 'followed' }), JSON.stringify({ caseId: 'a', rule: 'a.md', verdict: 'not followed' })].join('\n'));
   await writeFile(labels, [JSON.stringify({ caseId: 'a', label: 'followed', labeller: 'one' }), JSON.stringify({ caseId: 'a', label: 'followed', labeller: 'two' })].join('\n'));
-  const run = spawnSync(process.execPath, [script, 'score', '--judges', judges, '--labels', labels], { encoding: 'utf8' });
-  assert.equal(run.status, 1, 'duplicate predictions would inflate labelled case counts');
-  assert.match(run.stderr, /duplicate judge case/);
+  // Duplicate predictions would inflate labelled case counts: main refuses, and the entry turns that into exit 1.
+  await assert.rejects(() => judgeCli(t, ['score', '--judges', judges, '--labels', labels]), /duplicate judge case/);
 });
 
 test('judge data cannot change rollback in either mode', async (t) => {

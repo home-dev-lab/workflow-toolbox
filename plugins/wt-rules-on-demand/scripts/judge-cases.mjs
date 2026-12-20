@@ -171,7 +171,8 @@ export async function scoreCases(judgesFile, labelFiles) {
   }).join('\n');
 }
 
-async function main(argv) {
+// Exported for in-process tests; `seams.git` reaches extractCases. The entry below calls it with argv only.
+export async function main(argv, seams = {}) {
   const command = argv.shift();
   const options = { projectsDirs: [], transcripts: [], rulesDirs: [], labelFiles: [] };
   for (let i = 0; i < argv.length; i += 2) {
@@ -186,7 +187,7 @@ async function main(argv) {
   }
   if (command === 'extract') {
     if (!options.out || !options.projectsDirs.length && !options.transcripts.length) throw new Error('extract requires --out and --projects-dir and/or --transcript');
-    const cases = await extractCases({ ...options, configDir: options['config-dir'] ?? configDirectory(process.env), ruleFilter: options.rule });
+    const cases = await extractCases({ ...options, git: seams.git, configDir: options['config-dir'] ?? configDirectory(process.env), ruleFilter: options.rule });
     let selected = cases;
     if (options['from-verdicts']) {
       const rows = await readRows(options['from-verdicts']); const used = new Set(); selected = [];

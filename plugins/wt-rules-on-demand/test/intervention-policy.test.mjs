@@ -245,11 +245,14 @@ test('shape errors collect sorted unique escaped pointers', () => {
   input.policy.hash = 'A'.repeat(64); input['a/b~c'] = true;
   assertEligibility(input, 'reject', ['schema:/a~1b~0c', 'schema:/policy/hash', 'schema:/request/action', 'schema:/target/binding']);
 });
-for (const value of [undefined, null, [], 1, new Date(), () => {}, new Map()]) {
-  test(`non-record root ${String(value)}`, () => assertEligibility(value, 'reject', ['schema:/']));
+// A fixed instant: a Date's prototype, not its value, is what the policy refuses; the label never reads the host timezone.
+const fixedDate = () => new Date(Date.UTC(2026, 0, 2, 3, 4, 5));
+const rootLabel = (value) => (value instanceof Date ? `Date ${value.toISOString()}` : String(value));
+for (const value of [undefined, null, [], 1, fixedDate(), () => {}, new Map()]) {
+  test(`non-record root ${rootLabel(value)}`, () => assertEligibility(value, 'reject', ['schema:/']));
 }
 test('non-JSON nested values and cycles fail without invoking getters', () => {
-  for (const value of [undefined, () => {}, Symbol('x'), 1n, new Date()]) {
+  for (const value of [undefined, () => {}, Symbol('x'), 1n, fixedDate()]) {
     const input = record(); input.target.extra = value;
     assertEligibility(input, 'reject', ['schema:/']);
   }

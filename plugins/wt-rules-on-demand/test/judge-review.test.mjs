@@ -8,6 +8,7 @@ import { extractCases } from '../scripts/judge-extract.mjs';
 import { judgeCases, scoreCases, cliRunner } from '../scripts/judge-cases.mjs';
 import { normalize } from '../scripts/transcript-verdicts.mjs';
 import { RULE_CAP } from '../hooks/evidence.js';
+import { gitDouble, committedRule } from './git-double.mjs';
 
 const toolRule = (tool = 'Agent') => `---\non-demand:\n  triggers:\n    - kind: tool\n      tool: '^${tool}$'\n      unconditional: true\n---\nDo it.`;
 const promptRule = `---\non-demand:\n  triggers:\n    - kind: prompt\n      regex: 'checkpoint'\n---\nRemember.`;
@@ -29,9 +30,10 @@ async function setup(t, records, source = toolRule(), name = 'r.md') {
   await mkdir(rules);
   await writeFile(join(rules, name), source);
   await writeFile(transcript, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
-  return { root, rules, transcript, name, casesFile: join(root, 'cases.jsonl'), out: join(root, 'judge.jsonl') };
+  // The rules directory is not a repository unless a case says otherwise: git answers without a process.
+  return { root, rules, transcript, name, casesFile: join(root, 'cases.jsonl'), out: join(root, 'judge.jsonl'), git: gitDouble() };
 }
-const extract = (f) => extractCases({ transcripts: [f.transcript], rulesDirs: [f.rules] });
+const extract = (f) => extractCases({ transcripts: [f.transcript], rulesDirs: [f.rules], git: f.git.run });
 
 test('multi-call records retain every call and result, with same-message text', async (t) => {
   const f = await setup(t, [served('r.md', ''), call({ type: 'text', text: 'I saved the checkpoint.' }, use('read', 'Read'), use('agent')), result('read', 'agent')]);
@@ -82,19 +84,17 @@ test('a case without an established trigger cannot be code-decided not applicabl
 });
 
 test('git history at the serve supplies a candidate trigger but cannot prove it was active', async (t) => {
-  const { spawnSync } = await import('node:child_process');
   const f = await setup(t, [served('r.md', ''), call(use('old', 'Agent'))]);
-  const git = (...args) => {
-    const run = spawnSync('git', ['-C', f.rules, ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '0', GIT_AUTHOR_DATE: '2025-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2025-01-01T00:00:00Z' } });
-    assert.equal(run.status, 0, run.stderr);
-  };
-  git('init', '-q'); git('add', 'r.md'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'initial rule');
+  // The committed rule governs Agent; the working copy has since moved to Read.
+  const commit = 'fedcba9876543210fedcba9876543210fedcba98';
+  f.git = gitDouble(committedRule({ commit, source: toolRule() }));
   await writeFile(join(f.rules, 'r.md'), toolRule('Read'));
   const [c] = await extract(f);
+  assert.deepEqual(f.git.calls.map((call) => call[3]), ['log', 'rev-parse', 'show']);
   assert.equal(c.governedActs, 1);
   assert.equal(c.triggerState, 'unknown');
   assert.match(c.triggerReason, /committed history|body differs|ambiguous/);
-  assert.match(c.triggerSource, /^git /);
+  assert.equal(c.triggerSource, `git ${commit}`);
 });
 
 test('normalization retains its bounded refusal detection', () => {
@@ -130,7 +130,7 @@ test('trigger matcher errors are unknown', async (t) => {
 test('duplicate transcript aliases, repeated cases and evidence changes do not reuse stale rows', async (t) => {
   const f = await setup(t, [served('r.md', ''), call(use('a'))]);
   const alias = join(f.root, 'alias.jsonl'); await symlink(f.transcript, alias);
-  assert.equal((await extractCases({ transcripts: [alias, f.transcript], rulesDirs: [f.rules] })).length, 1);
+  assert.equal((await extractCases({ transcripts: [alias, f.transcript], rulesDirs: [f.rules], git: f.git.run })).length, 1);
   const item = { caseId: 'a', rule: 'r.md', ruleText: 'Do it.', excerpt: 'first', facts: {}, governedActs: 1, triggerState: 'known' };
   await writeFile(f.casesFile, `${JSON.stringify(item)}\n${JSON.stringify(item)}\n`);
   let calls = 0;
@@ -196,7 +196,7 @@ test('agent tools parse block and flow YAML, malformed declaration stays unknown
   const path = join(agents, 'reader.md');
   for (const [source, expected] of [['---\ntools:\n  - Read\n  - Glob\n---\n', ['Read', 'Glob']], ['---\r\ntools:\r\n  - Read\r\n  - Glob\r\n---\r\n', ['Read', 'Glob']], ['---\ntools: [Read, Glob]\n---\n', ['Read', 'Glob']], ['---\ntools: {nonsense}\n---\n', 'unknown']]) {
     await writeFile(path, source);
-    const [c] = await extractCases({ transcripts: [f.transcript], rulesDirs: [f.rules], configDir: f.root });
+    const [c] = await extractCases({ transcripts: [f.transcript], rulesDirs: [f.rules], configDir: f.root, git: f.git.run });
     assert.deepEqual(c.facts.agents[0].tools, expected);
     assert.equal(c.facts.agents[0].source, path);
   }

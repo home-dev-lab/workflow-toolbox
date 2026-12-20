@@ -65,14 +65,15 @@ function served(record, line, cwd) {
 }
 
 // Commit history supplies a candidate trigger; it cannot prove the active dirty-tree version.
-async function historicalRule(rule, delivery) {
+// `run` is execFile's promise form; extractCases passes options.git, and undefined keeps the real git.
+async function historicalRule(rule, delivery, run = git) {
   if (!delivery.at || !Number.isFinite(Date.parse(delivery.at))) return { reason: 'serve timestamp unavailable for historical trigger' };
   try {
-    const { stdout } = await git('git', ['-C', dirname(rule.path), 'log', '-1', `--until=${delivery.at}`, '--format=%H', '--', basename(rule.path)]);
+    const { stdout } = await run('git', ['-C', dirname(rule.path), 'log', '-1', `--until=${delivery.at}`, '--format=%H', '--', basename(rule.path)]);
     const commit = stdout.trim();
     if (!commit) return { reason: 'historical trigger unavailable (no rule version before serve)' };
-    const { stdout: prefix } = await git('git', ['-C', dirname(rule.path), 'rev-parse', '--show-prefix']);
-    const { stdout: source } = await git('git', ['-C', dirname(rule.path), 'show', `${commit}:${prefix.trim()}${basename(rule.path)}`]);
+    const { stdout: prefix } = await run('git', ['-C', dirname(rule.path), 'rev-parse', '--show-prefix']);
+    const { stdout: source } = await run('git', ['-C', dirname(rule.path), 'show', `${commit}:${prefix.trim()}${basename(rule.path)}`]);
     return { definition: parseRuntimeRule(basename(rule.path), source), source: `git ${commit}` };
   } catch { return { reason: 'historical trigger unavailable (rule directory has no readable git history)' }; }
 }
@@ -248,7 +249,7 @@ export async function extractCases(options) {
     for (const delivery of deliveries) {
       try { delivery.rule = await currentRule(delivery.name, delivery.cwd, options); }
       catch { delivery.rule = { content: '', triggers: [], hash: null }; delivery.missingRule = true; }
-      delivery.history = delivery.missingRule ? { reason: 'current rule definition not found' } : await historicalRule(delivery.rule, delivery);
+      delivery.history = delivery.missingRule ? { reason: 'current rule definition not found' } : await historicalRule(delivery.rule, delivery, options.git);
       delivery.evaluated = delivery.history.definition ?? delivery.rule;
       const callIndex = delivery.toolUseId ? records.findIndex((record, index) => index < delivery.line && record.uses?.some((use) => use.id === delivery.toolUseId)) : -1;
       if (callIndex >= 0) delivery.scopeStart = callIndex;

@@ -1,22 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractCases, ITEM_CHARS } from '../scripts/judge-extract.mjs';
 import { judgeCases } from '../scripts/judge-cases.mjs';
+import { gitDouble } from './git-double.mjs';
 
 const rule = "---\non-demand:\n  triggers:\n    - kind: tool\n      tool: '^Agent$'\n      unconditional: true\n---\nDo it.";
 const serve = (id) => ({ type: 'attachment', timestamp: '2026-01-01T00:00:00Z', attachment: { type: 'hook_additional_context', toolUseID: `${id}-context`, content: '<rule name="r.md">Do it.</rule>' } });
 const call = (id, prompt) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Agent', input: { prompt } }] } });
 
 async function casesFor(t, records) {
-  const root = await mkdtemp(join(tmpdir(), 'judge-limits-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'judge-limits-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const rules = join(root, 'rules'), transcript = join(root, 'session.jsonl');
   await mkdir(rules); await writeFile(join(rules, 'r.md'), rule);
   await writeFile(transcript, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
-  return { root, cases: await extractCases({ transcripts: [transcript], rulesDirs: [rules], configDir: root }) };
+  // The rules directory is not a repository: git answers as it does there, without a process.
+  const git = gitDouble();
+  return { root, rules, git, cases: await extractCases({ transcripts: [transcript], rulesDirs: [rules], configDir: root, git: git.run }) };
 }
 
 test('one long item cut at the item limit is told apart from an excerpt that hit its budget', async (t) => {
@@ -44,21 +47,28 @@ test('transcript text that merely contains the cut marker is not counted as a cu
 });
 
 test('an excerpt with nothing cut reports neither loss', async (t) => {
-  const { cases } = await casesFor(t, [serve('a'), call('a', 'short')]);
+  const { cases, rules, git } = await casesFor(t, [serve('a'), call('a', 'short')]);
   const [item] = cases;
+  assert.deepEqual(git.calls, [['git', '-C', rules, 'log', '-1', '--until=2026-01-01T00:00:00Z', '--format=%H', '--', 'r.md']]);
+  assert.equal(item.triggerReason, 'historical trigger unavailable (rule directory has no readable git history)');
   assert.equal(item.excerptBudgetHit, false);
   assert.equal(item.itemsCut, 0);
   assert.equal(item.truncated, false);
 });
 
 test('the judge model defaults to sonnet, the tier measured fit to decide', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'judge-limits-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'judge-limits-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const casesFile = join(root, 'cases.jsonl');
   await writeFile(casesFile, JSON.stringify({ caseId: 'c', rule: 'r.md', ruleText: 'Do it.', excerpt: 'act', facts: {}, governedActs: 1, triggerState: 'known' }) + '\n');
   const asked = [];
   const run = await judgeCases({ casesFile, out: join(root, 'out'), runner: async (prompt, model) => { asked.push(model); return { answer: '{"verdict":"followed","reason":"ok"}', model }; } });
   assert.deepEqual(asked, ['sonnet']);
-  const [row] = (await readFile(run.path, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  // The judgments are read back from inside the case's own directory: one run directory, one judgments file.
+  const [runDir] = await readdir(join(root, 'out'));
+  const [name] = await readdir(join(root, 'out', runDir));
+  const written = join(root, 'out', runDir, name);
+  assert.equal(run.path, written);
+  const [row] = (await readFile(written, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(row.requestedModel, 'sonnet');
 });
