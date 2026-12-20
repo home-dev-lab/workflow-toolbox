@@ -19,7 +19,9 @@
 // <configDir>/projects/<slug>/<sessionId>.jsonl) instead of re-deriving it from cwd —
 // a source that cannot drift with the shell's working directory.
 
-import { runPrivateCli as spawnSync, mkdtempSync } from './helpers/private-fs-cli.js'
+import { runPrivateCli as spawnSync } from './helpers/private-fs-cli.js'
+// The private CLI only reaches roots made by its own mkdtempSync, so every fixture root comes from it.
+import * as privateFs from './helpers/private-fs-cli.js'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,7 +38,7 @@ afterEach(() => {
 })
 
 function mkRoot(tag: string): string {
-  const r = mkdtempSync(join(tmpdir(), `wt-obs-pairing-guard-${tag}-`))
+  const r = privateFs.mkdtempSync(join(tmpdir(), `wt-obs-pairing-guard-${tag}-`))
   roots.push(r)
   return r
 }

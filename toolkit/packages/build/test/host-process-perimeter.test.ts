@@ -14,12 +14,15 @@ function rawSignalDeclarations(root?: string): string[] {
   return [...loadHostPrimitiveAllowList(root).keys()].filter((key: string) => key.endsWith(':process.kill'))
 }
 
-function sourceFiles(directory: string, hostRoot: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+// Depth-first in directory-entry order; every collected path is joined under the scanned root.
+function sourceFiles(directory: string, hostRoot: string, found: string[] = []): string[] {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name)
-    if (entry.isDirectory()) return path === hostRoot ? [] : sourceFiles(path, hostRoot)
-    return entry.isFile() && extname(path) === '.mjs' && !GENERATED.has(path) ? [path] : []
-  })
+    if (entry.isDirectory()) {
+      if (path !== hostRoot) sourceFiles(path, hostRoot, found)
+    } else if (entry.isFile() && extname(path) === '.mjs' && !GENERATED.has(path)) found.push(path)
+  }
+  return found
 }
 
 function processTableViolations(root: string): string[] {

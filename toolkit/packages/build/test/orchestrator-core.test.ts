@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import * as realFs from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, afterAll, expect, it, vi } from 'vitest'
 import { fakeGit } from './helpers/fake-git.js'
@@ -29,9 +30,9 @@ const CONTEXT_MODE_TOOLS = {
   insight: `${CONTEXT_PREFIX}ctx_insight`, purge: `${CONTEXT_PREFIX}ctx_purge`, search: `${CONTEXT_PREFIX}ctx_search`, stats: `${CONTEXT_PREFIX}ctx_stats`,
 }
 const contextRoot = mkdtempSync(join(tmpdir(), 'wt-orchestrator-context-'))
-mkdirSync(join(contextRoot, '.claude-plugin')); mkdirSync(join(contextRoot, 'hooks'))
-writeFileSync(join(contextRoot, '.claude-plugin/plugin.json'), '{}\n')
-writeFileSync(join(contextRoot, 'hooks/hooks.json'), '{}\n')
+realFs.mkdirSync(join(contextRoot, '.claude-plugin')); realFs.mkdirSync(join(contextRoot, 'hooks'))
+realFs.writeFileSync(join(contextRoot, '.claude-plugin/plugin.json'), '{}\n')
+realFs.writeFileSync(join(contextRoot, 'hooks/hooks.json'), '{}\n')
 const fixtureEnv = { HOME: contextRoot, CLAUDE_CONFIG_DIR: contextRoot, WT_CONTEXT_MODE_ROOT: contextRoot, WT_LSP_TYPESCRIPT_SERVER: join(contextRoot, 'missing-typescript-language-server') }
 afterAll(() => rmSync(contextRoot, { recursive: true, force: true }))
 function createSdkJudge(options: Record<string, unknown>) {
@@ -41,8 +42,36 @@ const resolveContextModeRoot = (env: NodeJS.ProcessEnv) => env.WT_CONTEXT_MODE_R
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(ROOT, 'plugin/bin/wt-run-orchestrator.mjs')
+// mkdtemp under the canonical temp root names the same directory realpath(mkdtemp(tmpdir)) did (macOS /var -> /private/var).
+const CANONICAL_TMP = realpathSync(tmpdir())
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+
+// Every path this file writes, lists or probes, including the ones the orchestrator hands its doubles, is proven
+// to lie in a root the case made with mkdtemp and is rebuilt from it; reads may also name committed repository files.
+function owned(file: string): string {
+  for (const root of roots) {
+    const rest = relative(root, file)
+    if (rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest)) return join(root, rest)
+  }
+  throw Object.assign(new Error(`fixture path outside the test-owned temp roots: ${file}`), { code: 'ERR_FIXTURE_OUTSIDE_TEMP' })
+}
+function readable(file: string): string {
+  const rest = relative(ROOT, file)
+  if (rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest)) return join(ROOT, rest)
+  return owned(file)
+}
+function readFileSync(file: string): Buffer
+function readFileSync(file: string, encoding: 'utf8'): string
+function readFileSync(file: string, encoding?: 'utf8'): Buffer | string {
+  return encoding === undefined ? realFs.readFileSync(readable(file)) : realFs.readFileSync(readable(file), encoding)
+}
+function readdirSync(directory: string, options?: { recursive: boolean, encoding: 'utf8' }): string[] {
+  return options === undefined ? realFs.readdirSync(owned(directory)) : realFs.readdirSync(owned(directory), options)
+}
+const writeFileSync = (file: string, data: string | Buffer) => realFs.writeFileSync(owned(file), data)
+const mkdirSync = (directory: string, options?: realFs.MakeDirectoryOptions) => realFs.mkdirSync(owned(directory), options)
+const existsSync = (file: string) => realFs.existsSync(owned(file))
 const judgeInit = (plugins?: Array<{ path: string }>) => ({
   type: 'system', subtype: 'init',
   tools: ['Read', 'Glob', 'Grep', CONTEXT_MODE_TOOLS.search],
@@ -82,7 +111,7 @@ function gateLogs(dir: string): string[] {
 }
 
 function waveFixture(bullets = 1) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-wave-'))); roots.push(root)
+  const root = mkdtempSync(join(CANONICAL_TMP, 'wt-wave-')); roots.push(root)
   const cardDir = join(root, 'cards', '1'); mkdirSync(cardDir, { recursive: true })
   writeFileSync(join(cardDir, 'card.md'), `## Definition of done\n${Array.from({ length: bullets }, (_, index) => `- item ${index + 1}`).join('\n')}\n`)
   writeFileSync(join(cardDir, 'pilot-report.md'), '# report\n'); writeFileSync(join(cardDir, 'diff.patch'), 'diff\n')
@@ -95,8 +124,24 @@ function receipts(cardDir: string, overrides: Record<string, number> = {}) {
   for (const name of ['pilot', 'typecheck', 'lint', 'test', 'clean-tree', 'report-findings-check', 'fidelity-verify']) writeFileSync(join(cardDir, `${name}.log`), `EXIT=${overrides[name] ?? 0}\n`)
 }
 
+// The orchestrator's driver doubles. They live outside repoFixture so its only return is the fixture object.
+type PilotOptions = { card: string, dir: string, boardMoves: boolean }
+function pilotDouble(launches: Array<{ card: string, hard?: boolean }>) {
+  return async (options: PilotOptions, dependencies: { log: (line: string) => void }) => {
+    expect(options.boardMoves).toBe(false); launches.push(options); dependencies.log('route=LITE reasons=test model=sonnet effective=sonnet')
+    mkdirSync(join(options.dir, '.lane'), { recursive: true }); writeFileSync(join(options.dir, '.lane', 'summary.json'), '{}\n'); writeFileSync(join(options.dir, '.lane', 'usage.json'), '{}\n'); writeFileSync(join(options.dir, '.lane', 'sdk-transcript.json'), '[]\n')
+    writeFileSync(join(options.dir, '.lane', 'pilot-report.md'), '## Implemented\nx\n## Verification\nx\n## Independent Review\nx\n## Decisions\nx\n## Remaining Risks\nx\n## Findings\nNone.\n')
+    writeFileSync(join(options.dir, `card-${options.card}.txt`), 'work\n'); execFileSync('git', ['add', '.'], { cwd: options.dir }); execFileSync('git', ['commit', '-qm', `card ${options.card}`], { cwd: options.dir })
+    return { exitCode: 0, summary: {} }
+  }
+}
+async function gatesDouble(_worktree: string, cardDir: string) { for (const name of ['typecheck', 'lint', 'test']) writeFileSync(join(cardDir, `${name}.log`), 'EXIT=0\n'); return { typecheck: 0, lint: 0, test: 0 } }
+async function reportCheckDouble(_file: string, cardDir: string) { writeFileSync(join(cardDir, 'report-findings-check.log'), 'EXIT=0\n'); return 0 }
+async function fidelityDouble({ cardDir }: { cardDir: string }) { writeFileSync(join(cardDir, 'fidelity-verify.log'), 'EXIT=0\n'); return 0 }
+
 function repoFixture(cards = [{ id: '1', listName: 'Next', description: 'Route: LITE\n## Definition of done\n- ship\n' }]) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-orchestrator-'))); roots.push(root)
+  // The repository sits one level inside its temp root, so `<root>/..` is still a directory this case owns.
+  const parent = mkdtempSync(join(CANONICAL_TMP, 'wt-orchestrator-')); roots.push(parent); const root = join(parent, 'repo'); mkdirSync(root)
   writeFileSync(join(root, '.gitignore'), '.waves/\n.lane/\n'); writeFileSync(join(root, 'base.txt'), 'base\n')
   installGitFixture(root)
   const worktreesDir = join(root, '.waves'); const report = join(worktreesDir, 'report.md'); const moves: string[] = []; const comments: string[] = []; const gitCalls: string[][] = []; const launches: Array<{ card: string, hard?: boolean }> = []
@@ -108,16 +153,10 @@ function repoFixture(cards = [{ id: '1', listName: 'Next', description: 'Route: 
     addComment: async (id: string, value: string) => { comments.push(`${id}:${value}`) },
   }
   const git = (program: string, args: string[], options: Record<string, unknown>) => { gitCalls.push(args); return execFileSync(program, args, options) }
-  const runPilot = async (options: { card: string, dir: string, boardMoves: boolean }, dependencies: { log: (line: string) => void }) => {
-    expect(options.boardMoves).toBe(false); launches.push(options); dependencies.log('route=LITE reasons=test model=sonnet effective=sonnet')
-    mkdirSync(join(options.dir, '.lane'), { recursive: true }); writeFileSync(join(options.dir, '.lane', 'summary.json'), '{}\n'); writeFileSync(join(options.dir, '.lane', 'usage.json'), '{}\n'); writeFileSync(join(options.dir, '.lane', 'sdk-transcript.json'), '[]\n')
-    writeFileSync(join(options.dir, '.lane', 'pilot-report.md'), '## Implemented\nx\n## Verification\nx\n## Independent Review\nx\n## Decisions\nx\n## Remaining Risks\nx\n## Findings\nNone.\n')
-    writeFileSync(join(options.dir, `card-${options.card}.txt`), 'work\n'); execFileSync('git', ['add', '.'], { cwd: options.dir }); execFileSync('git', ['commit', '-qm', `card ${options.card}`], { cwd: options.dir })
-    return { exitCode: 0, summary: {} }
-  }
-  const gates = async (_worktree: string, cardDir: string) => { for (const name of ['typecheck', 'lint', 'test']) writeFileSync(join(cardDir, `${name}.log`), 'EXIT=0\n'); return { typecheck: 0, lint: 0, test: 0 } }
-  const reportCheck = async (_file: string, cardDir: string) => { writeFileSync(join(cardDir, 'report-findings-check.log'), 'EXIT=0\n'); return 0 }
-  const fidelity = async ({ cardDir }: { cardDir: string }) => { writeFileSync(join(cardDir, 'fidelity-verify.log'), 'EXIT=0\n'); return 0 }
+  const runPilot = pilotDouble(launches)
+  const gates = gatesDouble
+  const reportCheck = reportCheckDouble
+  const fidelity = fidelityDouble
   const judge = async ({ row }: { row: { decision: string, reason?: string } }) => { row.decision = 'accepted'; row.reason = 'meets card' }
   const options = { cards: cards.map((card) => String(card.id)), worktreesDir, report, base: 'develop', waveId: 'testwave', maxCards: Infinity, maxMinutes: Infinity, pilotTimeout: 60, concurrency: 1, hard: [], cwd: root }
   const install = async () => 0
@@ -428,7 +467,7 @@ function fixtureDiff(root: string, args: string[]) {
   })
 
   it('enforces every state edge and exposes state()', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-wave-state-'))); roots.push(root); const server = createWaveServer({ waveDir: root, cards: [{ id: '1' }] }) as RegisteredServer
+    const root = mkdtempSync(join(CANONICAL_TMP, 'wt-wave-state-')); roots.push(root); const server = createWaveServer({ waveDir: root, cards: [{ id: '1' }] }) as RegisteredServer
     expect(() => server.setCardState('1', 'judging')).toThrow('pending->judging'); server.setCardState('1', 'piloting'); server.setCardState('1', 'judging'); server.setCardState('1', 'undecided')
     expect(server.state()).toEqual({ cards: { 1: 'undecided' }, judgmentWritten: false, allDecided: true }); expect(() => server.setCardState('1', 'accepted')).toThrow('undecided->accepted')
   })
@@ -767,7 +806,7 @@ function fixtureDiff(root: string, args: string[]) {
   })
 
   it.each(['main base', 'outside worktrees', 'budget below timeout'])('refuses the %s preflight', async (guard) => {
-    const f = repoFixture(); const options = guard === 'main base' ? { ...f.options, base: 'main' } : guard === 'outside worktrees' ? { ...f.options, worktreesDir: join(tmpdir(), 'outside-waves') } : { ...f.options, maxMinutes: 0.5, pilotTimeout: 60 }
+    const f = repoFixture(); const options = guard === 'main base' ? { ...f.options, base: 'main' } : guard === 'outside worktrees' ? { ...f.options, worktreesDir: join(f.root, '..', 'outside-waves') } : { ...f.options, maxMinutes: 0.5, pilotTimeout: 60 }
     const result = await runOrchestrator(options, f); expect(result.exitCode).toBe(1); expect(result.rows).toHaveLength(0); expect(result.stopReason).toBe(guard === 'main base' ? 'base main is refused' : guard === 'outside worktrees' ? 'worktrees dir is outside repository root' : 'time budget below one pilot timeout')
   })
 
