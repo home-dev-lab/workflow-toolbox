@@ -1,13 +1,15 @@
 import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const roots: string[] = []
+// Captured once from a static acquisition: the static family's holder lives under its own lane directory.
+const STATIC_LOCK_DIR = 'static-lane/lock.d'
 const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'wt-journal-')); roots.push(root); return root }
 const moduleUrl = new URL('../../../../plugin/bin/lib/suite-lock-journal.mjs', import.meta.url).href
 const appendUrl = new URL('../../../../plugin/bin/lib/host/suite-lock-journal-append.mjs', import.meta.url).href
@@ -122,7 +124,8 @@ it('censors dead exclusive and static holders and reclaims their claims', async 
     const { acquireSuiteLock, releaseSuiteLock } = runtime(root)
     const options = { root, static: staticRun, env: { WT_SUITE_LOCK_STATIC_LANE: '1' } }
     const abandoned = await acquireSuiteLock(options)
-    const file = join(abandoned.lockDir, 'holder.json')
+    expect(relative(root, abandoned.lockDir)).toBe(staticRun ? STATIC_LOCK_DIR : 'lock.d')
+    const file = join(root, relative(root, abandoned.lockDir), 'holder.json')
     const holder = JSON.parse(readFileSync(file, 'utf8'))
     writeFileSync(file, JSON.stringify({ ...holder, pid: 9999 }))
     const result = readSuiteLockJournal(root)
