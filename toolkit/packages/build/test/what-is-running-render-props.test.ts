@@ -13,7 +13,8 @@ const FIXTURES = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtur
 const SELFTEST = join(FIXTURES, 'hooks.selftest.mjs')
 const DECLARATIONS_FIXTURE = join(FIXTURES, 'render-props.host.d.ts')
 
-let scratch = ''
+// The private root every case runs under; created when the file is collected, removed after the last case.
+const scratch = mkdtempSync(join(tmpdir(), 'wir-render-props-'))
 let drifted = ''
 
 function runSelftest(filter: string, env: Record<string, string>) {
@@ -40,7 +41,6 @@ function writeDriftedHost(root: string) {
 }
 
 beforeAll(() => {
-  scratch = mkdtempSync(join(tmpdir(), 'wir-render-props-'))
   for (const name of ['home', 'state', 'config', 'plugin-data', 'npm']) mkdirSync(join(scratch, name), { recursive: true })
   drifted = writeDriftedHost(scratch)
 })
