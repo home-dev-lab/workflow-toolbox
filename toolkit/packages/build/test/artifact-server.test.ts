@@ -3033,14 +3033,14 @@ function tailscaleStub(mode: 'present' | 'https' | 'https-path' | 'https-port' |
 describe('owner decision 5: Tailscale access', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   it('parses the URL token from the captured Tailscale Serve header', () => {
     const served = [
-      'https://desktop-test.tail0example.ts.net (tailnet only)',
+      'https://host.tailnet.ts.net (tailnet only)',
       '|-- /          proxy http://127.0.0.1:47375',
       '|-- /artifacts proxy http://127.0.0.1:48375',
     ].join('\n')
 
-    expect(parseTailscaleServeUrl(served, 'desktop-test.tail0example.ts.net', 48375))
-      .toBe('https://desktop-test.tail0example.ts.net/artifacts')
-    expect(parseTailscaleServeUrl('https://% invalid\n|-- / proxy http://127.0.0.1:48375', 'desktop-test.tail0example.ts.net', 48375))
+    expect(parseTailscaleServeUrl(served, 'host.tailnet.ts.net', 48375))
+      .toBe('https://host.tailnet.ts.net/artifacts')
+    expect(parseTailscaleServeUrl('https://% invalid\n|-- / proxy http://127.0.0.1:48375', 'host.tailnet.ts.net', 48375))
       .toBeNull()
   })
 })
