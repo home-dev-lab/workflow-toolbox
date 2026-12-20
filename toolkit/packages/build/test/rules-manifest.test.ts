@@ -28,7 +28,9 @@ function spawnSync(program: string, args: string[], options: { cwd: string }) {
 
 function lifecycleGit(program: string, args: string[], options: { cwd: string }) {
   expect(program).toBe('git')
-  expect(roots.map(root => realpathSync(root))).toContain(realpathSync(options.cwd))
+  // The server may spell the worktree as given or canonical (a symlinked temp dir); both name a fixture root.
+  const spellings = roots.flatMap((root) => [root, realpathSync(root)])
+  expect(spellings).toContain(options.cwd)
   if (JSON.stringify(args) === '["rev-parse","HEAD"]') return '0123456789abcdef0123456789abcdef01234567\n'
   if (JSON.stringify(args) === '["check-ignore","--no-index",".claude/reports/archive"]') return ''
   if (args.includes('ls-files')) return ''
@@ -41,7 +43,7 @@ function lifecycleChild(program: string, args: string[], options: { env: NodeJS.
   const child = new EventEmitter()
   queueMicrotask(() => {
     const process = { argv: [program, ...args], env: options.env, pid: 42,
-      stdout: { write: (text: string) => fs.writeFileSync(options.stdio[1], text) } }
+      stdout: { write: (text: string) => fs.writeSync(options.stdio[1], text) } }
     const hostModule = new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url).href
     const laneHostDir = () => dirname(String(options.env.WT_LANE_SUPERVISION_DIR))
     try { moduleSandbox({ 'node:fs': fs, [hostModule]: { laneHostDir } }, { process }).load(args[0]!); child.emit('close', 0, null) }
@@ -60,9 +62,9 @@ function createLifecycleServer(options: Parameters<typeof nativeLifecycleServer>
   const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host'), WT_LANE_SANDBOX: 'off' },
     pid: 42, execPath: '/fixture/node', platform: globalThis.process.platform, getuid: () => fs.statSync(home).uid, cwd: () => home,
     stdout: { write: () => {} }, stderr: { on: () => {}, write: () => {} } }
-  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, options: BufferEncoding) =>
-    file === '/proc/self/uid_map' ? '0 0 4294967295\n' : fs.readFileSync(file, options) }
-  const sandbox = moduleSandbox({ 'node:fs': adapter, 'node:child_process': { execFileSync: lifecycleGit, spawn: lifecycleChild },
+  // The real fs rooted in the private home; only the user-namespace map (a host fact) is a seam value.
+  const sandbox = moduleSandbox({ 'node:fs': { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, options: BufferEncoding) =>
+    file === '/proc/self/uid_map' ? '0 0 4294967295\n' : fs.readFileSync(file, options) }, 'node:child_process': { execFileSync: lifecycleGit, spawn: lifecycleChild },
     'node:os': { homedir: () => home, tmpdir, userInfo: () => ({ homedir: home }) } },
   { process, Date: Clock, console, setTimeout: (fn: () => void, ms: number) => { instant += ms; queueMicrotask(fn); return 1 }, clearTimeout: () => {} })
   const create = sandbox.load(join(PLUGIN_ROOT, 'bin/lib/sdk-pilot-lifecycle-server.mjs')).createLifecycleServer as typeof nativeLifecycleServer

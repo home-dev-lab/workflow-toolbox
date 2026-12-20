@@ -1,7 +1,7 @@
 import * as fs from 'node:fs'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/entry-module-sandbox.js'
@@ -16,12 +16,20 @@ function run(command: unknown, fields = {}) {
   const process = { env: { CLAUDE_CONFIG_DIR: root, WT_GUARD_JOURNAL_DIR: root, WT_GUARD_JOURNAL_TEST_ORIGIN: '1' }, exitCode: 0,
     cwd: () => root, stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } } }
   const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, ...fields }
-  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => file === 0 ? JSON.stringify(input) : fs.readFileSync(file, encoding),
+  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => file === 0 ? JSON.stringify(input) : fs.readFileSync(insideRoot(root, file), encoding),
     writeSync: (fd: number, text: string) => { if (fd === 1) stdout += text; else stderr += text; return Buffer.byteLength(text) } }
   try {
     moduleSandbox(HOOK, { process, modules: { 'node:fs': adapter, 'node:os': { homedir: () => root, tmpdir } } })
     return result(stdout, stderr, process.exitCode)
   } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+// The hook only reads its stdin descriptor; any named read stays inside the private root and a
+// read elsewhere fails the way Linux refuses one (EACCES), never by reaching the machine's files.
+function insideRoot(root: string, file: fs.PathOrFileDescriptor) {
+  const inside = relative(root, String(file))
+  if (inside.startsWith('..') || isAbsolute(inside)) throw Object.assign(new Error(`EACCES: permission denied, open '${String(file)}'`), { code: 'EACCES' })
+  return join(root, inside)
 }
 
 function result(stdout: string, stderr: string, status: number) {
@@ -36,7 +44,7 @@ function result(stdout: string, stderr: string, status: number) {
 }
 
 it.each([
-  { hook_event_name: 'PostToolUse' }, { tool_name: 'Read' },
+  { hook_event_name: 'PostToolUse' }, { hook_event_name: 'UserPromptSubmit' }, { tool_name: 'Read' }, { tool_name: 'Write' }, { tool_name: 'bash' }, { tool_name: 'Bash ' },
   { tool_input: null }, { tool_input: {} }, { tool_input: { command: 7 } },
 ])('ignores a matching token outside the accepted input shape %j', (fields) => {
   expect(run('echo PIPESTATUS', fields).stdout).toBe('')

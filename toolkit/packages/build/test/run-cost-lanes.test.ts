@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { fileURLToPath } from 'node:url'
@@ -17,8 +18,12 @@ const roots: string[] = []
 let lookupHome: string | undefined
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_800_000_000_000) })
 afterEach(() => vi.useRealTimers())
+function freshHome() {
+  const home = mkdtempSync(join(tmpdir(), 'wt-cost-home-')); roots.push(home)
+  return home
+}
 function computeRunCost(options: object): ReturnType<typeof nativeCompute> {
-  const home = lookupHome ?? mkdtempSync(join(tmpdir(), 'wt-cost-home-')); roots.push(home)
+  const home = lookupHome ?? freshHome()
   const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host') }, platform: globalThis.process.platform, cwd: () => home }
   const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => home, tmpdir, userInfo: () => ({ homedir: home }) },
     'node:child_process': { execFileSync: () => { throw new Error('unexpected process') } },
@@ -30,7 +35,7 @@ function computeRunCost(options: object): ReturnType<typeof nativeCompute> {
 const originalLstat = fs.lstatSync.bind(fs)
 afterEach(() => { vi.restoreAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture() {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-cost-lanes-'))); roots.push(root)
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'wt-cost-lanes-')); roots.push(root)
   const worktree = join(root, 'worktree'); mkdirSync(worktree)
   const laneDir = join(worktree, '.lane'); const hostDir = join(root, 'host')
   mkdirSync(laneDir); mkdirSync(hostDir)
@@ -38,7 +43,7 @@ function fixture() {
   const timeline = { started_at: 1000, ended_at: 2000, phases: lanes.map(lane => ({ phase: lane.phase, round: lane.round, entered_at: 1000, exited_at: 2000 })), lanes }
   const row = (id: string) => ({ id, directory: worktree, model: { providerID: 'openai', id: 'gpt' }, tokens_input: 3, tokens_cache_read: 5, tokens_output: 7, tokens_reasoning: 11, time_created: 1100, time_updated: 1900 })
   const receipt = (round: number, changes = {}) => ({ version: 1, receipt_for: lanes[round - 1]!.usage_file, source: 'opencode session store', directory: worktree, status: 'ok', store_kind: 'private', sessions: [row(`s${round}`)], ...changes })
-  const save = (round: number, changes = {}, dir = hostDir) => writeFileSync(join(dir, lanes[round - 1]!.usage_file), JSON.stringify(receipt(round, changes)))
+  const save = (round: number, changes?: object, dir?: string) => writeFileSync(join(dir ?? hostDir, lanes[round - 1]!.usage_file), JSON.stringify(receipt(round, changes)))
   writeFileSync(join(laneDir, 'route.json'), JSON.stringify({ route: 'FULL' }))
   writeFileSync(join(laneDir, 'summary.json'), JSON.stringify({ completed: true, served_model: 'claude-pilot' }))
   writeFileSync(join(laneDir, 'usage.json'), JSON.stringify({ messages: [{ model: 'claude-pilot', arrived_at: 1500, input: 13, cache_read: 17, output: 19 }], result_totals: { input: 13, cache_read: 17, output: 19 } }))
@@ -70,7 +75,7 @@ function windowsFixture() {
   const original = fs.realpathSync.native.bind(fs.realpathSync)
   vi.spyOn(fs.realpathSync, 'native').mockImplementation(((name: fs.PathLike) => String(name) === f.worktree ? canonical : original(name)) as typeof fs.realpathSync.native)
   const launch = (round: number) => f.launch(round, canonical, { realpath: canonical, spellings: [canonical] })
-  const saveLaunch = (round: number) => writeFileSync(join(f.hostDir, `${f.lanes[round - 1]!.usage_file}.launch.json`), JSON.stringify(launch(round)))
+  const saveLaunch = (round: number, changes = {}) => writeFileSync(join(f.hostDir, `${f.lanes[round - 1]!.usage_file}.launch.json`), JSON.stringify({ ...launch(round), ...changes }))
   const row = (id: string, directory = 'C:/repo/A') => ({ ...f.row(id), directory, tokens_cache_write: 0 })
   const save = (round: number, sessions = [row(`s${round}`)], changes = {}) => f.save(round, { directory: canonical, store_kind: 'shared', sessions, launch: launch(round), ...changes })
   const compute = (options = {}) => f.compute({ platform: 'win32', ...options })
@@ -126,7 +131,7 @@ it.each([
   Object.assign(f.lanes[0]!, { launch_evidence: true, ...(unfinished ? { ended_at: null, state: 'running' } : {}) })
   Object.assign(f.lanes[1]!, { started_at: 3000, ended_at: 4000 })
   Object.assign(f.timeline.phases[1]!, { entered_at: 3000, exited_at: 4000 }); f.timeline.ended_at = 4000; f.persist()
-  writeFileSync(join(f.hostDir, `${f.lanes[1]!.usage_file}.launch.json`), JSON.stringify({ ...f.launch(2), recorded_at: 3050 }))
+  f.saveLaunch(2, { recorded_at: 3050 })
   const cost = f.compute({ sessions: [{ ...f.row('blocked'), time_created: start, time_updated: end }] })
   expect(cost.families.openai?.input ?? 0).toBe(0)
   expect(cost.unknown.join(' ')).toContain('overlaps lane window')
@@ -662,11 +667,20 @@ it('K11 refuses a dangling directory link as worktree identity', () => {
   expect(cost.coverage.lanes.missing[0].reason).toBe('worktree identity unavailable')
 })
 
+// A host directory under an explicit state root: the first 32 hex digits of the SHA-256 of the canonical worktree
+// path, lowercased on case-insensitive hosts. The fixture worktree is canonical (its tmpdir is resolved before mkdtemp).
+function expectedHostDir(stateRoot: string, worktree: string) {
+  const key = ['win32', 'darwin'].includes(process.platform) ? worktree.toLowerCase() : worktree
+  return join(stateRoot, createHash('sha256').update(key).digest('hex').slice(0, 32))
+}
+
 it.each([false, true])('K12 binds production host lookup to timeline identity: retargeted=%s', retargeted => {
   const f = fixture(); Object.assign(f.timeline, { worktree_realpath: f.worktree }); f.persist()
   lookupHome = f.hostDir
   try {
-    const productionHost = laneHostDir(f.worktree, { home: f.hostDir, env: { WT_LANE_HOST_STATE: join(f.hostDir, 'host') }, platform: process.platform, insideSandbox: false }); mkdirSync(productionHost, { recursive: true }); roots.push(productionHost)
+    const productionHost = expectedHostDir(join(f.hostDir, 'host'), f.worktree)
+    expect(laneHostDir(f.worktree, { home: f.hostDir, env: { WT_LANE_HOST_STATE: join(f.hostDir, 'host') }, platform: process.platform, insideSandbox: false })).toBe(productionHost)
+    mkdirSync(productionHost, { recursive: true }); roots.push(productionHost)
     f.save(1, {}, productionHost); f.save(2, {}, productionHost)
     const alias = join(f.hostDir, 'alias'); symlinkSync(retargeted ? f.hostDir : f.worktree, alias, 'junction')
     const query = vi.fn(() => JSON.stringify([{ ...f.row('new-target'), directory: f.hostDir }]))

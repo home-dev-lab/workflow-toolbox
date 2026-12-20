@@ -51,18 +51,18 @@ const fixtureToken = (key: string | null) => key && key !== 'login' ? 'fixture-t
  * 'during-cache-read': the login changes while the cache file read is awaited.
  * 'after-cache-check': the login changes right after the first identity read that follows that cache read.
  */
-function identityAdapters(root: string, identitySwitch?: IdentitySwitch) {
+function identityAdapters(root: string, io: { readFileSync: typeof readFileSync }, identitySwitch?: IdentitySwitch) {
   let armed = false, switched = false
   const identity = join(root, '.claude.json'), cache = join(root, '.quota-cache.json')
   const switchIdentity = () => { switched = true; writeIdentity(root, identitySwitch!.uuid) }
   return {
     readFileSync: ((file, ...args) => {
-      const result = readFileSync(file, ...args)
+      const result = io.readFileSync(file, ...args)
       if (armed && file === identity) { armed = false; switchIdentity() }
       return result
     }) as typeof readFileSync,
     readFile: ((file: string, encoding: BufferEncoding) => {
-      const result = readFileSync(file, encoding)
+      const result = io.readFileSync(file, encoding)
       if (identitySwitch && file === cache && !switched) {
         if (identitySwitch.when === 'during-cache-read') switchIdentity()
         else armed = true
@@ -110,7 +110,7 @@ function runSequence(payloads: Array<Record<string, unknown>>, options: RunOptio
   if (options.fingerprint) writeIdentity(root, 'uuid-fixture')
   let count = 0, cycle = 0
   const instant = { value: QUOTA_NOW }
-  const adapter = identityAdapters(root, options.identitySwitch)
+  const adapter = identityAdapters(root, { readFileSync }, options.identitySwitch)
   const res = quotaCli('wt-quota-watch.mjs', {
     home: root, args: ['--poll', String(options.poll ?? 5), '--timeout', '3'], now: () => instant.value,
     probe: (env) => {
@@ -118,10 +118,9 @@ function runSequence(payloads: Array<Record<string, unknown>>, options: RunOptio
       if (__uuid) writeIdentity(root, String(__uuid))
       return { configDir: env.CLAUDE_CONFIG_DIR, ...identity, ...payload }
     },
-    fs: { readFileSync: adapter.readFileSync, appendFileSync: (...args) => {
-      appendFileSync(...args)
-      if (args[0] === join(root, 'sleeps')) stepAtBoundary(root, accountKey, options.steps?.[cycle++] ?? {}, instant)
-    } },
+    fs: { readFileSync: adapter.readFileSync, appendFileSync: afterAppend(appendFileSync, (file) => {
+      if (file === join(root, 'sleeps')) stepAtBoundary(root, accountKey, options.steps?.[cycle++] ?? {}, instant)
+    }) },
     promises: { readFile: adapter.readFile as never },
     source: (file, source) => file === WATCH && options.instrument ? instrumentedWatcher(source) : source,
     env: {
@@ -138,6 +137,11 @@ function runSequence(payloads: Array<Record<string, unknown>>, options: RunOptio
   })
   const sleeps = existsSync(join(root, 'sleeps')) ? readFileSync(join(root, 'sleeps'), 'utf8').trim().split('\n').filter(Boolean).map(Number) : []
   return { stdout: res.stdout, status: res.status, count, root, sleeps }
+}
+
+/** Forward every append to the injected one (the real one here), then run `after` with the file it appended to. */
+function afterAppend(append: typeof appendFileSync, after: (file: unknown) => void): typeof appendFileSync {
+  return (...args) => { append(...args); after(args[0]) }
 }
 
 const armedLine = (stdout: string) => stdout.split('\n').find((line) => line.startsWith('QUOTA WATCH ARMED')) ?? ''

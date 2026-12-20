@@ -33,7 +33,7 @@ export function privateJournal() {
     fs.mkdirSync(path.join(project, '.claude'), { recursive: true })
     fs.writeFileSync(path.join(project, '.claude/planka.json'), JSON.stringify({ boardId: 'board', baseUrl: 'https://boards.example.test' }))
   }
-  return { root, project, env, api, commands, io, runtime, cli, board, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
+  return { root, project, env, api, commands, io, runtime, cli, board, files: fs, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
 }
 
 function journalClock(read: () => number) {

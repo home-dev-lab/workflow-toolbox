@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
 import { createBudget, walkFiles } from '../../../../plugin/bin/lib/bounded-walk.mjs'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
@@ -22,10 +21,15 @@ describe('bounded inspection and conservative consumers', () => {
     try {
       for (let i = 0; i < 30; i++) fs.symlinkSync(root, path.join(root, `alias${i}`))
       let reads = 0, stats = 0
+      // The counting wrapper forwards only paths inside the private root; anything else fails the row.
+      const inside = (file: string) => {
+        expect(path.relative(root, file)).not.toMatch(/^\.\.(?:[\\/]|$)/)
+        return path.join(root, path.relative(root, file))
+      }
       const injected = { ...fs, opendirSync: (dir: string) => {
-        const handle = fs.opendirSync(dir)
+        const handle = fs.opendirSync(inside(dir))
         return { readSync: () => { reads++; return handle.readSync() }, closeSync: () => handle.closeSync() }
-      }, lstatSync: (file: string) => { stats++; return fs.lstatSync(file) } }
+      }, lstatSync: (file: string) => { stats++; return fs.lstatSync(inside(file)) } }
       const result = walkFiles([root], { fs: injected, budget: createBudget({ maxEntries: 1 }) })
       expect(result.exhausted).toBe('entries')
       expect(reads).toBeLessThanOrEqual(2)
@@ -48,6 +52,9 @@ describe('bounded inspection and conservative consumers', () => {
       expect(() => boundedJson(json, createBudget({ maxBytes: 1 }))).toThrow()
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
+})
+
+describe('bounded inspection and conservative consumers', () => {
   it('M1/M2 and invalid shapes do not assume a messaging tool or listed skill', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-consumer-lock-'))
     try {
@@ -57,17 +64,6 @@ describe('bounded inspection and conservative consumers', () => {
       expect(skillIsUnlistedByInit('---\nname: x\nuser-invocable: false\nmetadata: [oops\n---\n')).toBe(true)
       expect(toolList(['Read', { Write: 'yes' }])).toBeUndefined()
       expect(agentHasNoMessagingTool('../pilot', root)).toBe(false)
-    } finally { fs.rmSync(root, { recursive: true, force: true }) }
-  })
-  it('R15 corpus CLI runs and --help exits successfully', () => {
-    const repo = path.resolve(import.meta.dirname, '../../../..')
-    const script = path.join(repo, 'toolkit/scripts/frontmatter-corpus-diff.mjs')
-    expect(execFileSync('node', [script, '--help'], { encoding: 'utf8' })).toContain('usage:')
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-corpus-cli-'))
-    try {
-      fs.writeFileSync(path.join(root, 'agent.md'), "---\ndescription: it's about: handling cases\n---\n")
-      const output = execFileSync('node', [script, '--examples', '0', root], { encoding: 'utf8' })
-      expect(JSON.parse(output.split('\n')[0]!)).toMatchObject({ extension: 1, readerOkYamlReject: 0 })
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 })

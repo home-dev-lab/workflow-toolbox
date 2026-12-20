@@ -1,10 +1,10 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { privateJournal as journalFixture } from './helpers/private-journal.js'
 // Real filesystem semantics are exercised only inside the shared per-case private directory.
 let current: ReturnType<typeof journalFixture>
 const api = new Proxy({} as ReturnType<typeof journalFixture>['api'], { get: (_target, key) => current.api[key] })
+const filesystem = new Proxy({} as ReturnType<typeof journalFixture>['files'], { get: (_target, key) => Reflect.get(current.files, key) })
 
 type Row = { ts?: string; fileDay?: string; subject?: string; kind?: string; text?: string }
 const fixtures: ReturnType<typeof journalFixture>[] = []
@@ -28,10 +28,10 @@ function seed(f: ReturnType<typeof fixture>, rows: Row[]) {
     files.set(day, [...(files.get(day) || []), JSON.stringify({ ...line, hash: prev })])
   }
   for (const root of [ctx.store, ctx.archive]) {
-    mkdirSync(join(root, 'days'), { recursive: true })
-    for (const [day, lines] of files) writeFileSync(join(root, 'days', `${day}.ndjson`), `${lines.join('\n')}\n`)
+    filesystem.mkdirSync(join(root, 'days'), { recursive: true })
+    for (const [day, lines] of files) filesystem.writeFileSync(join(root, 'days', `${day}.ndjson`), `${lines.join('\n')}\n`)
   }
-  writeFileSync(join(ctx.store, 'head.json'), JSON.stringify({ day: [...files.keys()].at(-1), hash: prev, count: rows.length }))
+  filesystem.writeFileSync(join(ctx.store, 'head.json'), JSON.stringify({ day: [...files.keys()].at(-1), hash: prev, count: rows.length }))
   return ctx
 }
 function detailed(digest: string) { return digest.split('\n').filter((line) => /^Work journal \d/.test(line)).map((line) => line.slice(13)) }
@@ -66,14 +66,14 @@ it('worked days: details D-5 and D-2, not calendar yesterday or empty today', ()
 it('weekend: details Friday and Monday across an empty Sunday boundary', () => {
   const f = fixture('2026-06-01T12:00:00Z')
   const ctx = seed(f, [row('2026-05-29'), row('2026-06-01')])
-  for (const root of [ctx.store, ctx.archive]) writeFileSync(join(root, 'days', '2026-05-31.ndjson'), '')
+  for (const root of [ctx.store, ctx.archive]) filesystem.writeFileSync(join(root, 'days', '2026-05-31.ndjson'), '')
   expect(detailed(api.digestJournal(ctx))).toEqual(['2026-05-29', '2026-06-01'])
 })
 
 it('idle: retains two worked days older than the fourteen-day window', () => {
   const f = fixture()
   const ctx = seed(f, [row('2026-05-12'), row('2026-05-13')])
-  writeFileSync(join(ctx.store, 'days', '2026-06-02.ndjson'), '')
+  filesystem.writeFileSync(join(ctx.store, 'days', '2026-06-02.ndjson'), '')
   const digest: string = api.digestJournal(ctx)
   expect(detailed(digest)).toEqual(['2026-05-12', '2026-05-13'])
   expect(condensed(digest)).toEqual([])
@@ -156,7 +156,7 @@ it('refusal: rejects a forged line inside the selected window', () => {
   const f = fixture()
   const ctx = seed(f, windowRows())
   const file = join(ctx.store, 'days', '2026-05-20.ndjson')
-  writeFileSync(file, readFileSync(file, 'utf8').replace('Change', 'Forged'))
+  filesystem.writeFileSync(file, filesystem.readFileSync(file, 'utf8').replace('Change', 'Forged'))
   expect(() => api.digestJournal(ctx)).toThrow('digest refused: live chain broken')
 })
 
@@ -164,7 +164,7 @@ it('anchored read: old corruption outside the selected contiguous range leaves d
   const f = fixture()
   const ctx = seed(f, [row('2026-05-01'), ...windowRows()])
   const before = api.digestJournal(ctx)
-  writeFileSync(join(ctx.store, 'days', '2026-05-01.ndjson'), 'corrupted\n')
+  filesystem.writeFileSync(join(ctx.store, 'days', '2026-05-01.ndjson'), 'corrupted\n')
   expect(api.digestJournal(ctx)).toBe(before)
   expect(api.verifyJournal(ctx).ok).toBe(false)
 })
@@ -185,12 +185,12 @@ it('folding: combines short and full card subjects, displays longest id without 
   const f = fixture()
   const ctx = seed(f, [row('2026-06-02', { subject: 'card:1234567890' }), row('2026-06-02', { subject: 'card:1234567890123456789', kind: 'done' }), row('2026-06-02', { subject: 'card:1234567891' })])
   const file = join(ctx.store, 'days', '2026-06-02.ndjson')
-  const before = readFileSync(file)
+  const before = filesystem.readFileSync(file)
   const digest = api.digestJournal(ctx)
   expect(digest).toContain('card:1234567890123456789 — 2 acts')
   expect(digest).not.toContain('card:1234567890 — ')
   expect(digest).toContain('card:1234567891 — 1 acts')
-  expect(readFileSync(file)).toEqual(before)
+  expect(filesystem.readFileSync(file)).toEqual(before)
 })
 
 it('folding: never merges two different full card ids that share their first ten digits', () => {
@@ -244,7 +244,7 @@ it('drop order: oldest condensed days, then the older detail day, then the newer
 it('CLI digest: still prints the warning and the digest when verification itself throws', () => {
   const f = fixture()
   const ctx = seed(f, [row('2026-06-02')])
-  writeFileSync(join(ctx.store, 'head.json'), '{')
+  filesystem.writeFileSync(join(ctx.store, 'head.json'), '{')
   const result = f.cli(['digest'])
   expect(result.status).toBe(0)
   expect(result.stdout).toMatch(/^LOUD: work journal: journal did not verify; run wt-work-journal\.mjs verify\nWork journal — detail /)
@@ -253,7 +253,7 @@ it('CLI digest: still prints the warning and the digest when verification itself
 it('CLI digest: prepends a LOUD verification line even when the selected live chain is intact', () => {
   const f = fixture()
   const ctx = seed(f, [row('2026-06-02')])
-  writeFileSync(join(ctx.store, 'head.json'), '{}')
+  filesystem.writeFileSync(join(ctx.store, 'head.json'), '{}')
   const result = f.cli(['digest'])
   expect(result.stdout).toMatch(/^LOUD: work journal: journal did not verify; run wt-work-journal\.mjs verify\nWork journal — detail /)
 })
@@ -262,7 +262,7 @@ it('CLI digest: warns before refusing a broken live chain', () => {
   const f = fixture()
   const ctx = seed(f, [row('2026-06-02')])
   const file = join(ctx.store, 'days', '2026-06-02.ndjson')
-  writeFileSync(file, readFileSync(file, 'utf8').replace('Change', 'Forged'))
+  filesystem.writeFileSync(file, filesystem.readFileSync(file, 'utf8').replace('Change', 'Forged'))
   const result = f.cli(['digest'])
   expect(result.status).toBe(1)
   expect(result.stdout).toMatch(/^LOUD: work journal: journal did not verify;/)
@@ -270,14 +270,15 @@ it('CLI digest: warns before refusing a broken live chain', () => {
 })
 
 it('empty journal: has one explicit no-acts line', () => {
-  expect(api.digestJournal(context(fixture()))).toBe('Work journal: no acts recorded yet.')
+  const f = fixture()
+  expect(api.digestJournal(context(f))).toBe('Work journal: no acts recorded yet.')
 })
 
 it('reads a seeded day using the default budget without changing either private copy', () => {
   const f = fixture()
   const ctx = seed(f, [row('2026-06-02', { text: 'Private fixture detail' })])
   const files = [ctx.store, ctx.archive].map((root) => join(root, 'days', '2026-06-02.ndjson'))
-  const before = files.map((file) => readFileSync(file))
+  const before = files.map((file) => filesystem.readFileSync(file))
   expect(api.digestJournal(ctx)).toBe('Work journal — detail 2026-06-02; earlier days of the last 14 condensed (full day: wt-work-journal.mjs show --date YYYY-MM-DD)\nWork journal 2026-06-02\nfeature — 1 acts (commit), last 12:00 Private fixture detail')
-  expect(files.map((file) => readFileSync(file))).toEqual(before)
+  expect(files.map((file) => filesystem.readFileSync(file))).toEqual(before)
 })

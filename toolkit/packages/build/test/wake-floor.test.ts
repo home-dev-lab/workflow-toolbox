@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { readFileSync as readCommittedFile } from 'node:fs'
 import * as realFs from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { wakeFloorFixture } from './helpers/wake-floor-fixture.js'
@@ -19,7 +19,14 @@ const home = mkdtempSync(join(tmpdir(), 'wake-floor-home-'))
 afterAll(() => rmSync(home, { recursive: true, force: true }))
 const sealedPluginCliEnv = (_root: string, env: NodeJS.ProcessEnv = {}) => ({ HOME: home, PATH: '/fixture/bin', ...env })
 const children: { kill: () => void }[] = []
-const laneHostDir = (worktree: string) => nativeLaneHostDir(worktree, { home, platform: 'linux', insideSandbox: false, env: {} })
+// The production host directory must sit at the documented place under the test's temp home; the test then
+// writes only through the path it builds from that home.
+function laneHostDir(worktree: string) {
+  const stateRoot = join(home, '.local', 'state', 'wt-lane-host')
+  const name = relative(stateRoot, nativeLaneHostDir(worktree, { home, platform: 'linux', insideSandbox: false, env: {} }))
+  expect(name).toMatch(/^[0-9a-f]{32}$/)
+  return join(stateRoot, name)
+}
 function spawnSync(command: string, args: string[], options?: unknown) {
   if (command === 'git') {
     const project = args[1]!, worktree = args.at(-1)!

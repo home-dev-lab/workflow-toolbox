@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as realFs from 'node:fs'
@@ -17,7 +17,9 @@ interface Plan {
   readable: string[]
   unreadable: (paths: string[][], options?: Record<string, unknown>) => Array<{ path: string }>
 }
-const scripted = { error: false }
+// Git discovery is scripted per directory: `git rev-parse --git-dir --git-common-dir` answers only for a directory the
+// test registered, with the two directories it registered; any other directory is "not a git repository".
+const scripted = { error: false, repositories: new Map<string, { gitdir: string, common: string }>() }
 const spawnSync = (bin: string, args: string[], options: { env: Record<string, string>, encoding: string, timeout: number, maxBuffer: number }) => {
   expect(bin.endsWith('/git')).toBe(true)
   expect(args.slice(0, 1)).toEqual(['-C'])
@@ -25,13 +27,11 @@ const spawnSync = (bin: string, args: string[], options: { env: Record<string, s
   expect(options).toMatchObject({ encoding: 'utf8', timeout: 10000, maxBuffer: 65536, env: { LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } })
   expect(Object.keys(options.env).filter(key => key.startsWith('GIT_')).sort()).toEqual(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'])
   if (scripted.error) return { error: new Error('synthetic git unavailable') }
-  const directory = args[1]!, pointer = join(directory, '.git')
+  const directory = args[1]!
   expect(roots.some(root => directory.startsWith(`${root}/`))).toBe(true)
-  if (!existsSync(pointer)) return { status: 128, stderr: 'fatal: not a git repository' }
-  const linked = statSync(pointer).isFile()
-  const gitdir = linked ? readFileSync(pointer, 'utf8').slice(8).trim() : pointer
-  const common = linked ? join(directory, '../repo/.git') : pointer
-  return { status: 0, stdout: `${gitdir}\n${common}\n`, stderr: '' }
+  const repository = scripted.repositories.get(directory)
+  if (!repository) return { status: 128, stderr: 'fatal: not a git repository' }
+  return { status: 0, stdout: `${repository.gitdir}\n${repository.common}\n`, stderr: '' }
 }
 const roots: string[] = []
 const fixtureProcess = { env: { PATH: '' }, execPath: '/fixture/node', platform: 'linux', pid: 42 }
@@ -48,11 +48,10 @@ const isolated = moduleSandbox({ 'node:fs': realFs,
 const { resolveLaneSandbox } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-sandbox.mjs', import.meta.url))) as {
   resolveLaneSandbox: (options: Record<string, unknown>) => Plan
 }
-afterEach(() => { scripted.error = false; for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
-// Git discovery is scripted; mount-plan fixtures use only this test's temporary tree.
+afterEach(() => { scripted.error = false; scripted.repositories.clear(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function fixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'review-tree-')))
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'review-tree-'))
   roots.push(root)
   const repo = join(root, 'repo'); mkdirSync(repo)
   const home = join(root, 'home'); mkdirSync(home)
@@ -61,29 +60,41 @@ function fixture() {
   fixtureProcess.env.PATH = join(root, 'tools/bin')
   return { root, repo, home }
 }
-function plan(f: ReturnType<typeof fixture>, cwd = f.repo, extra = {}) {
-  const fs = {
-    exists: (file: string) => existsSync(file),
-    realpath: (file: string) => { try { return realpathSync(file) } catch { return null } },
-    isFile: (file: string) => { try { return statSync(file).isFile() } catch { return false } },
-    isExecutable: (file: string) => { try { realFs.accessSync(file, realFs.constants.X_OK); return true } catch { return false } },
-    isDir: (file: string) => { try { return statSync(file).isDirectory() } catch { return false } },
-    readText: (file: string) => { try { return file.startsWith(f.root) ? readFileSync(file, 'utf8') : null } catch { return null } },
-    ensureDir: (directory: string) => { mkdirSync(directory, { recursive: true }) },
-    ensureFile: (file: string) => { mkdirSync(join(file, '..'), { recursive: true }); if (!existsSync(file)) writeFileSync(file, '') },
-    copy: (from: string, to: string) => { try { mkdirSync(join(to, '..'), { recursive: true }); realFs.copyFileSync(from, to) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error } },
-    identity: (file: string) => { const info = statSync(file); return `${info.dev}:${info.ino}` },
+// The sandbox's file-system adapter over an explicitly injected file system: the test hands it the real node:fs,
+// rooted in this test's private temporary tree. A path outside that tree answers as absent (ENOENT), as readText
+// always did, so the plan never depends on the runner's own system files (/etc, /usr, /lib, ...).
+const absent = (file: string) => Object.assign(new Error(`ENOENT: no such file or directory, '${file}'`), { code: 'ENOENT' })
+function sandboxFs(io: typeof realFs, root: string) {
+  const own = (file: string) => { if (file !== root && !file.startsWith(`${root}/`)) throw absent(file); return file }
+  return {
+    exists: (file: string) => { try { return io.existsSync(own(file)) } catch { return false } },
+    realpath: (file: string) => { try { return io.realpathSync(own(file)) } catch { return null } },
+    isFile: (file: string) => { try { return io.statSync(own(file)).isFile() } catch { return false } },
+    isExecutable: (file: string) => { try { io.accessSync(own(file), io.constants.X_OK); return true } catch { return false } },
+    isDir: (file: string) => { try { return io.statSync(own(file)).isDirectory() } catch { return false } },
+    readText: (file: string) => { try { return io.readFileSync(own(file), 'utf8') } catch { return null } },
+    ensureDir: (directory: string) => { io.mkdirSync(directory, { recursive: true }) },
+    ensureFile: (file: string) => { io.mkdirSync(join(file, '..'), { recursive: true }); if (!io.existsSync(file)) io.writeFileSync(file, '') },
+    copy: (from: string, to: string) => { try { io.mkdirSync(join(to, '..'), { recursive: true }); io.copyFileSync(own(from), to) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error } },
+    identity: (file: string) => { const info = io.statSync(own(file)); return `${info.dev}:${info.ino}` },
   }
+}
+// The broker launch creates the socket file it was given, through the same injected file system.
+function brokerSpawn(io: typeof realFs) {
+  return (_command: string, args: string[]) => { io.writeFileSync(args[args.indexOf('--socket') + 1]!, ''); return { kill: () => {}, once: () => {} } }
+}
+function plan(f: ReturnType<typeof fixture>, cwd = f.repo, extra = {}) {
   return resolveLaneSandbox({ profile: 'opencode', bin: join(f.root, 'tools/bin/node'), execPath: join(f.root, 'tools/bin/node'), cwd, readonlyCwd: true, hideGitHistory: true,
     platform: 'linux', bwrap: join(f.root, 'tools/bin/bwrap'), socat: null, probe: () => ({ ok: true }),
-    fs,
+    fs: sandboxFs(realFs, f.root),
     env: { HOME: f.home, PATH: join(f.root, 'tools/bin') }, optionEnv: {}, runtimeParent: f.root,
-    spawnFn: (_command: string, args: string[]) => { writeFileSync(args[args.indexOf('--socket') + 1]!, ''); return { kill: () => {}, once: () => {} } }, ...extra })
+    spawnFn: brokerSpawn(realFs), ...extra })
 }
 function initialize(f: ReturnType<typeof fixture>) {
   mkdirSync(join(f.repo, '.git/objects'), { recursive: true })
   const object = join(f.repo, '.git/objects/placeholder')
   writeFileSync(object, 'placeholder history')
+  scripted.repositories.set(f.repo, { gitdir: join(f.repo, '.git'), common: join(f.repo, '.git') })
   return object
 }
 function masked(p: Pick<Plan, 'wrap'>, target: string) {
@@ -106,6 +117,7 @@ it.skipIf(process.platform !== 'linux')('holds back both Git-resolved linked-wor
   const worktree = join(f.root, 'linked'); mkdirSync(worktree)
   const gitdir = join(f.repo, '.git/worktrees/linked'); mkdirSync(gitdir, { recursive: true })
   writeFileSync(join(worktree, '.git'), `gitdir: ${gitdir}\n`)
+  scripted.repositories.set(worktree, { gitdir, common: join(f.repo, '.git') })
   const p = plan(f, worktree)
   try {
     expect(p.withheldPaths).toEqual(expect.arrayContaining([gitdir, join(f.repo, '.git'), join(worktree, '.git')]))

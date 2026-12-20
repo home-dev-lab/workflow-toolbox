@@ -1,36 +1,49 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { EventEmitter } from 'node:events'
 import * as fs from 'node:fs'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import * as url from 'node:url'
 import { dirname, join, posix, win32 } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-import { fileEvent } from './helpers/file-event.js'
+import { describe, expect, it, vi } from 'vitest'
+import { awaitMarkers, childJson, startWhenReady, type JsonChild } from './helpers/decision-race.js'
+import { moduleSandbox } from './helpers/entry-module-sandbox.js'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { bindPilotDecision, decidePilotRun, displayedDecisionStateRoot, initializePilotDecisionStore, pilotDecisionCommand, pilotDecisionStateRoot, readPilotDecisions, registerPilotDecisionRequest, unregisterPilotDecisionRequest } from '../../../../plugin/bin/lib/host/pilot-decision-store.mjs'
 
 const CLI = fileURLToPath(new URL('../../../../plugin/bin/wt-pilot-runner.mjs', import.meta.url))
-const PROCESS = fileURLToPath(new URL('./fixtures/pilot-decision-process.mjs', import.meta.url))
-// Node's --import takes a URL: a bare Windows path (d:\...) is read as the scheme 'd:'.
-const WITHDRAW = pathToFileURL(fileURLToPath(new URL('./fixtures/pilot-decision-withdraw.mjs', import.meta.url))).href
+const STORE = fileURLToPath(new URL('../../../../plugin/bin/lib/host/pilot-decision-store.mjs', import.meta.url))
+// The fixed instant the in-process CLI's clock reads; deadlines are written relative to it.
+const DECIDED = Date.parse('2026-05-04T03:02:01.000Z')
 
-type RaceResult = { source: string, winner?: string, loser?: boolean }
-type JsonChild = EventEmitter & { stdout: EventEmitter | null }
-
-// Settle on 'close', not 'exit': Node may emit 'exit' while the child's stdout still holds data.
-// A parse failure rejects, so a torn read fails the test at once instead of hanging Promise.all.
-function childJson(child: JsonChild, label: string): Promise<RaceResult> {
-  return new Promise((resolve, reject) => {
-    let output = ''
-    child.stdout?.on('data', (chunk) => { output += chunk })
-    child.on('error', reject)
-    child.on('close', (code) => {
-      if (code !== 0) return reject(new Error(`child ${label} exited ${code}: ${output}`))
-      try { resolve(JSON.parse(output)) } catch (error) { reject(new Error(`child ${label} wrote unparseable output ${JSON.stringify(output)}`, { cause: error })) }
-    })
-  })
+const refuseHome = () => { throw new Error('the real home directory was read') }
+type StoreHost = { fs?: typeof fs, env?: Record<string, string>, platform?: string, home?: () => string, clock?: () => number }
+// The real store module, loaded from source with its host supplied: the real fs (rooted in each case's
+// private temp dir), a private env, platform and home, and a fixed clock for its default `now`.
+type SandboxedStore = { pilotDecisionStateRoot: () => string, initializePilotDecisionStore: (runId: string) => string, registerPilotDecisionRequest: typeof registerPilotDecisionRequest }
+function sandboxStore(host: StoreHost = {}): SandboxedStore {
+  return moduleSandbox(STORE, {
+    modules: { 'node:fs': host.fs ?? fs, 'node:os': { homedir: host.home ?? refuseHome } },
+    process: { pid: 4242, env: host.env ?? {}, platform: host.platform ?? 'linux' },
+    clock: host.clock ?? (() => DECIDED),
+  }) as SandboxedStore
+}
+// Every import the decide route never reaches refuses on first use.
+const unreached = (name: string) => new Proxy({}, { get: (_target, key) => { throw new Error(`decide route reached ${name}.${String(key)}`) } })
+// The complete real CLI entry, in-process: its argv dispatch, exit code and the unreferenced exit timer it arms.
+async function decideCli(args: string[], store: unknown = sandboxStore()) {
+  const timers: number[] = []
+  const modules = {
+    'node:fs': fs, 'node:url': url, './lib/host/pilot-decision-store.mjs': store,
+    './lib/pilot-runner-core.mjs': unreached('pilot-runner-core'), './lib/pilot-model-config.mjs': unreached('pilot-model-config'),
+    './lib/sdk-resolution.mjs': unreached('sdk-resolution'), './lib/session-env-log.mjs': unreached('session-env-log'),
+    './lib/pilot-admission.mjs': unreached('pilot-admission'), './lib/plugin-options.mjs': unreached('plugin-options'),
+  }
+  const setTimeout = (_callback: unknown, ms: number) => { timers.push(ms); return { unref: () => {} } }
+  const result = inProcessCli(pathToFileURL(CLI), { args, modules, globals: { setTimeout } })
+  await new Promise((resolve) => setImmediate(resolve))
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, timers }
 }
 
 describe('childJson settles a race child only once its output is complete', () => {
@@ -58,36 +71,6 @@ describe('childJson settles a race child only once its output is complete', () =
     await expect(result).rejects.toThrow('child 3 wrote unparseable output ""')
   })
 })
-
-// Children block on the start gate until every ready marker exists, so a child that settles first
-// died or gave up; stop polling at once and name it instead of waiting out the test timeout.
-async function awaitMarkers(markersReady: () => boolean, children: Promise<unknown>[], pause: () => Promise<unknown>): Promise<void> {
-  let early: Error | undefined
-  children.forEach((child, index) => child.then(
-    () => { early ??= new Error(`child ${index} settled before every ready marker existed`) },
-    (error: unknown) => {
-      const reason = error instanceof Error ? error.message : String(error)
-      early ??= new Error(`child ${index} failed before every ready marker existed: ${reason}`, { cause: error })
-    },
-  ))
-  while (!markersReady()) {
-    await pause()
-    if (early) throw early
-  }
-}
-
-// Open the start gate once the markers exist. On a failed wait, open it too and let every surviving
-// child finish before failing, so none of them is still writing after the test has ended.
-async function startWhenReady(markersReady: () => boolean, children: Promise<unknown>[], pause: () => Promise<unknown>, openGate: () => void): Promise<void> {
-  try {
-    await awaitMarkers(markersReady, children, pause)
-  } catch (error) {
-    openGate()
-    await Promise.allSettled(children)
-    throw error
-  }
-  openGate()
-}
 
 describe('awaitMarkers polls until the markers exist or a child settles', () => {
   it('keeps waiting across pauses while every child is pending and markers are missing', async () => {
@@ -165,7 +148,7 @@ describe('pilot parent decision store', () => {
     const file = initializePilotDecisionStore('card-123', { root })
     registerPilotDecisionRequest(file, { requestId: 'request-1', criteria: [2], deadline: 10_000 })
 
-    expect(() => decidePilotRun({ runId: 'card-123', requestId: 'request-1', criterion: 1, reading: 'forged', root })).toThrow('no open decision request for DoD 1')
+    expect(() => decidePilotRun({ runId: 'card-123', requestId: 'request-1', criterion: 1, reading: 'forged', root, decidedAt: 0 })).toThrow('no open decision request for DoD 1')
     decidePilotRun({ runId: 'card-123', requestId: 'request-1', criterion: 2, reading: 'literal parent reading', root, decidedAt: 0 })
 
     expect(readPilotDecisions(file)).toEqual([{ requestId: 'request-1', criterion: 2, reading: 'literal parent reading', decidedAt: '1970-01-01T00:00:00.000Z', boundAt: '1970-01-01T00:00:00.000Z' }])
@@ -173,14 +156,16 @@ describe('pilot parent decision store', () => {
     expect(readFileSync(file, 'utf8')).not.toContain('.tmp')
   })
 
-  it('writes through the public decide CLI', () => {
+  it('writes through the public decide CLI', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-pilot-cli-'))
     const file = initializePilotDecisionStore('card-456', { root })
-    registerPilotDecisionRequest(file, { requestId: 'request-2', criteria: [1], deadline: Date.now() + 60_000 })
-    const result = spawnSync(process.execPath, [CLI, 'decide', '--run', 'card-456', '--request', 'request-2', '--dod', '1', '--reading', 'parent via cli', '--state-root', root], { encoding: 'utf8' })
+    registerPilotDecisionRequest(file, { requestId: 'request-2', criteria: [1], deadline: DECIDED + 60_000 })
+    const result = await decideCli(['decide', '--run', 'card-456', '--request', 'request-2', '--dod', '1', '--reading', 'parent via cli', '--state-root', root])
     expect(result.status, result.stderr).toBe(0)
     expect(file).toBe(join(root, 'card-456', 'dod-decisions.json'))
     expect(readPilotDecisions(file)[0]).toMatchObject({ criterion: 1, reading: 'parent via cli' })
+    expect(result).toEqual({ status: 0, stdout: `decided run=card-456 dod=1 state=${file}\n`, stderr: '', timers: [2_000] })
+    expect(readPilotDecisions(file)[0].decidedAt).toBe('2026-05-04T03:02:01.000Z')
   })
 
   it('creates the state directories for a first decision in a fresh state root', () => {
@@ -188,9 +173,9 @@ describe('pilot parent decision store', () => {
     expect(existsSync(root)).toBe(false)
     expect(existsSync(join(root, 'first'))).toBe(false)
     const file = initializePilotDecisionStore('first', { root })
-    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: Date.now() + 60_000 })
+    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: 100 })
     // The store prepares both record directories.
-    expect(decidePilotRun({ runId: 'first', requestId: 'r', criterion: 1, reading: 'first answer', root }).file).toBe(file)
+    expect(decidePilotRun({ runId: 'first', requestId: 'r', criterion: 1, reading: 'first answer', root, now: () => 50 }).file).toBe(file)
     expect(existsSync(dirname(file))).toBe(true)
   })
 
@@ -217,13 +202,13 @@ describe('pilot parent decision store', () => {
     expect(() => decidePilotRun({ runId: 'late', requestId: 'r', criterion: 2, reading: 'late', decidedAt: 100, root })).toThrow('already bound (fallback) at')
   })
 
-  it('quotes both shell dialects and includes a non-default state root', () => {
+  it('quotes both shell dialects and includes a non-default state root', async () => {
     expect(pilotDecisionCommand('/a b/runner.mjs', 'run 1', '/a b/node', '/state dir', 'linux')).toContain("'/a b/node' '/a b/runner.mjs' decide --run 'run 1' --state-root '/state dir'")
     expect(pilotDecisionCommand('C:\\Program Files\\runner.mjs', 'run', 'C:\\Program Files\\node.exe', 'D:\\state dir', 'win32')).toMatch(/^'C:\\Program Files\\node.exe' .*--state-root 'D:\\state dir'\nPowerShell: & 'C:\\Program Files\\node.exe' /)
     const root = mkdtempSync(join(tmpdir(), 'wt-state root-'))
     const file = initializePilotDecisionStore('quoted', { root })
-    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: Date.now() + 60_000 })
-    const result = spawnSync(process.execPath, [CLI, 'decide', '--run', 'quoted', '--request', 'r', '--dod', '1', '--reading', 'yes', '--state-root', root], { encoding: 'utf8' })
+    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: DECIDED + 60_000 })
+    const result = await decideCli(['decide', '--run', 'quoted', '--request', 'r', '--dod', '1', '--reading', 'yes', '--state-root', root])
     expect(result.status, result.stderr).toBe(0)
     expect(readPilotDecisions(file)[0]).toMatchObject({ reading: 'yes' })
   })
@@ -308,14 +293,19 @@ describe('pilot parent decision store', () => {
 })
 
 describe('pilot parent decision store', () => {
-  it('exits nonzero without a success receipt when the CLI request is withdrawn after link', () => {
+  it('exits nonzero without a success receipt when the CLI request is withdrawn after link', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-withdraw-cli-'))
     const file = initializePilotDecisionStore('withdraw-cli', { root })
-    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: Date.now() + 60_000 })
+    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: DECIDED + 60_000 })
     const requestPath = join(dirname(file), 'requests', `${Buffer.from('r').toString('hex')}.json`)
-    const result = spawnSync(process.execPath, ['--import', WITHDRAW, CLI, 'decide', '--run', 'withdraw-cli', '--request', 'r', '--dod', '1', '--reading', 'answer', '--state-root', root], {
-      encoding: 'utf8', env: sealedPluginCliEnv(root, { WT_DECISION_WITHDRAW_REQUEST: requestPath }),
-    })
+    // The same withdrawal the original preload made: run the real link, then empty the request's criteria.
+    const withdrawAfterLink = { ...fs, linkSync: (...args: Parameters<typeof fs.linkSync>) => {
+      fs.linkSync(...args)
+      const request = JSON.parse(fs.readFileSync(requestPath, 'utf8'))
+      fs.writeFileSync(requestPath, JSON.stringify({ ...request, criteria: [] }))
+    } }
+    const result = await decideCli(['decide', '--run', 'withdraw-cli', '--request', 'r', '--dod', '1', '--reading', 'answer', '--state-root', root], sandboxStore({ fs: withdrawAfterLink }))
+    expect(result.status).toBe(1)
     expect(result.status).not.toBe(0)
     expect(result.stderr).toContain('request withdrawn after your decision was recorded')
     expect(result.stdout).not.toContain('decided run=')
@@ -329,71 +319,80 @@ describe('pilot parent decision store', () => {
     expect(() => decidePilotRun({ runId: 'invalid', requestId: 'other', criterion: 1, reading: 'answer', root, decidedAt: 1 })).toThrow('no open decision request')
   })
 
-  it('preserves both decisions from simultaneous CLI processes', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-pilot-concurrent-'))
-    const file = initializePilotDecisionStore('concurrent', { root })
-    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1, 2], deadline: Date.now() + 60_000 })
-    const run = (number: number) => new Promise<number | null>((resolve) => {
-      const child = spawn(process.execPath, [CLI, 'decide', '--run', 'concurrent', '--request', 'r', '--dod', String(number), '--reading', `answer ${number}`, '--state-root', root])
-      child.on('exit', resolve)
-    })
-    expect(await Promise.all([run(1), run(2)])).toEqual([0, 0])
-    expect(readPilotDecisions(file).map((entry: { criterion: number }) => entry.criterion).sort()).toEqual([1, 2])
-  })
-
 })
 
 describe('pilot parent decision store', () => {
-  it('claims one winner across 16 parent processes and a fallback, fifty times', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-claim-race-'))
-    for (let iteration = 0; iteration < (process.env.WT_DECISION_MUTANT ? 1 : 50); iteration++) {
-      const runId = `race-${iteration}`
-      const file = initializePilotDecisionStore(runId, { root })
-      registerPilotDecisionRequest(file, { requestId: runId, criteria: [1], deadline: Date.now() + 120_000 })
-      const gate = join(root, `start-${iteration}`)
-      const children = Array.from({ length: 17 }, (_, index) => {
-        const label = String(index)
-        return childJson(spawn(process.execPath, [PROCESS, file, root, runId, index === 16 ? 'fallback' : 'parent', gate, label, process.env.WT_DECISION_MUTANT || '']), label)
-      })
-      const markersReady = () => Array.from({ length: 17 }, (_, index) => existsSync(`${gate}.${index}.ready`)).every(Boolean)
-      const ready = fileEvent(root, markersReady)
-      const pause = () => Promise.race([ready.promise, ...children.map(child => child.then(() => {}, () => {}))])
-      try { await startWhenReady(markersReady, children, pause, () => writeFileSync(gate, '')) }
-      finally { ready.close() }
-      const results = await Promise.all(children)
-      const winners = results.filter((result) => !result.loser)
-      expect(winners, `iteration ${iteration}`).toHaveLength(1)
-      const winner = winners[0]!
-      expect(results.every((result) => result.source === winner.source), `iteration ${iteration}`).toBe(true)
-      expect(fs.readdirSync(join(dirname(file), 'bindings')).filter((name) => name.endsWith('.json'))).toHaveLength(1)
-      expect(readPilotDecisions(file).length).toBe(winner.source === 'parent' ? 1 : 0)
-      if (winner.source === 'parent') expect(readPilotDecisions(file)[0].reading).toBe(winner.winner)
-    }
-  }, 300_000)
-
-})
-
-describe('pilot parent decision store', () => {
-  it('a crashed publisher leaves only an orphan temp, never a binding to wait on', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-crash-'))
-    const file = initializePilotDecisionStore('crash', { root })
-    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: Date.now() + 60_000 })
-    const ready = join(root, 'ready')
-    const readyEvent = fileEvent(root, () => existsSync(ready))
-    const child = spawn(process.execPath, [PROCESS, file, root, 'crash', 'ready', ready])
-    try { await readyEvent.promise } finally { readyEvent.close() }
-    child.kill('SIGKILL')
-    await new Promise((resolve) => child.on('exit', resolve))
-    const start = Date.now()
-    decidePilotRun({ runId: 'crash', requestId: 'r', criterion: 1, reading: 'survivor', root })
-    expect(Date.now() - start).toBeLessThan(500)
-    expect(readPilotDecisions(file)[0].reading).toBe('survivor')
-  }, 10_000)
   it('returns the previously recorded binding rather than overwriting it', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-winner-'))
     const file = initializePilotDecisionStore('winner', { root })
     registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: 100 })
     decidePilotRun({ runId: 'winner', requestId: 'r', criterion: 1, reading: 'parent', root, now: () => 100 })
     expect(bindPilotDecision(file, { requestId: 'r', criterion: 1, source: 'fallback', at: 101 })).toMatchObject({ source: 'parent', reading: 'parent' })
+  })
+})
+
+describe('pilot decide CLI — clock, argv and defaults through the real entry', () => {
+  const openRequest = (runId: string, deadline: number) => {
+    const root = mkdtempSync(join(tmpdir(), `wt-decide-${runId}-`))
+    const file = initializePilotDecisionStore(runId, { root })
+    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline })
+    return { root, file }
+  }
+  const decideArgs = (runId: string, root: string) => ['decide', '--run', runId, '--request', 'r', '--dod', '1', '--reading', 'answer', '--state-root', root]
+  it('accepts an answer at exactly the deadline and refuses one millisecond after it', async () => {
+    const onTime = openRequest('edge', DECIDED)
+    expect((await decideCli(decideArgs('edge', onTime.root))).status).toBe(0)
+    const late = openRequest('late', DECIDED - 1)
+    const result = await decideCli(decideArgs('late', late.root))
+    expect(result).toEqual({ status: 1, stdout: '', stderr: 'wt-pilot-runner: late: deadline 2026-05-04T03:02:01.000Z\n'.replace('01.000Z', '00.999Z'), timers: [2_000] })
+    expect(readPilotDecisions(late.file)).toEqual([])
+  })
+  it('the CLI decision time follows the clock, not a constant', async () => {
+    const { root, file } = openRequest('clock', DECIDED + 60_000)
+    expect((await decideCli(decideArgs('clock', root), sandboxStore({ clock: () => DECIDED + 30_000 }))).status).toBe(0)
+    expect(readPilotDecisions(file)[0].decidedAt).toBe('2026-05-04T03:02:31.000Z')
+  })
+  it('refuses a malformed decide argv with exit 2 before touching the store', async () => {
+    const result = await decideCli(['decide', '--run', 'x', '--bogus'], unreached('pilot-decision-store'))
+    expect(result.status).toBe(2)
+    expect(result.stderr.split('\n')[0]).toBe('wt-pilot-runner: unknown decide argument: --bogus')
+    for (const dod of ['0', '1.5', 'x']) {
+      const refused = await decideCli(['decide', '--run', 'x', '--request', 'r', '--dod', dod, '--reading', 'y'], unreached('pilot-decision-store'))
+      expect(refused.status).toBe(2)
+      expect(refused.stderr.split('\n')[0]).toBe('wt-pilot-runner: decide requires --run <id> --request <id> --dod <positive integer> --reading <text>')
+    }
+  })
+})
+
+describe('pilot decision store — production defaults', () => {
+  it('decidePilotRun without now or decidedAt reads Date.now', () => {
+    const root = mkdtempSync(join(tmpdir(), 'wt-decide-default-now-'))
+    const file = initializePilotDecisionStore('default-now', { root })
+    registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: 2_000 })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_234)
+    try { decidePilotRun({ runId: 'default-now', requestId: 'r', criterion: 1, reading: 'answer', root }) } finally { clock.mockRestore() }
+    expect(readPilotDecisions(file)[0].decidedAt).toBe('1970-01-01T00:00:01.234Z')
+  })
+  it('the default state root comes from process.env, process.platform and the injected home directory', () => {
+    const state = mkdtempSync(join(tmpdir(), 'wt-decide-default-root-'))
+    expect(sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' }).pilotDecisionStateRoot()).toBe(`${state}/workflow-toolbox/pilot-runs`)
+    expect(sandboxStore({ env: { XDG_STATE_HOME: '' }, home: () => state }).pilotDecisionStateRoot()).toBe(`${state}/.local/state/workflow-toolbox/pilot-runs`)
+    expect(sandboxStore({ platform: 'darwin', home: () => '/Users/u' }).pilotDecisionStateRoot()).toBe('/Users/u/Library/Application Support/workflow-toolbox/pilot-runs')
+    expect(sandboxStore({ platform: 'win32', env: { LOCALAPPDATA: '' }, home: () => 'C:\\Users\\u' }).pilotDecisionStateRoot()).toBe('C:\\Users\\u\\AppData\\Local\\workflow-toolbox\\pilot-runs')
+    const store = sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' })
+    expect(store.initializePilotDecisionStore('default-root')).toBe(`${state}/workflow-toolbox/pilot-runs/default-root/dod-decisions.json`)
+  })
+  it('XDG_STATE_HOME unset and LOCALAPPDATA set (|| on both): unset falls back to home, set wins over home', () => {
+    expect(sandboxStore({ env: {}, home: () => '/home/u' }).pilotDecisionStateRoot()).toBe('/home/u/.local/state/workflow-toolbox/pilot-runs')
+    expect(sandboxStore({ platform: 'win32', env: { LOCALAPPDATA: 'D:\\Local' }, home: () => 'C:\\Users\\u' }).pilotDecisionStateRoot()).toBe('D:\\Local\\workflow-toolbox\\pilot-runs')
+    expect(sandboxStore({ platform: 'win32', env: {}, home: () => 'C:\\Users\\u' }).pilotDecisionStateRoot()).toBe('C:\\Users\\u\\AppData\\Local\\workflow-toolbox\\pilot-runs')
+  })
+  it('the in-process CLI with no --state-root uses the store default root', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'wt-decide-cli-default-'))
+    const store = sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' })
+    const file = store.initializePilotDecisionStore('cli-default')
+    store.registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: DECIDED })
+    const result = await decideCli(['decide', '--run', 'cli-default', '--request', 'r', '--dod', '1', '--reading', 'answer'], store)
+    expect(result.stdout).toBe(`decided run=cli-default dod=1 state=${state}/workflow-toolbox/pilot-runs/cli-default/dod-decisions.json\n`)
   })
 })

@@ -41,7 +41,7 @@ function utcCalendar() {
   vi.spyOn(Date.prototype, 'setDate').mockImplementation(function (this: Date, day: number) { return this.setUTCDate(day) })
 }
 function journalFixture() {
-  const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'journal-review-')))
+  const root = fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), 'journal-review-'))
   const project = join(root, 'project'); const config = join(root, 'config')
   for (const dir of [project, config, join(root, 'home')]) fs.mkdirSync(dir, { recursive: true })
   const env = { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: project,
@@ -55,7 +55,22 @@ function journalFixture() {
   return { root, project, env, board, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
 }
 function fixture() { const f = journalFixture(); fixtures.push(f); return f }
-function context(f: ReturnType<typeof fixture>) { return api.resolveJournal({}, f.env) }
+// Production derives the store, archive and project root from the fixture env. The test reads and writes them
+// only after this check proves each one lies inside the fixture's own temp root, through the path built from it.
+function inside(root: string, target: string) {
+  const tail = relative(root, target)
+  expect(tail === '..' || tail.startsWith(`..${sep}`) || isAbsolute(tail)).toBe(false)
+  return join(root, tail)
+}
+function context(f: ReturnType<typeof fixture>) {
+  const ctx = api.resolveJournal({}, f.env)
+  // The copy keeps the production clock getter live; any other accessor would be frozen by the spread.
+  const accessors = Object.entries(Object.getOwnPropertyDescriptors(ctx as object)).filter(([, d]) => d.get).map(([k]) => k)
+  expect(accessors).toEqual(['now'])
+  const view = { ...ctx, root: inside(f.root, ctx.root), store: inside(f.root, ctx.store), archive: inside(f.root, ctx.archive) }
+  Object.defineProperty(view, 'now', { get: () => ctx.now, enumerable: true })
+  return view
+}
 const value = (extra = {}) => ({ kind: 'commit', subject: 'feature', text: 'Change', link: `repo@${'a'.repeat(40)}`, ...extra })
 function retirementFixture() {
   const f = fixture(); f.board()
@@ -97,6 +112,9 @@ describe('work journal review regression locks', () => {
     expect(read.mock.calls.some(([file]: unknown[]) => file === old)).toBe(false)
     expect(bytes.mock.calls.some(([file]: unknown[]) => file === old)).toBe(false)
   })
+})
+
+describe('work journal review regression locks', () => {
   it('R2-3 clears a stale ownerless lock but refuses a fresh ownerless lock', () => {
     const f = fixture(); const lock = join(f.root, 'lock')
     fs.mkdirSync(lock)
@@ -116,6 +134,9 @@ describe('work journal review regression locks', () => {
     expect(() => io.unlockDead(lock)).not.toThrow()
     expect(fs.existsSync(lock)).toBe(false)
   })
+})
+
+describe('work journal review regression locks', () => {
   it('R2-4 serializes unlockers before observing the writer lock', () => {
     const f = fixture(); const lock = join(f.root, 'lock')
     io.takeLock(lock, { pid: 2147483647, host: io.hostname(), nonce: 'dead' })
@@ -133,7 +154,7 @@ describe('work journal review regression locks', () => {
     }) as typeof fs.readFileSync)
     try { io.unlockDead(lock) } catch { /* A contending unlock must fail closed. */ }
     expect(refused).toBe(true)
-    expect(fs.existsSync(`${lock}.unlocking`)).toBe(false)
+    expect(fs.existsSync(join(f.root, 'lock.unlocking'))).toBe(false)
   })
   it('R2-4 refuses a live unlock mutex and reclaims a stale ownerless unlock mutex', () => {
     const f = fixture(); const lock = join(f.root, 'lock')
@@ -141,11 +162,15 @@ describe('work journal review regression locks', () => {
     io.takeLock(`${lock}.unlocking`, { pid: process.pid, host: io.hostname(), nonce: 'live' })
     expect(() => io.unlockDead(lock)).toThrow(/unlock/)
     expect(fs.existsSync(lock)).toBe(true)
-    fs.rmSync(`${lock}.unlocking`, { recursive: true })
-    fs.mkdirSync(`${lock}.unlocking`); fs.utimesSync(`${lock}.unlocking`, new Date(0), new Date(0))
+    const unlocking = join(f.root, 'lock.unlocking')
+    fs.rmSync(unlocking, { recursive: true })
+    fs.mkdirSync(unlocking); fs.utimesSync(unlocking, new Date(0), new Date(0))
     expect(() => io.unlockDead(lock)).not.toThrow()
     expect(fs.existsSync(lock)).toBe(false)
   })
+})
+
+describe('work journal review regression locks', () => {
   it.each(['live', 'both'])('R2-5 rejects invalid UTF-8 replacing U+FFFD in %s day bytes', (which) => {
     const f = fixture(); const ctx = context(f)
     api.appendJournal(ctx, value({ text: 'Valid replacement \uFFFD' }))
@@ -179,11 +204,14 @@ describe('work journal review regression locks', () => {
     expect(lines.filter((line: { kind: string }) => line.kind === 'retired-progress')).toHaveLength(1)
     expect(fs.readFileSync(file, 'utf8')).toBe('')
   })
+})
+
+describe('work journal review regression locks', () => {
   it.each([false, true])('R2-7 preserves the moved file when an old open descriptor appends after the first hash check (alias: %s)', (alias) => {
     const { f, file: source, ctx } = retirementFixture()
     const projectAlias = join(f.root, 'project-alias')
     if (alias) fs.symlinkSync(ctx.root, projectAlias, 'junction')
-    const file = alias ? join(projectAlias, '.claude', 'progress.md') : source
+    const file = inside(f.root, alias ? join(projectAlias, '.claude', 'progress.md') : source)
     const original = fs.readFileSync(file, 'utf8')
     const fd = fs.openSync(file, 'a')
     const exclusive = io.exclusiveWrite
@@ -214,6 +242,9 @@ describe('work journal review regression locks', () => {
     expect(first.store).not.toBe(second.store)
     expect(api.resolveJournal({}, { ...f.env, CLAUDE_CONFIG_DIR: join(f.root, 'Profile') }).store).toBe(first.store)
   })
+})
+
+describe('work journal review regression locks', () => {
   it('R2-13 canonicalizes aliases with the native on-disk realpath', () => {
     const f = fixture()
     const native = vi.spyOn(fs.realpathSync, 'native')

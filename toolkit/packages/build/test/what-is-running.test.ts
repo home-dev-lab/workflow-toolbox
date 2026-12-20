@@ -2,12 +2,13 @@ import { hooksSelftest } from './helpers/hooks-selftest-unit.js'
 import * as fs from 'node:fs'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, win32 } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { canonical } from './helpers/what-is-running-path.js'
-import { execFileSync, laneHostDir, snapshotProcess, runSnapshotCli } from './helpers/snapshot-unit.js'
+import { executeRenderJournal, laneHostDir, snapshotProcess, runSnapshotCli } from './helpers/snapshot-unit.js'
 
 // @ts-expect-error Function-hook modules ship as host-loaded JavaScript.
 import { COLLECTOR_TIMEOUT_MS, fileUrlPath, readSnapshot, register, RENDER_JOURNAL_MAX_BYTES, renderPane } from '../../../../plugin/hooks/hooks.js'
@@ -89,11 +90,15 @@ function collector(root: string, extra: Record<string, unknown> = {}) {
 
 const processCapability = (env: NodeJS.ProcessEnv = {}) => snapshotProcess(env.PATH === '/missing')
 
+// One injected clock: every reading advances it by 1 ms from the fixed instant.
+const FIXED_NOW = Date.parse('2026-09-12T12:30:00Z')
+let clockMs = 0
+const clockNow = () => FIXED_NOW + clockMs++
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime('2026-09-12T12:30:00Z')
-  let elapsed = 0
-  vi.spyOn(Date, 'now').mockImplementation(() => Date.parse('2026-09-12T12:30:00Z') + elapsed++)
+  clockMs = 0
+  vi.spyOn(Date, 'now').mockImplementation(clockNow)
 })
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 
@@ -134,6 +139,21 @@ async function renderedText(snapshot: unknown) {
   return JSON.stringify(await renderedTree(snapshot), (_key, value) => typeof value === 'function' ? '[function]' : value)
 }
 
+// A host component; a slow one spends 2 ms of the injected clock while it renders.
+function harnessComponent(slowComponents: boolean) {
+  return (name: string) => (props: Record<string, unknown> = {}) => {
+    if (slowComponents) clockMs += 2
+    return { name, props }
+  }
+}
+
+// The render-journal call: record its entry, then run the journal program when asked.
+function journalRun(argv: string[], journal: Array<Record<string, unknown>>, executeJournal: boolean) {
+  journal.push(JSON.parse(argv[4]!))
+  if (executeJournal) executeRenderJournal(argv)
+  return { exitCode: 0, stdout: '', stderr: '' }
+}
+
 async function paneHarness(initialSnapshot: unknown, options: Record<string, unknown> = {}, slowComponents = false, executeJournal = false, collectorRun?: (init?: Record<string, unknown>) => Promise<{ exitCode: number; stdout: string; stderr: string }>) {
   type Hook = (...args: unknown[]) => unknown
   const hooks: Array<{ event: string; matcher?: Record<string, string>; hook: Hook }> = []
@@ -141,25 +161,13 @@ async function paneHarness(initialSnapshot: unknown, options: Record<string, unk
   const journal: Array<Record<string, unknown>> = []
   const runInits: Array<{ argc: number; init: Record<string, unknown> | undefined }> = []
   let snapshot = initialSnapshot
-  let opens = 0
-  let closes = 0
-  let invalidations = 0
-  const component = (name: string) => (props: Record<string, unknown> = {}) => {
-    if (slowComponents) {
-      const until = Date.now() + 2
-      while (Date.now() < until) { /* deterministic test-only render delay */ }
-    }
-    return { name, props }
-  }
+  let opens = 0, closes = 0, invalidations = 0
+  const component = harnessComponent(slowComponents)
   const $ = {
     env: { get: async () => undefined },
     process: { run: async (argv: string[], init?: Record<string, unknown>) => {
       runInits.push({ argc: argv.length, init })
-      if (argv.length === 6) {
-        journal.push(JSON.parse(argv[4]!))
-        if (executeJournal) execFileSync(argv[0] === 'node' ? process.execPath : argv[0]!, argv.slice(1))
-        return { exitCode: 0, stdout: '', stderr: '' }
-      }
+      if (argv.length === 6) return journalRun(argv, journal, executeJournal)
       if (collectorRun) return collectorRun(init)
       return { exitCode: 0, stdout: JSON.stringify(snapshot), stderr: '' }
     } },
@@ -311,11 +319,12 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
 
   it.skipIf(process.platform === 'win32')('reads bounded regular files on simulated Windows without following a redirected leaf', () => {
     // realpath: a symlinked temp dir (macOS /var -> /private/var) must not read as outside the root.
-    const root = canonical(mkdtempSync(join(tmpdir(), 'wt-wir-win-read-')))
+    const created = mkdtempSync(join(tmpdir(), 'wt-wir-win-read-'))
+    const root = canonical(created)
     const outsideRoot = mkdtempSync(join(tmpdir(), 'wt-wir-outside-'))
     try {
-      const file = join(root, 'brief.md')
-      const redirected = join(root, 'redirected.md')
+      const file = join(created, 'brief.md')
+      const redirected = join(created, 'redirected.md')
       const outside = join(outsideRoot, 'private.md')
       writeFileSync(file, 'card heading')
       writeFileSync(outside, 'private')
@@ -330,7 +339,7 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       const slice = vm.runInNewContext(`${sliceBody}; slice`, { fs, process: { platform: 'win32' }, safePath, Buffer }) as (file: string, maxBytes: number) => string | null
       expect(slice(file, 4)).toBe('card')
       expect(slice(redirected, 64)).toBeNull()
-    } finally { rmSync(root, { recursive: true, force: true }); rmSync(outsideRoot, { recursive: true, force: true }) }
+    } finally { rmSync(created, { recursive: true, force: true }); rmSync(outsideRoot, { recursive: true, force: true }) }
   })
 
   it('resolves the price table URL inside a hooks sandbox that has no process global', async () => {
@@ -360,7 +369,7 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
         pid: 42,
         argv: ['pnpm', 'test', '--', 'a-very-long-argument-that-makes-the-recorded-command-need-shortening-for-the-pane'],
         cwd: paths.suiteRoot,
-        startedAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+        startedAt: new Date(clockNow() - 12 * 60_000).toISOString(),
       }))
 
       const snapshot = await readSnapshot({ process: processCapability() }, paths)
@@ -605,7 +614,10 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       const lane = join(paths.suiteRoot, 'worktrees', 'queued-pilot', '.lane')
       mkdirSync(lane, { recursive: true })
       writeFileSync(join(lane, `card-${cardId}.md`), '# Queued SDK pilot\n')
-      const host = laneHostDir(join(paths.suiteRoot, 'worktrees', 'queued-pilot'))
+      const worktree = join(paths.suiteRoot, 'worktrees', 'queued-pilot')
+      // The receipt sits where the collector looks: the host directory beside the suite root.
+      const host = join(dirname(paths.suiteRoot), '.host', createHash('sha256').update(worktree).digest('hex'))
+      expect(host).toBe(laneHostDir(worktree))
       mkdirSync(host, { recursive: true })
       writeFileSync(join(host, 'admission.json'), JSON.stringify({
         state: 'queued', cardId, position: 2, waiting: { kind: 'load', load: 14.5, cores: 12 },
@@ -645,7 +657,7 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       runCost: { usd: 1.23, models: { 'anthropic/claude-opus-5': { input: 12, output: 46, cacheRead: 206064, cacheWrite: 57558, usd: 1.23 } } },
       phaseElapsed: { tdd: '17 min' }, inspectors: { discovery: { summary: 'Route selected.' } }, gates: { test: 'pass', typecheck: 'fail (1)' }, review: {}, lanes: [],
     }
-    const snapshot = { discovery: 'available', collectedAt: new Date().toISOString(), rows: [], sessions: [{ id: 'session-layout', project: 'wt-suite', sessionId: 'd25e8b32-full', cards: [{ id: '1867464091673560164', title: 'Orphan watch: recognise staging lanes and test fixtures before warning', actors: [pilot] }], actors: [] }], services: { count: 0, items: [] }, helpers: { count: 0, items: [] } }
+    const snapshot = { discovery: 'available', collectedAt: new Date(FIXED_NOW).toISOString(), rows: [], sessions: [{ id: 'session-layout', project: 'wt-suite', sessionId: 'd25e8b32-full', cards: [{ id: '1867464091673560164', title: 'Orphan watch: recognise staging lanes and test fixtures before warning', actors: [pilot] }], actors: [] }], services: { count: 0, items: [] }, helpers: { count: 0, items: [] } }
     const render = (bodyColumns: number, expanded = new Set<string>()) => renderPane(
       { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') }, snapshot, expanded, new Map(), 'wt-suite', false,
       { close: () => undefined, switchScope: () => undefined, toggle: () => undefined, select: () => undefined, closeView: () => undefined, bodyColumns },
@@ -995,8 +1007,8 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
   it('keeps the last snapshot through a timeout, journals the exact cause, and clears the notice after recovery', async () => {
-    const good = { discovery: 'available', collectedAt: new Date(Date.now() - 40_000).toISOString(), rows: [{ id: 'still-visible', kind: 'external', project: 'wt-suite', label: 'Lane', title: 'Visible work', outcome: 'running' }], services: { count: 0, items: [] }, helpers: { count: 0, oldest: 'none', items: [] } }
-    const recovered = { ...good, collectedAt: new Date().toISOString(), rows: [{ ...good.rows[0], title: 'Recovered work' }] }
+    const good = { discovery: 'available', collectedAt: new Date(clockNow() - 40_000).toISOString(), rows: [{ id: 'still-visible', kind: 'external', project: 'wt-suite', label: 'Lane', title: 'Visible work', outcome: 'running' }], services: { count: 0, items: [] }, helpers: { count: 0, oldest: 'none', items: [] } }
+    const recovered = { ...good, collectedAt: new Date(FIXED_NOW).toISOString(), rows: [{ ...good.rows[0], title: 'Recovered work' }] }
     let call = 0
     const harness = await paneHarness(good, { collectorTimeoutMs: 30_000 }, false, false, async () => {
       call += 1
@@ -1296,7 +1308,8 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
     type Proc = { pid: number, ppid: number, name: string, args: string[] }
-    const writeProc = (procRoot: string, { pid, ppid, name, args }: Proc) => {
+    const writeProc = (procRoot: string, proc: Proc) => {
+      const { pid, ppid, name, args } = proc
       mkdirSync(join(procRoot, String(pid)))
       writeFileSync(join(procRoot, String(pid), 'status'), `Name:\t${name}\nPPid:\t${ppid}\n`)
       writeFileSync(join(procRoot, String(pid), 'cmdline'), args.join('\0') + '\0')
