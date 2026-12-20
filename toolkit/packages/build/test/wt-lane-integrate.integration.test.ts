@@ -1,3 +1,4 @@
+// Integration: every case builds real Git repositories and worktrees; the lane commit, merge, conflict resolution and worktree removal are the subject.
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

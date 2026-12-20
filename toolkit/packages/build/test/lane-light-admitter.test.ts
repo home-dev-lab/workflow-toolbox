@@ -66,7 +66,9 @@ function fixture(platformConstants: Record<string, number | undefined> = posixCo
   return { child, io, deps, request, admit, rows }
 }
 
-afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
+// fixture() installs Vitest fake timers at instant 1000 and the file never returns to real timers, so the
+// injected clock and every timer reach only the fake clock; the one fixture-less case uses no clock.
+afterEach(() => { vi.clearAllTimers() })
 
 function brokerFixture(start = true) {
   const f = fixture()

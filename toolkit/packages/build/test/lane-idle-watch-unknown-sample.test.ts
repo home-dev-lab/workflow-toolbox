@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +24,8 @@ const { createBaseIdleWatch, createIdleWatch } = worker('lane-idle-worker') as t
 // @ts-expect-error standalone JavaScript module has no declarations
 const { createLaneDeadline } = worker('lane-deadline-worker') as typeof import('../../../../plugin/bin/lib/host/lane-deadline-worker.mjs')
 const watches = [['CPU watch', createIdleWatch], ['base watch', createBaseIdleWatch]] as const
-afterEach(() => vi.useRealTimers())
+// Every case installs Vitest fake timers at instant 0 before it builds a watch, and the file never
+// returns to real timers: the sandbox clock and timer globals below only ever reach the fake clock.
 
 function unknownSnapshotHarness(createWatch = createIdleWatch, knownAtMs = 1375) {
   vi.useFakeTimers({ now: 0, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
@@ -45,7 +46,7 @@ function unknownSnapshotHarness(createWatch = createIdleWatch, knownAtMs = 1375)
   }
   const watch = createWatch(options)
   const text = () => readFileSync(log, 'utf8')
-  const cleanup = () => { watch.clear(); vi.useRealTimers(); rmSync(root, { recursive: true, force: true }) }
+  const cleanup = () => { watch.clear(); rmSync(root, { recursive: true, force: true }) }
   return { root, options, watch, readSnapshot, writeState, stop, text, cleanup }
 }
 
