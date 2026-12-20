@@ -124,7 +124,24 @@ function represented(record, index, selectedCalls, selectedResults, cut = () => 
   return `line ${index + 1} ${description}`;
 }
 
-function excerpt(records, serve, end, acts, scopeStart) {
+function precedingContext(records, act, scopeStart, add) {
+  for (let i = act.index - 1; i >= Math.max(0, scopeStart - 1); i--) {
+    if (promptText(records[i]) !== null) { add(i); break; }
+  }
+  for (let i = act.index - 1; i >= Math.max(0, scopeStart - 1); i--) {
+    if (records[i].type === 'assistant' && textOf(records[i].message?.content)) { add(i); break; }
+  }
+}
+
+function matchingResult(records, act, end, selection) {
+  const { add, results } = selection;
+  if (act.id) for (let i = act.index; i < end; i++) {
+    const found = records[i].results?.find((item) => item.tool_use_id === act.id);
+    if (found) { add(i); results.set(i, [...results.get(i) ?? [], found]); break; }
+  }
+}
+
+function excerptSelection(records, serve, end, acts, scopeStart) {
   const selected = new Set();
   const calls = new Map(), results = new Map();
   const add = (i) => { if (i >= 0 && i < end) selected.add(i); };
@@ -132,18 +149,15 @@ function excerpt(records, serve, end, acts, scopeStart) {
   for (const act of acts) {
     add(act.index);
     if (act.use) calls.set(act.index, [...calls.get(act.index) ?? [], act.use]);
-    for (let i = act.index - 1; i >= Math.max(0, scopeStart - 1); i--) {
-      if (promptText(records[i]) !== null) { add(i); break; }
-    }
-    for (let i = act.index - 1; i >= Math.max(0, scopeStart - 1); i--) {
-      if (records[i].type === 'assistant' && textOf(records[i].message?.content)) { add(i); break; }
-    }
-     if (act.id) for (let i = act.index; i < end; i++) {
-      const found = records[i].results?.find((item) => item.tool_use_id === act.id);
-      if (found) { add(i); results.set(i, [...results.get(i) ?? [], found]); break; }
-    }
+    precedingContext(records, act, scopeStart, add);
+    matchingResult(records, act, end, { add, results });
     for (const answerIndex of act.answerIndices ?? []) add(answerIndex);
   }
+  return { selected, calls, results };
+}
+
+function excerpt(records, serve, end, acts, scopeStart) {
+  const { selected, calls, results } = excerptSelection(records, serve, end, acts, scopeStart);
   // Two different losses: the whole excerpt hitting its budget (later lines are gone) and one item cut at ITEM_CHARS
   // (its head is still shown). Cases record both; `truncated` keeps meaning "something was cut", and stays the only
   // loss the prompt shows, because a prompt reporting them separately did not judge more precisely when measured.
@@ -168,45 +182,59 @@ function excerpt(records, serve, end, acts, scopeStart) {
   return { excerpt: output, truncated: budgetHit || itemsCut > 0, excerptBudgetHit: budgetHit, itemsCut, droppedActs: dropped };
 }
 
+function blockTools(lines, index, bare) {
+  const following = [];
+  for (const line of lines.slice(index + 1)) {
+    if (!line.trim()) continue;
+    if (!line.startsWith('  - ')) break;
+    following.push(line.slice(4).trim());
+  }
+  if (following.length && following.every(bare)) return following;
+}
+
+function declaredTools(declaration, lines, index) {
+  const bare = (value) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(value);
+  if (declaration === '') return blockTools(lines, index, bare);
+  if (declaration?.startsWith('[') && declaration.endsWith(']')) {
+    const entries = declaration.slice(1, -1).split(',').map((value) => value.trim());
+    if (entries.length && entries.every(bare)) return entries;
+  } else if (declaration) {
+    const entries = declaration.split(',').map((value) => value.trim());
+    if (entries.every(bare)) return entries;
+  }
+}
+
+function sourceTools(source) {
+  const normalized = source.replaceAll('\r\n', '\n');
+  const front = normalized.startsWith('---\n') ? normalized.slice(4).split('\n---')[0] : '';
+  const lines = front.split(/\r?\n/);
+  const index = lines.findIndex((line) => line.startsWith('tools:'));
+  const declaration = index >= 0 ? lines[index].slice(6).trim() : undefined;
+  return declaredTools(declaration, lines, index);
+}
+
+function agentType(act) {
+  return act.use.input?.subagent_type ?? act.use.input?.agent_type ?? act.use.input?.type;
+}
+
+async function agentFact(act, roots) {
+  const type = agentType(act);
+  const pathsTried = type && !/[\\/]/.test(type) ? roots.map((root) => join(root, `${type}.md`)) : [];
+  for (const path of pathsTried) {
+    const source = await readOptional(path);
+    if (source === null) continue;
+    const tools = sourceTools(source);
+    return { type, tools: tools ?? 'unknown', source: path, ...(tools ? {} : { reason: 'tools declaration absent or unrecognised' }) };
+  }
+  return { type: type ?? 'unknown', tools: 'unknown', pathsTried };
+}
+
 async function agentFacts(acts, cwd, options) {
   const installed = await readOptional(join(options.configDir ?? '', 'plugins', 'installed_plugins.json'));
   const plugins = installed ? Object.values(JSON.parse(installed).plugins ?? {}).flat().map((item) => item.installPath).filter(Boolean) : [];
   const roots = [...(cwd ? [join(cwd, '.claude', 'agents')] : []), ...(options.configDir ? [join(options.configDir, 'agents')] : []),
     ...plugins.flatMap((path) => [join(path, 'agents'), join(path, 'plugin', 'agents')])];
-  return Promise.all(acts.filter((act) => act.use).map(async (act) => {
-    const type = act.use.input?.subagent_type ?? act.use.input?.agent_type ?? act.use.input?.type;
-    const pathsTried = type && !/[\\/]/.test(type) ? roots.map((root) => join(root, `${type}.md`)) : [];
-    for (const path of pathsTried) {
-      const source = await readOptional(path);
-       if (source === null) {
-         continue;
-       }
-       const normalized = source.replaceAll('\r\n', '\n');
-       const front = normalized.startsWith('---\n') ? normalized.slice(4).split('\n---')[0] : '';
-       const lines = front.split(/\r?\n/);
-       const index = lines.findIndex((line) => line.startsWith('tools:'));
-       const declaration = index >= 0 ? lines[index].slice(6).trim() : undefined;
-       let tools;
-        const bare = (value) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(value);
-        if (declaration === '') {
-          const following = [];
-          for (const line of lines.slice(index + 1)) {
-            if (!line.trim()) continue;
-            if (!line.startsWith('  - ')) break;
-            following.push(line.slice(4).trim());
-          }
-          if (following.length && following.every(bare)) tools = following;
-        } else if (declaration?.startsWith('[') && declaration.endsWith(']')) {
-          const entries = declaration.slice(1, -1).split(',').map((value) => value.trim());
-          if (entries.length && entries.every(bare)) tools = entries;
-        } else if (declaration) {
-          const entries = declaration.split(',').map((value) => value.trim());
-          if (entries.every(bare)) tools = entries;
-        }
-       return { type, tools: tools ?? 'unknown', source: path, ...(tools ? {} : { reason: 'tools declaration absent or unrecognised' }) };
-    }
-    return { type: type ?? 'unknown', tools: 'unknown', pathsTried };
-  }));
+  return Promise.all(acts.filter((act) => act.use).map((act) => agentFact(act, roots)));
 }
 
 async function factsFor(name, acts, records, cwd, options) {
@@ -366,6 +394,10 @@ function uncertainty({ ambiguous, missingResult, malformed, delivery, errors, co
   if (errors.length) return errors[0];
   if (!context.excerpt.trim()) return 'excerpt empty or truncated to empty';
   if (drift) return 'historical rule body differs from served text';
+  return triggerUncertainty(delivery, history);
+}
+
+function triggerUncertainty(delivery, history) {
   if (!delivery.toolUseId && delivery.source === 'attachment') return 'id-less attachment owner ambiguous';
   if (history.reason) return history.reason;
   return 'committed history does not establish active trigger';

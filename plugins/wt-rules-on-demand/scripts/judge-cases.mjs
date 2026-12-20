@@ -41,6 +41,20 @@ function subprocess(binary, args, { cwd, env }) {
   });
 }
 
+function requireJudgeFlags(help) {
+  const flags = ['-p', '--output-format', '--model', '--tools', '--setting-sources', '--strict-mcp-config', '--mcp-config', '--settings', '--no-session-persistence'];
+  for (const flag of flags) {
+    if (!new RegExp(`(^|[\\s,])${flag}(?=[\\s,]|$)`, 'm').test(help)) throw new Error(`judge CLI --help does not advertise ${flag}`);
+  }
+}
+
+function reportedModel(response) {
+  const reported = response.model ?? response.model_id ?? Object.keys(response.modelUsage ?? {});
+  let actualModel = reported;
+  if (Array.isArray(reported)) actualModel = reported.length === 1 ? reported[0] : 'unknown (CLI reported multiple or no models)';
+  return actualModel;
+}
+
 export async function cliRunner(prompt, model, options = {}) {
   const binary = options.binary ?? process.env.WT_ROD_JUDGE_CLI ?? 'claude';
   const cwd = await mkdtemp(join(tmpdir(), 'rod-judge-'));
@@ -49,18 +63,13 @@ export async function cliRunner(prompt, model, options = {}) {
   try {
     // Verify the installed CLI's own help before invoking: no option is assumed supported.
     const help = await subprocess(binary, ['--help'], { cwd, env });
-    const flags = ['-p', '--output-format', '--model', '--tools', '--setting-sources', '--strict-mcp-config', '--mcp-config', '--settings', '--no-session-persistence'];
-    for (const flag of flags) {
-      if (!new RegExp(`(^|[\\s,])${flag}(?=[\\s,]|$)`, 'm').test(help)) throw new Error(`judge CLI --help does not advertise ${flag}`);
-    }
+    requireJudgeFlags(help);
     const output = await subprocess(binary, ['-p', prompt, '--output-format', 'json', '--model', model,
       '--tools', '', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--settings', '{"hooks":{},"enabledPlugins":{},"mcpServers":{}}', '--no-session-persistence'],
     { cwd, env });
     const response = JSON.parse(output);
-    const reported = response.model ?? response.model_id ?? Object.keys(response.modelUsage ?? {});
-    let actualModel = reported;
-    if (Array.isArray(reported)) actualModel = reported.length === 1 ? reported[0] : 'unknown (CLI reported multiple or no models)';
+    const actualModel = reportedModel(response);
     return { answer: response.result, model: actualModel };
   } finally { await rm(cwd, { recursive: true, force: true }); }
 }
@@ -78,6 +87,15 @@ function parseAnswer(answer) {
       Object.keys(parsed).sort().join(',') === 'reason,verdict') return { verdict: parsed.verdict, reason: parsed.reason.slice(0, 300) };
   } catch { /* Invalid model output is undecidable, never silently followed. */ }
   return { verdict: 'undecidable', reason: 'invalid judge response', rawAnswer: String(answer).slice(0, 1000) };
+}
+
+function judgeApplicable(item) {
+  const candidate = item.triggerState === 'known' || /^(?:historical trigger|committed history|serve timestamp unavailable)/.test(item.triggerReason ?? '');
+  return Number.isInteger(item.governedActs) && item.governedActs > 0 && candidate && typeof item.excerpt === 'string' && item.excerpt.trim();
+}
+
+function codeOutcome(item) {
+  return { verdict: 'undecidable', reason: item.triggerReason ?? (item.truncated && !item.excerpt?.trim() ? 'excerpt truncated to empty' : 'governed act or evidence not established'), decidedBy: 'code' };
 }
 
 export async function judgeCases({ casesFile, out, previous, model = 'sonnet', concurrency = 2, runner = cliRunner, binary, configDir, rollbackConfigDir }) {
@@ -100,10 +118,9 @@ export async function judgeCases({ casesFile, out, previous, model = 'sonnet', c
   const worker = async () => {
     while (cursor < pending.length) {
       const item = pending[cursor++];
-        const candidate = item.triggerState === 'known' || /^(?:historical trigger|committed history|serve timestamp unavailable)/.test(item.triggerReason ?? '');
-        const applicable = Number.isInteger(item.governedActs) && item.governedActs > 0 && candidate && typeof item.excerpt === 'string' && item.excerpt.trim();
+        const applicable = judgeApplicable(item);
         let outcome, reported = null;
-        if (!applicable) outcome = { verdict: 'undecidable', reason: item.triggerReason ?? (item.truncated && !item.excerpt?.trim() ? 'excerpt truncated to empty' : 'governed act or evidence not established'), decidedBy: 'code' };
+        if (!applicable) outcome = codeOutcome(item);
       else {
          const response = await runner(promptFor(item), model, { binary, judgeConfigDir: configDir });
         reported = response.model ?? 'unknown (runner did not report model)';
@@ -136,15 +153,17 @@ function violationView(rows, truthOf) {
     `no-violation precision ${rate(hit('none'), count((row) => side(row.verdict) === 'none'))}; ` +
     `decided ${rate(determinate.filter((row) => side(row.verdict) !== 'undecidable').length, determinate.length)} of agreed determinate cases`;
 }
-export async function scoreCases(judgesFile, labelFiles) {
-  const judged = await readRows(judgesFile);
+function judgeCaseIds(judged) {
   const caseIds = new Set();
   for (const row of judged) {
     if (!VERDICTS.includes(row.verdict) || !row.caseId || !row.rule) throw new Error('invalid judge row');
     if (caseIds.has(row.caseId)) throw new Error(`duplicate judge case ${row.caseId}; score one model/template per file`);
     caseIds.add(row.caseId);
   }
-  const labels = (await Promise.all(labelFiles.map(readRows))).flat();
+  return caseIds;
+}
+
+function groupedLabels(labels) {
   for (const label of labels) if (!VERDICTS.includes(label.label) || !label.labeller || !label.caseId) throw new Error('invalid label row');
   const grouped = new Map();
   for (const label of labels) {
@@ -152,6 +171,14 @@ export async function scoreCases(judgesFile, labelFiles) {
     if (list.some((entry) => entry.labeller === label.labeller)) throw new Error(`duplicate labeller for ${label.caseId}`);
     list.push(label); grouped.set(label.caseId, list);
   }
+  return grouped;
+}
+
+export async function scoreCases(judgesFile, labelFiles) {
+  const judged = await readRows(judgesFile);
+  const caseIds = judgeCaseIds(judged);
+  const labels = (await Promise.all(labelFiles.map(readRows))).flat();
+  const grouped = groupedLabels(labels);
    const rules = new Map(judged.map((row) => [row.caseId, row.rule]));
    for (const label of labels) if (label.rule) rules.set(label.caseId, label.rule);
    const groups = [['overall', judged, [...grouped.keys()]], ...[...new Set(rules.values())].sort().map((name) => [name, judged.filter((item) => item.rule === name), [...grouped.keys()].filter((id) => rules.get(id) === name)])];

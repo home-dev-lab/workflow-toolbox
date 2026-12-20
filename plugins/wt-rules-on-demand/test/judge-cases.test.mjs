@@ -45,6 +45,145 @@ const lines = async (path) => {
   return (await readFile(path, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
 };
 
+async function judgeInternals(name, reference = false) {
+  const scripts = new URL('../scripts/', import.meta.url);
+  const path = reference && process.env.JUDGE_REFERENCE_DIR ? join(process.env.JUDGE_REFERENCE_DIR, name) : new URL(name, scripts);
+  let source = (await readFile(path, 'utf8')).replace(/from '(\.[^']+)'/g,
+    (whole, relative) => `from '${new URL(relative, scripts).href}'`);
+  source = source.replaceAll('import.meta.url', () => JSON.stringify(new URL(name, scripts).href));
+  if (name === 'judge-extract.mjs') source += '\nexport { excerpt, agentFacts, uncertainty };';
+  return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+}
+
+test('excerpt branch matrix preserves reference values and input read order', async () => {
+  const current = await judgeInternals('judge-extract.mjs'), base = await judgeInternals('judge-extract.mjs', true);
+  const records = [row('user', 0, { message: { content: 'prompt' } }),
+    row('assistant', 1, { message: { content: 'prior answer' } }), use('a', 2),
+    { ...result('a', 3), results: [{ tool_use_id: 'a', content: 'done' }] },
+    row('system', 4, { subtype: 'compact_boundary' }), use('b', 5)];
+  const acts = [{ index: 2, id: 'a', use: records[2].message.content[1] }, { index: 5, answerIndices: [1, -1, 99] }];
+  for (const sample of [[], acts, [{ index: 0, answerIndices: [1] }]]) {
+    const observe = (fn) => {
+      const events = [];
+      const traced = records.map((record) => new Proxy(record, { get(target, key) { events.push(String(key)); return target[key]; } }));
+      return { value: fn(traced, { line: 3 }, records.length, sample, 0), events };
+    };
+    assert.deepEqual(observe(current.excerpt), observe(base.excerpt), 'excerpt differential');
+  }
+  const value = current.excerpt(records, { line: 3 }, records.length, acts, 0);
+  assert.match(value.excerpt, /prompt[\s\S]*prior answer[\s\S]*tool call Agent a[\s\S]*tool result a[\s\S]*compaction boundary/);
+  assert.equal(value.droppedActs, 0);
+});
+
+test('uncertainty preserves priority, fallbacks and property read order', async () => {
+  const current = await judgeInternals('judge-extract.mjs'), base = await judgeInternals('judge-extract.mjs', true);
+  const defaults = { delivery: { toolUseId: 'a' }, errors: [], context: { excerpt: 'act' }, history: {} };
+  const cases = [[{}, 'committed history does not establish active trigger'],
+    [{ history: { reason: 'history reason' } }, 'history reason'],
+    [{ delivery: { source: 'attachment' } }, 'id-less attachment owner ambiguous'],
+    [{ drift: true }, 'historical rule body differs from served text'],
+    [{ context: { excerpt: ' ' } }, 'excerpt empty or truncated to empty'],
+    [{ errors: ['first', 'second'] }, 'first'],
+    [{ delivery: { missingRule: true } }, 'current rule definition not found'],
+    [{ malformed: true }, 'malformed transcript record inside scope'],
+    [{ missingResult: true, malformed: true }, 'result beyond call scope'],
+    [{ ambiguous: true, missingResult: true }, 'ambiguous overlapping serves of same rule']];
+  for (const [overrides, expected] of cases) {
+    const observe = (fn) => {
+      const events = [], value = fn(new Proxy({ ...defaults, ...overrides }, {
+        get(target, key) { events.push(key); return target[key]; },
+      }));
+      return { value, events };
+    };
+    assert.equal(observe(current.uncertainty).value, expected);
+    assert.deepEqual(observe(current.uncertainty), observe(base.uncertainty), 'uncertainty differential');
+  }
+});
+
+test('agent facts cover tool declaration forms, lookup fallbacks and reference results', async (t) => {
+  const f = await fixture(t), current = await judgeInternals('judge-extract.mjs'), base = await judgeInternals('judge-extract.mjs', true);
+  const path = join(f.root, '.claude', 'agents', 'reader.md');
+  const declarations = [['tools: Read, Glob', ['Read', 'Glob']], ['tools: [Read, Glob]', ['Read', 'Glob']],
+    ['tools:\n\n  - Read\nmodel: small', ['Read']], ['tools:\nmodel: small', 'unknown'],
+    ['tools: []', 'unknown'], ['tools: [Read, "Glob"]', 'unknown'], ['tools: {bad}', 'unknown'],
+    ['name: reader', 'unknown']];
+  for (const [declaration, tools] of declarations) {
+    await writeFile(path, `---\r\n${declaration.replaceAll('\n', '\r\n')}\r\n---\r\n`);
+    const acts = [{ use: { input: { subagent_type: 'reader' } } }, { use: { input: { agent_type: 'reader' } } },
+      { use: { input: { type: 'reader' } } }, { use: { input: { type: '../escape' } } }, { use: {} }, {}];
+    const options = { configDir: f.config };
+    const value = await current.agentFacts(acts, f.root, options);
+    assert.equal(value[0].source, path);
+    assert.deepEqual(value[0].tools, tools);
+    assert.equal(value[4].type, 'unknown');
+    assert.deepEqual(value[3].pathsTried, []);
+    assert.deepEqual(value, await base.agentFacts(acts, f.root, options), 'agent facts differential');
+  }
+  await writeFile(path, 'tools: Read');
+  assert.equal((await current.agentFacts([{ use: { input: { type: 'reader' } } }], f.root, {}))[0].tools, 'unknown');
+});
+
+test('score validation branches and reference error messages are unchanged', async (t) => {
+  const f = await fixture(t), current = await judgeInternals('judge-cases.mjs'), base = await judgeInternals('judge-cases.mjs', true);
+  const judges = join(f.root, 'validation-judges.jsonl'), labels = join(f.root, 'validation-labels.jsonl');
+  const valid = { caseId: 'a', rule: 'r.md', verdict: 'followed' }, label = { caseId: 'a', labeller: 'one', label: 'followed' };
+  const cases = [[[{ ...valid, verdict: 'bad' }], [], 'invalid judge row'], [[{ ...valid, caseId: '' }], [], 'invalid judge row'],
+    [[{ ...valid, rule: '' }], [], 'invalid judge row'], [[valid, valid], [], 'duplicate judge case a; score one model/template per file'],
+    [[valid], [{ ...label, label: 'bad' }], 'invalid label row'], [[valid], [{ ...label, labeller: '' }], 'invalid label row'],
+    [[valid], [{ ...label, caseId: '' }], 'invalid label row'], [[valid], [label, label], 'duplicate labeller for a']];
+  for (const [rows, truths, message] of cases) {
+    await writeFile(judges, rows.map(JSON.stringify).join('\n'));
+    await writeFile(labels, truths.map(JSON.stringify).join('\n'));
+    await assert.rejects(() => current.scoreCases(judges, [labels]), { message });
+    await assert.rejects(() => base.scoreCases(judges, [labels]), { message });
+  }
+  await writeFile(judges, JSON.stringify(valid));
+  await writeFile(labels, [label, { ...label, rule: 'other.md', labeller: 'two' }].map(JSON.stringify).join('\n'));
+  assert.equal(await current.scoreCases(judges, [labels]), await base.scoreCases(judges, [labels]), 'score differential');
+});
+
+test('CLI model reporting precedence, cardinality and parse errors preserve reference behaviour', async (t) => {
+  if (process.platform === 'win32') return t.skip('executable fixture uses a POSIX shebang');
+  const f = await fixture(t), fake = join(f.root, 'model-cli');
+  const current = await judgeInternals('judge-cases.mjs'), base = await judgeInternals('judge-cases.mjs', true);
+  const responses = [[{ model: 'primary', model_id: 'secondary' }, 'primary'], [{ model_id: 'secondary' }, 'secondary'],
+    [{ modelUsage: { only: {} } }, 'only'], [{ modelUsage: { one: {}, two: {} } }, 'unknown (CLI reported multiple or no models)'],
+    [{}, 'unknown (CLI reported multiple or no models)'], [{ model: ['array-model'] }, 'array-model']];
+  for (const [response, expected] of responses) {
+    await writeFile(fake, `#!/usr/bin/env node\nif(process.argv.includes('--help')) console.log('-p --output-format --model --tools --setting-sources --strict-mcp-config --mcp-config --settings --no-session-persistence'); else console.log(${JSON.stringify(JSON.stringify({ result: 'answer', ...response }))});`);
+    await chmod(fake, 0o755);
+    assert.deepEqual(await current.cliRunner('prompt', 'requested', { binary: fake }), { answer: 'answer', model: expected });
+    assert.deepEqual(await current.cliRunner('prompt', 'requested', { binary: fake }), await base.cliRunner('prompt', 'requested', { binary: fake }));
+  }
+});
+
+async function workerObservation(module, casesFile, out) {
+  const events = [];
+  const runner = async (...args) => {
+    events.push(args);
+    return { answer: '{"verdict":"followed","reason":"ok"}' };
+  };
+  const summary = await module.judgeCases({ casesFile, out, runner, concurrency: 1 });
+  const rows = (await readFile(summary.path, 'utf8')).trim().split('\n').map(JSON.parse)
+    .map((value) => { delete value.timestamp; return value; });
+  return { events, rows, summary: { ...summary, path: '<output>' } };
+}
+
+test('judge worker preserves reference runner calls, row order and code outcomes', async (t) => {
+  const f = await fixture(t), current = await judgeInternals('judge-cases.mjs'), base = await judgeInternals('judge-cases.mjs', true);
+  const casesFile = join(f.root, 'worker-cases.jsonl');
+  const item = { rule: 'r.md', ruleText: 'Rule.', excerpt: 'act', facts: {}, triggerState: 'known', governedActs: 1 };
+  const samples = [{}, { triggerState: 'unknown', triggerReason: 'historical trigger unavailable' },
+    { triggerState: 'unknown' }, { governedActs: 0 }, { governedActs: 1.5 }, { excerpt: ' ' },
+    { excerpt: '', truncated: true }, { excerpt: null }, { triggerState: 'unknown', triggerReason: 'ambiguous' }];
+  await writeFile(casesFile, samples.map((extra, i) => JSON.stringify({ ...item, ...extra, caseId: String(i) })).join('\n'));
+  const value = await workerObservation(current, casesFile, join(f.root, 'worker-current'));
+  assert.equal(value.events.length, 2);
+  assert.equal(value.rows[0].model, 'unknown (runner did not report model)');
+  assert.equal(value.rows[6].reason, 'excerpt truncated to empty');
+  assert.deepEqual(value, await workerObservation(base, casesFile, join(f.root, 'worker-base')), 'worker differential');
+});
+
 test('extract uses served text and shared triggers across gaps and compactions, subagents and prompt answers', async (t) => {
   const f = await fixture(t); const out = join(f.root, 'cases.jsonl');
   const run = await judgeCli(t, ['extract', '--projects-dir', f.projects, '--rules-dir', f.rules, '--config-dir', f.config, '--out', out]);
