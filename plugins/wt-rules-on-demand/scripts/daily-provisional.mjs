@@ -138,7 +138,7 @@ export async function provisionalPass(options, active, result, journalPath) {
   let code = result.failed.length ? 1 : 0;
   for (const { scope, root, rulesDir } of scopes) {
     const args = provisionalArgs(scope, root, options, journalPath);
-    code = Math.max(code, checkRollbackScope(result, { scope, root, rulesDir }, args, { runner: options.provisionalRunner }));
+    code = Math.max(code, checkRollbackScope(result, { scope, root, rulesDir }, args, { runner: options.provisionalRunner ?? options.runner }));
   }
   return code;
 }

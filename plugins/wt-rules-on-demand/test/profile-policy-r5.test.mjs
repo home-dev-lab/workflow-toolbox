@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertProfiles } from '../scripts/profile-check.mjs';
 import { engineId as id, enabledSettings as enabled, installFixture } from '../test-support/profile-fixture.mjs';
+import { healthStore } from '../test-support/health-matrix.mjs';
 
 const guard = 'cc-plugin-sec-default@builtin';
 const guardValue = (value) => ({ pluginConfigs: { [guard]: { options: { allowManagedModsOnly: value } } } });
@@ -69,15 +70,16 @@ for (const row of rows) test(`effective profile policy: ${row.name}`, async (t) 
   if (needsInstallation(row)) await installFixture(profile, row.stale);
   const env = profileEnvironment(row, profile);
   if (row.inline) {
-    env.CLAUDE_PLUGIN_ROOT = join(root, 'inline');
-    await fs.mkdir(join(env.CLAUDE_PLUGIN_ROOT, '.claude-plugin'), { recursive: true });
-    await fs.writeFile(join(env.CLAUDE_PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), '{"name":"wt-rules-on-demand"}');
+    const inline = join(root, 'inline');
+    env.CLAUDE_PLUGIN_ROOT = inline;
+    await fs.mkdir(join(inline, '.claude-plugin'), { recursive: true });
+    await fs.writeFile(join(inline, '.claude-plugin', 'plugin.json'), '{"name":"wt-rules-on-demand"}');
   }
   for (const health of [false, true]) {
     if (health) {
       const store = join(profile, 'plugins', 'store');
       await fs.mkdir(store, { recursive: true });
-      await fs.writeFile(join(store, healthStoreName(row)), JSON.stringify({ health: { days: { [new Date().toISOString().slice(0, 10)]: { calls: 1 } } } }));
+      await fs.writeFile(join(store, healthStoreName(row)), healthStore());
     }
     for (const assumed of [[], [profile]]) {
       let outcome = 'ALLOW';

@@ -1,91 +1,89 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cleanEnv, managedPolicyArgs } from './clean-env.mjs';
+import { dirname, join } from 'node:path';
 import { enabledSettings, installFixture } from '../test-support/profile-fixture.mjs';
+import { comparisons, compareHealth, policyOutcome } from '../test-support/health-matrix.mjs';
 
-test('health never changes outcomes across the dynamically discovered existing profile fixture matrix', async () => {
-  const directory = fileURLToPath(new URL('./', import.meta.url));
-  const files = (await fs.readdir(directory)).filter((name) => /^profile-(?:policy.*|safety)\.test\.mjs$/.test(name));
+// The existing CLI fixture matrix: every discovered profile policy/safety unit file registers its tests in this run,
+// and each of their `migrate --user` rows is compared with and without health by the shared in-process runner.
+const directory = new URL('./', import.meta.url);
+const files = readdirSync(directory).filter((name) => /^profile-(?:policy[^.]*|safety)\.test\.mjs$/.test(name)).sort();
+for (const name of files) await import(new URL(name, directory).href);
+
+test('health never changes outcomes across the dynamically discovered existing profile fixture matrix', () => {
   assert.ok(files.length > 0, 'profile fixture matrix must not be empty');
-  const preload = fileURLToPath(new URL('../test-support/profile-matrix-preload.mjs', import.meta.url));
-  const env = cleanEnv();
-  delete env.NODE_TEST_CONTEXT;
-  // A batch deadline measures host scheduling, not health independence. Wait for the
-  // discovered fixtures to exit, then require both success and an actual comparison.
-  const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, '--test', ...files], { cwd: directory, encoding: 'utf8', env, maxBuffer: 4 * 1024 * 1024 });
-  assert.equal(result.status, 0, `fixture matrix must be health-independent (status=${result.status}, signal=${result.signal}, error=${result.error?.code ?? 'none'}):\n${result.stdout}\n${result.stderr}`);
-  assert.ok(result.stdout.includes('PROFILE-MATRIX-COMPARED'), 'the existing CLI fixtures must actually be compared');
+  assert.deepEqual(files, ['profile-policy-r3.test.mjs', 'profile-policy-r4.test.mjs', 'profile-policy-r5.test.mjs', 'profile-policy-r6.test.mjs', 'profile-safety.test.mjs']);
+  assert.ok(comparisons.length >= 40, `the existing CLI fixtures must actually be compared (${comparisons.length})`);
+  for (const row of comparisons) assert.equal(row.present, row.absent, JSON.stringify(row));
+  assert.ok(comparisons.some((row) => row.present === 'ALLOW') && comparisons.some((row) => row.present === 'REFUSE'), 'both outcomes must occur in the matrix');
 });
 
-function matrixChild(stub) {
-  const preload = new URL('../test-support/profile-matrix-preload.mjs', import.meta.url).href;
-  const source = `import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module';
-    const original = cp.spawnSync;
-    cp.spawnSync = (exe, args, options) => args.includes(${JSON.stringify(preload)})
-      ? (${stub})(exe, args, options, original) : original(exe, args, options);
-    syncBuiltinESMExports();`;
-  const env = cleanEnv();
-  delete env.NODE_TEST_CONTEXT;
-  return spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(source)}`,
-    '--test', '--test-name-pattern=^health never changes outcomes', fileURLToPath(import.meta.url)],
-  { encoding: 'utf8', env, maxBuffer: 4 * 1024 * 1024 });
-}
-
-test('a forced health difference names the fixture row and both outcomes and restores its store', async (t) => {
+async function profileRow(t) {
   const root = await fs.mkdtemp(join(tmpdir(), 'rod-health-diagnostic-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const profile = join(root, 'profile');
   await installFixture(profile);
   const store = join(profile, 'plugins', 'store');
-  const sentinel = join(store, 'sentinel.json');
   await fs.mkdir(store);
-  await fs.writeFile(sentinel, 'original store');
-  const args = ['migrate', 'sample.md', '--user', '--config-dir', profile];
-  // Introduce a real, synthetic IO dependence: the settings permit only the health-present half.
-  const source = `import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
-    const read = fs.readFile;
-    fs.readFile = async (file, ...args) => {
-      if (file !== ${JSON.stringify(join(profile, 'settings.json'))}) return read(file, ...args);
-      const health = await fs.stat(${JSON.stringify(store)}).then(() => true, () => false);
-      return JSON.stringify({ ...${JSON.stringify(enabledSettings)}, disableAllHooks: !health });
-    }; syncBuiltinESMExports();`;
-  const run = spawnSync(process.execPath, [...managedPolicyArgs, '--import', `data:text/javascript,${encodeURIComponent(source)}`,
-    fileURLToPath(new URL('../test-support/profile-outcome.mjs', import.meta.url)), JSON.stringify(args)],
-  { encoding: 'utf8', env: cleanEnv({ CLAUDE_CONFIG_DIR: profile, CLAUDE_CODE_EXECPATH: '/v/2.1.287',
-    WT_ROD_TEST_MANAGED_SETTINGS: join(root, 'managed-settings.json') }) });
-  assert.equal(run.status, 1, run.stderr);
-  assert.ok(run.stderr.includes(`row=${JSON.stringify(args)}`), `difference must identify its fixture row:\n${run.stderr}`);
-  assert.match(run.stderr, /with health=ALLOW/);
-  assert.match(run.stderr, /without health=REFUSE/);
-  t.diagnostic(run.stderr.split('\n').filter((line) => /^(row=|with health=|without health=)/.test(line)).join('\n'));
+  await fs.writeFile(join(store, 'sentinel.json'), 'original store');
+  return { root, profile, store, args: ['migrate', 'sample.md', '--user', '--config-dir', profile] };
+}
+
+async function assertStoreRestored(store) {
   assert.deepEqual(await fs.readdir(store), ['sentinel.json']);
-  assert.equal(await fs.readFile(sentinel, 'utf8'), 'original store');
-  await assert.rejects(fs.stat(`${store}.matrix-backup`), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(join(store, 'sentinel.json'), 'utf8'), 'original store');
+  await assert.rejects(fs.stat(join(dirname(store), 'store.matrix-backup')), { code: 'ENOENT' });
+}
+
+test('a forced health difference names the fixture row and both outcomes and restores its store', async (t) => {
+  const row = await profileRow(t);
+  // Introduce a synthetic IO dependence: the outcome permits only the health-present half.
+  const outcome = async () => fs.stat(join(row.store, 'wt-rules-on-demand_local-0123456789ab.json')).then(() => 'ALLOW', () => 'REFUSE');
+  const failure = await compareHealth(row.args, outcome).then(() => null, (error) => error);
+  assert.ok(failure, 'a health-dependent outcome must fail the invariant');
+  assert.ok(failure.message.includes(`row=${JSON.stringify(row.args)}`), `difference must identify its fixture row:\n${failure.message}`);
+  assert.match(failure.message, /with health=ALLOW/);
+  assert.match(failure.message, /without health=REFUSE/);
+  t.diagnostic(failure.message.split('\n').filter((line) => /^(row=|with health=|without health=)/.test(line)).join('\n'));
+  await assertStoreRestored(row.store);
 });
 
-test('matrix child failures name the spawn error, exit status and signal', () => {
-  const run = matrixChild(`() => ({ status: null, signal: 'SIGTERM',
-    error: Object.assign(new Error('forced deadline'), { code: 'ETIMEDOUT' }), stdout: '', stderr: '' })`);
-  assert.notEqual(run.status, 0, 'the failed matrix child must fail the invariant');
-  const output = run.stdout + run.stderr;
-  assert.match(output, /error=ETIMEDOUT/);
-  assert.match(output, /status=null/);
-  assert.match(output, /signal=SIGTERM/);
+test('the real profile outcome is compared with the injected env and managed policy', async (t) => {
+  const row = await profileRow(t);
+  const managedFile = join(row.root, 'managed-settings.json');
+  await fs.writeFile(join(row.profile, 'settings.json'), JSON.stringify(enabledSettings));
+  const env = { CLAUDE_CONFIG_DIR: row.profile, CLAUDE_CODE_EXECPATH: '/v/2.1.287' };
+  const before = comparisons.length;
+  await compareHealth(row.args, policyOutcome(env, { managedFile }));
+  await fs.writeFile(managedFile, '{"disableAllHooks":true}');
+  await compareHealth(row.args, policyOutcome(env, { managedFile }));
+  assert.deepEqual(comparisons.slice(before).map(({ present, absent }) => [present, absent]), [['ALLOW', 'ALLOW'], ['REFUSE', 'REFUSE']]);
+  await assertStoreRestored(row.store);
 });
 
-test('matrix waits for child completion independently of an exhausted wall-clock budget', () => {
-  // Model a worker scheduled beyond any finite batch deadline, without a real-time sleep.
-  // A worker that can finish signals completion with stdin EOF, just as spawnSync waits for exit.
-  const run = matrixChild(`(exe, args, options, original) => {
-    if (options.timeout > 0) return { status: null, signal: 'SIGTERM',
-      error: Object.assign(new Error('worker scheduled beyond the batch deadline'), { code: 'ETIMEDOUT' }), stdout: '', stderr: '' };
-    return original(exe, ['-e', 'process.stdin.resume(); process.stdin.on("end", () => console.log("PROFILE-MATRIX-COMPARED"))'],
-      { ...options, input: 'worker may complete' });
-  }`);
-  assert.equal(run.status, 0, `child completion must decide the matrix result, not elapsed scheduling time:\n${run.stdout}\n${run.stderr}`);
+test('a failing outcome check fails the row with its own error and restores its store', async (t) => {
+  const row = await profileRow(t);
+  const forced = Object.assign(new Error('forced outcome failure'), { code: 'EIO' });
+  await assert.rejects(compareHealth(row.args, async () => { throw forced; }), (error) => error === forced);
+  await assertStoreRestored(row.store);
+});
+
+test('the comparison waits for an outcome to complete, without any clock', async (t) => {
+  const row = await profileRow(t);
+  const pending = [];
+  const outcome = () => new Promise((resolve) => pending.push(resolve));
+  let settled = false;
+  const comparison = compareHealth(row.args, outcome).then(() => { settled = true; });
+  while (pending.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'an outcome that has not completed must not be decided');
+  pending.shift()('ALLOW');
+  while (pending.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  pending.shift()('ALLOW');
+  await comparison;
+  assert.equal(settled, true);
+  await assertStoreRestored(row.store);
 });

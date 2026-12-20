@@ -429,39 +429,63 @@ export function summarise(rows) {
   return [...groups.values()];
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function rulesScope(arg, value) {
+  const rulesDir = resolve(value);
+  const scope = arg === '--user-rules-dir' ? 'user' : 'project';
+  return { scope, rulesDir, ...(scope === 'project'
+     ? { projectRoot: basename(dirname(rulesDir)) === '.claude' ? dirname(dirname(rulesDir)) : dirname(rulesDir) } : {}) };
+}
+
+const cliFlags = new Map([
+  ['--projects-dir', (options, next) => options.projectsDirs.push(resolve(next()))],
+  ['--config-dir', (options, next) => options.configDirs.push(resolve(next()))],
+  ...['--user-rules-dir', '--project-rules-dir', '--rules-dir'].map((flag) => [flag, (options, next) => options.scopes.push(rulesScope(flag, next()))]),
+  ['--ledger-root', (options, next) => options.ledgerRoots.push(resolve(next()))],
+  ['--days', (options, next) => { options.days = Number(next()); }],
+  ['--since', (options, next) => { options.since = next(); }],
+  ['--non-proof-name', (options, next) => options.nonProofNames.push(next())],
+  ['--out', (options, next) => { options.out = resolve(next()); }],
+  ['--summary', (options) => { options.summary = true; }],
+]);
+
+function cliOptions(args, env) {
+    const options = { projectsDirs: [], configDirs: [], scopes: [], ledgerRoots: [], days: 7, summary: false, nonProofNames: env.WT_ROD_NON_PROOF_NAMES?.split(',').filter(Boolean) ?? [] };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const handle = cliFlags.get(arg);
+    if (!handle) throw new Error(`unknown option: ${arg}`);
+    handle(options, () => args[++i]);
+  }
+  return applyCliDefaults(options, env);
+}
+
+function applyCliDefaults(options, env) {
+   if (!options.configDirs.length) options.configDirs = env.WT_ROD_CONFIG_DIRS?.split(delimiter).filter(Boolean) ?? [configDirectory(env)];
+   if (options.configDirs.some((dir) => !dir)) throw new Error('HOME or USERPROFILE required to locate config directory');
+   if (!options.projectsDirs.length) options.projectsDirs = options.configDirs.map((dir) => join(dir, 'projects'));
+  for (const scope of options.scopes) scope.ledgerRoots = options.ledgerRoots;
+  return options;
+}
+
+function printSummary(rows, log) {
+  log('| rule | migrated | before n / followed / rate | after n / followed / rate | trigger miss (unmatched) | out of scope |');
+  log('| --- | --- | --- | --- | --- | --- |');
+  for (const item of summarise(rows)) log(`| ${item.scope} ${item.rule} | ${item.migrated ?? 'no migration date'} | ${item.before.acts} / ${item.before.followed} / ${item.before.rate} | ${item.after.acts} / ${item.after.followed} / ${item.after.rate} | ${item.after.triggerMiss} (${item.after.triggerMissUnmatched}) | ${item.after.outOfScope} |`);
+}
+
+// The CLI body: `args` without the node and script paths; `host` supplies env, output lines and exit status, and
+// optionally the scan clock (`now`, omitted by the real entry so scanTranscripts keeps its own default).
+export async function transcriptVerdictsCli(args, host) {
   try {
-      const options = { projectsDirs: [], configDirs: [], scopes: [], ledgerRoots: [], days: 7, summary: false, nonProofNames: process.env.WT_ROD_NON_PROOF_NAMES?.split(',').filter(Boolean) ?? [] };
-    for (let i = 2; i < process.argv.length; i++) {
-      const arg = process.argv[i];
-       if (arg === '--projects-dir') options.projectsDirs.push(resolve(process.argv[++i]));
-       else if (arg === '--config-dir') options.configDirs.push(resolve(process.argv[++i]));
-      else if (arg === '--user-rules-dir' || arg === '--project-rules-dir' || arg === '--rules-dir') {
-        const rulesDir = resolve(process.argv[++i]);
-        const scope = arg === '--user-rules-dir' ? 'user' : 'project';
-        options.scopes.push({ scope, rulesDir, ...(scope === 'project'
-           ? { projectRoot: basename(dirname(rulesDir)) === '.claude' ? dirname(dirname(rulesDir)) : dirname(rulesDir) } : {}) });
-      }
-      else if (arg === '--ledger-root') options.ledgerRoots.push(resolve(process.argv[++i]));
-        else if (arg === '--days') options.days = Number(process.argv[++i]);
-        else if (arg === '--since') options.since = process.argv[++i];
-       else if (arg === '--non-proof-name') options.nonProofNames.push(process.argv[++i]);
-      else if (arg === '--out') options.out = resolve(process.argv[++i]);
-      else if (arg === '--summary') options.summary = true;
-      else throw new Error(`unknown option: ${arg}`);
-    }
-     if (!options.configDirs.length) options.configDirs = process.env.WT_ROD_CONFIG_DIRS?.split(delimiter).filter(Boolean) ?? [configDirectory(process.env)];
-     if (options.configDirs.some((dir) => !dir)) throw new Error('HOME or USERPROFILE required to locate config directory');
-     if (!options.projectsDirs.length) options.projectsDirs = options.configDirs.map((dir) => join(dir, 'projects'));
-    for (const scope of options.scopes) scope.ledgerRoots = options.ledgerRoots;
-    const result = await scanTranscripts(options);
+    const options = cliOptions(args, host.env);
+    const result = await scanTranscripts(host.now === undefined ? options : { ...options, now: host.now });
     if (options.out) await writeFile(options.out, result.rows.map((row) => JSON.stringify(row)).join('\n') + (result.rows.length ? '\n' : ''));
-    if (options.summary) {
-      console.log('| rule | migrated | before n / followed / rate | after n / followed / rate | trigger miss (unmatched) | out of scope |');
-      console.log('| --- | --- | --- | --- | --- | --- |');
-      for (const item of summarise(result.rows)) console.log(`| ${item.scope} ${item.rule} | ${item.migrated ?? 'no migration date'} | ${item.before.acts} / ${item.before.followed} / ${item.before.rate} | ${item.after.acts} / ${item.after.followed} / ${item.after.rate} | ${item.after.triggerMiss} (${item.after.triggerMissUnmatched}) | ${item.after.outOfScope} |`);
-    }
-     console.log(`files read: ${result.stats.filesRead}; files failed: ${result.stats.filesFailed}; lines read: ${result.stats.linesRead}; skipped outside window: ${result.stats.skippedOutsideWindow}; errors: ${result.stats.errors.join('; ')}`);
-    if (!result.stats.filesRead) process.exitCode = 1;
-  } catch (error) { console.error(`transcript-verdicts: ${error.message}`); process.exitCode = 1; }
+    if (options.summary) printSummary(result.rows, host.log);
+    host.log(`files read: ${result.stats.filesRead}; files failed: ${result.stats.filesFailed}; lines read: ${result.stats.linesRead}; skipped outside window: ${result.stats.skippedOutsideWindow}; errors: ${result.stats.errors.join('; ')}`);
+    if (!result.stats.filesRead) host.fail(1);
+  } catch (error) { host.error(`transcript-verdicts: ${error.message}`); host.fail(1); }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await transcriptVerdictsCli(process.argv.slice(2), { env: process.env, log: (...args) => console.log(...args), error: (...args) => console.error(...args), fail: (code) => { process.exitCode = code; } });
 }
