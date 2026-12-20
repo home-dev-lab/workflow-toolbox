@@ -1,8 +1,10 @@
-import { privateRuntime, runPrivateCli as spawnSync, mkdtempSync } from './helpers/private-fs-cli.js'
+import { privateRuntime, runPrivateCli as spawnSync } from './helpers/private-fs-cli.js'
+// Namespace import: each private root is visibly an mkdtemp directory under os.tmpdir(), registered with the private runtime.
+import * as privateFs from './helpers/private-fs-cli.js'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error plugin runtime module
@@ -14,7 +16,7 @@ import type * as Scan from '../../../../plugin/bin/lib/model-fallback-scan.mjs'
 // @ts-expect-error host module
 import type * as Files from '../../../../plugin/bin/lib/host/model-fallback-cache-files.mjs'
 
-const home = mkdtempSync(join(tmpdir(), 'wt-cache-runtime-'))
+const home = privateFs.mkdtempSync(join(tmpdir(), 'wt-cache-runtime-'))
 const runtime = privateRuntime(home)
 const load = (name: string) => runtime.load(fileURLToPath(new URL(`../../../../plugin/bin/lib/${name}.mjs`, import.meta.url)))
 const { LOGIC_MODULES, cacheDirectory, cachedTargets, entryPathFor, entryVersion, versionOf } = load('model-fallback-cache') as typeof Cache
@@ -35,10 +37,23 @@ const scratch: string[] = []
 afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 function sandbox() {
-  const root = mkdtempSync(join(tmpdir(), 'wt-fallback-cache-'))
+  const root = privateFs.mkdtempSync(join(tmpdir(), 'wt-fallback-cache-'))
   scratch.push(root)
   const state = join(root, 'cache')
   return { root, state, file: join(root, 'parent.jsonl') }
+}
+// The cache entry lives in the test-owned state directory: resolve it from there, and fail when production puts it elsewhere.
+function entryIn(state: string, file: string) {
+  const name = relative(state, entryPathFor(state, file))
+  if (!name || name.startsWith('..') || isAbsolute(name)) throw new Error(`cache entry outside the state directory: ${name}`)
+  return join(state, name)
+}
+// A logic module is a committed repository file: resolve it from the repository root, and fail when it is not one.
+const repository = fileURLToPath(new URL('../../../../', import.meta.url))
+function repositoryFile(url: URL) {
+  const name = relative(repository, fileURLToPath(url))
+  if (!name || name.startsWith('..') || isAbsolute(name)) throw new Error(`logic module outside the repository: ${name}`)
+  return join(repository, name)
 }
 
 // Test-only reference, independent of the byte scanner: whole file, split, filter, observe.
@@ -195,10 +210,10 @@ function editFallback(text: string, nth: number) {
   return `${text.slice(0, at)}"originalModel":"claude-opus-5-6"${text.slice(at + `"originalModel":"${from}"`.length)}`
 }
 
-describe('cache validation: each check alone rejects a stale entry', () => {
-  const primed = () => { const box = sandbox(); const text = largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { ...box, text } }
-  const answer = (box: { file: string; state: string }) => normal(cachedTargets(box.file, { stateDir: box.state }))
+const primed = () => { const box = sandbox(); const text = largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { root: box.root, state: box.state, file: box.file, text } }
+const answer = (box: { file: string; state: string }) => normal(cachedTargets(box.file, { stateDir: box.state }))
 
+describe('cache validation: each check alone rejects a stale entry', () => {
   it('inode: a same-size copy renamed over the transcript is a miss', () => {
     const box = primed()
     writeFileSync(join(box.root, 'copy.jsonl'), editFallback(box.text, 1))
@@ -220,7 +235,9 @@ describe('cache validation: each check alone rejects a stale entry', () => {
     expect(answer(box).fallbacks[2].from).toBe('claude-opus-5-6')
     expect(answer(box)).toEqual(reference(box.file))
   })
+})
 
+describe('cache validation: each check alone rejects a stale entry', () => {
   // No fixture can make the size check the ONLY rejecter: truncation below the offset also shortens
   // the tail-window read and changes its hash. This lock covers the behaviour, not that one check.
   it('size: a transcript truncated below the offset is a miss', () => {
@@ -232,7 +249,7 @@ describe('cache validation: each check alone rejects a stale entry', () => {
 
   it('version: an entry written by other logic is a miss, and a malformed snapshot is a miss', () => {
     const box = primed()
-    const entryPath = entryPathFor(box.state, box.file)
+    const entryPath = entryIn(box.state, box.file)
     const entry = JSON.parse(readFileSync(entryPath, 'utf8'))
     writeFileSync(entryPath, JSON.stringify({ ...entry, version: 'other-logic', snapshot: { ...entry.snapshot, fallbacks: [] } }))
     expect(answer(box).fallbacks).toHaveLength(3)
@@ -247,7 +264,7 @@ describe('cache failures fall back to a correct answer', () => {
     const { state, file } = sandbox()
     largeParent(file)
     cachedTargets(file, { stateDir: state })
-    const entryPath = entryPathFor(state, file)
+    const entryPath = entryIn(state, file)
     const before = readFileSync(entryPath, 'utf8')
     const size = readFileSync(file).length
     appendFileSync(file, Array.from({ length: 40 }, (_, i) => JSON.stringify(structured(500 + i))).join('\n') + '\n')
@@ -283,7 +300,7 @@ describe('cache failures fall back to a correct answer', () => {
 })
 
 function hookEnv(root: string) {
-  const env = { ...process.env, HOME: join(root, 'home'), XDG_STATE_HOME: join(root, 'xdg'), CLAUDE_CONFIG_DIR: join(root, 'config'), WT_MODEL_FALLBACK_CACHE_DIR: join(root, 'cache'), WT_MODEL_FALLBACK_CACHE_DEBUG: '1' }
+  const env = { HOME: join(root, 'home'), XDG_STATE_HOME: join(root, 'xdg'), CLAUDE_CONFIG_DIR: join(root, 'config'), WT_MODEL_FALLBACK_CACHE_DIR: join(root, 'cache'), WT_MODEL_FALLBACK_CACHE_DEBUG: '1' }
   for (const dir of [env.HOME, env.XDG_STATE_HOME, env.CLAUDE_CONFIG_DIR]) mkdirSync(dir, { recursive: true })
   return env
 }
@@ -306,9 +323,10 @@ describe('hook with the cache', () => {
 })
 
 // Fix round 1. Each case primes an entry, damages it or the read path, and requires the plain full-scan answer.
-const primedEntry = () => { const box = sandbox(); largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { ...box, entryPath: entryPathFor(box.state, box.file) } }
+const primedEntry = () => { const box = sandbox(); largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { root: box.root, state: box.state, file: box.file, entryPath: entryIn(box.state, box.file) } }
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
-const editEntry = (entryPath: string, edit: (entry: Record<string, unknown>) => void) => { const entry = JSON.parse(readFileSync(entryPath, 'utf8')); edit(entry); writeFileSync(entryPath, JSON.stringify(entry)) }
+type EntryEdit = (entry: Record<string, unknown>) => void
+const editEntry = (entryPath: string, edit: EntryEdit) => { const entry = JSON.parse(readFileSync(entryPath, 'utf8')); edit(entry); writeFileSync(entryPath, JSON.stringify(entry)) }
 const fullScan = (file: string) => normal(analyseTranscript(file, { targetsOnly: true }))
 const bytesRead = (read: { mock: { results: { value: unknown }[] } }) => read.mock.results.reduce((sum, result) => sum + (typeof result.value === 'number' ? result.value : 0), 0)
 
@@ -391,7 +409,7 @@ describe('fix round 1: entry size, reporting and version', () => {
   })
 
   it('F7 the entry version is derived from every logic module, byte for byte', () => {
-    const sources = (LOGIC_MODULES as URL[]).map((url) => readFileSync(fileURLToPath(url)))
+    const sources = (LOGIC_MODULES as URL[]).map((url) => readFileSync(repositoryFile(url)))
     // Expected digest derived here, not by the helper under test: sha256 of the per-module sha256s, one per line.
     const expected = sha(Buffer.from(sources.map((bytes) => sha(bytes)).join('\n')))
     expect(entryVersion()).toBe(expected)
@@ -413,7 +431,7 @@ describe('fix round 2: snapshot integrity and bounded entry read', () => {
     const box = sandbox()
     writeFileSync(box.file, `${JSON.stringify(structured(1))}\n`)
     cachedTargets(box.file, { stateDir: box.state })
-    const entryPath = entryPathFor(box.state, box.file)
+    const entryPath = entryIn(box.state, box.file)
     editEntry(entryPath, (entry) => { for (const event of (entry.snapshot as { fallbacks: Record<string, unknown>[] }).fallbacks) delete event.source })
     appendFileSync(box.file, `${JSON.stringify(structured(2))}\n`)
     expect(fullScan(box.file).fallbacks).toHaveLength(2)
