@@ -44,7 +44,8 @@ function spawnSync(binary: string, argv: string[], options: { input?: string; en
     const dir = args[1]!
     expect(args).toEqual(['-C', dir, 'log', '-1', '--format=%ct%x00%B'])
     expect(opts).toEqual({ encoding: 'utf8', timeout: 3000 })
-    const message = messages.get(fs.realpathSync(dir))
+    // Git resolves -C itself; the double answers only for a path the test registered (see repo, alias).
+    const message = messages.get(dir)
     return { status: message === undefined ? 128 : 0, stdout: `${message === null ? 978307200 : 1797120000}\0${message ?? ''}` }
   }
   const home = scratch()
@@ -205,8 +206,13 @@ it.each(detectionCases)('pure detector: %j', async (text, expected) => {
 function repo(message: string, old = false, sub = '') {
   let dir = scratch()
   if (sub) { dir = join(dir, sub); mkdirSync(dir) }
+  messages.set(dir, old ? null : message)
   messages.set(fs.realpathSync(dir), old ? null : message)
   return dir
+}
+function alias(link: string, dir: string) {
+  symlinkSync(dir, link)
+  messages.set(link, messages.get(dir)!)
 }
 function bash(cwd: string, command: string) {
   return { hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd, tool_input: { command } }
@@ -266,7 +272,7 @@ describe('stored commit message hook: -C resolution', { timeout: CONTAINMENT_TES
     const home = scratch()
     const dir = repo(A, false, 'proj')
     const link = join(home, 'proj')
-    symlinkSync(dir, link)
+    alias(link, dir)
     const r = run(bash(scratch(), 'git -C ~/proj commit -F m'), 'enforce', { HOME: home, USERPROFILE: home })
     expect(context(r.stdout)).toContain(`the HEAD commit in ${link} `)
   })
