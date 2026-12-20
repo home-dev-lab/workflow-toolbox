@@ -37,8 +37,9 @@ function fixture(session: Session) {
   writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'home-account' } }))
   writeFileSync(join(root, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'quota-fixture-account' } }))
   const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home }
+  const competing = join(home, 'competing-home')
   if (session.differentOsHome) {
-    env.HOME = competingHome(join(home, 'competing-home'))
+    env.HOME = competingHome(competing)
     // osHomeOnly: the injected OS home differs from both variables and uniquely reaches the session tree.
     if (session.osHomeOnly) [env.WT_FIXTURE_OS_HOME, env.USERPROFILE] = [home, competingHome(join(home, 'competing-profile'))]
   }
@@ -46,12 +47,12 @@ function fixture(session: Session) {
   if (session.sessionFlag !== undefined) env.WT_SESSION_CONFIG_DIR_SET = session.sessionFlag
   delete env.CLAUDE_CONFIG_DIR
   if (session.configSet !== false) env.CLAUDE_CONFIG_DIR = root
-  return { root, env, home }
+  return { root, env, home, competing }
 }
 
 async function run(keys: Array<string | null>, seed?: Seed, tokenEnv = '', session: Session = {}) {
-  const { root, env, home } = fixture(session)
-  const competingCache = session.differentOsHome ? readFileSync(join(env.HOME!, '.claude', '.quota-cache.json'), 'utf8') : undefined
+  const { root, env, home, competing } = fixture(session)
+  const competingCache = session.differentOsHome ? readFileSync(join(competing, '.claude', '.quota-cache.json'), 'utf8') : undefined
   const sleep = join(root, 'sleep')
   let count = 0, childFlag = '', childConfigDir = '', cycle = 0
   let initialCaches: string[] = [], initialLogin: Record<string, unknown> = {}
@@ -64,19 +65,22 @@ async function run(keys: Array<string | null>, seed?: Seed, tokenEnv = '', sessi
       if (session.switchDuringProbe && n === 0) writeFileSync(join(root, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'changed-account' } }))
       return { configDir: childConfigDir, ...(key === null ? {} : { accountKey: key }), five_hour: { pct: n ? 10 : 40 }, seven_day: { pct: n ? 10 : 40 } }
     },
-    fs: { appendFileSync: (...args) => {
-      const value = writeSleep(...args)
-      if (cycle++ !== 0) return value
+    fs: { appendFileSync: afterEachCall(writeSleep, () => {
+      if (cycle++ !== 0) return
       initialCaches = cacheFiles(root)
       initialLogin = initialCaches.includes('.quota-cache.json') ? JSON.parse(readFileSync(join(root, '.quota-cache.json'), 'utf8')).data : {}
       if (seed) seedCache(root, seed)
       else for (const name of cacheFiles(root)) rmSync(join(root, name))
-      return value
-    } },
+    }) },
   })
   expect(result.status).toBe(0)
   return { stdout: result.stdout, initialCaches, initialLogin, root, childConfigDir, childFlag, count,
-    competingCacheUntouched: competingCache === (session.differentOsHome ? readFileSync(join(env.HOME!, '.claude', '.quota-cache.json'), 'utf8') : undefined), caches: cacheFiles(root) }
+    competingCacheUntouched: competingCache === (session.differentOsHome ? readFileSync(join(competing, '.claude', '.quota-cache.json'), 'utf8') : undefined), caches: cacheFiles(root) }
+}
+
+/** Forward every call to the injected append (the real one here), then run `after`: the watcher's sleep boundary. */
+function afterEachCall(append: typeof writeSleep, after: () => void): typeof writeSleep {
+  return (...args) => { append(...args); after() }
 }
 
 import { appendFileSync as writeSleep } from 'node:fs'

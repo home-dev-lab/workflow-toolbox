@@ -34,7 +34,7 @@ function spawnSync(binary: string, args: string[]) {
   return { pid: 99 }
 }
 function tmpDir(prefix: string): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  const d = mkdtempSync(join(realpathSync(tmpdir()), prefix));
   roots.push(d)
   return d
 }
@@ -51,9 +51,11 @@ afterEach(() => {
  *  arming was merged into the first reading, four of them failed. The fixture was wrong from the
  *  start; nothing could tell, because the assertion did not depend on the part that was broken. */
 function fakeProbe(): string {
-  const p = join(tmpDir('wt-qw-probe-'), 'fake-probe.mjs')
+  const probeDir = tmpDir('wt-qw-probe-')
+  const p = join(probeDir, 'fake-probe.mjs')
   const payload = {
-    configDir: '/fake',
+    // Another config dir than the watcher's, with no readable identity, inside this test's private tree.
+    configDir: join(probeDir, 'foreign-config'),
     quota_model: 'subscription',
     five_hour: { pct: 12, resets_at: new Date(Date.now() + 3_600_000).toISOString(), reset_local: '11:20', reset_in: '1h00' },
     seven_day: { pct: 30, resets_at: new Date(Date.now() + 86_400_000).toISOString(), reset_local: 'Fri 07/08', reset_in: '1j00h', severity: 'normal' },
@@ -114,6 +116,9 @@ describe('quota watch single-instance guard', () => {
     expect(r.stdout).toContain('QUOTA WATCH ARMED')
   })
 
+})
+
+describe('quota watch single-instance guard: stale entries', () => {
   it('arms when the recorded pid is DEAD — a stale entry must not lock a project out', () => {
     const configDir = tmpDir('wt-qw-cfg-')
     const project = tmpDir('wt-qw-proj-')
@@ -133,6 +138,9 @@ describe('quota watch single-instance guard', () => {
     expect(after.some((e: { pid: number }) => e.pid === deadPid)).toBe(false)
   })
 
+})
+
+describe('quota watch single-instance guard: arming line', () => {
   it('emits arming and the first reading as ONE line, not two notifications', () => {
     // Every stdout line becomes a separate notification for whoever is watching. Two lines a
     // second apart, saying "armed" then "here is the state", read as a DUPLICATE — measured on a
@@ -143,12 +151,13 @@ describe('quota watch single-instance guard', () => {
     // arming line alone — correctly, and indistinguishably from a broken merge.
     const configDir = tmpDir('wt-qw-cfg-')
     const project = tmpDir('wt-qw-proj-')
-    const p = join(tmpDir('wt-qw-probe-'), 'loaded-probe.mjs')
+    const probeDir = tmpDir('wt-qw-probe-')
+    const p = join(probeDir, 'loaded-probe.mjs')
     writeFileSync(
       p,
       `console.log(${JSON.stringify(
         JSON.stringify({
-          configDir: '/fake',
+          configDir: join(probeDir, 'foreign-config'),
           quota_model: 'subscription',
           five_hour: { pct: 3, resets_at: new Date(Date.now() + 3_600_000).toISOString(), reset_local: '17:10', reset_in: '4h00' },
           seven_day: { pct: 96, resets_at: new Date(Date.now() + 86_400_000).toISOString(), reset_local: 'Fri 07/08', reset_in: '1j00h', severity: 'warning' },
@@ -167,6 +176,9 @@ describe('quota watch single-instance guard', () => {
     expect(armedLines[0]).toContain('7d 96%') // …and it genuinely carries the reading
   })
 
+})
+
+describe('quota watch single-instance guard: overrides and corruption', () => {
   it('arms anyway when the duplicate is explicitly allowed', () => {
     const configDir = tmpDir('wt-qw-cfg-')
     const project = tmpDir('wt-qw-proj-')

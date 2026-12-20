@@ -9,7 +9,9 @@ import { createRequire } from 'node:module'
 const fixture = fullLifecycleFixture(), { fs, process, Date, createLifecycleServer } = fixture
 const execFileSync = fixture.execFileSync, spawnSync = fixture.spawnSync
 const appendFileSync = fs.appendFileSync, existsSync = fs.existsSync, mkdtempSync = fs.mkdtempSync, mkdirSync = fs.mkdirSync
-const readFileSync = (file: string | URL, encoding: string): string => file instanceof URL ? readCommittedFile(file, 'utf8') : String(fs.readFileSync(file, encoding as BufferEncoding))
+const readFileSync = (file: string, encoding: string): string => String(fs.readFileSync(file, encoding as BufferEncoding))
+// Committed fixture text, resolved from this test file's own location.
+const committedFixture = (name: string): string => readCommittedFile(new URL(name, import.meta.url), 'utf8')
 const rmSync = (file: string, options: Parameters<typeof fs.rmSync>[1] & { maxRetries?: number; retryDelay?: number }) => fs.rmSync(file, options)
 const statSync = fs.statSync, writeFileSync = fs.writeFileSync
 const tmpdir = () => fixture.root
@@ -19,15 +21,15 @@ import type * as StateMachine from '../../../../plugin/bin/lib/lifecycle-state-m
 const { MAX_CRITIC_ROUNDS, MAX_REVIEW_ROUNDS } = fixture.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-state-machine.mjs')) as typeof StateMachine
 const phaseLaunchPlan = fixture.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-launch.mjs')).phaseLaunchPlan as (...args: unknown[]) => { executor: string }
 
-const plan = readFileSync(new URL('./fixtures/mechanical-cycle-plan.md', import.meta.url), 'utf8')
+const plan = committedFixture('./fixtures/mechanical-cycle-plan.md')
 const liteReport = '# report\n\n## E2E\nProcedure: run the lifecycle fixture\nVerbatim output: lifecycle fixture passed\n\n## Acceptance\n- exercise the lifecycle fixture\n  Outcome: proven\n'
 const fullReport = `${liteReport}\n## Independent Review\nLenses: correctness and regression\nConfirmed findings: none\nRefuted findings: none\n`
 const FIXTURE_LANE_TIMEOUT_SECONDS = 60
 const FIXTURE_TEST_TIMEOUT_MS = 120_000
 const FIXED_CRITIC_ROUNDS = 3
 const DISCOVERY_RECORD = 'test discovery\n\n## External-source ledger\n- Claim: fixture claim\n  Source: fixture source\n  Fetched content: fixture evidence\n  Verdict: confirmed\n\nGrounding route: proceed\n'
-const pytestFailure = readFileSync(new URL('./fixtures/failed-test-output/pytest.txt', import.meta.url), 'utf8')
-const gradleJunitFailure = readFileSync(new URL('./fixtures/failed-test-output/gradle-junit.txt', import.meta.url), 'utf8')
+const pytestFailure = committedFixture('./fixtures/failed-test-output/pytest.txt')
+const gradleJunitFailure = committedFixture('./fixtures/failed-test-output/gradle-junit.txt')
 const roots: string[] = []
 
 it('initial fixture commit fails immediately with Git stderr', () => {
