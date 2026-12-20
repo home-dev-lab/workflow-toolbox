@@ -6,9 +6,11 @@ import { parseRuntimeRule } from '../hooks/runtime-rule.js';
 
 const ruleText = (trigger, compliance) => `---\non-demand:\n  triggers:\n${trigger}\n  compliance:\n${compliance}\n---\nFollow this rule.\n`;
 const toolTrigger = '    - kind: tool\n      tool: ^Agent$\n      unconditional: true';
+// A fixed synthetic instant: the verdicts are judged against an injected `now`, never the real clock.
+const FIXED_TIME = '2026-03-02T10:00:00.000Z';
 
 test('late refusal blocks count as delivery without widening stored result evidence', () => {
-  const time = new Date().toISOString();
+  const time = FIXED_TIME;
   const text = `wt-rules-on-demand: read the rule below before this action\n<rule name="early.md">\nRule.\n</rule>\n${'x'.repeat(23000)}\n<rule name="late.md">\nRule.\n</rule>`;
   const result = normalize({ type: 'user', timestamp: time, message: { content: [{ type: 'tool_result', tool_use_id: 'first', content: text }] } }, 2);
   assert.equal(result[0].text.length, SUBJECT_CAP);
@@ -25,7 +27,7 @@ test('late refusal blocks count as delivery without widening stored result evide
 });
 
 test('a refusal marker past the stored 16 KiB still excludes the refused call from judgment', () => {
-  const time = new Date().toISOString();
+  const time = FIXED_TIME;
   const text = `${'p'.repeat(17000)}\nwt-rules-on-demand: read the rule below before this action\n<rule name="late.md">\nRule.\n</rule>`;
   const result = normalize({ type: 'user', timestamp: time, message: { content: [{ type: 'tool_result', tool_use_id: 'refused', content: text }] } }, 2);
   const parsed = parseRuntimeRule('late.md', ruleText(toolTrigger, '    kind: check\n    check: agent-model'));
