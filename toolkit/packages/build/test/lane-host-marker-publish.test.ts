@@ -21,10 +21,11 @@ afterEach(() => {
 })
 
 // The private host gives WT_LANE_HOST_STATE=<root>/state, so a worktree's host directory is that root plus the first
-// 32 hex digits of the SHA-256 of its canonical path (lowercased on a Windows host). The tmpdir is canonicalised
-// before mkdtemp, so the fixture's own worktree path is already canonical.
+// 32 hex digits of the SHA-256 of its canonical path (lowercased on a Windows or macOS host, as laneHostDir does for
+// their case-insensitive file systems). The tmpdir is canonicalised before mkdtemp, so the fixture's own worktree path
+// is already canonical.
 function expectedHostDir(root: string, worktree: string, model: HostModel) {
-  const key = model.platform === 'win32' ? worktree.toLowerCase() : worktree
+  const key = ['win32', 'darwin'].includes(model.platform) ? worktree.toLowerCase() : worktree
   return join(root, 'state', createHash('sha256').update(key).digest('hex').slice(0, 32))
 }
 
