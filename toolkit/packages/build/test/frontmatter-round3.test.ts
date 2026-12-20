@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import fs from 'node:fs'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
 import { parseFrontmatter, splitFrontmatter } from '../../../../plugin/bin/lib/frontmatter.mjs'
 
@@ -14,7 +13,7 @@ describe('YAML-equivalent frontmatter', () => {
     const vendor = fs.readFileSync(path.join(repo, 'plugin/bin/lib/vendor/yaml.mjs'), 'utf8')
     expect(vendor).toContain(`// generated from yaml@${version} by toolkit/scripts/vendor-yaml.mjs`)
     expect(vendor).toContain('Permission to use, copy, modify')
-    expect(() => execFileSync('node', ['scripts/vendor-yaml.mjs', '--check'], { cwd: path.join(repo, 'toolkit') })).not.toThrow()
+    // The byte-for-byte rebuild through the real bundler lives in frontmatter-round3.integration.test.ts.
   })
   it.each([
     'name: pilot\t# worker', 'name: "pi\\\n  lot"',

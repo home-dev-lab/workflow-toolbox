@@ -58,11 +58,16 @@ function builtin(name, context) {
   } }
   if (name === 'process') return context.process
   if (name === 'path') return contextPath(context)
-  if (name === 'child_process') return { spawnSync: context.spawn, execFileSync: context.exec,
-    spawn: () => { throw new Error('unexpected asynchronous child') }, execSync: context.exec }
+  if (name === 'child_process') return childProcess(context)
   if (name === 'module') return { createRequire: () => context.load, syncBuiltinESMExports: () => {} }
   if (['net', 'http', 'https'].includes(name)) throw new Error(`unexpected network: ${name}`)
   return requireBuiltin(`node:${name}`)
+}
+
+// One module object per simulated process, as in Node: a preload that replaces a function reaches every importer.
+function childProcess(context) {
+  context.childProcess ??= { spawnSync: context.spawn, execFileSync: context.exec, spawn: context.asyncSpawn, execSync: context.exec }
+  return context.childProcess
 }
 
 function contextPath(context) {
@@ -115,6 +120,8 @@ export function pluginContext(options = {}) {
     return result.stdout
   }
   context.spawn = (command, args, settings) => runPlugin(args[0], { ...settings, args: args.slice(1), fs: context.fs })
+  // A detached child is a test double the caller supplies; without one the simulated process refuses it.
+  context.asyncSpawn = options.spawn ?? (() => { throw new Error('unexpected asynchronous child') })
   context.globals = { process, Buffer, URL, Error, SyntaxError, Date: fixedDate(options.now ?? FIXED_NOW), console: { log: (s) => process.stdout.write(`${s}\n`) },
     setTimeout: (fn, _ms, ...args) => { context.timers.push(() => fn(...args)); return context.timers.length }, clearTimeout: () => {}, AbortSignal, TextDecoder, TextEncoder,
     Atomics: { ...Atomics, wait: () => 'timed-out' }, SharedArrayBuffer, fetch: () => { throw new Error('unexpected fetch') } }

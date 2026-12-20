@@ -46,7 +46,7 @@ function runHook(payload: unknown, env: NodeJS.ProcessEnv): { code: number | nul
 }
 
 function readFileSync(file: string, encoding: 'utf8'): string {
-  return file === MANIFEST ? readRepositoryFile(file, encoding) : files.readFileSync(file, encoding)
+  return file === MANIFEST ? readRepositoryFile(MANIFEST, encoding) : files.readFileSync(file, encoding)
 }
 
 // The hook now emits its block text as stdout JSON (hookSpecificOutput.additionalContext, see

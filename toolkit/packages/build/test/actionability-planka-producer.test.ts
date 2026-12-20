@@ -16,14 +16,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const PRODUCER_HOOK = join(REPO_ROOT, 'plugin/bin/wt-actionable-snapshot-producer-hook.mjs')
-const GATE_HOOK = join(REPO_ROOT, 'plugin/bin/wt-actionable-gate-hook.mjs')
-const CORE = join(REPO_ROOT, 'plugin/bin/lib/actionability-planka-producer-core.mjs')
-const REFRESH_CLI = join(REPO_ROOT, 'plugin/bin/wt-actionable-snapshot-refresh.mjs')
-const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const PRODUCER_HOOK = nativeJoin(REPO_ROOT, 'plugin/bin/wt-actionable-snapshot-producer-hook.mjs')
+const GATE_HOOK = nativeJoin(REPO_ROOT, 'plugin/bin/wt-actionable-gate-hook.mjs')
+const CORE = nativeJoin(REPO_ROOT, 'plugin/bin/lib/actionability-planka-producer-core.mjs')
+const REFRESH_CLI = nativeJoin(REPO_ROOT, 'plugin/bin/wt-actionable-snapshot-refresh.mjs')
+const PLUGIN_MANIFEST = nativeJoin(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
 function readFileSync(file: string, encoding: 'utf8'): string {
-  return file.startsWith(join(REPO_ROOT, 'plugin')) ? readRepositoryFile(file, encoding) : files.readFileSync(file, encoding)
+  // Only the three committed sources this file inspects come from the repository; every other path is a fixture.
+  if (file === PLUGIN_MANIFEST) return readRepositoryFile(PLUGIN_MANIFEST, encoding)
+  if (file === CORE) return readRepositoryFile(CORE, encoding)
+  if (file === PRODUCER_HOOK) return readRepositoryFile(PRODUCER_HOOK, encoding)
+  return files.readFileSync(file, encoding)
 }
 const createRequire = (url: string) => { expect(url).toBe(pathToFileURL(PRODUCER_HOOK).href); return (file: string) => importPlugin(file) }
 
