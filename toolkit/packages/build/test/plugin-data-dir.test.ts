@@ -45,7 +45,9 @@ function carryOverFixture() {
   }))
   mkdirSync(fallback, { recursive: true })
   writeFileSync(join(fallback, 'original.ndjson'), '{"original":true}\n')
-  return { root, fallback, options: { env: {}, configDir, pluginName: name, fallback,
+  // Literal expectation: installed_plugins.json selects `<config>/plugins/data/<name>-<marketplace>/<name>`.
+  const dataDir = join(configDir, 'plugins', 'data', `${name}-marketplace`, name)
+  return { root, fallback, dataDir, options: { env: {}, configDir, pluginName: name, fallback,
     minimumVersion: '1.0.0', stderr: { write() {} } } }
 }
 
@@ -58,9 +60,12 @@ describe('plugin data directory resolver', () => {
     expect(result.status).toBe(0)
     expect(result.stdout).toContain('11 passed')
   })
+})
 
+// Same suite title as above, so every test keeps its full name; split only to keep each block within the size limit.
+describe('plugin data directory resolver', () => {
   it('preserves a late legacy writer when removing the emptied legacy directory', () => {
-    const { root, fallback, options } = carryOverFixture()
+    const { root, fallback, dataDir, options } = carryOverFixture()
     const row = '{"late":true}\n'
     function beforeRemoval(path: fs.PathLike) {
       const value = relative(root, String(path))
@@ -70,24 +75,26 @@ describe('plugin data directory resolver', () => {
     try {
       const injectedFs = {
         ...fs,
-        rmSync(path: fs.PathLike, opts?: fs.RmOptions) { beforeRemoval(path); return fs.rmSync(path, opts) },
-        rmdirSync(path: fs.PathLike, opts?: fs.RmDirOptions) { beforeRemoval(path); return fs.rmdirSync(path, opts) },
+        rmSync(path: fs.PathLike, opts?: fs.RmOptions) { beforeRemoval(path); return Reflect.apply(fs.rmSync, fs, [path, opts]) },
+        rmdirSync(path: fs.PathLike, opts?: fs.RmDirOptions) { beforeRemoval(path); return Reflect.apply(fs.rmdirSync, fs, [path, opts]) },
       }
       const result = resolvePluginDataDir({ ...options, fs: injectedFs })
       expect(existsSync(join(fallback, 'late.ndjson'))).toBe(true)
       expect(readFileSync(join(fallback, 'late.ndjson'), 'utf8')).toBe(row)
-      expect(readFileSync(join(result.dir, 'original.ndjson'), 'utf8')).toBe('{"original":true}\n')
+      expect(result.dir).toBe(dataDir)
+      expect(readFileSync(join(dataDir, 'original.ndjson'), 'utf8')).toBe('{"original":true}\n')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   })
 
   it('removes the empty legacy directory after carrying over its original file', () => {
-    const { root, fallback, options } = carryOverFixture()
+    const { root, fallback, dataDir, options } = carryOverFixture()
     try {
       const result = resolvePluginDataDir(options)
       expect(existsSync(fallback)).toBe(false)
-      expect(readFileSync(join(result.dir, 'original.ndjson'), 'utf8')).toBe('{"original":true}\n')
+      expect(result.dir).toBe(dataDir)
+      expect(readFileSync(join(dataDir, 'original.ndjson'), 'utf8')).toBe('{"original":true}\n')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

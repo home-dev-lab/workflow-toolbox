@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import * as path from 'node:path'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deepStrictEqual } from 'node:assert'
@@ -44,27 +45,35 @@ function scanModule() {
 const scanner = scanModule()
 export const registeredWorktrees = (...args: unknown[]) => (scanner.registeredWorktrees as (...args: unknown[]) => unknown)(...args)
 export const scanLiveLaneProcesses = (...args: unknown[]) => (scanner.scanLiveLaneProcesses as (...args: unknown[]) => { status: string; processes: unknown[] })(...args)
-export function spawnSync(program: string, args: string[], options: Record<string, unknown> = {}) {
-  if (program === 'git') return fixtureGit(args, options)
+// Runs the hook entry in-process under the module sandbox (no child process); keeps spawnSync's argument and result shape.
+export function runHookEntry(program: string, args: string[], options: Record<string, unknown> = {}) {
   deepStrictEqual(program, nodePath)
   deepStrictEqual(args, [hook])
   let stdout = '', stderr = '', code = 0
   const stopped = new Error('hook exit'), env = options.env as NodeJS.ProcessEnv
   const files = { ...staticFiles(), readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) => file === 0 ? options.input : Reflect.apply(fs.readFileSync, fs, [file, ...rest]) }
   try { moduleSandbox(hook, { process: {
-    env, platform: 'linux', cwd: () => '/synthetic', pid: 42, ppid: 41,
+    env, platform: 'linux', cwd: () => fixtureAbsent(env.HOME, 'synthetic-cwd'), pid: 42, ppid: 41,
     exit: (status: number) => { code = status; throw stopped },
     stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } },
   }, modules: {
     'node:fs': files, 'node:child_process': { spawnSync: () => ({ status: 128, stdout: '' }) },
-    'node:os': { homedir: () => env.HOME, tmpdir: () => '/synthetic' },
+    'node:os': { homedir: () => env.HOME, tmpdir: () => fixtureAbsent(env.HOME, 'synthetic-tmp') }, 'node:path': fixturePath(env.HOME),
     './lane-supervisor-core.mjs': supervisor,
   } }) } catch (error) { if (error !== stopped) throw error }
   return { status: code, stdout, stderr, signal: null }
 }
-function fixtureGit(args: string[], options: Record<string, unknown>) {
-  deepStrictEqual(args.slice(0, 2), ['init', '--quiet'])
-  const root = args[2] ?? String(options.cwd)
+// The fixture root (HOME, the private mkdtemp directory) is the hook's filesystem root: its ancestor walks
+// (the `.git` search) stop there instead of probing the machine's own /tmp and / for a repository.
+function fixturePath(root: string | undefined) {
+  return { ...path, dirname: (value: string) => value === root ? value : path.dirname(value) }
+}
+// A directory inside the fixture that does not exist, like the former '/synthetic', so resolving it never probes the machine.
+function fixtureAbsent(root: string | undefined, leaf: string) {
+  return root === undefined ? '/synthetic' : join(root, leaf)
+}
+// Stands in for `git init --quiet` in a fixture directory: creates only the `.git` directory the hook looks for.
+export function initFixtureRepository(root: string) {
   fs.mkdirSync(join(root, '.git'), { recursive: true })
   return { status: 0, stdout: '', stderr: '', signal: null }
 }
