@@ -188,3 +188,131 @@ test('judge output refuses a compliance archive path even when explicitly named'
   await assert.rejects(() => judgeCases({ casesFile, out: archive, runner: async () => { throw new Error('should not call'); } }), /^Error: judge output component matches rollback input name$/);
   assert.equal(await readFile(archive, 'utf8'), 'original\n');
 });
+
+test('main rejects malformed arguments and missing command inputs', async (t) => {
+  const examples = [
+    [[], 'usage: judge-cases.mjs extract|judge|score [options]'],
+    [['other'], 'usage: judge-cases.mjs extract|judge|score [options]'],
+    [['extract', 'out', 'value'], 'missing value for out'],
+    [['extract', '--out'], 'missing value for --out'],
+    [['extract', '--unknown', 'value'], 'unknown option --unknown'],
+    [['extract'], 'extract requires --out and --projects-dir and/or --transcript'],
+    [['extract', '--out', 'output'], 'extract requires --out and --projects-dir and/or --transcript'],
+    [['extract', '--transcript', 'session.jsonl'], 'extract requires --out and --projects-dir and/or --transcript'],
+    [['judge'], 'judge requires --cases'],
+    [['score'], 'score requires --judges and --labels'],
+    [['score', '--judges', 'judges.jsonl'], 'score requires --judges and --labels'],
+    [['score', '--labels', 'labels.jsonl'], 'score requires --judges and --labels'],
+  ];
+  for (const [argv, message] of examples) {
+    await assert.rejects(() => judgeCli(t, argv), { message });
+  }
+});
+
+test('verdict selection covers ties, reuse, invalid time and agent filtering', async (t) => {
+  const f = await fixture(t), verdicts = join(f.root, 'verdicts.jsonl'), out = join(f.root, 'selected');
+  const name = 'executor-delegation-briefs-read-only.md';
+  const records = [delivery(name, 'a', 1, 'First.'), use('a', 1), delivery(name, 'b', 3, 'Second.'), use('b', 3)];
+  await writeFile(f.session, records.map(JSON.stringify).join('\n'));
+  const verdict = (minute, extra = {}) => ({ rule: name, sessionId: 'session', injectedAt: row('user', minute).timestamp, ...extra });
+  await writeFile(verdicts, [verdict(2), verdict(1), verdict(1), verdict(1), verdict(60), verdict(1, { injectedAt: 'bad' }), verdict(1, { agentId: 'absent' }), {}].map(JSON.stringify).join('\n'));
+  const run = await judgeCli(t, ['extract', '--transcript', f.session, '--rules-dir', f.rules, '--config-dir', f.config, '--out', out, '--from-verdicts', verdicts]);
+  assert.deepEqual((await lines(out)).map((item) => item.ruleText), ['First.', 'Second.']);
+  assert.match(run.stderr, /ambiguous serve points at same distance/);
+  assert.match(run.stderr, /already matched/);
+  assert.match(run.stderr, /no serve within five minutes/);
+  assert.match(run.stderr, /rule\/session\/agent absent/);
+  assert.match(run.stderr, /unknown unknown unknown: no matching serve point/);
+});
+
+test('extract filters and parses empty, scalar, array and unterminated records', async (t) => {
+  const f = await fixture(t), { extractCases } = await import('../scripts/judge-extract.mjs');
+  const options = { transcripts: [f.session], rulesDirs: [f.rules], configDir: f.config, git: async () => ({ stdout: '' }) };
+  await writeFile(f.session, ['null', '42', '[]', '{}', '', JSON.stringify(delivery('missing.md', '', 0, 'Missing.')), JSON.stringify(use('a', 1))].join('\n'));
+  const cases = await extractCases(options);
+  assert.equal(cases.length, 1);
+  assert.deepEqual(cases.summary, { rawServed: 1 });
+  assert.equal(cases[0].triggerReason, 'current rule definition not found');
+  const filtered = await extractCases({ ...options, ruleFilter: 'other' });
+  assert.equal(filtered.length, 0);
+  assert.deepEqual(filtered.summary, { rawServed: 0 });
+  await writeFile(f.session, '');
+  assert.deepEqual((await extractCases(options)).summary, { rawServed: 0 });
+});
+
+async function referenceModules(t) {
+  const { rm } = await import('node:fs/promises');
+  const { pathToFileURL } = await import('node:url');
+  const root = await mkdtemp(join(tmpdir(), 'judge-reference-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const scripts = new URL('../scripts/', import.meta.url);
+  for (const name of ['judge-extract.mjs', 'judge-cases.mjs']) {
+    const path = process.env.JUDGE_REFERENCE_DIR ? join(process.env.JUDGE_REFERENCE_DIR, name) : new URL(name, scripts);
+    const text = (await readFile(path, 'utf8')).replace(/from '(\.[^']+)'/g, (whole, relative) => {
+      const target = relative === './judge-extract.mjs' ? pathToFileURL(join(root, 'judge-extract.mjs')) : new URL(relative, scripts);
+      return `from '${target.href}'`;
+    });
+    await writeFile(join(root, name), text);
+  }
+  return { ...await import(pathToFileURL(join(root, 'judge-extract.mjs'))), ...await import(pathToFileURL(join(root, 'judge-cases.mjs'))) };
+}
+
+async function observedMain(t, main, argv, directory) {
+  const { rm } = await import('node:fs/promises');
+  const events = [], log = t.mock.method(console, 'log', (...args) => events.push(['log', ...args]));
+  const error = t.mock.method(console, 'error', (...args) => events.push(['error', ...args]));
+  const seams = { get git() { events.push(['get git']); return async (...args) => { events.push(['git', ...args]); return { stdout: '' }; }; } };
+  const input = [...argv];
+  try { events.push(['return', await main(input, seams)]); }
+  catch (failure) { events.push(['throw', failure.name, failure.message]); }
+  finally { log.mock.restore(); error.mock.restore(); }
+  const files = await readdir(directory).catch(() => []);
+  const outputs = [];
+  for (const run of files) for (const file of await readdir(join(directory, run))) outputs.push([file, await readFile(join(directory, run, file), 'utf8')]);
+  await rm(directory, { recursive: true, force: true });
+  return { input, events: events.map((entry) => entry.map((value) => typeof value === 'string' ? value.replace(/run-[^/\\\s"]+/g, 'run-<id>') : value)), outputs };
+}
+
+test('main preserves reference outputs, errors, side effects and git order', async (t) => {
+  const reference = await referenceModules(t), { main } = await import('../scripts/judge-cases.mjs');
+  const f = await fixture(t), out = join(f.root, 'compared'), labels = join(f.root, 'labels.jsonl');
+  const judges = join(f.root, 'judges.jsonl'), cases = join(f.root, 'input.jsonl'), verdicts = join(f.root, 'verdicts.jsonl');
+  await writeFile(labels, ''); await writeFile(judges, ''); await writeFile(cases, '');
+  await writeFile(verdicts, '{}\n');
+  const extract = ['extract', '--transcript', f.session, '--rules-dir', f.rules, '--config-dir', f.config, '--out', out];
+  const scenarios = [[], ['other'], ['extract', '--out'], ['extract', '--bad', 'x'], ['extract'], ['judge'], ['score'],
+    extract, [...extract, '--from-verdicts', verdicts], [...extract, '--rule', 'absent'],
+    ['score', '--judges', judges, '--labels', labels],
+    ['judge', '--cases', cases, '--out', out, '--config-dir', f.config, '--model', 'synthetic', '--binary', 'unused', '--judge-config-dir', f.config, '--previous', cases, '--concurrency', '3'],
+    ['judge', '--cases', cases, '--out', out, '--config-dir', f.config, '--concurrency', '0'],
+    ['judge', '--cases', cases, '--config-dir', out]];
+  for (const argv of scenarios) {
+    const expected = await observedMain(t, reference.main, argv, argv.includes('--out') ? out : join(out, 'plugins', 'data', 'wt-rules-on-demand', 'judge'));
+    const actual = await observedMain(t, main, argv, argv.includes('--out') ? out : join(out, 'plugins', 'data', 'wt-rules-on-demand', 'judge'));
+    assert.deepEqual(actual, expected, `main differential: ${argv[0]}`);
+  }
+});
+
+async function observedExtract(extract, options) {
+  const events = [];
+  const observed = new Proxy(options, { get(target, key) { events.push(['get', key]); return Reflect.get(target, key); } });
+  const git = async (...args) => { events.push(['git', ...args]); return { stdout: '' }; };
+  options.git = git;
+  try { return { value: await extract(observed), events }; }
+  catch (error) { return { error: [error.name, error.message], events }; }
+}
+
+test('extract preserves reference values, errors, option reads and git order', async (t) => {
+  const reference = await referenceModules(t), { extractCases } = await import('../scripts/judge-extract.mjs');
+  const f = await fixture(t);
+  const options = { projectsDirs: [f.projects], rulesDirs: [f.rules], configDir: f.config };
+  const variants = [options, { ...options, ruleFilter: 'checkpoint' }, { ...options, ruleFilter: 'absent' },
+    { transcripts: [f.session], configDir: f.config }, { transcripts: [] }, { transcripts: [join(f.root, 'missing.jsonl')] }];
+  for (const value of variants) assert.deepEqual(await observedExtract(extractCases, { ...value }), await observedExtract(reference.extractCases, { ...value }));
+  const bodies = ['', 'null\n42\n[]\n{}\n', '{bad\n', [use('a', 0), delivery('executor-delegation-briefs-read-only.md', 'a', 1, 'Served.'), result('a', 2)].map(JSON.stringify).join('\n')];
+  for (const body of bodies) {
+    await writeFile(f.session, body);
+    const value = { transcripts: [f.session], rulesDirs: [f.rules], configDir: f.config };
+    assert.deepEqual(await observedExtract(extractCases, { ...value }), await observedExtract(reference.extractCases, { ...value }));
+  }
+});

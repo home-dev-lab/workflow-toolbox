@@ -171,13 +171,15 @@ export async function scoreCases(judgesFile, labelFiles) {
   }).join('\n');
 }
 
-// Exported for in-process tests; `seams.git` reaches extractCases. The entry below calls it with argv only.
-export async function main(argv, seams = {}) {
-  const command = argv.shift();
+function requireOptionValue(flag, value) {
+  if (!flag?.startsWith('--') || value === undefined) throw new Error(`missing value for ${flag ?? 'option'}`);
+}
+
+function parseOptions(argv) {
   const options = { projectsDirs: [], transcripts: [], rulesDirs: [], labelFiles: [] };
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i], value = argv[i + 1];
-    if (!flag?.startsWith('--') || value === undefined) throw new Error(`missing value for ${flag ?? 'option'}`);
+    requireOptionValue(flag, value);
     if (flag === '--projects-dir') options.projectsDirs.push(resolve(value));
     else if (flag === '--transcript') options.transcripts.push(resolve(value));
     else if (flag === '--rules-dir') options.rulesDirs.push(resolve(value));
@@ -185,49 +187,69 @@ export async function main(argv, seams = {}) {
       else if (['--out', '--previous', '--from-verdicts', '--cases', '--judges', '--config-dir', '--judge-config-dir', '--binary', '--model', '--rule', '--concurrency'].includes(flag)) options[flag.slice(2)] = value;
     else throw new Error(`unknown option ${flag}`);
   }
-  if (command === 'extract') {
-    if (!options.out || !options.projectsDirs.length && !options.transcripts.length) throw new Error('extract requires --out and --projects-dir and/or --transcript');
-    const cases = await extractCases({ ...options, git: seams.git, configDir: options['config-dir'] ?? configDirectory(process.env), ruleFilter: options.rule });
-    let selected = cases;
-    if (options['from-verdicts']) {
-      const rows = await readRows(options['from-verdicts']); const used = new Set(); selected = [];
-      for (const row of rows) {
-        const at = Date.parse(row.injectedAt);
-        const candidates = cases.filter((item) => item.rule === row.rule && item.sessionId === row.sessionId &&
-          (row.agentId === undefined || item.agentId === row.agentId));
-        const matches = candidates.filter((item) => Number.isFinite(at) && Math.abs(Date.parse(item.timestamp) - at) <= 300000)
-          .sort((a, b) => Math.abs(Date.parse(a.timestamp) - at) - Math.abs(Date.parse(b.timestamp) - at));
-        const match = matches.find((item) => !used.has(item.caseId));
-        if (match && matches.some((item) => item.caseId !== match.caseId && !used.has(item.caseId) &&
-          Math.abs(Date.parse(item.timestamp) - at) === Math.abs(Date.parse(match.timestamp) - at))) {
-          console.error(`${row.rule} ${row.sessionId} ${row.injectedAt}: ambiguous serve points at same distance`);
-          continue;
-        }
-         if (!match) {
-           let reason = 'already matched';
-           if (!candidates.length) reason = 'rule/session/agent absent';
-           else if (!matches.length) reason = 'no serve within five minutes';
-           console.error(`${row.rule ?? 'unknown'} ${row.sessionId ?? 'unknown'} ${row.injectedAt ?? 'unknown'}: no matching serve point (${reason})`);
-           continue;
-         }
-        used.add(match.caseId); selected.push(match);
-      }
+  return options;
+}
+
+function missingServe(row, candidates, matches) {
+  let reason = 'already matched';
+  if (!candidates.length) reason = 'rule/session/agent absent';
+  else if (!matches.length) reason = 'no serve within five minutes';
+  console.error(`${row.rule ?? 'unknown'} ${row.sessionId ?? 'unknown'} ${row.injectedAt ?? 'unknown'}: no matching serve point (${reason})`);
+}
+
+function selectVerdicts(cases, rows) {
+  const used = new Set(), selected = [];
+  for (const row of rows) {
+    const at = Date.parse(row.injectedAt);
+    const candidates = cases.filter((item) => item.rule === row.rule && item.sessionId === row.sessionId &&
+      (row.agentId === undefined || item.agentId === row.agentId));
+    const matches = candidates.filter((item) => Number.isFinite(at) && Math.abs(Date.parse(item.timestamp) - at) <= 300000)
+      .sort((a, b) => Math.abs(Date.parse(a.timestamp) - at) - Math.abs(Date.parse(b.timestamp) - at));
+    const match = matches.find((item) => !used.has(item.caseId));
+    if (match && matches.some((item) => item.caseId !== match.caseId && !used.has(item.caseId) &&
+      Math.abs(Date.parse(item.timestamp) - at) === Math.abs(Date.parse(match.timestamp) - at))) {
+      console.error(`${row.rule} ${row.sessionId} ${row.injectedAt}: ambiguous serve points at same distance`);
+      continue;
     }
-     const output = await newJudgeOutput(options.out, 'cases.jsonl', options['config-dir'] ?? configDirectory(process.env));
-    try { await output.handle.writeFile(selected.map((row) => JSON.stringify(row)).join('\n') + (selected.length ? '\n' : '')); }
-    finally { await output.handle.close(); }
-    const coverage = cases.summary ? `; ${cases.summary.rawServed} raw served blocks, ${cases.summary.rawServed - cases.length} not produced as cases` : '';
-    console.log(`extracted ${selected.length} cases to ${output.path}${coverage}`);
-  } else if (command === 'judge') {
-    if (!options.cases) throw new Error('judge requires --cases');
-    const config = options['config-dir'] ?? configDirectory(process.env);
-    const out = options.out ?? join(config ?? (() => { throw new Error('config directory required'); })(), 'plugins', 'data', 'wt-rules-on-demand', 'judge');
-    console.log(JSON.stringify(await judgeCases({ casesFile: options.cases, out, previous: options.previous, model: options.model, concurrency: options.concurrency ? Number(options.concurrency) : undefined, binary: options.binary,
-       configDir: options['judge-config-dir'] ?? process.env.WT_ROD_JUDGE_CONFIG_DIR, rollbackConfigDir: config })));
-  } else if (command === 'score') {
-    if (!options.judges || !options.labelFiles.length) throw new Error('score requires --judges and --labels');
-    console.log(await scoreCases(options.judges, options.labelFiles));
-  } else throw new Error('usage: judge-cases.mjs extract|judge|score [options]');
+    if (!match) { missingServe(row, candidates, matches); continue; }
+    used.add(match.caseId); selected.push(match);
+  }
+  return selected;
+}
+
+async function extractCommand(options, seams) {
+  if (!options.out || !options.projectsDirs.length && !options.transcripts.length) throw new Error('extract requires --out and --projects-dir and/or --transcript');
+  const cases = await extractCases({ ...options, git: seams.git, configDir: options['config-dir'] ?? configDirectory(process.env), ruleFilter: options.rule });
+  let selected = cases;
+  if (options['from-verdicts']) selected = selectVerdicts(cases, await readRows(options['from-verdicts']));
+  const output = await newJudgeOutput(options.out, 'cases.jsonl', options['config-dir'] ?? configDirectory(process.env));
+  try { await output.handle.writeFile(selected.map((row) => JSON.stringify(row)).join('\n') + (selected.length ? '\n' : '')); }
+  finally { await output.handle.close(); }
+  const coverage = cases.summary ? `; ${cases.summary.rawServed} raw served blocks, ${cases.summary.rawServed - cases.length} not produced as cases` : '';
+  console.log(`extracted ${selected.length} cases to ${output.path}${coverage}`);
+}
+
+async function judgeCommand(options) {
+  if (!options.cases) throw new Error('judge requires --cases');
+  const config = options['config-dir'] ?? configDirectory(process.env);
+  const out = options.out ?? join(config ?? (() => { throw new Error('config directory required'); })(), 'plugins', 'data', 'wt-rules-on-demand', 'judge');
+  console.log(JSON.stringify(await judgeCases({ casesFile: options.cases, out, previous: options.previous, model: options.model, concurrency: options.concurrency ? Number(options.concurrency) : undefined, binary: options.binary,
+    configDir: options['judge-config-dir'] ?? process.env.WT_ROD_JUDGE_CONFIG_DIR, rollbackConfigDir: config })));
+}
+
+async function scoreCommand(options) {
+  if (!options.judges || !options.labelFiles.length) throw new Error('score requires --judges and --labels');
+  console.log(await scoreCases(options.judges, options.labelFiles));
+}
+
+// Exported for in-process tests; `seams.git` reaches extractCases. The entry below calls it with argv only.
+export async function main(argv, seams = {}) {
+  const command = argv.shift();
+  const options = parseOptions(argv);
+  if (command === 'extract') await extractCommand(options, seams);
+  else if (command === 'judge') await judgeCommand(options);
+  else if (command === 'score') await scoreCommand(options);
+  else throw new Error('usage: judge-cases.mjs extract|judge|score [options]');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
