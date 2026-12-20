@@ -15,9 +15,9 @@
 // read-only brief gets routed around, and a routed-around guard protects nothing — so "allows a
 // brief that merely NAMES a path to read" is a load-bearing assertion, not padding.
 
-import { spawnSync as realSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
 import { readFileSync as readSource } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import * as memory from '../../../test-support/memory-hook-files.js'
 import { privatePluginCli } from './helpers/private-plugin-cli.js'
 import { join } from 'node:path'
@@ -49,8 +49,9 @@ function directory(file: string) {
 const files = { ...memory.memoryFiles, constants: { O_RDONLY: 0, O_NONBLOCK: 2048 }, opendirSync: directory,
   readFileSync } as unknown as typeof import('node:fs')
 
-function spawnSync(command: string, args: string[], options: { input: string; encoding: 'utf8'; timeout?: number }) {
-  if (args[0] !== HOOK) return realSpawnSync(command, args, options)
+// The hook "process" runs in-process over the unchanged module graph; no child is ever started.
+function spawnSync(command: string, args: string[], options: { input: string; encoding: 'utf8' }) {
+  expect(args).toEqual([HOOK])
   expect(command).toBe(process.execPath)
   const cwd = projectWithAgent('unused', 'tools: Read')
   return privatePluginCli(HOOK, { input: options.input, cwd, files })
@@ -278,24 +279,19 @@ const CLASSIFIER_CLAUSES = [
   'Write to /tmp/x ', 'Compare command output to /tmp/x ',
 ]
 
-// Evaluate the real classifier in a child, excluding input/resolution/journal work from timing.
-const CLASSIFIER_SCRIPT = `
-  const fs = require('node:fs')
-  const vm = require('node:vm')
-  const source = fs.readFileSync(process.argv[1], 'utf8')
-    .replace(/^#!.*\\n/, '')
+// Evaluate the real classifier in-process, on the shipped sources, without the stdin entry.
+function classifyInProcess(prompt: string) {
+  const source = readSource(HOOK, 'utf8')
+    .replace(/^#!.*\n/, '')
     .replace(/^import .*$/gm, '')
     .replace("runFailOpenHook('wt-spawn-capability-guard-hook.mjs', main)", '')
-  const lib = fs.readFileSync(process.argv[2], 'utf8').replace(/^export /gm, '')
-  const prompt = JSON.parse(fs.readFileSync(0, 'utf8'))
-  const result = vm.runInNewContext(lib + '\\n' + source + \`\n
-    const start = performance.now()
+  const lib = readSource(BRIEF_INTENT, 'utf8').replace(/^export /gm, '')
+  return runInNewContext(`${lib}\n${source}\n
     const intent = findWriteIntent(prompt)
     const routed = finalMessageRoutes(prompt).length > 0;
-    ({ elapsed: performance.now() - start, pattern: intent.pattern, suppression: intent.suppression, routed })
-  \`, { prompt, performance })
-  console.log(JSON.stringify(result))
-`
+    ({ pattern: intent.pattern, suppression: intent.suppression, routed })
+  `, { prompt }) as { pattern: string; suppression?: string; routed: boolean }
+}
 
 const NO_MATCH_PROMPTS: string[] = [
   'without writing to /tmp/x',
@@ -448,25 +444,13 @@ describe('wt-spawn-capability-guard-hook', () => {
 describe('wt-spawn-capability-guard-hook', () => {
   describe('classification scales with repeated clauses', () => {
     // Separated clauses exercise boundary lookup; one unbroken clause exercises the context windows
-    // around each candidate (a quadratic window scan took ~18 s at 8000 repetitions of the last row).
-    // The bound is generous on purpose: linear classification takes tens of milliseconds, so only a
-    // super-linear regression, never machine load, can cross it.
-    it.each(CLASSIFIER_CLAUSES)(
-      'classifies 20000 repetitions under 5000 ms: %s', (clause) => {
-        // Evaluate the real classifier in a child, excluding input/resolution/journal work from timing.
-        const script = CLASSIFIER_SCRIPT
-        const res = spawnSync(process.execPath, ['-e', script, HOOK, BRIEF_INTENT], {
-          input: JSON.stringify(clause.repeat(20000)), encoding: 'utf8', timeout: 90000,
-        })
-        expect(res.status, res.stderr).toBe(0)
-        const result = JSON.parse(res.stdout)
-        process.stdout.write(`classifier ${JSON.stringify(clause)}: ${result.elapsed.toFixed(1)} ms\n`)
-        expect(result.pattern).toBe(clause.startsWith('Write') ? 'write-to-path' : 'save-to-path')
-        expect(result.suppression).toBe(clause.startsWith('Write') ? undefined : 'noun')
-        expect(result.routed).toBe(false)
-        expect(result.elapsed).toBeLessThan(5000)
-      }, 100000,
-    )
+    // around each candidate. The elapsed-time bound lives in the performance integration twin.
+    it.each(CLASSIFIER_CLAUSES)('classifies 20000 repetitions: %s', (clause) => {
+      const result = classifyInProcess(clause.repeat(20000))
+      expect(result.pattern).toBe(clause.startsWith('Write') ? 'write-to-path' : 'save-to-path')
+      expect(result.suppression).toBe(clause.startsWith('Write') ? undefined : 'noun')
+      expect(result.routed).toBe(false)
+    })
   })
 })
 
