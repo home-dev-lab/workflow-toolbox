@@ -323,10 +323,20 @@ function wrapperValue(wrapper, option) {
 function splitEnvironment(words, index) {
   const option = words[index]
   if (option === '-S' || option === '--split-string') {
-    return [...words.slice(0, index), ...scanShell(words[index + 1] || '').commands.flat(), ...words.slice(index + 2)]
+    return environmentWords(words, index, words[index + 1] || '', 2)
   }
   if (!option?.startsWith('--split-string=')) return null
-  return [...words.slice(0, index), ...scanShell(option.slice(15)).commands.flat(), ...words.slice(index + 1)]
+  return environmentWords(words, index, option.slice(15), 1)
+}
+
+function environmentWords(words, index, text, consumed) {
+  const nested = scanShell(text, 0, '', 0, words.sources ? 'guard' : false).commands
+  const expanded = [...words.slice(0, index), ...nested.flat(), ...words.slice(index + consumed)]
+  if (words.sources) Object.defineProperty(expanded, 'sources', { value: [
+    ...words.sources.slice(0, index), ...nested.flatMap((command) => command.sources ?? command),
+    ...words.sources.slice(index + consumed),
+  ] })
+  return expanded
 }
 
 function expandEnvironment(words, index) {
@@ -463,7 +473,10 @@ export function simpleCommands(command, depth = 0, splitSubstitutions = false) {
   const commands = []
   for (const raw of scanShell(String(command), 0, '', depth, splitSubstitutions).commands) {
     const words = unwrapCommand(raw)
-    if (!words.length) continue
+    if (!words.length) {
+      if (splitSubstitutions === 'guard' && raw.length) commands.push(words)
+      continue
+    }
     commands.push(words)
     const inner = innerShell(words)
     if (inner !== null) commands.push(...simpleCommands(inner, depth + 1, splitSubstitutions))

@@ -6,8 +6,8 @@
 import { readFileSync } from 'node:fs'
 import { runFailOpenHook } from './lib/fail-open-trace.mjs'
 import { emitGuardNotice, guardMode, recordGuardEvent } from './lib/guard-journal.mjs'
-import { simpleCommands } from './lib/command-invocation.mjs'
-import { safePgrep, safePs } from './lib/process-listing-safe.mjs'
+import { commandName, simpleCommands } from './lib/command-invocation.mjs'
+import { listingEnvironmentOverride, safePgrep, safePs } from './lib/process-listing-safe.mjs'
 
 function readInput() {
   try { return JSON.parse(readFileSync(0, 'utf8')) || {} } catch { return {} }
@@ -19,10 +19,13 @@ const NOTICE = '[workflow-toolbox pgrep-env-dump guard] This command is outside 
   '`pgrep -f <pattern>` (PIDs only), `pgrep -c -f <pattern>` (count only), or for one ' +
   'already-identified PID: `ps -o args= -p <pid> | cut -c1-120`.'
 
-function fullListing(words) {
-  const command = words[0]
-  if (command === 'pgrep') return !safePgrep(words.slice(1))
-  if (/[$`]/.test(command)) return true
+function fullListing(words, override) {
+  // Unknown executable expansions are not evidence of a process-listing command.
+  if (/[$`]/.test(words[0])) return false
+  const command = commandName(words[0])
+  if (!['ps', 'pgrep'].includes(command)) return false
+  if (override) return true
+  if (command === 'pgrep') return !safePgrep(words)
   return command === 'ps' && !safePs(words)
 }
 
@@ -53,8 +56,17 @@ function journalNeeded(hit, unparsed, command) {
 }
 
 function classify(command) {
-  try { return { hit: simpleCommands(command, 0, 'guard').some(fullListing), unparsed: false } }
+  try { return { hit: listingHit(simpleCommands(command, 0, 'guard')), unparsed: false } }
   catch { return { hit: true, unparsed: true } }
+}
+
+function listingHit(commands) {
+  let override = process.env.PS_FORMAT !== undefined || process.env.PS_PERSONALITY !== undefined
+  for (const words of commands) {
+    override ||= listingEnvironmentOverride(words)
+    if (fullListing(words, override)) return true
+  }
+  return false
 }
 
 function main() {

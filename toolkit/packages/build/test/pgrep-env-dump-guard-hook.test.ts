@@ -24,15 +24,16 @@ afterEach(() => {
   rmSync(journalDir, { recursive: true, force: true })
 })
 
-function run(command: string) {
+function run(command: string, mode?: string, agent_id?: string) {
   const res = spawnSync(process.execPath, [HOOK], {
     input: JSON.stringify({
       hook_event_name: 'PreToolUse',
       tool_name: 'Bash',
       tool_input: { command },
+      agent_id,
     }),
     encoding: 'utf8',
-    env: { ...process.env, WT_GUARD_MODE: undefined, WT_GUARD_JOURNAL_DIR: journalDir },
+    env: { ...process.env, WT_GUARD_MODE: undefined, WT_PGREP_GUARD_MODE: mode, WT_GUARD_JOURNAL_DIR: journalDir },
   })
   return {
     warned: res.stdout.includes('hookSpecificOutput'),
@@ -67,7 +68,9 @@ describe('wt-pgrep-env-dump-guard-hook', () => {
     const r = run('ps -o args=')
     expect(r.warned).toBe(true)
   })
+})
 
+describe('accepted PID-only process commands', () => {
   it('SILENT: pgrep -f pattern (PID only)', () => {
     const r = run('pgrep -f my-pattern')
     expect(r.warned).toBe(false)
@@ -89,11 +92,13 @@ describe('wt-pgrep-env-dump-guard-hook', () => {
     expect(r.warned).toBe(false)
   })
 
-  it('SILENT: bare ps with no full-listing flag', () => {
+  it('WARN: bare ps is outside the exact grammar', () => {
     const r = run('ps')
-    expect(r.warned).toBe(false)
+    expect(r.warned).toBe(true)
   })
+})
 
+describe('process guard registration and unrelated commands', () => {
   it('stays out of the way for a command with no pgrep/ps at all', () => {
     const r = run('echo hi')
     expect(r.warned).toBe(false)
@@ -125,11 +130,11 @@ const FIRING_COMMANDS = [
 ]
 
 const SILENT_COMMANDS = [
-  'pgrep -f node', 'pgrep -c -f node', 'ps -o args= -p 123 | cut -c1-120', 'ps -e',
+  'pgrep -f node', 'pgrep -c -f node', 'ps -o args= -p 123 | cut -c1-120',
   'grep -n "pgrep -fa" file.md', 'git commit -m "explain pgrep -fa"',
   "cat > f <<'EOF'\npgrep -fa\nEOF", "echo 'ps -ef'", 'printf \'%s\\n\' "pgrep -fa"',
   'echo pgrep -fa', 'echo ps -ef', "echo '$(pgrep -fa x)'", 'echo \\`ps -ef\\`',
-  'pgrep -- -fa', 'ps -p 123; ps -e', 'ps -o pid=', 'echo "pgrep -fa; ps aux"',
+  'echo "pgrep -fa; ps aux"',
   '# pgrep -fa x\necho safe', 'env printf "%s" "pgrep -fa"',
   'echo "a \\"quoted\\""; printf "%s" "pgrep -fa"',
 ]
@@ -237,8 +242,7 @@ const REVIEW_HITS = [
 ]
 
 const REVIEW_SILENCE = [
-  ...['-u testuser -o pid,comm', '-U root', '-eo etime',
-    '-u alice', '-p 123 -o user'].map((args) => ['F-M1/Astra-1', `ps ${args}`]),
+  ['F-M1/Astra-1', 'ps -p 123 -o user'],
   ['Astra-2', 'pgrep -ualice node'], ['Astra-3', 'command -p -v ps -f'],
   ['Astra-4', 'echo $((ps -foo))'], ['F-L4', '((x << 4))'], ['F-L4', 'cmd=(ps -ef)'],
   ['F-M7', 'grep -n "pgrep -fa x" f.md'], ['F-M7', 'git commit -m "explain pgrep -a usage"'],
@@ -303,7 +307,7 @@ const UNLISTED_FORMATS = ['-f', '-F', 'ww', '-o args:80', '-O args', '--Format=c
 const WIDENING_SELECTORS = ['-u root', '-U root', '-C node', '-g 1', '-G 1', '-t tty1',
   '-q 2', '-s 1', '--ppid 1', '--sid 1', '--user=root', '-uroot', '-Cnode', '-e', '-A', 'ax',
   'U root', 'Uroot', 't tty1', 'ttty1', '--group=1', '-a', '-d', '-N']
-const SINGLE_PIDS = ['-p 1234', '-p1234', '--pid 1234', '--pid=1234', '-q 1234', '--quick-pid=1234']
+const SINGLE_PIDS = ['-p 1234', '--pid 1234', '--pid=1234', '-p $$', '-p $PPID', '-p $!']
 
 function assertClassification(command: string, fires: boolean) {
   for (const mode of ['warn', 'enforce', 'observe']) {
@@ -329,9 +333,9 @@ describe('process listing selector and format invariant', () => {
     (format) => assertClassification(`ps -p 1234 ${format}`, true))
   it.each(FULL_FORMATS)('only one literal PID permits full format %s', (format) => {
     for (const pid of SINGLE_PIDS) {
-      assertClassification(`ps ${pid} ${format}`, UNLISTED_FORMATS.includes(format) || /^(?:-q|--quick-pid)/.test(pid))
+      assertClassification(`ps ${pid} ${format}`, UNLISTED_FORMATS.includes(format))
     }
-    for (const pid of ['-p 1,2', '-p 1 -p 2', '-p $$', '-p $(pgrep node)', '']) {
+    for (const pid of ['-p 1,2', '-p 1 -p 2', '-p1234', '-q 1234', '-p $(pgrep node)', '']) {
       assertClassification(`ps ${pid} ${format}`, true)
     }
   })
@@ -341,7 +345,7 @@ describe('process listing selector and format invariant', () => {
       assertClassification(`ps ${format} ${selector} -p 1`, true)
     }
   })
-  it.each(['grep ps notes.txt', 'ls ps', 'ps -u alice', 'pgrep -ualice node',
+  it.each(['grep ps notes.txt', 'ls ps', 'pgrep -ualice node',
     'command -p -v ps -f'])('precision remains silent: %s', (command) => assertClassification(command, false))
 })
 
@@ -366,7 +370,7 @@ const MODEL_HITS = [
   ...['-E -p 1234', '-Ef'].map((args) => ['M5', `ps ${args}`]),
 ]
 
-const MODEL_SILENCE = ['ps -o args= -p 1234', 'ps -u alice', 'ps -eo pid,comm',
+const MODEL_SILENCE = ['ps -o args= -p 1234',
   'pgrep -c -f x', 'grep ps notes.txt', 'cmds+=(ps -ef)']
 const UNLISTED_MODEL_FORMS = ['ps -fp 1234', 'ps -C node', 'ps axo pid,comm',
   'ps ax -o pid,ppid,comm', 'ps x -o pid,etime,comm', 'ps -ew', 'ps -eo pid,comm -ww',
@@ -377,7 +381,7 @@ const EXTRA_HITS = ['pgrep --list-f node', "ps -eo '%p %a'", 'ps -eo %a',
   'env --split-string="ps -ef"', 'watch --interval 1 ps aux', 'sudo -D /tmp ps -ef',
   'xargs -a pids.txt ps -fp', 'function f { ps aux; }; f', 'o=-ef; ps $o', 'ps ${F:--ef}',
   'ps -o args= -p 1234 T', 'ps -fp 1 2 3', 'ps p 1234 -o args=', 'ps -f -p $PID', 'ps -f -p ${PID}',
-  'ps -f -p $$', 'ps -o environ', 'ps -o args= -p $!', 'ps -o args= -p $1', 'ps -o args= -p ${pids[0]}']
+   'ps -f -p $$', 'ps -o environ', 'ps -o args= -p $1', 'ps -o args= -p ${pids[0]}']
 
 const FORMAT_OVERRIDES = ['ps axo pid,comm e', 'ps -o pid,comm -E']
 
@@ -396,12 +400,12 @@ describe('attached selector values preserve the selection and format invariant',
       }
     }
   })
-  it.each(ATTACHED_SELECTORS)('%s keeps narrow output silent like %s', (attached, separated) => {
+  it.each(ATTACHED_SELECTORS)('%s is unlisted even with narrow output like %s', (attached, separated) => {
     for (const selector of [attached, separated]) {
-        assertClassification(`ps ${selector}`, selector.startsWith('-C'))
-        assertClassification(`ps -p 1 ${selector}`, selector.startsWith('-C'))
-        assertClassification(`ps -p 1 ${selector} -o pid,comm`, selector.startsWith('-C'))
-        assertClassification(`ps -o pid,comm ${selector} -p 1`, selector.startsWith('-C'))
+         assertClassification(`ps ${selector}`, true)
+         assertClassification(`ps -p 1 ${selector}`, true)
+         assertClassification(`ps -p 1 ${selector} -o pid,comm`, true)
+         assertClassification(`ps -o pid,comm ${selector} -p 1`, true)
     }
   })
 })
@@ -454,10 +458,10 @@ const UNLISTED_REVIEW_FORMS = ['ps -o pid,comm -LCfirefox', 'ps -o pid,comm -Lud
   'ps -p $(pgrep -d, node)']
 
 describe('option values never choose the output format', () => {
-  it.each(NARROW_REVIEW_COMMANDS)('review false positive stays silent: %s',
-    (command) => assertClassification(command, false))
-  it.each(REPAIRED_PS_VALUES)('selector/display values stay narrow: %s',
-    (args) => assertClassification(`ps ${args}`, false))
+  it.each(NARROW_REVIEW_COMMANDS)('formerly narrow review form now fires: %s',
+    (command) => assertClassification(command, true))
+  it.each(REPAIRED_PS_VALUES)('selector/display without exact format now fires: %s',
+    (args) => assertClassification(`ps ${args}`, true))
   it.each(REPAIRED_PS_VALUES)('full flag respects an explicit format after consuming %s', (args) => {
     assertClassification(`ps ${args} -f`, true)
     assertClassification(`ps -f ${args}`, true)
@@ -483,10 +487,10 @@ describe('discriminating review assertions', () => {
   it.each(['ps aux --help all', 'ps -ef --help=all', 'ps e --help all'])
     ('unlisted help is still a finding: %s', (command) => assertClassification(command, true))
   it.each(['-ufox', '-Uexample', '-Gexample', '-texample'])
-    ('selector text cannot supply BSD flags: %s', (selector) => assertClassification(`ps ${selector}`, false))
+    ('unlisted selector text fires: %s', (selector) => assertClassification(`ps ${selector}`, true))
   it.each(['ps -p ${PID}', 'ps -p $PID'])
     ('unquoted variable selector is a finding: %s', (command) => assertClassification(command, true))
-  it('literal shell PID remains narrow', () => assertClassification('ps -p $$', false))
+  it('literal shell PID still requires a format', () => assertClassification('ps -p $$', true))
   it.each(['-Cexample', '-LCfirefox', '-Ludaemon'])
     ('unlisted selector is a finding: %s', (selector) => assertClassification(`ps ${selector}`, true))
   it('environment overrides narrow output without a second full flag', () => {
@@ -511,7 +515,7 @@ describe('PID operand and compatibility BSD regressions', () => {
   it.each(COMPATIBILITY_BSD_COMMANDS)('compatibility BSD clusters fire: %s',
     (command) => assertClassification(command, true))
   it.each(['ps -p "$PID"', 'ps -p 123,456', 'ps -p $$'])
-    ('single-argument PID neighbours stay narrow: %s', (command) => assertClassification(command, false))
+     ('single-argument PID neighbours require a format: %s', (command) => assertClassification(command, true))
 })
 
 const NARROW_PID_SOURCES = [
@@ -527,6 +531,12 @@ const EXPLICIT_NARROW_FORMATS = [
 ]
 
 const ALLOW_LIST_HITS = [
+  'pgrep -- -fa', 'ps -p 123; ps -e', 'ps -o pid=', 'ps -e',
+  'ps -u testuser -o pid,comm', 'ps -U root', 'ps -eo etime', 'ps -u alice', 'ps -eo pid,comm',
+  'pgrep -F allow-list.pid', 'ps -p "$(cat app.pid)" -o pid=',
+  'ps -o pid= -o "comm=process command" --no-headers --sort pid',
+  'ps --format=pid,comm --ppid 1', 'ps -u alice -o pid,comm',
+  './scripts/ps aux', '/usr/bin/ps aux', '/usr/bin/pgrep -af x',
   'pgrep -fl node', 'pgrep -lf node', 'busybox pgrep -fl node',
   'ps -au', 'ps -u', 'ps -eu', 'ps -auww', 'ps -ef -o pid,comm',
   'ps -e -f -o pid,comm', 'ps -efo pid,comm', 'ps -eo pid,comm -f',
@@ -538,18 +548,16 @@ const ALLOW_LIST_HITS = [
   'ps -p $(pgrep -n node)', 'ps -p $(pgrep -d, node)', 'ps -p $pid -o comm=',
   'ps -p "$@"', 'ps -p "${pids[@]}"', 'ps -o madeup', 'ps --unknown',
   'ps -o args= -q 1234', 'ps -o args= -p 1,2', 'ps -o args= -p "$(cat app.pid)"',
-  'tool=ps; "$tool" -o pid', 'ps -p \'$pid\'', 'ps -o pid=; echo "',
+  'ps -p \'$pid\'', 'ps -o pid=; echo "',
   'busybox ps -e', 'busybox ps -A',
 ]
 const ALLOW_LIST_SILENCE = [
   'pgrep -P 1234', 'pgrep -f -u alice node', 'pgrep -u alice node',
-  'pgrep -F allow-list.pid', 'pgrep -P 1234 -g 1 -G 1 -s 1 -t tty1 -U 1 node',
+  'pgrep -P 1234 -g 1 -G 1 -s 1 -t tty1 -U 1 node',
   'ps -o pid=,etime=,comm= -p 1234', 'ps -o pid=,etime=,comm= -p "$pid"',
-  'ps -o args= -p "$pid"', 'ps -p "$(cat app.pid)" -o pid=', 'ps -p $$ -o comm=',
-  'ps -o pid= -o "comm=process command" --no-headers --sort pid',
-  'ps --format=pid,comm --ppid 1', 'ps -u alice -o pid,comm',
+  'ps -o args= -p "$pid"', 'ps -p $$ -o comm=',
   "echo 'ps aux'", "cat <<'EOF'\nps aux\nEOF", 'docker ps',
-  'git log --grep ps', 'grep -n ps notes.txt', './scripts/ps aux', '/usr/bin/ps aux', '/usr/bin/pgrep -af x',
+  'git log --grep ps', 'grep -n ps notes.txt',
 ]
 
 describe('closed safe-form acceptance', () => {
@@ -565,12 +573,13 @@ describe('closed safe-form acceptance', () => {
 })
 
 describe('platform default-output seam', () => {
-  it.each(['linux', 'darwin', 'win32'])('requires explicit safe fields outside Linux: %s', (platform) => {
+  it.each(['linux', 'darwin', 'win32'])('requires the same exact grammar on every host: %s', (platform) => {
     for (const command of ['ps -e', 'ps -A', 'ps']) {
-      expect(safePs(simpleCommands(command, 0, 'guard')[0], platform)).toBe(platform === 'linux')
+      expect(safePs(simpleCommands(command, 0, 'guard')[0], platform)).toBe(false)
     }
-    expect(safePs(simpleCommands('ps -eo pid,comm', 0, 'guard')[0], platform)).toBe(true)
-    expect(safePs(simpleCommands('ps -h -o pid', 0, 'guard')[0], platform)).toBe(platform === 'linux')
+    expect(safePs(simpleCommands('ps -eo pid,comm', 0, 'guard')[0], platform)).toBe(false)
+    expect(safePs(simpleCommands('ps -h -o pid', 0, 'guard')[0], platform)).toBe(false)
+    expect(safePs(simpleCommands('ps -o pid,comm -p $$', 0, 'guard')[0], platform)).toBe(true)
   })
 })
 
@@ -583,4 +592,62 @@ describe('narrow process output precision regressions', () => {
     ('pgrep name output is outside the allow-list: %s', (args) => assertClassification(`pgrep ${args} node`, true))
   it.each(['ps -p $(pgrep node) -o args', 'pgrep node | xargs ps -fp', 'ps -fp $(pgrep -d, node)'])
     ('full command-line output still fires: %s', (command) => assertClassification(command, true))
+})
+
+const EXACT_GRAMMAR_HITS = [
+  "ps -o 'pid= args=' -p $$", 'ps -o "comm=process command" -p $$', 'ps -h -p $$', 'ps -ux',
+  'pids=$(pgrep -d, -f node); ps -o pid=,args= -p "$pids"',
+  'export PS_FORMAT=args; ps -o pid= -p $$',
+  "bash -c 'export PS_FORMAT=args; ps -o pid= -p $$'",
+  'env -S "PS_FORMAT=args ps -o pid= -p 1"', 'busybox ps',
+  'PS_PERSONALITY=bsd ps -o pid= -p $$', 'CMD_ENV=bsd ps -o pid= -p $$',
+  'I_WANT_A_BROKEN_PS=1 ps -o pid= -p $$', 'pgrep --delim -- -a node',
+  'pgrep $OPTS node', "pgrep $'-\\x61' node", 'sudo /bin/ps aux',
+  'ps aux', 'ps -ef', 'ps -eo args', 'ps -e', 'ps', 'pgrep -a x', 'pgrep -fl x', 'pgrep -lf x',
+  ...['PS_FORMAT', 'PS_PERSONALITY', 'CMD_ENV', 'I_WANT_A_BROKEN_PS', 'COLUMNS']
+    .flatMap((name) => [`${name}=x pgrep -f node`, `export ${name}=x; pgrep -f node`,
+      `env ${name}=x ps -o pid= -p $$`, `${name}=x; ps -o pid= -p $$`]),
+  'ps -o pid= -o comm= -p 1', 'ps -o pid= -p 1 -p 2', 'ps -o pid= -p1', 'ps -o pid= -p=1',
+  'pgrep --full node', 'pgrep -D node', 'pgrep node extra', 'pgrep "${OPTS}" node',
+  'pgrep -f n*', 'pgrep -f ~user', 'pgrep -f {node,bash}', 'pgrep -f "$(echo node)"',
+]
+
+const EXACT_GRAMMAR_SILENCE = [
+  'pgrep -f pattern', 'pgrep -P 1234', 'pgrep -fx node',
+  'ps -o pid=,etime=,comm= -p 1234', 'ps -o args= -p "$pid"',
+  'ps -p $$ -o comm=', 'ps -o args= -p $$', 'ps -o args= -p $PPID', 'ps -o args= -p $!',
+  'ps -o=pid= --pid 1', 'ps --format pid= --pid=1', 'ps -o pid= -p "${pid}"',
+  'pgrep -P "$parent" -u "${user}" -fx node', 'pgrep -f "${pattern}"',
+  '"$HOME/bin/tool" --version', '$PYTHON -m pytest', 'eval "$(ssh-agent -s)"',
+  'bash -c "$cmd"', 'out+="$line"', 'arr[0]=$v', 'tool=ps; "$tool" -o pid',
+  'echo "use ps aux to list"', "cat <<'EOF'\nps aux\nEOF",
+  "pgrep -f 'literal$pattern'", 'ps -o pid= -p 1; export PS_FORMAT=args',
+  'echo PS_FORMAT=args; ps -o pid= -p 1',
+]
+
+describe('exact accepted process invocation grammar', () => {
+  it.each(EXACT_GRAMMAR_HITS)('warns and refuses every unlisted invocation: %s', (command) => {
+    expect(sandboxRun(command).stdout, command).toContain('additionalContext')
+    assertRefusal(command)
+    assertRefusal(command, 'worker')
+  })
+  it.each(EXACT_GRAMMAR_SILENCE)('permits only accepted forms or non-invocations: %s', (command) => {
+    assertSilent(command)
+    assertSilent(command, 'enforce', 'worker')
+  })
+  it.each(['PS_FORMAT', 'PS_PERSONALITY'])('ambient %s invalidates accepted forms', (name) => {
+    for (const command of ['ps -o pid= -p 1', 'pgrep -f node']) {
+      const result = sandboxRun(command, 'enforce', 'worker', {}, { [name]: 'args' })
+      expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+    }
+  })
+})
+
+describe('real hook process enforce boundary', () => {
+  it('denies a subagent invocation and stays silent on its quoted mention', () => {
+    const denied = run('pgrep -fa synthetic-fixture', 'enforce', 'worker')
+    expect(denied.status).toBe(0)
+    expect(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+    expect(run('echo "pgrep -fa synthetic-fixture"', 'enforce', 'worker').stdout).toBe('')
+  })
 })

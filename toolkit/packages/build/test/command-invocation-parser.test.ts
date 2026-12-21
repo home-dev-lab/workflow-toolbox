@@ -128,3 +128,14 @@ describe('source metadata preserves legacy argv outcomes', () => {
       expect(outcome('guard')).toEqual(outcome(true))
     })
 })
+
+describe('guard provenance through env split strings', () => {
+  it.each(['env -S "PS_FORMAT=args ps -o pid= -p 1"',
+    'env --split-string="PS_FORMAT=args ps -o pid= -p 1"'])(
+    'preserves sources and assignments for %s', (command) => {
+      const words = simpleCommands(command, 0, 'guard').at(-1)
+      expect(words).toEqual(['ps', '-o', 'pid=', '-p', '1'])
+      expect(words.sources).toEqual(['ps', '-o', 'pid=', '-p', '1'])
+      expect(words.assignments).toEqual(['PS_FORMAT=args'])
+    })
+})
