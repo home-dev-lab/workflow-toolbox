@@ -70,8 +70,8 @@ function heredocBody(state, { delimiter, tabs }) {
   return lines.join('\n')
 }
 
-function expansionCommands(text, depth) {
-  const state = { text, index: 0, depth, commands: [] }
+function expansionCommands(text, depth, splitSubstitutions) {
+  const state = { text, index: 0, depth, commands: [], splitSubstitutions }
   while (state.index < text.length) {
     if (text[state.index] === '\\') { state.index += 2; continue }
     if (isSubstitution(state)) substitution(state)
@@ -83,8 +83,8 @@ function expansionCommands(text, depth) {
 function skipHeredocBodies(state) {
   for (const spec of state.heredocs.splice(0)) {
     const body = heredocBody(state, spec)
-    if (spec.shell) state.commands.push(...simpleCommands(body, state.depth + 1))
-    else if (!spec.quoted) state.commands.push(...expansionCommands(body, state.depth + 1))
+    if (spec.shell) state.commands.push(...simpleCommands(body, state.depth + 1, state.splitSubstitutions))
+    else if (!spec.quoted) state.commands.push(...expansionCommands(body, state.depth + 1, state.splitSubstitutions))
   }
 }
 
@@ -95,15 +95,23 @@ function escapedCharacter(state, quote) {
   return next === '\n' ? '' : next || ''
 }
 
-function substitution(state) {
+function substitution(state, split = false) {
   if (state.text.startsWith('$((', state.index)) return arithmetic(state, 3)
   const backtick = state.text[state.index] === '`'
   state.index += backtick ? 1 : 2
-  const nested = scanShell(state.text, state.index, backtick ? '`' : ')', state.depth + 1)
+  const nested = scanShell(state.text, state.index, backtick ? '`' : ')', state.depth + 1, state.splitSubstitutions)
   state.index = nested.index
   state.commands.push(...nested.commands)
   // Preserve unknown expansion provenance without evaluating its output.
-  return '$()'
+  return split && !commaJoinedPids(nested.commands) ? '$@' : '$()'
+}
+
+function commaJoinedPids(commands) {
+  if (commands.length !== 1) return false
+  const words = unwrapCommand(commands[0])
+  if (commandName(words[0]) !== 'pgrep') return false
+  const options = words.slice(1, -1)
+  return options.includes('-d,') && options.every((option) => option === '-d,' || /^-[fxcvniw]+$/.test(option))
 }
 
 function arithmetic(state, prefix = 2) {
@@ -142,7 +150,7 @@ function wordPart(state) {
   if (state.text.startsWith("$'", state.index)) { state.index++; return quotedWord(state, "'", true) }
   if (char === '\\') return escapedCharacter(state)
   if (char === "'" || char === '"') return quotedWord(state, char)
-  if (isSubstitution(state)) return substitution(state)
+  if (isSubstitution(state)) return substitution(state, state.splitSubstitutions)
   state.index++
   return char
 }
@@ -166,7 +174,7 @@ function redirect(state) {
   const start = state.index
   const delimiter = shellWord(state)
   const shell = SHELLS.has(commandName(unwrapCommand(state.words)[0]))
-  if (operator === '<<<' && shell) state.commands.push(...simpleCommands(delimiter, state.depth + 1))
+  if (operator === '<<<' && shell) state.commands.push(...simpleCommands(delimiter, state.depth + 1, state.splitSubstitutions))
   if (operator === '<<' || operator === '<<-') state.heredocs.push({ delimiter,
     tabs: operator === '<<-', shell, quoted: /['"\\]/.test(state.text.slice(start, state.index)) })
 }
@@ -225,10 +233,10 @@ function scanCommandStep(state, char) {
   state.words.push(shellWord(state))
 }
 
-function scanShell(text, index = 0, end = '', depth = 0) {
+function scanShell(text, index = 0, end = '', depth = 0, splitSubstitutions = false) {
   if (depth > 24) throw new Error('shell nesting limit exceeded')
   const state = { text, index, depth, end, commands: [], words: [], heredocs: [],
-    parens: 0, pipeInput: null, pipeHeredocs: [] }
+    parens: 0, pipeInput: null, pipeHeredocs: [], splitSubstitutions }
   while (state.index < text.length) {
     if (scanEnd(state)) { state.index++; flushWords(state); return state }
     scanStep(state)
@@ -382,15 +390,15 @@ function afterWatch(words) {
  * Quoted arguments remain ONE word; no search ever treats their contents as command heads.
  * Shell stdin is code; unquoted data heredocs contribute only their substitutions.
  */
-export function simpleCommands(command, depth = 0) {
+export function simpleCommands(command, depth = 0, splitSubstitutions = false) {
   if (depth > 24) throw new Error('shell nesting limit exceeded')
   const commands = []
-  for (const raw of scanShell(String(command), 0, '', depth).commands) {
+  for (const raw of scanShell(String(command), 0, '', depth, splitSubstitutions).commands) {
     const words = unwrapCommand(raw)
     if (!words.length) continue
     commands.push(words)
     const inner = innerShell(words)
-    if (inner !== null) commands.push(...simpleCommands(inner, depth + 1))
+    if (inner !== null) commands.push(...simpleCommands(inner, depth + 1, splitSubstitutions))
   }
   return commands
 }

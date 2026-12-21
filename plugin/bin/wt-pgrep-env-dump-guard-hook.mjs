@@ -50,7 +50,6 @@ const PS_LONG_VALUES = new Set([...PS_PIDS, ...PS_SELECTORS, '--format', '--Form
   '--cols', '--columns', '--width', '--rows', '--lines'])
 const COMMAND_FORMAT = /(?:^|[,\s])(?:args|cmd|command|environ)(?=[:=,\s]|$)|%a/
 const SINGLE_PID = /^\d+$/
-const PID_LIST = /^\d+(?:,\d+)*$/
 const PS_UNIX_VALUES = 'poOCUugGtqsDk'
 const PS_BSD_VALUES = 'poOUtqk'
 
@@ -63,7 +62,7 @@ function psLongOption(state, arg, value) {
   const [option] = arg.split('=')
   const attached = arg.includes('=')
   const argument = attached ? arg.slice(arg.indexOf('=') + 1) : value
-  if (PS_PIDS.has(option)) notePid(state, argument)
+  if (PS_PIDS.has(option)) notePid(state, argument, option === '--pid')
   if (option === '--format') noteFormat(state, argument)
   if (option === '--Format') state.forced = true
   if (['--help', '--version'].includes(option)) state.help = true
@@ -118,18 +117,19 @@ function scanPsCluster(state, cluster, value, bsd) {
 function psCluster(state, arg, value) {
   if (!/^-[A-Za-z]/.test(arg)) return bsdCluster(state, arg, value)
   const cluster = arg.slice(1)
-  // procps accepts the common -aux compatibility spelling as a BSD cluster.
-  const bsd = /^(?:au?x|x)[aefhjlmnrsSTuvwx]*$/.test(cluster)
+  // Leading SysV value flags own their text; other x clusters use BSD compatibility.
+  const bsd = cluster.includes('x') && !/^[uUGtC]/.test(cluster) &&
+    ['', 'u'].includes(psClusterParts(cluster, false).flag)
   return scanPsCluster(state, cluster, value, bsd)
 }
 
-function notePid(state, value) {
+function notePid(state, value, splitOperands) {
   state.pids.push(value)
-  state.pidOperand = true
+  if (splitOperands && value.includes('$@')) state.bsd = true
 }
 
 function psValue(state, flag, value) {
-  if ('pq'.includes(flag)) notePid(state, value)
+  if ('pq'.includes(flag)) notePid(state, value, flag === 'p')
   else if (flag === 'o') noteFormat(state, value)
   else if (flag === 'O') state.forced = true
   else if (!'kD'.includes(flag)) state.wide = true
@@ -137,12 +137,10 @@ function psValue(state, flag, value) {
 
 function psFull(args) {
   const state = { forced: false, bsd: false, format: false, formatFull: false,
-    names: false, help: false, wide: false, environment: false, pids: [], pidOperand: false }
+    names: false, help: false, wide: false, environment: false, pids: [] }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === '--') continue
-    if (state.pidOperand && (PID_LIST.test(arg) || /^\$/.test(arg))) { notePid(state, arg); continue }
-    state.pidOperand = false
     if (psOption(state, arg, args[index + 1] || '')) index++
   }
   return psVerdict(state)
@@ -187,7 +185,7 @@ function legacyMatch(command) {
 }
 
 function classify(command) {
-  try { return { hit: simpleCommands(command).some(fullListing), unparsed: false } }
+  try { return { hit: simpleCommands(command, 0, true).some(fullListing), unparsed: false } }
   catch { return { hit: legacyMatch(command), unparsed: true } }
 }
 

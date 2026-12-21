@@ -73,3 +73,18 @@ describe('selector uncertainty retains its argument boundary', () => {
     expect(simpleCommands(command)).toEqual(expected)
   })
 })
+
+describe('opt-in substitution splitting provenance', () => {
+  it.each([
+    ['ps -p $(pgrep node)', [['pgrep', 'node'], ['ps', '-p', '$@']]],
+    ['ps -p $(pidof nginx)', [['pidof', 'nginx'], ['ps', '-p', '$@']]],
+    ['ps -p "$(pgrep node)"', [['pgrep', 'node'], ['ps', '-p', '$()']]],
+    ['ps -p "$PID"', [['ps', '-p', '$PID']]],
+    ['ps -p $(pgrep -d, node)', [['pgrep', '-d,', 'node'], ['ps', '-p', '$()']]],
+    ['pgrep node | xargs ps -p 1', [['pgrep', 'node'], ['ps', '-p', '1', '$@']]],
+    ["sh -c 'ps -p $(pgrep node)'", [['sh', '-c', 'ps -p $(pgrep node)'],
+      ['pgrep', 'node'], ['ps', '-p', '$@']]],
+  ])('retains split-operand evidence in %s', (command, expected) => {
+    expect(simpleCommands(command, 0, true)).toEqual(expected)
+  })
+})

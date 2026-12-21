@@ -343,7 +343,7 @@ const MODEL_HITS = [
   ...['u', 'l', 'j', 's', 'v', 'r', 'T', 't', 'h', 'U $USER', 'U root',
     '-U root -u root u', '-C node u', 'p 1,2,3'].map((args) => ['H2', `ps ${args}`]),
   ...['pgrep -f zsh | xargs ps', 'ps $(pgrep -f zsh)', 'ps $$', 'ps $PPID', 'ps 1234 5678',
-  'pgrep node | xargs ps -f -p', 'ps -f -p $(pgrep -f node)'].map((cmd) => ['H3', cmd]),
+   'pgrep node | xargs ps -p', 'ps -p $(pgrep -f node)'].map((cmd) => ['H3', cmd]),
   ...['-e -O user', '-A -O pcpu', '-O ppid', 'O %cpu'].map((args) => ['H4', `ps ${args}`]),
   ...['for p in $(pgrep -f zsh); do ps -o args= -p $p; done',
     'pgrep -f zsh | while read p; do ps -fp $p; done', 'p=$(pgrep -f zsh); ps -fp $p',
@@ -425,17 +425,17 @@ describe('one fullness decision per ps invocation', () => {
 
 const NARROW_REVIEW_COMMANDS = [
   'ps -p $$', 'ps -p "$PID"', 'ps -p 123,456', 'ps -eopid,uid', 'ps -eopid,comm,user',
-  'ps -p $(pgrep -x node)', 'ps -q 123,456', 'ps --pid=123,456',
+  'ps -q 123,456', 'ps --pid=123,456',
   'ps -o pid,comm -LCfirefox', 'ps -o pid,comm -Ludaemon', 'ps -e --width 120',
   'pgrep -l node', 'pgrep --list-name node', 'ps --rows 30', 'ps -e -D %F',
   'ps -e -o "comm=process command"',
 ]
 
 const REPAIRED_PS_VALUES = [
-  '-p $$', '-p "$PID"', '-p 123,456', '-p $(pgrep -x node)', '-q 123,456', '--pid=123,456',
+  '-p $$', '-p "$PID"', '-p 123,456', '-q 123,456', '--pid=123,456',
   '-eopid,uid', '-eopid,comm,user', '-o pid,comm -LCfirefox', '-o pid,comm -Ludaemon',
   '-e --width 120', '--rows 30', '-e -D %F', '-e -o "comm=process command"',
-  '-p 123 456', '--pid 123 456', '-q "$PIDS"', '--quick-pid=$(pgrep node)',
+  '-q "$PIDS"', '--quick-pid=$(pgrep node)',
   '-LC$(pgrep node)', '-Lu"$USER"', '-auroot', '-e --cols 120', '-e --columns 120',
   '--lines 30', '--width=120', '--rows=30', '-D%F', '-D "$DATE_FORMAT"',
   '-C example -G root -g daemon -U root -u daemon -s 1 -t tty1',
@@ -477,4 +477,22 @@ describe('discriminating review assertions', () => {
   })
   it.each(['-f -o pid,comm', '-o pid,comm -F', 'axo pid,comm e'])
     ('format overrides fire independently: %s', (args) => assertClassification(`ps ${args}`, true))
+})
+
+const SPLIT_PID_COMMANDS = [
+  'ps -p $(pgrep node)', 'ps -p $(pgrep -f zsh)', 'ps -p $(pidof nginx)',
+  'pgrep node | xargs ps -p', 'pgrep node | xargs ps -p 1',
+  'ps -p 123 456', 'ps --pid 123 456', 'ps -p 1 $OPTS', 'ps -p $(pgrep -x node)',
+]
+const COMPATIBILITY_BSD_COMMANDS = [
+  'ps -wwaux', 'ps -waux', 'ps -eaux', 'ps -eux', 'ps -auxH', 'ps -auxZ', 'ps -auxg',
+]
+
+describe('PID operand and compatibility BSD regressions', () => {
+  it.each(SPLIT_PID_COMMANDS)('split or trailing PID operands fire: %s',
+    (command) => assertClassification(command, true))
+  it.each(COMPATIBILITY_BSD_COMMANDS)('compatibility BSD clusters fire: %s',
+    (command) => assertClassification(command, true))
+  it.each(['ps -p $(pgrep -d, node)', 'ps -p "$PID"', 'ps -p 123,456', 'ps -p $$'])
+    ('single-argument PID neighbours stay narrow: %s', (command) => assertClassification(command, false))
 })
