@@ -1,5 +1,6 @@
 import { argumentsOf, callsIn, closing, textOf } from './source-analysis.mjs'
 import { bindingAt } from './binding-analysis.mjs'
+import { assignmentsIn, isPlaceholder, propagateAssignments, propagateCallbacks, propagateForEach } from './temp-flow.mjs'
 
 const union = sets => new Set(sets.flatMap(set => [...set]))
 const value = name => new Set([name])
@@ -19,7 +20,7 @@ function grow(state, binding, origins) {
 function functionFor(tokens, state) {
   const binding = tokens[0] && bindingAt(state, tokens[0].value, tokens[0].start)
   if (binding?.fn) return binding.fn
-  const init = binding?.init ?? tokens
+  const init = binding?.init?.length ? binding.init : tokens
   return state.functions.find(fn => fn.arrow && init.some(token => token.start === fn.token.start))
 }
 
@@ -136,7 +137,7 @@ function objectValue(tokens, state) {
 }
 
 function evaluate(tokens, state) {
-  if (!tokens.length) return new Set()
+  if (!tokens.length || isPlaceholder(tokens)) return new Set()
   if (tokens[0].value === 'await' || tokens[0].value === 'new') return evaluate(tokens.slice(1), state)
   const text = textOf(tokens)
   if (['__dirname', 'import.meta.dirname', 'import.meta.url'].includes(text)) return value('repo')
@@ -215,8 +216,12 @@ function propagateCalls(state, calls) {
   for (const call of calls) {
     if (!call.receiver) {
       const fn = functionFor([call.token], state)
-      if (fn) invoke(fn, call.args, state)
+      if (fn) {
+        invoke(fn, call.args, state)
+        propagateCallbacks(state, call, fn, calls, { evaluate, grow })
+      }
     }
+    propagateForEach(state, call, { evaluate, callbackResult })
     if (call.name === 'push' && call.receiver) {
       const target = bindingAt(state, call.receiver, call.token.start)
       grow(state, target, union(call.args.map(arg => evaluate(arg, state))))
@@ -245,6 +250,7 @@ function settlePathFlow(state) {
 
 function propagatePaths(state) {
   const calls = callsIn(state)
+  const assignments = assignmentsIn(state)
   const bindings = state.scopes.flatMap(scope => [...scope.bindings.values()])
   for (let round = 0; round <= bindings.length; round++) {
     state.pathChanged = false
@@ -253,6 +259,7 @@ function propagatePaths(state) {
       const origins = evaluate(binding.init, state)
       grow(state, binding, binding.property ? propertyValue(origins, binding.property) : origins)
     }
+    propagateAssignments(state, assignments, { evaluate, grow })
     propagateCalls(state, calls)
     propagateLoops(state)
     if (!state.pathChanged) break

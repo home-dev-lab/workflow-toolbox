@@ -66,7 +66,9 @@ describe('readRegistryFile', () => {
     writeRegistry(path, { projects: ['/home/u/proj-a'] })
     expect(readRegistryFile(path)).toEqual([])
   })
+})
 
+describe('readRegistryFile', () => {
   it('returns [] when `projects` is null', () => {
     const path = join(tmp, 'reg.json')
     writeRegistry(path, { projects: null })
@@ -81,8 +83,8 @@ describe('readRegistryFile', () => {
 
   it('keeps Windows drive-letter keys', () => {
     const path = join(tmp, 'reg.json')
-    writeRegistry(path, { projects: { 'C:\\Users\\fred\\proj': {}, 'D:/dev/proj2': {} } })
-    expect(readRegistryFile(path)).toEqual(['C:\\Users\\fred\\proj', 'D:/dev/proj2'])
+    writeRegistry(path, { projects: { 'C:\\Users\\alice\\proj': {}, 'D:/dev/proj2': {} } })
+    expect(readRegistryFile(path)).toEqual(['C:\\Users\\alice\\proj', 'D:/dev/proj2'])
   })
 })
 

@@ -275,7 +275,7 @@ export default tseslint.config(
       '../plugin/bin/lib/suite-lock.mjs', '../plugin/bin/lib/suite-lock-status.mjs',
       '../plugin/bin/lib/suite-lock-admission.mjs', '../plugin/bin/lib/host/suite-lock-{machine,reservations,watchdog,journal-append}.mjs',
       'toolkit/test-support/suite-lock-admission*.selftest.mjs', 'test-support/suite-lock-admission*.selftest.mjs',
-      'toolkit/packages/build/test/suite-lock-admission.test.ts', 'packages/build/test/suite-lock-admission.test.ts'],
+      'toolkit/packages/build/test/suite-lock-admission.integration.test.ts', 'packages/build/test/suite-lock-admission.integration.test.ts'],
     rules: {
       complexity: ['error', 10],
       'max-lines-per-function': ['error', { max: 40, skipBlankLines: true, skipComments: true }],
