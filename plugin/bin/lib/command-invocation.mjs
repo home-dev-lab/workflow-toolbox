@@ -262,7 +262,17 @@ function scanCommandStep(state, char) {
   if (arrayAssignment(state)) return
   if (/^\d*[<>]/.test(state.text.slice(state.index))) { redirect(state); return }
   if (/[;|&()]/.test(char)) { separator(state, char); return }
-  state.words.push(shellWord(state))
+  appendWord(state)
+}
+
+function appendWord(state) {
+  const start = state.index
+  const word = shellWord(state)
+  if (state.splitSubstitutions === 'guard') {
+    if (!state.words.sources) Object.defineProperty(state.words, 'sources', { value: [] })
+    state.words.sources.push(state.text.slice(start, state.index))
+  }
+  state.words.push(word)
 }
 
 function scanShell(text, index = 0, end = '', depth = 0, splitSubstitutions = false) {
@@ -354,7 +364,18 @@ function unwrapCommand(words) {
     if (wrapper === 'xargs') appended = [xargsInput(words.slice(index + 1, next))]
     index = next
   }
-  return [...words.slice(index), ...appended]
+  return commandProvenance(words, index, appended)
+}
+
+function commandProvenance(words, index, appended) {
+  const result = [...words.slice(index), ...appended]
+  if (!words.sources) return result
+  Object.defineProperties(result, {
+    sources: { value: [...words.sources.slice(index), ...appended] },
+    assignments: { value: words.slice(0, index).filter((word) => ASSIGNMENT.test(word)) },
+    busybox: { value: words.slice(0, index).some((word) => commandName(word) === 'busybox') },
+  })
+  return result
 }
 
 function xargsInput(options) {
@@ -434,6 +455,8 @@ function afterWatch(words) {
 /** Return simple command argv arrays, including substitutions and explicit shell -c bodies.
  * Quoted arguments remain ONE word; no search ever treats their contents as command heads.
  * Shell stdin is code; unquoted data heredocs contribute only their substitutions.
+ * The 'guard' mode additionally retains non-enumerable source words and assignment
+ * prefixes, so a caller can distinguish quoted expansions without evaluating them.
  */
 export function simpleCommands(command, depth = 0, splitSubstitutions = false) {
   if (depth > 24) throw new Error('shell nesting limit exceeded')

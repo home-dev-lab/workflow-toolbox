@@ -102,3 +102,29 @@ describe('bounded single-argument PID sources', () => {
     expect(simpleCommands(command, 0, true)).toContainEqual(expected)
   })
 })
+
+describe('guard-only source provenance', () => {
+  it.each([
+    ['ps -p "$pid"', ['ps', '-p', '"$pid"'], []],
+    ['ps -p $pid', ['ps', '-p', '$pid'], []],
+    ['ps -p "$(cat app.pid)"', ['ps', '-p', '"$(cat app.pid)"'], []],
+    ['PS_FORMAT=pid,args sudo ps -e', ['ps', '-e'], ['PS_FORMAT=pid,args']],
+    ['env COLUMNS=200 ps -o pid', ['ps', '-o', 'pid'], ['COLUMNS=200']],
+  ])('retains source words and prefixes for %s', (command, sources, assignments) => {
+    const words = simpleCommands(command, 0, 'guard').at(-1)
+    expect(words.sources).toEqual(sources)
+    expect(words.assignments).toEqual(assignments)
+  })
+})
+
+describe('source metadata preserves legacy argv outcomes', () => {
+  it.each(['PS_FORMAT=args sudo ps -e', 'ps -p "$pid"', 'ps -p $(pgrep node)',
+    "bash -c 'ps -o pid -p \"$pid\"'", "cat <<'EOF'\nps aux\nEOF", 'ps "'])(
+    'compares return values and errors for %s', (command) => {
+      const outcome = (mode: boolean | string) => {
+        try { return { commands: simpleCommands(command, 0, mode) } }
+        catch (error) { return { error: String(error) } }
+      }
+      expect(outcome('guard')).toEqual(outcome(true))
+    })
+})
