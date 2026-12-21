@@ -226,7 +226,7 @@ const REVIEW_HITS = [
     "bash <<'EOF'\nps -ef\nEOF", 'bash <<< "ps -ef"', "echo 'ps -ef' | sh",
     'cat <<EOF\n$(ps aux)\nEOF', 'cat <<EOF\n`ps aux`\nEOF'].map((cmd) => ['F-M2', cmd]),
   ['F-M4', "ps -ef; printf $'it\\'s'"], ['F-M5', 'pgrep --list-full node'],
-  ['F-M5', 'pgrep --list-name node'], ['F-M6', 'ps -o pid,args -p $(pgrep -d, -f node)'],
+  ['F-M5', 'pgrep --list-name --full node'], ['F-M6', 'ps -o pid,args -p $(pgrep -d, -f node)'],
   ['F-M6', 'ps -e -o args= -p 1'], ['F-M6', 'ps -f -p 1,2'], ['F-M6', 'ps ax -p 1'],
   ['F-M8', 'echo "$(echo $((1+2)); ps -ef)"'], ['F-L4', 'env -S "ps -ef"'],
   ['F-L4', '((x << 4))\nps -ef'], ['F-M6', 'ps -o pid,args -p $PID'],
@@ -343,7 +343,7 @@ const MODEL_HITS = [
   ...['u', 'l', 'j', 's', 'v', 'r', 'T', 't', 'h', 'U $USER', 'U root',
     '-U root -u root u', '-C node u', 'p 1,2,3'].map((args) => ['H2', `ps ${args}`]),
   ...['pgrep -f zsh | xargs ps', 'ps $(pgrep -f zsh)', 'ps $$', 'ps $PPID', 'ps 1234 5678',
-    'pgrep node | xargs ps -p', 'ps -p $(pgrep -f node)'].map((cmd) => ['H3', cmd]),
+  'pgrep node | xargs ps -f -p', 'ps -f -p $(pgrep -f node)'].map((cmd) => ['H3', cmd]),
   ...['-e -O user', '-A -O pcpu', '-O ppid', 'O %cpu'].map((args) => ['H4', `ps ${args}`]),
   ...['for p in $(pgrep -f zsh); do ps -o args= -p $p; done',
     'pgrep -f zsh | while read p; do ps -fp $p; done', 'p=$(pgrep -f zsh); ps -fp $p',
@@ -367,8 +367,8 @@ const EXTRA_HITS = ['pgrep --list-f node', "ps -eo '%p %a'", 'ps -eo %a',
   "su - alice -c 'ps -ef'", "bash --rcfile f -c 'ps -ef'", 'env -i -S "ps -ef"',
   'env --split-string="ps -ef"', 'watch --interval 1 ps aux', 'sudo -D /tmp ps -ef',
   'xargs -a pids.txt ps -fp', 'function f { ps aux; }; f', 'o=-ef; ps $o', 'ps ${F:--ef}',
-  'ps -o args= -p 1234 T', 'ps -fp 1 2 3', 'ps p 1234 -o args=', 'ps -p $PID', 'ps -p ${PID}',
-  'ps -p $$', 'ps -o environ', 'ps -o args= -p $!', 'ps -o args= -p $1', 'ps -o args= -p ${pids[0]}']
+  'ps -o args= -p 1234 T', 'ps -fp 1 2 3', 'ps p 1234 -o args=', 'ps -f -p $PID', 'ps -f -p ${PID}',
+  'ps -f -p $$', 'ps -o environ', 'ps -o args= -p $!', 'ps -o args= -p $1', 'ps -o args= -p ${pids[0]}']
 
 const FORMAT_OVERRIDES = ['ps -f -o pid,comm', 'ps -o pid,comm -F', 'ps axo pid,comm e',
   'ps -o pid,comm -E', 'ps -O user -o pid,comm', 'ps -o pid,comm O user']
@@ -421,4 +421,60 @@ describe('one fullness decision per ps invocation', () => {
     expect(result.stdout).toBe('')
     expect(result.entries[0]).toMatchObject({ decision: 'silent', evidence: { outcome: 'fired', mode: 'enforce' } })
   })
+})
+
+const NARROW_REVIEW_COMMANDS = [
+  'ps -p $$', 'ps -p "$PID"', 'ps -p 123,456', 'ps -eopid,uid', 'ps -eopid,comm,user',
+  'ps -p $(pgrep -x node)', 'ps -q 123,456', 'ps --pid=123,456',
+  'ps -o pid,comm -LCfirefox', 'ps -o pid,comm -Ludaemon', 'ps -e --width 120',
+  'pgrep -l node', 'pgrep --list-name node', 'ps --rows 30', 'ps -e -D %F',
+  'ps -e -o "comm=process command"',
+]
+
+const REPAIRED_PS_VALUES = [
+  '-p $$', '-p "$PID"', '-p 123,456', '-p $(pgrep -x node)', '-q 123,456', '--pid=123,456',
+  '-eopid,uid', '-eopid,comm,user', '-o pid,comm -LCfirefox', '-o pid,comm -Ludaemon',
+  '-e --width 120', '--rows 30', '-e -D %F', '-e -o "comm=process command"',
+  '-p 123 456', '--pid 123 456', '-q "$PIDS"', '--quick-pid=$(pgrep node)',
+  '-LC$(pgrep node)', '-Lu"$USER"', '-auroot', '-e --cols 120', '-e --columns 120',
+  '--lines 30', '--width=120', '--rows=30', '-D%F', '-D "$DATE_FORMAT"',
+  '-C example -G root -g daemon -U root -u daemon -s 1 -t tty1',
+]
+
+describe('option values never choose the output format', () => {
+  it.each(NARROW_REVIEW_COMMANDS)('review false positive stays silent: %s',
+    (command) => assertClassification(command, false))
+  it.each(REPAIRED_PS_VALUES)('selector/display values stay narrow: %s',
+    (args) => assertClassification(`ps ${args}`, false))
+  it.each(REPAIRED_PS_VALUES)('full format still fires after consuming %s', (args) => {
+    assertClassification(`ps ${args} -f`, true)
+    assertClassification(`ps -f ${args}`, true)
+  })
+  it.each(['-eopid,args', '-eopid,command', '-eoargs=heading', '-e --width 120 -o args',
+    '-o "$FORMAT"', '-o $(printf args)', '-o ""'])('full or unknown output format fires: %s',
+    (args) => assertClassification(`ps ${args}`, true))
+  it.each(['-l -f', '-f -l', '-fl', '-lf', '--list-name --full', '--full --list-name', '-a'])
+    ('pgrep full command output still fires: %s', (args) => assertClassification(`pgrep ${args} node`, true))
+})
+
+describe('discriminating review assertions', () => {
+  it('substitution provenance is required for the literal-PID exception', () => {
+    assertClassification('ps -fp 1$(printf 2)', true)
+  })
+  it('xargs appended input invalidates a literal-PID exception', () => {
+    assertClassification('pgrep node | xargs ps -fp 1234', true)
+  })
+  it.each(['--Format=comm', '--Format comm', '-O comm'])('preloaded non-args format fires: %s',
+    (format) => assertClassification(`ps ${format}`, true))
+  it.each(['ps aux --help all', 'ps -ef --help=all', 'ps e --help all'])
+    ('help suppresses otherwise full output: %s', (command) => assertClassification(command, false))
+  it.each(['-ufox', '-Uexample', '-Gexample', '-texample', '-Cexample', '-LCfirefox', '-Ludaemon'])
+    ('selector text cannot supply BSD flags: %s', (selector) => assertClassification(`ps ${selector}`, false))
+  it.each(['ps -p $$', 'ps -p ${PID}', 'ps -p $PID'])
+    ('uncertain selectors alone remain narrow: %s', (command) => assertClassification(command, false))
+  it('environment overrides narrow output without a second full flag', () => {
+    assertClassification('ps -E -o pid,comm -p 1234', true)
+  })
+  it.each(['-f -o pid,comm', '-o pid,comm -F', 'axo pid,comm e'])
+    ('format overrides fire independently: %s', (args) => assertClassification(`ps ${args}`, true))
 })

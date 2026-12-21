@@ -18,26 +18,27 @@ const NOTICE = '[workflow-toolbox pgrep-env-dump guard] A full-listing pgrep/ps 
   'already-identified PID: `ps -o args= -p <pid> | cut -c1-120`.'
 
 function pgrepFull(args) {
+  const flags = new Set()
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === '--') break
-    if (/^--list-(?:f(?:u(?:l(?:l)?)?)?|name)$/.test(arg)) return true
     if (PGREP_VALUES.has(arg)) { index++; continue }
-    if (!/^-[^-]/.test(arg)) continue
-    const cluster = pgrepCluster(arg)
-    if (cluster.full) return true
-    if (cluster.value) index++
+    if (pgrepOption(flags, arg)) index++
   }
-  return false
+  return flags.has('a') || flags.has('l') && flags.has('f')
 }
 
-function pgrepCluster(arg) {
+function pgrepOption(flags, arg) {
+  if (/^--list-f(?:u(?:l(?:l)?)?)?$/.test(arg)) flags.add('a')
+  if (arg === '--list-name') flags.add('l')
+  if (arg === '--full') flags.add('f')
+  if (!/^-[^-]/.test(arg)) return false
   for (let index = 1; index < arg.length; index++) {
     const flag = arg[index]
-    if ('al'.includes(flag)) return { full: true }
-    if ('dDPgGsuUtOF'.includes(flag)) return { value: index === arg.length - 1 }
+    if ('alf'.includes(flag)) flags.add(flag)
+    if ('dDPgGsuUtOF'.includes(flag)) return index === arg.length - 1
   }
-  return {}
+  return false
 }
 
 const PGREP_VALUES = new Set(['--delimiter', '--pid', '--parent', '--pgroup', '--group', '--session',
@@ -45,9 +46,13 @@ const PGREP_VALUES = new Set(['--delimiter', '--pid', '--parent', '--pgroup', '-
 const PS_SELECTORS = new Set(['--ppid', '--sid', '--user', '--User', '--group', '--Group', '--tty'])
 const PS_WIDE = new Set(['--everyone', '--all', '--deselect'])
 const PS_PIDS = new Set(['--pid', '--quick-pid'])
-const PS_LONG_VALUES = new Set([...PS_PIDS, ...PS_SELECTORS, '--format', '--Format', '--sort', '--help'])
+const PS_LONG_VALUES = new Set([...PS_PIDS, ...PS_SELECTORS, '--format', '--Format', '--sort', '--help',
+  '--cols', '--columns', '--width', '--rows', '--lines'])
 const COMMAND_FORMAT = /(?:^|[,\s])(?:args|cmd|command|environ)(?=[:=,\s]|$)|%a/
 const SINGLE_PID = /^\d+$/
+const PID_LIST = /^\d+(?:,\d+)*$/
+const PS_UNIX_VALUES = 'poOCUugGtqsDk'
+const PS_BSD_VALUES = 'poOUtqk'
 
 function psOption(state, arg, value) {
   if (arg.startsWith('--')) return psLongOption(state, arg, value)
@@ -68,7 +73,8 @@ function psLongOption(state, arg, value) {
 
 function noteFormat(state, value) {
   state.format = true
-  if (COMMAND_FORMAT.test(value)) state.formatFull = true
+  if (!value || /[$`]/.test(value)) state.formatFull = true
+  if (value.split(',').some((column) => COMMAND_FORMAT.test(column.split('=')[0]))) state.formatFull = true
 }
 
 function bsdCluster(state, arg, value) {
@@ -89,45 +95,54 @@ function notePsFlag(state, flag, bsd) {
   }
 }
 
-function scanPsCluster(state, cluster, value, bsd) {
+function psClusterParts(cluster, bsd) {
   for (let index = 0; index < cluster.length; index++) {
     const flag = cluster[index]
-    notePsFlag(state, flag, bsd)
-    if (!(bsd ? 'poOUtk' : 'poOCUugGtqsk').includes(flag)) continue
-    const attached = cluster.slice(index + 1)
-    psValue(state, flag, attached || value)
-    return !attached
+    if (!(bsd ? PS_BSD_VALUES : PS_UNIX_VALUES).includes(flag)) continue
+    return { flags: cluster.slice(0, index + 1), flag, attached: cluster.slice(index + 1) }
   }
-  return false
+  return { flags: cluster, flag: '', attached: '' }
+}
+
+function scanPsCluster(state, cluster, value, bsd) {
+  const parts = psClusterParts(cluster, bsd)
+  // Infer compatibility BSD flags only from flags, never from their arguments.
+  const inferred = bsd || parts.flags.includes('x')
+  if (inferred) state.bsd = true
+  for (const flag of parts.flags) notePsFlag(state, flag, inferred)
+  if (!parts.flag) return false
+  psValue(state, parts.flag, parts.attached || value)
+  return !parts.attached
 }
 
 function psCluster(state, arg, value) {
   if (!/^-[A-Za-z]/.test(arg)) return bsdCluster(state, arg, value)
   const cluster = arg.slice(1)
-  // Attached selector values are arguments, not BSD format/selection flags.
-  const bsd = !/^[uUGtC]./.test(cluster) && (cluster.includes('x') || /u[A-Za-z]+$/.test(cluster))
-  if (bsd) state.bsd = true
+  // procps accepts the common -aux compatibility spelling as a BSD cluster.
+  const bsd = /^(?:au?x|x)[aefhjlmnrsSTuvwx]*$/.test(cluster)
   return scanPsCluster(state, cluster, value, bsd)
 }
 
 function notePid(state, value) {
   state.pids.push(value)
-  if (!SINGLE_PID.test(value)) state.bsd = true
+  state.pidOperand = true
 }
 
 function psValue(state, flag, value) {
   if ('pq'.includes(flag)) notePid(state, value)
   else if (flag === 'o') noteFormat(state, value)
   else if (flag === 'O') state.forced = true
-  else if (flag !== 'k') state.wide = true
+  else if (!'kD'.includes(flag)) state.wide = true
 }
 
 function psFull(args) {
   const state = { forced: false, bsd: false, format: false, formatFull: false,
-    names: false, help: false, wide: false, environment: false, pids: [] }
+    names: false, help: false, wide: false, environment: false, pids: [], pidOperand: false }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === '--') continue
+    if (state.pidOperand && (PID_LIST.test(arg) || /^\$/.test(arg))) { notePid(state, arg); continue }
+    state.pidOperand = false
     if (psOption(state, arg, args[index + 1] || '')) index++
   }
   return psVerdict(state)

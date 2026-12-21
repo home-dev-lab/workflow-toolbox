@@ -62,3 +62,14 @@ describe('review shell grammar locks', () => {
       expect(simpleCommands(command).some((words: string[]) => words[0] === 'ps')).toBe(false)
     })
 })
+
+describe('selector uncertainty retains its argument boundary', () => {
+  it.each([
+    ['ps -fp 1$(printf 2)', [['printf', '2'], ['ps', '-fp', '1$()']]],
+    ['ps -p $(pgrep -x node)', [['pgrep', '-x', 'node'], ['ps', '-p', '$()']]],
+    ['pgrep node | xargs ps -fp 1234', [['pgrep', 'node'], ['ps', '-fp', '1234', '$@']]],
+    ['pgrep node | xargs ps -f -p', [['pgrep', 'node'], ['ps', '-f', '-p', '$@']]],
+  ])('preserves unknown values in %s', (command, expected) => {
+    expect(simpleCommands(command)).toEqual(expected)
+  })
+})
