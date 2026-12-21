@@ -24,3 +24,18 @@ describe('simpleCommands shell tokenizer', () => {
     expect(simpleCommands(command)).toEqual(expected)
   })
 })
+
+describe('review shell grammar locks', () => {
+  it.each([
+    ['if ps -ef; then true; fi', ['ps', '-ef']],
+    ['true && \\\n  ps aux', ['ps', 'aux']],
+    ['echo "$(echo $((1+2)); ps -ef)"', ['ps', '-ef']],
+    ["printf $'it\\'s'", ['printf', "it's"]],
+    ['env -S "ps -ef"', ['ps', '-ef']],
+    ['echo data >| f; ps -ef', ['ps', '-ef']],
+  ])('recognises %s', (command, words) => expect(simpleCommands(command)).toContainEqual(words))
+  it.each(['((x << 4))', 'cmd=(ps -ef)', 'echo $((ps -foo))', 'command -p -v ps -f'])(
+    'does not invent an invocation in %s', (command) => {
+      expect(simpleCommands(command).some((words: string[]) => words[0] === 'ps')).toBe(false)
+    })
+})

@@ -8,8 +8,10 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 ### Fixed
 
 - The process-listing guard checks parsed invocations rather than mentions in quoted arguments or
-  heredocs, journals precision decisions, and supports explicit enforcement in main sessions and
-  subagents with PID-only alternatives. Its default remains a warning while precision is measured.
+  data heredocs, follows common wrappers and shell bodies, and distinguishes option values and
+  single-PID queries from full listings. Enforcement requires `WT_PGREP_GUARD_MODE=enforce`;
+  its default remains a warning. Ordinary commands no longer inflate the journal, and tokenizer
+  failures use a journaled warning fallback even for fail-closed SDK callers.
 - The lane launcher's `--dir` check no longer accepts a Git child that printed `true` but then
   timed out, was killed or exited non-zero: only a clean exit with status 0 confirms a work tree,
   and the failure prints the usual "not inside a git work tree" remedy.

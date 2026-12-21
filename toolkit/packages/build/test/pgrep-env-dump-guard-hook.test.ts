@@ -127,15 +127,19 @@ const SILENT_COMMANDS = [
   'echo pgrep -fa', 'echo ps -ef', "echo '$(pgrep -fa x)'", 'echo \\`ps -ef\\`',
   'pgrep -- -fa', 'ps -p 123; ps -e', 'ps -o pid=', 'echo "pgrep -fa; ps aux"',
   '# pgrep -fa x\necho safe', 'env printf "%s" "pgrep -fa"',
-  'echo "a \\"; printf "%s" "pgrep -fa"',
+  'echo "a \\"quoted\\""; printf "%s" "pgrep -fa"',
 ]
 
-function sandboxRun(command: string, mode?: string, agent_id?: string, modules = {}) {
+function sandboxRun(command: string, mode?: string, agent_id?: string, modules = {}, extraEnv = {}) {
   const sandbox = hookSandbox()
+  sandbox.fs.mkdirSync('/fixture/config/plugins/store', { recursive: true })
+  sandbox.fs.writeFileSync('/fixture/config/plugins/store/wt-secret-guard.json',
+    JSON.stringify({ salt: 'synthetic-fixture', detections: { entries: [] } }))
   const result = sandbox.run('wt-pgrep-env-dump-guard-hook.mjs', {
     hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command },
     session_id: 'test-session', agent_id,
-  }, { WT_GUARD_MODE: mode }, [], modules)
+  }, { WT_GUARD_MODE: mode === 'observe' ? mode : undefined,
+    WT_PGREP_GUARD_MODE: mode, ...extraEnv }, [], modules)
   const entries = (sandbox.fs.readdirSync('/fixture/journal') as string[])
     .filter((name) => name.endsWith('.ndjson'))
     .flatMap((name) => String(sandbox.fs.readFileSync(`/fixture/journal/${name}`, 'utf8')).trim().split('\n'))
@@ -151,7 +155,7 @@ describe('parsed invocation warnings', () => {
     expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBeUndefined()
   })
   it.each(SILENT_COMMANDS)('stays silent for %s', (command) => {
-    expect(sandboxRun(command).stdout).toBe('')
+    assertSilent(command)
   })
 })
 
@@ -171,16 +175,17 @@ describe('explicit enforcement for main sessions and subagents', () => {
     assertRefusal(command, 'worker')
   })
   it.each(SILENT_COMMANDS)('keeps %s silent for both callers', (command) => {
-    expect(sandboxRun(command, 'enforce').stdout).toBe('')
-    expect(sandboxRun(command, 'enforce', 'worker').stdout).toBe('')
+    assertSilent(command, 'enforce')
+    assertSilent(command, 'enforce', 'worker')
   })
-  it('fails open when the matcher throws, even in enforce mode', () => {
+  it('falls back when the matcher throws, even for fail-closed SDK callers', () => {
     const result = sandboxRun('pgrep -fa node', 'enforce', 'worker', {
       './lib/command-invocation.mjs': { simpleCommands: () => { throw new Error('matcher failure') } },
-    })
-    expect(result.stdout).toBe('')
+    }, { WT_SDK_ROLE_GUARD_FAILURE: 'closed' })
+    expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBeUndefined()
     expect(result.status).toBe(0)
-    expect(result.stderr).toContain('FAILED OPEN - matcher failure')
+    expect(result.stderr).toBe('')
+    expect(result.entries[0].evidence.outcome).toBe('unparsed')
   })
 })
 
@@ -191,11 +196,95 @@ describe('precision journal decisions', () => {
     ["cat <<'EOF'\npgrep -fa x\nEOF", 'enforce', 'silent', 'silent-on-mention'],
     ['pgrep -fa x', 'enforce', 'blocked', 'refused'],
     ['pgrep -fa x', 'observe', 'silent', 'fired'],
-    ['echo safe', undefined, 'silent', 'no-match'],
   ])('journals exactly one decision for %s in %s', (command, mode, decision, outcome) => {
     const result = sandboxRun(command!, mode)
-    expect(result.entries).toEqual([expect.objectContaining({ decision, evidence: { outcome } })])
+    expect(result.entries).toEqual([expect.objectContaining({ decision, evidence: expect.objectContaining({ outcome }) })])
     expect(JSON.stringify(result.entries)).not.toContain(command)
     if (mode === 'observe') expect(result.stdout).toBe('')
+  })
+})
+
+function assertSilent(command: string, mode?: string, agent?: string) {
+  const result = sandboxRun(command, mode, agent)
+  expect(result.status).toBe(0)
+  expect(result.stdout).toBe('')
+  expect(result.stderr).toBe('')
+  expect(result.entries).toEqual(/\b(?:pgrep|ps)\b/.test(command)
+    ? [expect.objectContaining({ class: 'mention', evidence: expect.objectContaining({ outcome: 'silent-on-mention' }) })] : [])
+}
+
+const REVIEW_HITS = [
+  ['F-H2', 'if pgrep -af vite; then true; fi'], ['F-H2', 'for i in 1 2; do ps aux; done'],
+  ['F-H2', 'while pgrep -fa x; do true; done'], ['F-H2', '! pgrep -a x'],
+  ['F-H2', '{ ps -ef; }'], ['F-H2', 'time ps aux'], ['F-H2', 'noglob builtin command ps -ef'],
+  ['F-H3', 'cd /r && \\\n  ps aux'],
+  ...['ax', 'axu', 'faux', 'axjf', 'x', '-eF', '-F', '-eo pid,cmd', '-eo pid,args',
+    '-e -o pid,command', '-e --format=args', '-e -oargs='].map((args) => ['F-H4', `ps ${args}`]),
+  ...['xargs -I {} ps -fp {}', "watch -n1 'ps aux'", 'exec ps -ef', 'nohup ps -ef',
+    'eval "ps -ef"', "su -c 'ps -ef'", 'sudo -iu root ps -ef',
+    "bash -o pipefail -c 'ps -ef'", "bash -euo pipefail -c 'ps -ef'", "dash -c 'ps -ef'",
+    "bash <<'EOF'\nps -ef\nEOF", 'bash <<< "ps -ef"', "echo 'ps -ef' | sh",
+    'cat <<EOF\n$(ps aux)\nEOF', 'cat <<EOF\n`ps aux`\nEOF'].map((cmd) => ['F-M2', cmd]),
+  ['F-M4', "ps -ef; printf $'it\\'s'"], ['F-M5', 'pgrep --list-full node'],
+  ['F-M5', 'pgrep --list-name node'], ['F-M6', 'ps -o pid,args -p $(pgrep -d, -f node)'],
+  ['F-M6', 'ps -e -o args= -p 1'], ['F-M6', 'ps -f -p 1,2'], ['F-M6', 'ps ax -p 1'],
+  ['F-M8', 'echo "$(echo $((1+2)); ps -ef)"'], ['F-L4', 'env -S "ps -ef"'],
+]
+
+const REVIEW_SILENCE = [
+  ...['-C node -o pid=', '-u testuser -o pid,comm', '-U postgres', '-eo etime',
+    '-C node', '-u alice', '-p 123 -o user'].map((args) => ['F-M1/Astra-1', `ps ${args}`]),
+  ['Astra-2', 'pgrep -ualice node'], ['Astra-3', 'command -p -v ps -f'],
+  ['Astra-4', 'echo $((ps -foo))'], ['F-L4', '((x << 4))'], ['F-L4', 'cmd=(ps -ef)'],
+  ['F-M6', 'ps -f -p 1234'], ['F-M6', 'ps -o pid,args -p $PID'],
+  ['F-M7', 'grep -n "pgrep -fa x" f.md'], ['F-M7', 'git commit -m "explain pgrep -a usage"'],
+]
+
+describe('review regression locks', () => {
+  it.each([undefined, 'observe'])('F-M7/Astra default subagent and observe contract: %s', (mode) => {
+    const result = sandboxRun('ps aux', mode, 'worker')
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(result.entries[0].decision).toBe(mode === 'observe' ? 'silent' : 'warned')
+    if (mode === 'observe') expect(result.stdout).toBe('')
+    else expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBeUndefined()
+  })
+  it.each(REVIEW_HITS)('%s warns and enforces: %s', (_id, command) => {
+    const result = sandboxRun(command)
+    expect(result.stderr).toBe('')
+    expect(result.stdout).toContain('additionalContext')
+    assertRefusal(command)
+  })
+  it.each(REVIEW_SILENCE)('%s stays silent: %s', (_id, command) => assertSilent(command, 'enforce'))
+  it('F-M9 shared enforce mode cannot enable denial; journal records dedicated mode', () => {
+    const result = sandboxRun('ps aux', undefined, 'worker', {}, { WT_GUARD_MODE: 'enforce' })
+    expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBeUndefined()
+    expect(result.entries[0].evidence.mode).toBe('warn')
+    expect(sandboxRun('ps aux', 'enforce').entries[0].evidence.mode).toBe('enforce')
+  })
+  it('F-M4 malformed input is journaled without failing closed', () => {
+    const result = sandboxRun('ps -ef; echo "', 'enforce', 'worker', {}, { WT_SDK_ROLE_GUARD_FAILURE: 'closed' })
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(result.entries[0].evidence.outcome).toBe('unparsed')
+    expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBeUndefined()
+  })
+})
+
+describe('ordinary traffic journal accounting', () => {
+  it('F-H1 a day of ordinary commands produces zero journal-reader firings', () => {
+    const sandbox = hookSandbox()
+    for (let day = 0; day < 24; day++) {
+      for (const command of ['pwd', 'git status --short', 'node --version', 'echo safe']) {
+        sandbox.run('wt-pgrep-env-dump-guard-hook.mjs', {
+          hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command },
+        })
+      }
+    }
+    const reader = sandbox.run('wt-pgrep-env-dump-guard-hook.mjs', {}).load(
+      join(REPO_ROOT, 'plugin/bin/lib/guard-journal-read.mjs')) as {
+        readGuardJournal: (options: { baseDir: string }) => { totalEvents: number }
+      }
+    expect(reader.readGuardJournal({ baseDir: '/fixture/journal' }).totalEvents).toBe(0)
   })
 })
