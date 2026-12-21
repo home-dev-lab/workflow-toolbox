@@ -113,9 +113,9 @@ const FIRING_COMMANDS = [
   'pgrep -fa node', 'pgrep -f -a node', 'pgrep -af x | head', 'ls; pgrep -la x',
   "bash -c 'pgrep -fa x'", 'echo $(pgrep -fa x)', 'nice -n 19 pgrep -fa x',
   'ps -ef', 'ps aux', 'ps auxe', 'ps e', 'ps -f', 'ps -o args=',
-  'true && pgrep -fl x', 'false || ps e', 'true\nps aux', 'echo `pgrep -fa x`',
+  'true && pgrep -a x', 'false || ps e', 'true\nps aux', 'echo `pgrep -fa x`',
   'echo "$(pgrep -fa x)"', "sh -c 'ps aux'", "zsh -c 'ps -ef'",
-  'X=value env -i sudo -u root timeout 5 command pgrep -f -l x',
+  'X=value env -i sudo -u root timeout 5 command pgrep -f -a x',
   'env X=value nice -n 19 ps aux', '/usr/bin/pgrep -af x',
   'ps -o args= -p 123; ps -o args=', 'ps -e -f',
 ]
@@ -226,7 +226,7 @@ const REVIEW_HITS = [
     "bash <<'EOF'\nps -ef\nEOF", 'bash <<< "ps -ef"', "echo 'ps -ef' | sh",
     'cat <<EOF\n$(ps aux)\nEOF', 'cat <<EOF\n`ps aux`\nEOF'].map((cmd) => ['F-M2', cmd]),
   ['F-M4', "ps -ef; printf $'it\\'s'"], ['F-M5', 'pgrep --list-full node'],
-  ['F-M5', 'pgrep --list-name --full node'], ['F-M6', 'ps -o pid,args -p $(pgrep -d, -f node)'],
+  ['F-M5', 'pgrep --list-full --full node'], ['F-M6', 'ps -o pid,args -p $(pgrep -d, -f node)'],
   ['F-M6', 'ps -e -o args= -p 1'], ['F-M6', 'ps -f -p 1,2'], ['F-M6', 'ps ax -p 1'],
   ['F-M8', 'echo "$(echo $((1+2)); ps -ef)"'], ['F-L4', 'env -S "ps -ef"'],
   ['F-L4', '((x << 4))\nps -ef'], ['F-M6', 'ps -o pid,args -p $PID'],
@@ -370,8 +370,7 @@ const EXTRA_HITS = ['pgrep --list-f node', "ps -eo '%p %a'", 'ps -eo %a',
   'ps -o args= -p 1234 T', 'ps -fp 1 2 3', 'ps p 1234 -o args=', 'ps -f -p $PID', 'ps -f -p ${PID}',
   'ps -f -p $$', 'ps -o environ', 'ps -o args= -p $!', 'ps -o args= -p $1', 'ps -o args= -p ${pids[0]}']
 
-const FORMAT_OVERRIDES = ['ps -f -o pid,comm', 'ps -o pid,comm -F', 'ps axo pid,comm e',
-  'ps -o pid,comm -E', 'ps -O user -o pid,comm', 'ps -o pid,comm O user']
+const FORMAT_OVERRIDES = ['ps axo pid,comm e', 'ps -o pid,comm -E']
 
 const ATTACHED_SELECTORS = [
   ['-uroot', '-u root'], ['-Uroot', '-U root'], ['-Groot', '-G root'],
@@ -403,7 +402,7 @@ describe('one fullness decision per ps invocation', () => {
   it.each(MODEL_SILENCE)('explicit names-only and identified PID stay silent: %s',
     (command) => assertClassification(command, false))
   it.each(EXTRA_HITS)('additional bounded parser coverage: %s', (command) => assertClassification(command, true))
-  it.each(FORMAT_OVERRIDES)('full/environment flags override names-only format: %s',
+  it.each(FORMAT_OVERRIDES)('environment flags override names-only format: %s',
     (command) => assertClassification(command, true))
   it.each(['then', 'elif', 'else', 'until'])('recognises control prefix %s',
     (prefix) => assertClassification(`${prefix} ps -ef`, true))
@@ -446,14 +445,16 @@ describe('option values never choose the output format', () => {
     (command) => assertClassification(command, false))
   it.each(REPAIRED_PS_VALUES)('selector/display values stay narrow: %s',
     (args) => assertClassification(`ps ${args}`, false))
-  it.each(REPAIRED_PS_VALUES)('full format still fires after consuming %s', (args) => {
-    assertClassification(`ps ${args} -f`, true)
-    assertClassification(`ps -f ${args}`, true)
+  it.each(REPAIRED_PS_VALUES)('full flag respects an explicit format after consuming %s', (args) => {
+    const explicitFormat = ['-eopid,uid', '-eopid,comm,user', '-o pid,comm -LCfirefox',
+      '-o pid,comm -Ludaemon', '-e -o "comm=process command"'].includes(args)
+    assertClassification(`ps ${args} -f`, !explicitFormat)
+    assertClassification(`ps -f ${args}`, !explicitFormat)
   })
   it.each(['-eopid,args', '-eopid,command', '-eoargs=heading', '-e --width 120 -o args',
     '-o "$FORMAT"', '-o $(printf args)', '-o ""'])('full or unknown output format fires: %s',
     (args) => assertClassification(`ps ${args}`, true))
-  it.each(['-l -f', '-f -l', '-fl', '-lf', '--list-name --full', '--full --list-name', '-a'])
+  it.each(['-a'])
     ('pgrep full command output still fires: %s', (args) => assertClassification(`pgrep ${args} node`, true))
 })
 
@@ -475,7 +476,7 @@ describe('discriminating review assertions', () => {
   it('environment overrides narrow output without a second full flag', () => {
     assertClassification('ps -E -o pid,comm -p 1234', true)
   })
-  it.each(['-f -o pid,comm', '-o pid,comm -F', 'axo pid,comm e'])
+  it.each(['axo pid,comm e'])
     ('format overrides fire independently: %s', (args) => assertClassification(`ps ${args}`, true))
 })
 
@@ -495,4 +496,27 @@ describe('PID operand and compatibility BSD regressions', () => {
     (command) => assertClassification(command, true))
   it.each(['ps -p $(pgrep -d, node)', 'ps -p "$PID"', 'ps -p 123,456', 'ps -p $$'])
     ('single-argument PID neighbours stay narrow: %s', (command) => assertClassification(command, false))
+})
+
+const NARROW_PID_SOURCES = [
+  'ps -p $(pgrep -n -x node)', 'ps -p $(pgrep -o node)',
+  'pgrep -x node | xargs -r -n 1 ps -p', 'ps --pid=$(pgrep -d , -x node)',
+  'ps -p $(pgrep --delimiter=, node)', 'ps -p $(pgrep -d, -u 1000 node)',
+  'ps -p $(printf "%s" "$$")',
+]
+const EXPLICIT_NARROW_FORMATS = [
+  'ps -e -f -o pid,comm', 'ps -f -o pid,comm', 'ps -o pid,comm -F',
+  'ps -O user -o pid,comm', 'ps -o pid,comm O user',
+  'ps -p $(pgrep node) -o pid,comm', 'pgrep node | xargs ps -o pid,comm -p',
+]
+
+describe('narrow process output precision regressions', () => {
+  it.each(NARROW_PID_SOURCES)('single-argument PID source stays silent: %s',
+    (command) => assertClassification(command, false))
+  it.each(EXPLICIT_NARROW_FORMATS)('explicit narrow format stays silent: %s',
+    (command) => assertClassification(command, false))
+  it.each(['-lf', '-l -f', '-f -l', '-fl', '--list-name --full', '--full --list-name'])
+    ('pgrep name-only output stays silent: %s', (args) => assertClassification(`pgrep ${args} node`, false))
+  it.each(['ps -p $(pgrep node) -o args', 'pgrep node | xargs ps -fp', 'ps -fp $(pgrep -d, node)'])
+    ('full command-line output still fires: %s', (command) => assertClassification(command, true))
 })

@@ -25,7 +25,7 @@ function pgrepFull(args) {
     if (PGREP_VALUES.has(arg)) { index++; continue }
     if (pgrepOption(flags, arg)) index++
   }
-  return flags.has('a') || flags.has('l') && flags.has('f')
+  return flags.has('a')
 }
 
 function pgrepOption(flags, arg) {
@@ -125,7 +125,7 @@ function psCluster(state, arg, value) {
 
 function notePid(state, value, splitOperands) {
   state.pids.push(value)
-  if (splitOperands && value.includes('$@')) state.bsd = true
+  if (splitOperands && value.includes('$@')) state.splitPids = true
 }
 
 function psValue(state, flag, value) {
@@ -137,7 +137,7 @@ function psValue(state, flag, value) {
 
 function psFull(args) {
   const state = { forced: false, bsd: false, format: false, formatFull: false,
-    names: false, help: false, wide: false, environment: false, pids: [] }
+    names: false, help: false, wide: false, environment: false, splitPids: false, pids: [] }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === '--') continue
@@ -148,7 +148,7 @@ function psFull(args) {
 
 function psVerdict(state) {
   const single = state.pids.length === 1 && SINGLE_PID.test(state.pids[0]) && !state.wide
-  const full = state.forced || (state.format ? state.formatFull : state.bsd && !state.names)
+  const full = state.format ? state.formatFull : state.forced || (state.bsd || state.splitPids) && !state.names
   return !state.help && (state.environment || !single && full)
 }
 

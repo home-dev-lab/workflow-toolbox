@@ -88,3 +88,17 @@ describe('opt-in substitution splitting provenance', () => {
     expect(simpleCommands(command, 0, true)).toEqual(expected)
   })
 })
+
+describe('bounded single-argument PID sources', () => {
+  it.each([
+    ['ps -p $(pgrep -n -x node)', ['ps', '-p', '$()']],
+    ['ps -p $(pgrep -o node)', ['ps', '-p', '$()']],
+    ['ps --pid=$(pgrep -d , -x node)', ['ps', '--pid=$()']],
+    ['ps -p $(pgrep --delimiter=, node)', ['ps', '-p', '$()']],
+    ['ps -p $(pgrep -d, -u 1000 node)', ['ps', '-p', '$()']],
+    ['ps -p $(printf "%s" "$$")', ['ps', '-p', '$()']],
+    ['pgrep -x node | xargs -r -n 1 ps -p', ['ps', '-p', '$()']],
+  ])('retains one argument without evaluating %s', (command, expected) => {
+    expect(simpleCommands(command, 0, true)).toContainEqual(expected)
+  })
+})

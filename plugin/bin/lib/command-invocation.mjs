@@ -103,15 +103,47 @@ function substitution(state, split = false) {
   state.index = nested.index
   state.commands.push(...nested.commands)
   // Preserve unknown expansion provenance without evaluating its output.
-  return split && !commaJoinedPids(nested.commands) ? '$@' : '$()'
+  return split && !singleArgumentOutput(nested.commands) ? '$@' : '$()'
 }
 
-function commaJoinedPids(commands) {
+function singleArgumentOutput(commands) {
   if (commands.length !== 1) return false
   const words = unwrapCommand(commands[0])
+  if (commandName(words[0]) === 'printf') {
+    return words.length === 3 && words[1] === '%s' && words[2] === '$$'
+  }
   if (commandName(words[0]) !== 'pgrep') return false
-  const options = words.slice(1, -1)
-  return options.includes('-d,') && options.every((option) => option === '-d,' || /^-[fxcvniw]+$/.test(option))
+  return boundedPgrepOutput(words.slice(1))
+}
+
+const PGREP_OUTPUT_VALUES = new Set(['--delimiter', '--pid', '--parent', '--pgroup', '--group', '--session',
+  '--euid', '--uid', '--terminal', '--older', '--pidfile', '--runstates', '--ns', '--nslist'])
+
+function boundedPgrepOutput(args) {
+  const output = { single: false, delimiter: '' }
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]
+    if (arg === '--' || !arg.startsWith('-')) break
+    if (['--newest', '--oldest'].includes(arg)) output.single = true
+    if (arg.startsWith('--delimiter=')) output.delimiter = arg.slice(12)
+    if (arg === '--delimiter') output.delimiter = args[index + 1]
+    if (PGREP_OUTPUT_VALUES.has(arg)) { index++; continue }
+    if (pgrepOutputCluster(output, arg, args[index + 1])) index++
+  }
+  return output.single || output.delimiter === ','
+}
+
+function pgrepOutputCluster(output, arg, value) {
+  if (!/^-[^-]/.test(arg)) return false
+  for (let index = 1; index < arg.length; index++) {
+    const flag = arg[index]
+    if ('no'.includes(flag)) output.single = true
+    if (!'dDPgGsuUtOF'.includes(flag)) continue
+    const attached = arg.slice(index + 1)
+    if (flag === 'd') output.delimiter = attached || value
+    return !attached
+  }
+  return false
 }
 
 function arithmetic(state, prefix = 2) {
@@ -311,17 +343,30 @@ function afterWrapper(words, index) {
 
 function unwrapCommand(words) {
   let index = 0
-  let xargs = false
+  let appended = []
   while (index < words.length) {
     const prefix = prefixLength(words[index])
     if (prefix) { index += prefix; continue }
     const wrapper = commandName(words[index])
     if (!WRAPPERS.has(wrapper)) break
     if (wrapper === 'env') words = expandEnvironment(words, index + 1)
-    if (wrapper === 'xargs') xargs = true
-    index = afterWrapper(words, index)
+    const next = afterWrapper(words, index)
+    if (wrapper === 'xargs') appended = [xargsInput(words.slice(index + 1, next))]
+    index = next
   }
-  return [...words.slice(index), ...(xargs ? ['$@'] : [])]
+  return [...words.slice(index), ...appended]
+}
+
+function xargsInput(options) {
+  let count
+  for (let index = 0; index < options.length; index++) {
+    const option = options[index]
+    if (['-n', '--max-args'].includes(option)) count = options[++index]
+    else if (option.startsWith('--max-args=')) count = option.slice(11)
+    else if (/^-n\d+$/.test(option)) count = option.slice(2)
+    else if (WRAPPER_VALUES.xargs.has(option)) index++
+  }
+  return count === '1' ? '$()' : '$@'
 }
 
 function prefixLength(word) {
