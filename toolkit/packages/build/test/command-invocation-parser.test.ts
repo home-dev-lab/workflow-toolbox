@@ -8,10 +8,10 @@ describe('simpleCommands shell tokenizer', () => {
       [['ls'], ['ps', '-ef'], ['pgrep', '-fa', 'x'], ['echo', 'done'], ['head'], ['true']]],
     ['grep -n "pgrep -fa" file.md', [['grep', '-n', 'pgrep -fa', 'file.md']]],
     ["cat > f <<'EOF'\npgrep -fa x\nEOF\nps -ef", [['cat'], ['ps', '-ef']]],
-    ['echo "$(pgrep -fa x)"', [['pgrep', '-fa', 'x'], ['echo', '']]],
-    ['echo `ps -ef`', [['ps', '-ef'], ['echo', '']]],
+    ['echo "$(pgrep -fa x)"', [['pgrep', '-fa', 'x'], ['echo', '$()']]],
+    ['echo `ps -ef`', [['ps', '-ef'], ['echo', '$()']]],
     ["echo '$(pgrep -fa x)'", [['echo', '$(pgrep -fa x)']]],
-    ['echo $(printf "%s" "$(ps aux)")', [['ps', 'aux'], ['printf', '%s', ''], ['echo', '']]],
+    ['echo $(printf "%s" "$(ps aux)")', [['ps', 'aux'], ['printf', '%s', '$()'], ['echo', '$()']]],
     ['X=value env -i sudo -u root nice -n 19 timeout 5 command ps -ef', [['ps', '-ef']]],
     ["bash -c 'sh -c \"ps -ef\"'", [['bash', '-c', 'sh -c "ps -ef"'], ['sh', '-c', 'ps -ef'], ['ps', '-ef']]],
     ['echo "not <<EOF"; ps -ef', [['echo', 'not <<EOF'], ['ps', '-ef']]],
@@ -23,6 +23,29 @@ describe('simpleCommands shell tokenizer', () => {
   ])('parses command words without executing %s', (command, expected) => {
     expect(simpleCommands(command)).toEqual(expected)
   })
+})
+
+describe('command provenance and executable input', () => {
+  it.each([
+    ['ps $(pgrep node)', ['ps', '$()']], ['ps -p `pgrep node`', ['ps', '-p', '$()']],
+    ['pgrep node | xargs ps', ['ps', '$@']], ['xargs ps -p', ['ps', '-p', '$@']],
+    ['sudo -uroot ps -ef', ['ps', '-ef']], ['sudo -iu root ps -ef', ['ps', '-ef']],
+    ['time -p ps -ef', ['ps', '-ef']], ['/usr/bin/time ps aux', ['ps', 'aux']],
+    ['setsid ps aux', ['ps', 'aux']], ['stdbuf -oL ps -ef', ['ps', '-ef']],
+    ['ionice -c3 ps aux', ['ps', 'aux']], ['strace -f ps aux', ['ps', 'aux']],
+    ['doas ps aux', ['ps', 'aux']], ['busybox ps -ef', ['ps', '-ef']],
+    ["script -qc 'ps aux' /dev/null", ['ps', 'aux']],
+    ['find . -maxdepth 0 -exec ps aux \\;', ['ps', 'aux']],
+    ['coproc ps aux', ['ps', 'aux']], ["trap 'ps aux' EXIT", ['ps', 'aux']],
+    ["cat <<'EOF' | bash\nps -ef\nEOF", ['ps', '-ef']],
+    ["printf 'ps -ef\\n' | sh", ['ps', '-ef']], ["echo -e 'ps -ef' | sh", ['ps', '-ef']],
+    ["echo 'ps -ef' | bash -s", ['ps', '-ef']], ["echo 'ps -ef' | bash -", ['ps', '-ef']],
+    ['((x << 4))\nps -ef', ['ps', '-ef']], ['ps -U root', ['ps', '-U', 'root']],
+  ])('preserves executable meaning of %s', (command, words) => expect(simpleCommands(command)).toContainEqual(words))
+  it.each(["printf 'ps -ef\\n' | cat", "cat <<'EOF' | cat\nps -ef\nEOF", 'cmds+=(ps -ef)'])
+    ('does not promote data to commands in %s', (command) => {
+      expect(simpleCommands(command).some((words: string[]) => words[0] === 'ps')).toBe(false)
+    })
 })
 
 describe('review shell grammar locks', () => {

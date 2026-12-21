@@ -35,8 +35,9 @@ export function invokes(command, headRe) {
 // Literal shell words, not expansion/evaluation. Existing stripping consumers retain their
 // original contract; guards needing command position use this scanner instead.
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
-const WRAPPERS = new Set(['env', 'sudo', 'nice', 'timeout', 'command', 'exec', 'nohup', 'xargs'])
-const PREFIXES = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', 'time', 'noglob', 'builtin'])
+const WRAPPERS = new Set(['env', 'sudo', 'nice', 'timeout', 'command', 'exec', 'nohup', 'xargs',
+  'time', 'setsid', 'stdbuf', 'ionice', 'strace', 'doas', 'busybox'])
+const PREFIXES = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', 'noglob', 'builtin', 'coproc'])
 const ASSIGNMENT = /^[A-Za-z_]\w*=/
 export const commandName = (word) => word?.split('/').at(-1)
 const DOUBLE_ESCAPES = new Set(['$', '`', '"', '\\', '\n'])
@@ -44,10 +45,15 @@ const DOUBLE_ESCAPES = new Set(['$', '`', '"', '\\', '\n'])
 function flushWords(state) {
   if (state.words.length) state.commands.push(state.words)
   const words = unwrapCommand(state.words)
-  if (SHELLS.has(commandName(words[0])) && words.length === 1 && state.pipeInput !== null) {
-    state.commands.push([words[0], '-c', state.pipeInput])
+  if (stdinShell(words)) {
+    for (const spec of state.pipeHeredocs) spec.shell = true
+    if (state.pipeInput !== null) state.commands.push([words[0], '-c', state.pipeInput])
   }
   state.words = []
+}
+
+function stdinShell(words) {
+  return SHELLS.has(commandName(words[0])) && words.slice(1).every((word) => /^(?:-|--|-[seuvx]+)$/.test(word))
 }
 
 function heredocBody(state, { delimiter, tabs }) {
@@ -96,7 +102,8 @@ function substitution(state) {
   const nested = scanShell(state.text, state.index, backtick ? '`' : ')', state.depth + 1)
   state.index = nested.index
   state.commands.push(...nested.commands)
-  return ''
+  // Preserve unknown expansion provenance without evaluating its output.
+  return '$()'
 }
 
 function arithmetic(state, prefix = 2) {
@@ -165,7 +172,7 @@ function redirect(state) {
 }
 
 function arrayAssignment(state) {
-  const match = /^[A-Za-z_]\w*=\(/.exec(state.text.slice(state.index))
+  const match = /^[A-Za-z_]\w*\+?=\(/.exec(state.text.slice(state.index))
   if (!match) return false
   state.index += match[0].length
   let depth = 1
@@ -178,10 +185,20 @@ function arrayAssignment(state) {
   return true
 }
 
+function pipeText(words) {
+  const name = commandName(words[0])
+  if (name === 'echo') return words.slice(/^-[enE]+$/.test(words[1]) ? 2 : 1).join(' ').replace(/\\n/g, '\n')
+  if (name !== 'printf' || !words[1]) return null
+  let index = 2
+  return words[1].replace(/%s/g, () => words[index++] || '').replace(/\\n/g, '\n')
+}
+
 function separator(state, char) {
-  const input = state.words[0] === 'echo' ? state.words.slice(1).join(' ') : null
+  const input = pipeText(unwrapCommand(state.words))
   flushWords(state)
-  state.pipeInput = char === '|' && state.text[state.index + 1] !== '|' ? input : null
+  const pipe = char === '|' && state.text[state.index + 1] !== '|'
+  state.pipeInput = pipe ? input : null
+  state.pipeHeredocs = pipe ? [...state.heredocs] : []
   state.index++
 }
 
@@ -210,7 +227,8 @@ function scanCommandStep(state, char) {
 
 function scanShell(text, index = 0, end = '', depth = 0) {
   if (depth > 24) throw new Error('shell nesting limit exceeded')
-  const state = { text, index, depth, end, commands: [], words: [], heredocs: [], parens: 0, pipeInput: null }
+  const state = { text, index, depth, end, commands: [], words: [], heredocs: [],
+    parens: 0, pipeInput: null, pipeHeredocs: [] }
   while (state.index < text.length) {
     if (scanEnd(state)) { state.index++; flushWords(state); return state }
     scanStep(state)
@@ -231,18 +249,45 @@ function scanEnd(state) {
 
 const WRAPPER_VALUES = {
   env: new Set(['-u', '--unset', '-C', '--chdir']),
-  sudo: new Set(['-u', '-g', '-h', '-p', '-C', '-T', '-r', '-t', '--user', '--group', '--host']),
+  sudo: new Set(['-u', '-g', '-h', '-p', '-C', '-T', '-r', '-t', '-D', '--user', '--group', '--host']),
   nice: new Set(['-n', '--adjustment']),
   timeout: new Set(['-s', '--signal', '-k', '--kill-after']),
   command: new Set(),
   exec: new Set(['-a']),
   nohup: new Set(),
-  xargs: new Set(['-I', '-n', '-P', '-d', '-L', '-s', '-E', '--replace', '--max-args', '--max-procs', '--delimiter']),
+  xargs: new Set(['-I', '-n', '-P', '-d', '-L', '-s', '-E', '-a', '--arg-file', '--replace', '--max-args', '--max-procs', '--delimiter']),
+  time: new Set(['-f', '-o', '--format', '--output']),
+  setsid: new Set(),
+  stdbuf: new Set(['-i', '-o', '-e', '--input', '--output', '--error']),
+  ionice: new Set(['-c', '-n', '-p', '-P', '-u', '--class', '--classdata', '--pid', '--pgid', '--uid']),
+  strace: new Set(['-e', '-o', '-p', '-s', '-u', '-P']),
+  doas: new Set(['-u', '-C']),
+  busybox: new Set(),
 }
 
 function wrapperValue(wrapper, option) {
   if (WRAPPER_VALUES[wrapper].has(option)) return true
-  return wrapper === 'sudo' && /^-[^-]*[ughpCTrt]$/.test(option)
+  return wrapper === 'sudo' && /^-[AbEHiknPS]*[ughpCTrtD]$/.test(option)
+}
+
+function splitEnvironment(words, index) {
+  const option = words[index]
+  if (option === '-S' || option === '--split-string') {
+    return [...words.slice(0, index), ...scanShell(words[index + 1] || '').commands.flat(), ...words.slice(index + 2)]
+  }
+  if (!option?.startsWith('--split-string=')) return null
+  return [...words.slice(0, index), ...scanShell(option.slice(15)).commands.flat(), ...words.slice(index + 1)]
+}
+
+function expandEnvironment(words, index) {
+  while (words[index]?.startsWith('-')) {
+    const split = splitEnvironment(words, index)
+    if (split) return split
+    const option = words[index++]
+    if (WRAPPER_VALUES.env.has(option)) index++
+    if (option === '--') break
+  }
+  return words
 }
 
 function afterWrapper(words, index) {
@@ -258,40 +303,77 @@ function afterWrapper(words, index) {
 
 function unwrapCommand(words) {
   let index = 0
+  let xargs = false
   while (index < words.length) {
-    if (ASSIGNMENT.test(words[index]) || PREFIXES.has(words[index])) { index++; continue }
-    if (!WRAPPERS.has(commandName(words[index]))) break
-    if (commandName(words[index]) === 'env' && words[index + 1] === '-S') {
-      words = [...words.slice(0, index), ...scanShell(words[index + 2] || '').commands.flat(), ...words.slice(index + 3)]
-      continue
-    }
+    const prefix = prefixLength(words[index])
+    if (prefix) { index += prefix; continue }
+    const wrapper = commandName(words[index])
+    if (!WRAPPERS.has(wrapper)) break
+    if (wrapper === 'env') words = expandEnvironment(words, index + 1)
+    if (wrapper === 'xargs') xargs = true
     index = afterWrapper(words, index)
   }
-  return words.slice(index)
+  return [...words.slice(index), ...(xargs ? ['$@'] : [])]
+}
+
+function prefixLength(word) {
+  if (word === 'function') return 2
+  return ASSIGNMENT.test(word) || PREFIXES.has(word) ? 1 : 0
 }
 
 function innerShell(words) {
   const name = commandName(words[0])
   if (name === 'eval') return words.slice(1).join(' ')
+  if (name === 'trap') return trapBody(words)
+  if (name === 'script') return scriptBody(words)
+  if (name === 'find') return findBody(words)
   if (name === 'watch') return words.slice(afterWatch(words)).join(' ')
   if (!SHELLS.has(name) && name !== 'su') return null
   return shellBody(words)
 }
 
+function trapBody(words) {
+  return words[words[1] === '--' ? 2 : 1] ?? null
+}
+
 function shellBody(words) {
   for (let index = 1; index < words.length; index++) {
     const option = words[index]
-    if (!option.startsWith('-') || option === '--') return null
+    if (!option.startsWith('-') || option === '--') {
+      if (commandName(words[0]) === 'su') continue
+      return null
+    }
     if (/^-[^-]*c/.test(option)) return words[index + 1] ?? null
-    if (/^-[^-]*[oO]$/.test(option)) index++
+    if (shellOptionValue(option)) index++
   }
   return null
+}
+
+function shellOptionValue(option) {
+  return /^-[^-]*[oO]$/.test(option) || ['--rcfile', '--init-file'].includes(option)
+}
+
+function scriptBody(words) {
+  for (let index = 1; index < words.length; index++) {
+    if (words[index] === '--command') return words[index + 1] ?? null
+    if (words[index].startsWith('--command=')) return words[index].slice(10)
+    if (/^-[^-]*c$/.test(words[index])) return words[index + 1] ?? null
+  }
+  return null
+}
+
+function findBody(words) {
+  const index = words.findIndex((word) => ['-exec', '-execdir', '-ok', '-okdir'].includes(word))
+  if (index < 0) return null
+  const end = words.findIndex((word, position) => position > index && [';', '+'].includes(word))
+  return words.slice(index + 1, end < 0 ? undefined : end)
+    .map((word) => `'${word.replace(/'/g, "'\\''")}'`).join(' ')
 }
 
 function afterWatch(words) {
   let index = 1
   while (words[index]?.startsWith('-')) {
-    if (['-n', '--interval', '-t', '--exec'].includes(words[index++]) && words[index - 1] === '-n') index++
+    if (['-n', '--interval'].includes(words[index++])) index++
   }
   return index
 }

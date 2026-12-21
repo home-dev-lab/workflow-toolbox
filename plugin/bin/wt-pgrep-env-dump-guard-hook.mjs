@@ -5,7 +5,7 @@
 // script files, or every shell dialect. This is a bounded text scanner, not a shell.
 import { readFileSync } from 'node:fs'
 import { runFailOpenHook } from './lib/fail-open-trace.mjs'
-import { emitGuardNotice, recordGuardEvent } from './lib/guard-journal.mjs'
+import { emitGuardNotice, guardMode, recordGuardEvent } from './lib/guard-journal.mjs'
 import { commandName, simpleCommands } from './lib/command-invocation.mjs'
 
 function readInput() {
@@ -21,7 +21,7 @@ function pgrepFull(args) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === '--') break
-    if (['--list-full', '--list-name'].includes(arg)) return true
+    if (/^--list-(?:f(?:u(?:l(?:l)?)?)?|name)$/.test(arg)) return true
     if (PGREP_VALUES.has(arg)) { index++; continue }
     if (!/^-[^-]/.test(arg)) continue
     const cluster = pgrepCluster(arg)
@@ -42,11 +42,12 @@ function pgrepCluster(arg) {
 
 const PGREP_VALUES = new Set(['--delimiter', '--pid', '--parent', '--pgroup', '--group', '--session',
   '--euid', '--uid', '--terminal', '--older', '--pidfile', '--runstates', '--ns', '--nslist'])
-const PS_SELECTORS = new Set(['--ppid', '--sid', '--user', '--User', '--group', '--Group',
-  '--tty', '--quick-pid'])
+const PS_SELECTORS = new Set(['--ppid', '--sid', '--user', '--User', '--group', '--Group', '--tty'])
 const PS_WIDE = new Set(['--everyone', '--all', '--deselect'])
-const COMMAND_FORMAT = /(?:^|[,\s])(?:args|cmd|command)(?=[:=,\s]|$)/
-const SINGLE_PID = /^(?:\d+|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})$/
+const PS_PIDS = new Set(['--pid', '--quick-pid'])
+const PS_LONG_VALUES = new Set([...PS_PIDS, ...PS_SELECTORS, '--format', '--Format', '--sort', '--help'])
+const COMMAND_FORMAT = /(?:^|[,\s])(?:args|cmd|command|environ)(?=[:=,\s]|$)|%a/
+const SINGLE_PID = /^\d+$/
 
 function psOption(state, arg, value) {
   if (arg.startsWith('--')) return psLongOption(state, arg, value)
@@ -57,53 +58,75 @@ function psLongOption(state, arg, value) {
   const [option] = arg.split('=')
   const attached = arg.includes('=')
   const argument = attached ? arg.slice(arg.indexOf('=') + 1) : value
-  if (option === '--pid') state.pids.push(argument)
-  if (option === '--format' || option === '--Format') noteFormat(state, argument)
+  if (PS_PIDS.has(option)) notePid(state, argument)
+  if (option === '--format') noteFormat(state, argument)
+  if (option === '--Format') state.forced = true
+  if (['--help', '--version'].includes(option)) state.help = true
   if (PS_SELECTORS.has(option) || PS_WIDE.has(option)) state.wide = true
-  return !attached && (['--pid', '--format', '--Format', '--sort'].includes(option) || PS_SELECTORS.has(option))
+  return !attached && PS_LONG_VALUES.has(option)
 }
 
 function noteFormat(state, value) {
-  if (COMMAND_FORMAT.test(value)) state.full = true
+  state.format = true
+  if (COMMAND_FORMAT.test(value)) state.formatFull = true
 }
 
 function bsdCluster(state, arg, value) {
-  if (/^[poOUt]/.test(arg)) {
-    psValue(state, arg[0], arg.slice(1) || value)
-    return arg.length === 1
-  }
-  if (!/^[a-zA-Z]+$/.test(arg)) return false
-  if (/[ax]/.test(arg)) state.wide = true
-  if (/[axfw]/.test(arg)) state.full = true
-  if (arg.includes('e')) state.environment = true
-  return false
+  state.bsd = true
+  if (!/^[a-zA-Z]/.test(arg)) { state.wide = true; return false }
+  return scanPsCluster(state, arg, value, true)
 }
 
-function psCluster(state, arg, value) {
-  if (!/^-[A-Za-z]/.test(arg)) return bsdCluster(state, arg, value)
-  for (let index = 1; index < arg.length; index++) {
-    const flag = arg[index]
+function notePsFlag(state, flag, bsd) {
+  if (bsd) {
+    if ('axrTpUt'.includes(flag)) state.wide = true
+    if (flag === 'e') state.environment = true
+    if (flag === 'c') state.names = true
+  } else {
     if ('eAadN'.includes(flag)) state.wide = true
-    if ('fFw'.includes(flag)) state.full = true
-    if (!'poOCUugGtqsk'.includes(flag)) continue
-    const attached = arg.slice(index + 1)
+    if ('fF'.includes(flag)) state.forced = true
+    if (flag === 'E') state.environment = true
+  }
+}
+
+function scanPsCluster(state, cluster, value, bsd) {
+  for (let index = 0; index < cluster.length; index++) {
+    const flag = cluster[index]
+    notePsFlag(state, flag, bsd)
+    if (!(bsd ? 'poOUtk' : 'poOCUugGtqsk').includes(flag)) continue
+    const attached = cluster.slice(index + 1)
     psValue(state, flag, attached || value)
     return !attached
   }
   return false
 }
 
+function psCluster(state, arg, value) {
+  if (!/^-[A-Za-z]/.test(arg)) return bsdCluster(state, arg, value)
+  const cluster = arg.slice(1)
+  const bsd = cluster.includes('x') || /u[A-Za-z]+$/.test(cluster)
+  if (bsd) state.bsd = true
+  return scanPsCluster(state, cluster, value, bsd)
+}
+
+function notePid(state, value) {
+  state.pids.push(value)
+  if (!SINGLE_PID.test(value)) state.bsd = true
+}
+
 function psValue(state, flag, value) {
-  if (flag === 'p') state.pids.push(value)
-  else if ('oO'.includes(flag)) noteFormat(state, value)
+  if ('pq'.includes(flag)) notePid(state, value)
+  else if (flag === 'o') noteFormat(state, value)
+  else if (flag === 'O') state.forced = true
   else if (flag !== 'k') state.wide = true
 }
 
 function psFull(args) {
-  const state = { full: false, wide: false, environment: false, pids: [] }
+  const state = { forced: false, bsd: false, format: false, formatFull: false,
+    names: false, help: false, wide: false, environment: false, pids: [] }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
-    if (arg === '--') break
+    if (arg === '--') continue
     if (psOption(state, arg, args[index + 1] || '')) index++
   }
   return psVerdict(state)
@@ -111,7 +134,8 @@ function psFull(args) {
 
 function psVerdict(state) {
   const single = state.pids.length === 1 && SINGLE_PID.test(state.pids[0]) && !state.wide
-  return state.environment || !single && state.full
+  const full = state.forced || (state.format ? state.formatFull : state.bsd && !state.names)
+  return !state.help && (state.environment || !single && full)
 }
 
 function fullListing(words) {
@@ -126,7 +150,7 @@ function journal(input, hit, refuse, command, unparsed) {
   let decision = 'silent'
   if (hit && !unparsed) {
     outcome = refuse ? 'refused' : 'fired'
-    decision = refuse ? 'blocked' : 'warned'
+    decision = guardMode() === 'observe' ? 'silent' : refuse ? 'blocked' : 'warned'
   }
   recordGuardEvent({
     guard: 'wt-pgrep-env-dump-guard-hook.mjs',
@@ -143,7 +167,7 @@ function journalNeeded(hit, unparsed, command) {
 
 function legacyMatch(command) {
   return /\bpgrep\s+(?:-[A-Za-z]*[al][A-Za-z]*\s)/.test(command) ||
-    /\bps\s+(?:-[A-Za-z]*f|aux\b)/.test(command) || /\bps\s+-o\s+args=/.test(command)
+    /\bps\s+(?:-[A-Za-z]*f|-?aux\b)/.test(command) || /\bps\s+-o\s+args=/.test(command)
 }
 
 function classify(command) {

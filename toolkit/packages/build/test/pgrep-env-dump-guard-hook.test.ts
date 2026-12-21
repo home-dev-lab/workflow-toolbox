@@ -229,14 +229,15 @@ const REVIEW_HITS = [
   ['F-M5', 'pgrep --list-name node'], ['F-M6', 'ps -o pid,args -p $(pgrep -d, -f node)'],
   ['F-M6', 'ps -e -o args= -p 1'], ['F-M6', 'ps -f -p 1,2'], ['F-M6', 'ps ax -p 1'],
   ['F-M8', 'echo "$(echo $((1+2)); ps -ef)"'], ['F-L4', 'env -S "ps -ef"'],
+  ['F-L4', '((x << 4))\nps -ef'], ['F-M6', 'ps -o pid,args -p $PID'],
 ]
 
 const REVIEW_SILENCE = [
-  ...['-C node -o pid=', '-u testuser -o pid,comm', '-U postgres', '-eo etime',
+  ...['-C node -o pid=', '-u testuser -o pid,comm', '-U root', '-eo etime',
     '-C node', '-u alice', '-p 123 -o user'].map((args) => ['F-M1/Astra-1', `ps ${args}`]),
   ['Astra-2', 'pgrep -ualice node'], ['Astra-3', 'command -p -v ps -f'],
   ['Astra-4', 'echo $((ps -foo))'], ['F-L4', '((x << 4))'], ['F-L4', 'cmd=(ps -ef)'],
-  ['F-M6', 'ps -f -p 1234'], ['F-M6', 'ps -o pid,args -p $PID'],
+  ['F-M6', 'ps -f -p 1234'],
   ['F-M7', 'grep -n "pgrep -fa x" f.md'], ['F-M7', 'git commit -m "explain pgrep -a usage"'],
 ]
 
@@ -298,7 +299,7 @@ const FULL_FORMATS = ['-f', '-F', '-o args', '-o cmd', '--format=command', 'ww',
 const WIDENING_SELECTORS = ['-u root', '-U root', '-C node', '-g 1', '-G 1', '-t tty1',
   '-q 2', '-s 1', '--ppid 1', '--sid 1', '--user=root', '-uroot', '-Cnode', '-e', '-A', 'ax',
   'U root', 'Uroot', 't tty1', 'ttty1', '--group=1', '-a', '-d', '-N']
-const SINGLE_PIDS = ['-p 1234', '-p1234', '--pid 1234', '--pid=1234', '-p $PID', '-p ${PID}', 'p 1234', 'p1234']
+const SINGLE_PIDS = ['-p 1234', '-p1234', '--pid 1234', '--pid=1234', '-q 1234', '--quick-pid=1234']
 
 function assertClassification(command: string, fires: boolean) {
   for (const mode of ['warn', 'enforce', 'observe']) {
@@ -319,7 +320,7 @@ describe('process listing selector and format invariant', () => {
   it.each(ENVIRONMENT_COMMANDS)('BSD environment always fires: %s', (command) => assertClassification(command, true))
   it.each(['ps -p 1 -u root -f', 'ps -p 1 -C node -o args'])(
     'widened one-PID reproduction fires: %s', (command) => assertClassification(command, true))
-  it.each(['ps -p $$', 'ps -fp 1234'])('identified process stays silent: %s', (command) => assertClassification(command, false))
+  it.each(['ps -fp 1234'])('identified process stays silent: %s', (command) => assertClassification(command, false))
   it.each(FULL_FORMATS)('only one literal PID permits full format %s', (format) => {
     for (const pid of SINGLE_PIDS) assertClassification(`ps ${pid} ${format}`, false)
     for (const pid of ['-p 1,2', '-p 1 -p 2', '-p $$', '-p $(pgrep node)', '']) {
@@ -334,4 +335,65 @@ describe('process listing selector and format invariant', () => {
   })
   it.each(['grep ps notes.txt', 'ls ps', 'ps -C node', 'ps -u alice', 'pgrep -ualice node',
     'command -p -v ps -f'])('precision remains silent: %s', (command) => assertClassification(command, false))
+})
+
+const MODEL_HITS = [
+  ...['-aux', '-aux | grep node', '-auxww', '-auxf', '-ax', '-x', '-auxe', '-axe']
+    .map((args) => ['H1', `ps ${args}`]),
+  ...['u', 'l', 'j', 's', 'v', 'r', 'T', 't', 'h', 'U $USER', 'U root',
+    '-U root -u root u', '-C node u', 'p 1,2,3'].map((args) => ['H2', `ps ${args}`]),
+  ...['pgrep -f zsh | xargs ps', 'ps $(pgrep -f zsh)', 'ps $$', 'ps $PPID', 'ps 1234 5678',
+    'pgrep node | xargs ps -p', 'ps -p $(pgrep -f node)'].map((cmd) => ['H3', cmd]),
+  ...['-e -O user', '-A -O pcpu', '-O ppid', 'O %cpu'].map((args) => ['H4', `ps ${args}`]),
+  ...['for p in $(pgrep -f zsh); do ps -o args= -p $p; done',
+    'pgrep -f zsh | while read p; do ps -fp $p; done', 'p=$(pgrep -f zsh); ps -fp $p',
+    'ps -fp $PPID', 'ps -o args= -p $BASHPID'].map((cmd) => ['M1', cmd]),
+  ...['time -p ps -ef', '/usr/bin/time ps aux', 'setsid ps aux', 'stdbuf -oL ps -ef',
+    'ionice -c3 ps aux', 'strace -f ps aux', 'doas ps aux', 'busybox ps -ef',
+    "script -qc 'ps aux' /dev/null", 'find . -maxdepth 0 -exec ps aux \\;',
+    'coproc ps aux', "trap 'ps aux' EXIT"].map((cmd) => ['M2', cmd]),
+  ['M3', 'sudo -uroot ps -ef'],
+  ...["cat <<'EOF' | bash\nps -ef\nEOF", "printf 'ps -ef\\n' | sh", "echo 'ps -ef' | bash -s",
+    "echo 'ps -ef' | bash -", "echo -e 'ps -ef' | sh"].map((cmd) => ['M4', cmd]),
+  ...['-E -p 1234', '-Ef'].map((args) => ['M5', `ps ${args}`]),
+]
+
+const MODEL_SILENCE = ['ps -o args= -p 1234', 'ps -fp 1234', 'ps -C node', 'ps -u alice',
+  'ps axo pid,comm', 'ps ax -o pid,ppid,comm', 'ps x -o pid,etime,comm', 'ps -eo pid,comm',
+  'pgrep -c -f x', 'grep ps notes.txt', 'ps -ew', 'ps -eo pid,comm -ww', 'ps axc',
+  'ps -q 1234 -o args=', 'ps -eo pid,comm k etime', 'ps --help all', 'cmds+=(ps -ef)']
+
+const EXTRA_HITS = ['pgrep --list-f node', "ps -eo '%p %a'", 'ps -eo %a',
+  "su - alice -c 'ps -ef'", "bash --rcfile f -c 'ps -ef'", 'env -i -S "ps -ef"',
+  'env --split-string="ps -ef"', 'watch --interval 1 ps aux', 'sudo -D /tmp ps -ef',
+  'xargs -a pids.txt ps -fp', 'function f { ps aux; }; f', 'o=-ef; ps $o', 'ps ${F:--ef}',
+  'ps -o args= -p 1234 T', 'ps -fp 1 2 3', 'ps p 1234 -o args=', 'ps -p $PID', 'ps -p ${PID}',
+  'ps -p $$', 'ps -o environ', 'ps -o args= -p $!', 'ps -o args= -p $1', 'ps -o args= -p ${pids[0]}']
+
+const FORMAT_OVERRIDES = ['ps -f -o pid,comm', 'ps -o pid,comm -F', 'ps axo pid,comm e',
+  'ps -o pid,comm -E', 'ps -O user -o pid,comm', 'ps -o pid,comm O user']
+
+describe('one fullness decision per ps invocation', () => {
+  it.each(MODEL_HITS)('%s warns and enforces: %s', (_id, command) => assertClassification(command, true))
+  it.each(MODEL_SILENCE)('explicit names-only and identified PID stay silent: %s',
+    (command) => assertClassification(command, false))
+  it.each(EXTRA_HITS)('additional bounded parser coverage: %s', (command) => assertClassification(command, true))
+  it.each(FORMAT_OVERRIDES)('full/environment flags override names-only format: %s',
+    (command) => assertClassification(command, true))
+  it.each(['then', 'elif', 'else', 'until'])('recognises control prefix %s',
+    (prefix) => assertClassification(`${prefix} ps -ef`, true))
+  it.each(['--User root', '--Group 1', '--tty tty1', '--everyone', '--all', '--deselect'])
+    ('selector %s invalidates a literal PID exemption', (selector) => assertClassification(`ps -fp 1 ${selector}`, true))
+  it.each(['ps aux', 'ps -o args=', 'ps -aux'])('parser failure retains warning recall for %s', (command) => {
+    const result = sandboxRun(command, 'enforce', undefined, {
+      './lib/command-invocation.mjs': { simpleCommands: () => { throw new Error('synthetic parse failure') } },
+    })
+    expect(result.stdout).toContain('additionalContext')
+    expect(result.entries[0].evidence.outcome).toBe('unparsed')
+  })
+  it('observe plus dedicated enforce never journals a denial', () => {
+    const result = sandboxRun('ps aux', 'enforce', undefined, {}, { WT_GUARD_MODE: 'observe' })
+    expect(result.stdout).toBe('')
+    expect(result.entries[0]).toMatchObject({ decision: 'silent', evidence: { outcome: 'fired', mode: 'enforce' } })
+  })
 })
