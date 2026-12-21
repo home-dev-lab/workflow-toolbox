@@ -9,6 +9,8 @@ import { extractCases } from '../scripts/judge-extract.mjs';
 import { judgeCases, scoreCases } from '../scripts/judge-cases.mjs';
 import { RULE_CAP } from '../hooks/evidence.js';
 import { openNewJudgeFile } from '../scripts/judge-output.mjs';
+import { gitDouble, committedRule } from './git-double.mjs';
+import { judgeCli } from './judge-cli.mjs';
 
 const source = (kind = 'tool', name = 'Agent') => {
   const head = kind === 'tool' ? `tool: '^${name}$'\n      unconditional: true` : "regex: 'checkpoint'";
@@ -20,12 +22,13 @@ async function fixture(t, records, rule = source()) {
   const rules = join(root, 'rules'), transcript = join(root, 'session.jsonl');
   await mkdir(rules); await writeFile(join(rules, 'r.md'), rule);
   await writeFile(transcript, records.map((r) => typeof r === 'string' ? r : JSON.stringify(r)).join('\n') + '\n');
-  return { root, rules, transcript, out: join(root, 'output'), casesFile: join(root, 'cases.jsonl') };
+  // The rules directory is not a repository unless a case says otherwise: git answers without a process.
+  return { root, rules, transcript, out: join(root, 'output'), casesFile: join(root, 'cases.jsonl'), git: gitDouble() };
 }
 const serve = (id, text = 'Do it.') => ({ type: 'attachment', timestamp: '2026-01-01T00:00:00Z', attachment: { type: 'hook_additional_context', ...(id ? { toolUseID: `${id}-context` } : {}), content: `<rule name="r.md">${text}</rule>` } });
 const call = (...ids) => ({ type: 'assistant', message: { content: ids.map((id) => ({ type: 'tool_use', id, name: 'Agent', input: {} })) } });
 const result = (...ids) => ({ type: 'user', message: { content: ids.map((id) => ({ type: 'tool_result', tool_use_id: id, content: `result ${id}` })) } });
-const extract = (f) => extractCases({ transcripts: [f.transcript], rulesDirs: [f.rules], configDir: f.root });
+const extract = (f) => extractCases({ transcripts: [f.transcript], rulesDirs: [f.rules], configDir: f.root, git: f.git.run });
 const readRows = async (path) => (await readFile(path, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
 
 test('parallel serves and refusals never guess ownership or merge different bodies', async (t) => {
@@ -127,17 +130,16 @@ test('one singly labelled case without a prediction is reported missing', async 
 
 test('extract --out cannot overwrite a store or traverse a symlink or lexical parent alias', async (t) => {
   const f = await fixture(t, [serve('a'), call('a')]);
-  const script = fileURLToPath(new URL('../scripts/judge-cases.mjs', import.meta.url));
   const store = join(f.root, 'store.json'), archive = join(f.root, 'archive.jsonl'), alias = join(f.root, 'alias');
   await writeFile(store, '{"compliance-verdicts-jsonl":""}');
   await writeFile(archive, 'archive\n');
   await symlink(f.root, alias);
-  const run = (out) => spawnSync(process.execPath, [script, 'extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--out', out], { encoding: 'utf8' });
-  for (const out of [store, archive, alias, `${alias}/../output`]) assert.equal(run(out).status, 1);
+  // An empty config dir of the case's own stands for the caller's: none of these outputs is under it.
+  const run = (out) => judgeCli(t, ['extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--config-dir', join(f.root, 'config'), '--out', out]);
+  for (const out of [store, archive, alias, `${alias}/../output`]) await assert.rejects(() => run(out), /./, out);
   assert.equal(await readFile(store, 'utf8'), '{"compliance-verdicts-jsonl":""}');
   assert.equal(await readFile(archive, 'utf8'), 'archive\n');
-  const extracted = run(f.out);
-  assert.equal(extracted.status, 0);
+  const extracted = await run(f.out);
   assert.match(extracted.stdout, /1 raw served blocks, 0 not produced as cases/);
   const output = await readdir(f.out);
   assert.equal(output.length, 1);
@@ -233,22 +235,22 @@ test('an existing file at the exact output name is refused without changing its 
 
 test('owned excerpts alone cannot bypass overlapping serves or id-less attachment ownership', async (t) => {
   const f = await fixture(t, []);
-  const git = (...args) => {
-    // The fixture requires the installed git binary to create readable history in its temporary repo.
-    // eslint-disable-next-line sonarjs/no-os-command-from-path
-    const run = spawnSync('git', ['-C', f.rules, ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '0', GIT_AUTHOR_DATE: '2025-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2025-01-01T00:00:00Z' } });
-    assert.equal(run.status, 0, run.stderr);
-  };
-  git('init', '-q'); git('add', 'r.md'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'rule');
+  // The rule's committed version, as git log, rev-parse and show report it for a repository rooted at the rules dir.
+  const commit = '0123456789abcdef0123456789abcdef01234567';
   for (const [label, records, reason] of [
     ['overlap', [call('a', 'b'), serve('a'), serve('b'), result('a', 'b')], /ambiguous overlapping serves/],
     ['id-less', [serve(''), call('a'), result('a')], /id-less attachment owner ambiguous/]
   ]) {
     await t.test(label, async () => {
+      f.git = gitDouble(committedRule({ commit, source: source() }));
       await writeFile(f.transcript, records.map(JSON.stringify).join('\n') + '\n');
       const cases = await extract(f);
       assert.ok(cases.length > 0, label);
-      assert.ok(cases.every((item) => item.governedActs > 0 && item.excerpt.trim() && item.triggerSource.startsWith('git ')), label);
+      assert.ok(cases.every((item) => item.governedActs > 0 && item.excerpt.trim() && item.triggerSource === `git ${commit}`), label);
+      assert.deepEqual(f.git.calls.slice(0, 3), [
+        ['git', '-C', f.rules, 'log', '-1', '--until=2026-01-01T00:00:00Z', '--format=%H', '--', 'r.md'],
+        ['git', '-C', f.rules, 'rev-parse', '--show-prefix'],
+        ['git', '-C', f.rules, 'show', `${commit}:r.md`]], label);
       await writeFile(f.casesFile, cases.map(JSON.stringify).join('\n') + '\n');
       const run = await judgeCases({ casesFile: f.casesFile, out: f.out, runner: async () => { throw new Error(`${label} must not reach runner`); } });
       assert.ok((await readRows(run.path)).every((row) => row.verdict === 'undecidable' && row.decidedBy === 'code' && reason.test(row.reason)), label);
@@ -280,12 +282,9 @@ test('judge and extract refuse every rollback store and archive output namespace
   const check = () => spawnSync(process.execPath, [rollback, '--config-dir', f.root, '--user', '--project', f.root, '--dry-run', '--json'], { encoding: 'utf8' });
   const userRules = join(f.root, 'rules-on-demand'); await mkdir(userRules); await writeFile(join(userRules, 'r.md'), source());
   const before = check(); assert.equal(before.status, 0, before.stderr);
-  const script = fileURLToPath(new URL('../scripts/judge-cases.mjs', import.meta.url));
   for (const out of [storeDir, join(storeDir, 'wt-rules-on-demand_new.json'), join(storeDir, 'nested', 'other'), archiveDir, archive, existingArchive, join(archiveDir, 'nested', 'other')]) {
     await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: f.root }), /rollback input/i, out);
-    const extracted = spawnSync(process.execPath, [script, 'extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--config-dir', f.root, '--out', out], { encoding: 'utf8' });
-    assert.equal(extracted.status, 1, `${out}: ${extracted.stderr}`);
-    assert.match(extracted.stderr, /rollback input/i);
+    await assert.rejects(() => judgeCli(t, ['extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--config-dir', f.root, '--out', out]), /rollback input/i, out);
     if (out !== storeDir && out !== archiveDir && out !== existingArchive) await assert.rejects(() => stat(out), { code: 'ENOENT' });
     const after = check(); assert.equal(after.status, 0, after.stderr);
     assert.equal(after.stdout, before.stdout);
@@ -312,12 +311,9 @@ test('another config rollback store and archive cannot be judge or extract outpu
   const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
   const check = () => spawnSync(process.execPath, [rollback, '--config-dir', other, '--user', '--project', f.root, '--dry-run', '--json'], { encoding: 'utf8' });
   const before = check(); assert.equal(before.status, 0, before.stderr);
-  const script = fileURLToPath(new URL('../scripts/judge-cases.mjs', import.meta.url));
   for (const out of [join(storeDir, 'plain'), join(storeDir, 'wt-rules-on-demand_new.json'), join(archiveDir, 'plain'), join(archiveDir, 'compliance-verdicts-archive-3-4.jsonl')]) {
     await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: selected }), /rollback input/i, out);
-    const extracted = spawnSync(process.execPath, [script, 'extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--config-dir', selected, '--out', out], { encoding: 'utf8' });
-    assert.equal(extracted.status, 1, `${out}: ${extracted.stderr}`);
-    assert.match(extracted.stderr, /rollback input/i);
+    await assert.rejects(() => judgeCli(t, ['extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--config-dir', selected, '--out', out]), /rollback input/i, out);
     await assert.rejects(() => stat(out), { code: 'ENOENT' });
     const after = check(); assert.equal(after.status, 0, after.stderr);
     assert.equal(after.stdout, before.stdout);
@@ -329,13 +325,10 @@ test('another config rollback store and archive cannot be judge or extract outpu
 test('rollback input names in any output component are refused before creation', async (t) => {
   const f = await fixture(t, []);
   await writeFile(f.casesFile, JSON.stringify({ caseId: 'a', rule: 'r.md', governedActs: 0 }) + '\n');
-  const script = fileURLToPath(new URL('../scripts/judge-cases.mjs', import.meta.url));
   for (const name of ['wt-rules-on-demand_new.json', 'compliance-verdicts-archive-1-2.jsonl', 'rod-store-archive-1-2.json']) {
     const out = join(f.root, 'outside', name, 'nested');
     await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: join(f.root, 'selected') }), /rollback input/i, out);
-    const extracted = spawnSync(process.execPath, [script, 'extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--config-dir', join(f.root, 'selected'), '--out', out], { encoding: 'utf8' });
-    assert.equal(extracted.status, 1, `${out}: ${extracted.stderr}`);
-    assert.match(extracted.stderr, /rollback input/i);
+    await assert.rejects(() => judgeCli(t, ['extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--config-dir', join(f.root, 'selected'), '--out', out]), /rollback input/i, out);
     await assert.rejects(() => stat(join(f.root, 'outside')), { code: 'ENOENT' });
   }
 });
