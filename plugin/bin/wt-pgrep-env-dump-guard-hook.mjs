@@ -17,7 +17,7 @@ const NOTICE = '[workflow-toolbox pgrep-env-dump guard] This command is outside 
   'pgrep/ps forms (or could not be parsed). A full listing can dump ' +
   'exported environment values from process command lines into the transcript. Use ' +
   '`pgrep -f <pattern>` (PIDs only), `pgrep -c -f <pattern>` (count only), or for one ' +
-  'already-identified PID: `ps -o args= -p <pid> | cut -c1-120`.'
+  'already-identified PID: `ps -o comm= -p <pid>` (process identification).'
 
 function fullListing(words, override) {
   // Unknown executable expansions are not evidence of a process-listing command.

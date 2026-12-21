@@ -355,6 +355,7 @@ function afterWrapper(words, index) {
   while (words[index]?.startsWith('-')) {
     const option = words[index++]
     if (option === '--') break
+    if (wrapper === 'env' && option === '--help') return -1
     if (wrapper === 'command' && /^-[^-]*[vV]/.test(option)) return words.length
     if (wrapperValue(wrapper, option)) index++
   }
@@ -371,6 +372,7 @@ function unwrapCommand(words) {
     if (!WRAPPERS.has(wrapper)) break
     if (wrapper === 'env') words = expandEnvironment(words, index + 1)
     const next = afterWrapper(words, index)
+    if (next < 0) break
     if (wrapper === 'xargs') appended = [xargsInput(words.slice(index + 1, next))]
     index = next
   }

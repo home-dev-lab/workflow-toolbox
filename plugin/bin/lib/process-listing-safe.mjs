@@ -39,20 +39,31 @@ function pgrepOption(value, source) {
 export function safePgrep(words) {
   let patterns = 0
   for (let index = 1; index < words.length; index++) {
-    const value = words[index], source = sourceWord(words, index)
-    if (!value.startsWith('-')) {
-      if (!pgrepValue(value, source)) return false
-      patterns++
-      continue
-    }
-    const option = pgrepOption(value, source)
-    if (!option) return false
-    if (option.flag) continue
-    index = pgrepSelector(words, index, option)
-    if (index < 0) return false
+    if (words[index] === '--') return patterns === 0 && pgrepTail(words, index)
+    const step = pgrepStep(words, index)
+    if (!step) return false
+    patterns += Number(step.pattern)
+    index = step.index
   }
   // The explicit parent-only form is also useful without a pattern.
-  return patterns === 1 || patterns === 0 && words.length === 3 && words[1] === '-P'
+  return patterns === 1 || patterns === 0 && parentOnly(words)
+}
+
+function pgrepStep(words, index) {
+  const value = words[index], source = sourceWord(words, index)
+  if (!value.startsWith('-')) return pgrepValue(value, source) ? { index, pattern: true } : null
+  const option = pgrepOption(value, source)
+  if (!option) return null
+  const next = option.flag ? index : pgrepSelector(words, index, option)
+  return next < 0 ? null : { index: next, pattern: false }
+}
+
+function pgrepTail(words, index) {
+  return index === words.length - 2 && pgrepValue(words[index + 1], sourceWord(words, index + 1))
+}
+
+function parentOnly(words) {
+  return words.length === 3 && words[1] === '-P' || words.length === 2 && /^-P./.test(words[1])
 }
 
 function pgrepSelector(words, index, option) {
@@ -74,8 +85,9 @@ function psOption(value, source) {
 }
 
 function safeFormat(value, source) {
-  return literalWord(source) && /^[a-z_]+=?(,[a-z_]+=?)*$/.test(value) &&
-    value.split(',').every((field) => FIELDS.has(field.replace(/=$/, '')))
+  const syntax = /^%?[a-z_]+=?(,%?[a-z_]+=?)*$/.test(value) || /^%?[a-z_]+( +%?[a-z_]+)+$/.test(value)
+  return literalWord(source) && syntax &&
+    value.split(/[, ]+/).every((field) => FIELDS.has(field.replace(/=$/, '')))
 }
 
 function safePid(value, source) {
@@ -91,7 +103,7 @@ export function safePs(words) {
     if (!parts) return false
     const format = ['-o', '--format'].includes(parts.option)
     const kind = format ? 'format' : 'pid'
-    if (seen.has(kind)) return false
+    if (!format && seen.has(kind)) return false
     seen.add(kind)
     if (parts.value === undefined) {
       parts.value = words[++index]

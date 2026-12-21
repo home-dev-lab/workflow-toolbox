@@ -139,3 +139,21 @@ describe('guard provenance through env split strings', () => {
       expect(words.assignments).toEqual(['PS_FORMAT=args'])
     })
 })
+
+describe('help-only env wrapper execution boundary', () => {
+  it.each([
+    ['env --help ps', ['env', '--help', 'ps']],
+    ['env -i --help ps', ['env', '-i', '--help', 'ps']],
+    ['nice -n 5 env --help ps', ['env', '--help', 'ps']],
+    ['env -S "--help ps"', ['env', '--help', 'ps']],
+    ["env --help sh -c 'ps aux'", ['env', '--help', 'sh', '-c', 'ps aux']],
+  ])('retains the help program that actually runs: %s', (command, expected) => {
+    for (const mode of [false, true, 'guard']) {
+      expect(simpleCommands(command, 0, mode)).toEqual([expected])
+    }
+  })
+  it.each(['env -u --help ps', 'env -- ps'])
+    ('still unwraps an executed program: %s', (command) => {
+      expect(simpleCommands(command)).toEqual([['ps']])
+    })
+})

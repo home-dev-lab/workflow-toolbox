@@ -173,7 +173,7 @@ function assertRefusal(command: string, agent?: string) {
   expect(result.status).toBe(0)
   const output = JSON.parse(result.stdout).hookSpecificOutput
   expect(output.permissionDecision).toBe('deny')
-  for (const safe of ['pgrep -f <pattern>', 'pgrep -c -f <pattern>', 'ps -o args= -p <pid> | cut -c1-120']) {
+  for (const safe of ['pgrep -f <pattern>', 'pgrep -c -f <pattern>', 'ps -o comm= -p <pid>']) {
     expect(output.permissionDecisionReason).toContain(safe)
   }
 }
@@ -607,12 +607,13 @@ const EXACT_GRAMMAR_HITS = [
   ...['PS_FORMAT', 'PS_PERSONALITY', 'CMD_ENV', 'I_WANT_A_BROKEN_PS', 'COLUMNS']
     .flatMap((name) => [`${name}=x pgrep -f node`, `export ${name}=x; pgrep -f node`,
       `env ${name}=x ps -o pid= -p $$`, `${name}=x; ps -o pid= -p $$`]),
-  'ps -o pid= -o comm= -p 1', 'ps -o pid= -p 1 -p 2', 'ps -o pid= -p1', 'ps -o pid= -p=1',
+  'ps -o pid= -p 1 -p 2', 'ps -o pid= -p1', 'ps -o pid= -p=1',
   'pgrep --full node', 'pgrep -D node', 'pgrep node extra', 'pgrep "${OPTS}" node',
   'pgrep -f n*', 'pgrep -f ~user', 'pgrep -f {node,bash}', 'pgrep -f "$(echo node)"',
 ]
 
 const EXACT_GRAMMAR_SILENCE = [
+  'ps -o pid= -o comm= -p 1',
   'pgrep -f pattern', 'pgrep -P 1234', 'pgrep -fx node',
   'ps -o pid=,etime=,comm= -p 1234', 'ps -o args= -p "$pid"',
   'ps -p $$ -o comm=', 'ps -o args= -p $$', 'ps -o args= -p $PPID', 'ps -o args= -p $!',
@@ -649,5 +650,28 @@ describe('real hook process enforce boundary', () => {
     expect(denied.status).toBe(0)
     expect(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
     expect(run('echo "pgrep -fa synthetic-fixture"', 'enforce', 'worker').stdout).toBe('')
+  })
+})
+
+describe('safe process-listing precision corrections', () => {
+  it.each([
+    ['percentage fields', 'ps -p $$ -o %cpu,%mem'],
+    ['repeated safe output options', 'ps -p $$ -o pid= -o comm='],
+    ['space-separated safe fields', 'ps -p $$ -o "pid comm"'],
+    ['attached parent selector', 'pgrep -P1234'],
+    ['explicit end of options', 'pgrep -f -- node'],
+    ['help-only env wrapper', 'env --help ps'],
+  ])('SILENT: %s', (_item, command) => {
+    assertClassification(command, false)
+    assertSilent(command, 'enforce', 'worker')
+  })
+  it.each(['pgrep -f -a -- node', 'pgrep -fa node', 'pgrep -f -- node extra',
+    'ps -p $$ -o pid= -o environ=', 'ps -p $$ -o "pid environ"'])
+    ('retains refusal for %s', (command) => assertClassification(command, true))
+  it('recommends comm identification without argument truncation', () => {
+    const result = sandboxRun('pgrep -fa node', 'enforce', 'worker')
+    const notice = JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason
+    expect(notice).toContain('ps -o comm= -p <pid>')
+    expect(notice).not.toMatch(/args=|cut -c|truncat/)
   })
 })
