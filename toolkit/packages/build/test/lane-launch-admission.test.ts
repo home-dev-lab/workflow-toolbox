@@ -1,22 +1,82 @@
 import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
+import { EventEmitter } from 'node:events'
 import os, { tmpdir } from 'node:os'
+import * as path from 'node:path'
+import * as url from 'node:url'
 import { join, relative } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { afterEach, expect, it, vi } from 'vitest'
-import { lanePrivateHost } from './helpers/lane-private-host.mjs'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+// @ts-expect-error runtime .mjs helper
+import { memoryFiles } from './helpers/unit-memory-files.mjs'
+// @ts-expect-error runtime .mjs module
+import { DEFAULT_MAX, LANE_PROCESS_NAMES } from '../../../../plugin/bin/lib/wt-lane-saturation-core.mjs'
+// @ts-expect-error runtime .mjs module
+import { validateLaneTiming } from '../../../../plugin/bin/lib/lane-deadline-core.mjs'
+// @ts-expect-error runtime .mjs module
+import { launcherEnvIdentity, launcherId } from '../../../../plugin/bin/lib/launcher-routing.mjs'
 
 const roots: string[] = []
 const PLATFORMS = ['linux', 'darwin', 'win32'] as const
 // @ts-expect-error runtime .mjs module
 const load = () => import('../../../../plugin/bin/lib/host/lane-launch-admission.mjs')
-// The launcher runs inside a private host rooted in the case's directory (its HOME, host state and process are fakes);
-// the admission it calls is this file's real admission module, so the refusal under test is the production one.
-async function privateLauncher(root: string) {
-  const host = lanePrivateHost(root)
-  host.cache.set(new URL('../../../../plugin/bin/lib/host/lane-launch-admission.mjs', import.meta.url).href, await load())
-  return { main: host.load('wt-lane.mjs').main as (options: Record<string, unknown>) => Promise<number>,
-    laneHostDir: host.load('lib/host/lane-host-dir.mjs').laneHostDir as (dir: string) => string }
+const bin = new URL('../../../../plugin/bin/', import.meta.url)
+type Admission = (launch: (lease: Lease) => number | Promise<number>, options: Record<string, unknown>) => Promise<number>
+let launcherSource: string
+beforeAll(() => { launcherSource = readFileSync(new URL('wt-lane.mjs', bin), 'utf8') })
+
+function deferred() {
+  let resolve = () => {}
+  const promise = new Promise<void>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+// Execute the complete production decision and mutex with memory files, a fixed clock,
+// explicit poll continuations, and adapter doubles. No host process or real timer is read.
+function unitAdmission() {
+  const root = path.resolve(tmpdir(), 'lane-admission-unit')
+  const files = memoryFiles(() => 0)
+  files.mkdirSync(root, { recursive: true })
+  const polls: (() => void)[] = []
+  const polling = new EventEmitter()
+  const delay = vi.fn(() => new Promise<void>((resolve) => { polls.push(resolve); polling.emit('poll') }))
+  const process = Object.assign(new EventEmitter(), { pid: 42, platform: 'linux' })
+  const adapter = { readProcessIdentity: vi.fn(() => ({ status: 'known', startIdentity: 'unit-birth' })),
+    readProcessExecutionState: vi.fn(() => ({ status: 'alive' })) }
+  const globals = { process, performance: { now: () => 0, timeOrigin: 0 } }
+  const modules = { 'node:fs': files, 'node:path': path, 'node:timers/promises': { setTimeout: delay },
+    'node:crypto': { randomUUID: vi.fn(() => `claim-${serial++}`) }, './adapter.mjs': { hostAdapter: adapter } }
+  let serial = 0
+  const lock = inProcessCli(new URL('lib/host/lane-admission-lock.mjs', bin), { modules, globals }).exports
+  const admission = inProcessCli(new URL('lib/host/lane-launch-admission.mjs', bin), { globals, modules: { ...modules,
+    './lane-admission-lock.mjs': lock, './lane-host-dir.mjs': {},
+    '../wt-lane-saturation-core.mjs': { DEFAULT_MAX, LANE_PROCESS_NAMES } } }).exports
+  return { root, files, polls, delay, nextPoll: () => new Promise<void>((resolve) => { polling.once('poll', resolve) }),
+    lockPath: join(root, 'launch-admission.lock'),
+    admit: admission.withLaneLaunchAdmission as Admission }
+}
+
+// Only imports reached by parsing and admission are provided. Every launcher side effect
+// is an observed double; accidentally reaching the worker path fails the refusal test.
+function privateLauncher() {
+  const host = unitAdmission()
+  const { root, files, admit } = host
+  const artifacts = join(root, 'host')
+  const worker = vi.fn(() => { expect.unreachable('refused launch must not create a worker') })
+  const record = vi.fn(() => { expect.unreachable('refused launch must not read or create a supervision record') })
+  const modules = Object.fromEntries([...launcherSource.matchAll(/^import .* from '([^']+)'/gm)].map((match) => [match[1], {}]))
+  Object.assign(modules, { 'node:fs': files, 'node:path': path, 'node:url': url,
+    'node:child_process': { spawn: worker, spawnSync: worker }, 'node:os': { constants: { signals: {} } },
+    './lib/host/entry-guard.mjs': { isInvokedDirectly: () => false },
+    './lib/host/lane-host-dir.mjs': { laneHostDir: () => artifacts, laneHostStateRoot: () => root },
+    './lib/host/lane-sandbox.mjs': { laneWritableForLaunch: () => () => false },
+    './lib/host/lane-launch-admission.mjs': { withLaneLaunchAdmission: admit },
+    './lib/lane-deadline-core.mjs': { validateLaneTiming }, './lib/launcher-routing.mjs': { launcherEnvIdentity, launcherId },
+    './lib/lane-supervisor-core.mjs': { readCurrentSupervision: record } })
+  const process = { platform: 'linux', env: {}, argv: ['/node', '/fixture'], uptime: () => 0 }
+  const main = inProcessCli(new URL('wt-lane.mjs', bin), { source: launcherSource, modules, globals: { process } }).exports.main
+  return { ...host, artifacts, worker, record, main: main as (options: Record<string, unknown>) => Promise<number> }
 }
 // A path production hands back must lie inside the case's private root; rebuild it from that root.
 function inside(root: string, file: string) {
@@ -38,48 +98,76 @@ function setup() {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 it.each([16, 19])('T1 refuses an exported wt-lane launch at %i before any worker, snapshot or record', async (count) => {
-  const { root, lockPath } = setup()
+  const { root, lockPath, artifacts, main, files, worker, record, delay } = privateLauncher()
   const messages: string[] = []
-  const { main, laneHostDir } = await privateLauncher(root)
-  const artifacts = inside(root, laneHostDir(root))
   const code = await main({ argv: ['--dir', root, '--model', 'openai/gpt-6.1-sol', '--brief', join(root, 'brief.md')], admissionOptions: {
     lockPath, counter: () => ({ state: 'ok', count, pids: [] }), warn: (line: string) => messages.push(line),
   } })
   expect(code).toBe(1)
   expect(messages.join('\n')).toContain(`Refused: ${count} lanes running, cap 16`)
-  expect(existsSync(join(artifacts, 'brief-snapshots'))).toBe(false)
-  expect(existsSync(join(artifacts, 'supervision'))).toBe(false)
-  expect(existsSync(lockPath)).toBe(false)
+  expect(worker).not.toHaveBeenCalled()
+  expect(record).not.toHaveBeenCalled()
+  expect(files.existsSync(artifacts)).toBe(false)
+  expect(files.readdirSync(root)).toEqual([])
+  expect(delay).not.toHaveBeenCalled()
 })
 
 it('T1 names the lanes queued on the suite lock that the refusal did not count', async () => {
-  const { root, lockPath } = setup()
+  const { root, lockPath, main, files, worker, record } = privateLauncher()
   const messages: string[] = []
-  const { main } = await privateLauncher(root)
   const code = await main({ argv: ['--dir', root, '--model', 'openai/gpt-6.1-sol', '--brief', join(root, 'brief.md')], admissionOptions: {
     lockPath, counter: () => ({ state: 'ok', count: 16, pids: [], liveCount: 19, excludedCount: 3 }), warn: (line: string) => messages.push(line),
   } })
   expect(code).toBe(1)
   expect(messages).toEqual(['wt-lane: Refused: 16 lanes running (3 queued on the suite lock, not counted), cap 16; wait for a lane to exit, then retry the same wt-lane command'])
+  expect(worker).not.toHaveBeenCalled()
+  expect(record).not.toHaveBeenCalled()
+  expect(files.readdirSync(root)).toEqual([])
+})
+
+it.each(Array.from({ length: 16 }, (_, count) => count))('T1 admits %i lanes counted below the cap', async (count) => {
+  const { root, files, lockPath, admit, delay } = unitAdmission()
+  const launch = vi.fn(() => 0)
+  const warn = vi.fn()
+  expect(await admit(launch, { lockPath, counter: () => ({ state: 'ok', count, pids: [] }), warn })).toBe(0)
+  expect(launch).toHaveBeenCalledOnce()
+  expect(warn).not.toHaveBeenCalled()
+  expect(delay).not.toHaveBeenCalled()
+  expect(files.readdirSync(root)).toEqual([])
 })
 
 it('T2 serialises concurrent admissions at 15 until the first child is counted', async () => {
-  const { lockPath } = setup()
-  const { withLaneLaunchAdmission } = await load()
+  const { lockPath, admit, files, polls, delay, nextPoll } = unitAdmission()
   let visible = false
   let launches = 0
+  const started = deferred(), published = deferred()
   const counter = () => ({ state: 'ok', count: visible ? 16 : 15, pids: visible ? [42] : [] })
   const launch = async (lease: { waitUntilVisible: (readPid: () => number) => Promise<void> }) => {
     launches += 1
-    await setImmediate()
-    await lease.waitUntilVisible(() => { visible = true; return 42 })
+    started.resolve()
+    await published.promise
+    await lease.waitUntilVisible(() => 42)
     return 0
   }
-  const options = { lockPath, counter, warn: () => {}, pollMs: 1 }
-  const codes = await Promise.all([withLaneLaunchAdmission(launch, options), withLaneLaunchAdmission(launch, options)])
+  const options = { lockPath, counter, warn: () => {}, readProcesses: () => ({ processes: [] }) }
+  const first = admit(launch, options)
+  const second = admit(launch, options)
+  await started.promise
+  expect(launches).toBe(1)
+  expect(files.existsSync(lockPath)).toBe(true)
+  visible = true
+  const confirming = nextPoll()
+  published.resolve()
+  await confirming
+  expect(polls).toHaveLength(2)
+  polls.pop()!() // Confirm the child's second observation while the successor remains parked.
+  expect(await first).toBe(0)
+  polls.shift()!()
+  const codes = [0, await second]
   expect(codes.sort()).toEqual([0, 1])
   expect(launches).toBe(1)
-  expect(existsSync(lockPath)).toBe(false)
+  expect(delay).toHaveBeenCalledTimes(2)
+  expect(files.existsSync(lockPath)).toBe(false)
 })
 
 it.each(['pgrep unavailable', 'malformed pid', 'counter timed out'])('T3 explicitly warns and admits an unknown count: %s', async (reason) => {
