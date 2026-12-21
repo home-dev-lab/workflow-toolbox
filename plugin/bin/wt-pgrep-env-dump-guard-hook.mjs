@@ -42,46 +42,65 @@ function pgrepCluster(arg) {
 
 const PGREP_VALUES = new Set(['--delimiter', '--pid', '--parent', '--pgroup', '--group', '--session',
   '--euid', '--uid', '--terminal', '--older', '--pidfile', '--runstates', '--ns', '--nslist'])
-const PS_VALUES = new Set(['-C', '-u', '-U', '-g', '-G', '-t', '-q', '-s', '-k', '--sort', '--ppid', '--sid'])
-const COMMAND_FORMAT = /(?:^|,)(?:args|cmd|command)(?:=|,|$)/
+const PS_SELECTORS = new Set(['--ppid', '--sid', '--user', '--User', '--group', '--Group',
+  '--tty', '--quick-pid'])
+const PS_WIDE = new Set(['--everyone', '--all', '--deselect'])
+const COMMAND_FORMAT = /(?:^|[,\s])(?:args|cmd|command)(?=[:=,\s]|$)/
 const SINGLE_PID = /^(?:\d+|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})$/
 
 function psOption(state, arg, value) {
-  if (/^(?:-p|--pid)$/.test(arg)) { state.pids.push(value); return true }
-  if (/^(?:-p.+|--pid=)/.test(arg)) { state.pids.push(arg.replace(/^(?:-p|--pid=)/, '')); return false }
-  if (PS_VALUES.has(arg)) return true
-  if (arg === '--format') { noteFormat(state, value); return true }
-  if (arg.startsWith('--format=')) { noteFormat(state, arg.slice(9)); return false }
+  if (arg.startsWith('--')) return psLongOption(state, arg, value)
   return psCluster(state, arg, value)
+}
+
+function psLongOption(state, arg, value) {
+  const [option] = arg.split('=')
+  const attached = arg.includes('=')
+  const argument = attached ? arg.slice(arg.indexOf('=') + 1) : value
+  if (option === '--pid') state.pids.push(argument)
+  if (option === '--format' || option === '--Format') noteFormat(state, argument)
+  if (PS_SELECTORS.has(option) || PS_WIDE.has(option)) state.wide = true
+  return !attached && (['--pid', '--format', '--Format', '--sort'].includes(option) || PS_SELECTORS.has(option))
 }
 
 function noteFormat(state, value) {
   if (COMMAND_FORMAT.test(value)) state.full = true
 }
 
-function bsdCluster(state, arg) {
-  if (state.bsdSeen || !/^[a-zA-Z]+$/.test(arg)) return
-  state.bsdSeen = true
+function bsdCluster(state, arg, value) {
+  if (/^[poOUt]/.test(arg)) {
+    psValue(state, arg[0], arg.slice(1) || value)
+    return arg.length === 1
+  }
+  if (!/^[a-zA-Z]+$/.test(arg)) return false
   if (/[ax]/.test(arg)) state.wide = true
-  if (/[ef]/.test(arg)) state.full = true
+  if (/[axfw]/.test(arg)) state.full = true
+  if (arg.includes('e')) state.environment = true
+  return false
 }
 
 function psCluster(state, arg, value) {
-  bsdCluster(state, arg)
-  if (!/^-[A-Za-z]/.test(arg)) return false
-  const flags = arg.slice(1).split('o')[0]
-  if (/[eA]/.test(flags)) state.wide = true
-  if (/[fF]/.test(flags)) state.full = true
-  if (arg.includes('o')) {
-    const format = arg.slice(arg.indexOf('o') + 1)
-    noteFormat(state, format || value)
-    return !format
+  if (!/^-[A-Za-z]/.test(arg)) return bsdCluster(state, arg, value)
+  for (let index = 1; index < arg.length; index++) {
+    const flag = arg[index]
+    if ('eAadN'.includes(flag)) state.wide = true
+    if ('fFw'.includes(flag)) state.full = true
+    if (!'poOCUugGtqsk'.includes(flag)) continue
+    const attached = arg.slice(index + 1)
+    psValue(state, flag, attached || value)
+    return !attached
   }
   return false
 }
 
+function psValue(state, flag, value) {
+  if (flag === 'p') state.pids.push(value)
+  else if ('oO'.includes(flag)) noteFormat(state, value)
+  else if (flag !== 'k') state.wide = true
+}
+
 function psFull(args) {
-  const state = { full: false, wide: false, bsdSeen: false, pids: [] }
+  const state = { full: false, wide: false, environment: false, pids: [] }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === '--') break
@@ -92,7 +111,7 @@ function psFull(args) {
 
 function psVerdict(state) {
   const single = state.pids.length === 1 && SINGLE_PID.test(state.pids[0]) && !state.wide
-  return !single && (state.full || state.wide && state.bsdSeen || state.pids.length > 0)
+  return state.environment || !single && state.full
 }
 
 function fullListing(words) {

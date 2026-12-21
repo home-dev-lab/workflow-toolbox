@@ -272,10 +272,10 @@ describe('review regression locks', () => {
 })
 
 describe('ordinary traffic journal accounting', () => {
-  it('F-H1 a day of ordinary commands produces zero journal-reader firings', () => {
+  it('F-H1 bare process words produce mentions, never full-listing journal-reader firings', () => {
     const sandbox = hookSandbox()
     for (let day = 0; day < 24; day++) {
-      for (const command of ['pwd', 'git status --short', 'node --version', 'echo safe']) {
+      for (const command of ['pwd', 'git status --short', 'node --version', 'echo safe', 'grep ps notes.txt', 'ls pgrep']) {
         sandbox.run('wt-pgrep-env-dump-guard-hook.mjs', {
           hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command },
         })
@@ -283,8 +283,55 @@ describe('ordinary traffic journal accounting', () => {
     }
     const reader = sandbox.run('wt-pgrep-env-dump-guard-hook.mjs', {}).load(
       join(REPO_ROOT, 'plugin/bin/lib/guard-journal-read.mjs')) as {
-        readGuardJournal: (options: { baseDir: string }) => { totalEvents: number }
+        readGuardJournal: (options: { baseDir: string }) => {
+          totalEvents: number; rows: { classes: Record<string, number>; warned: number; blocked: number }[]
+        }
       }
-    expect(reader.readGuardJournal({ baseDir: '/fixture/journal' }).totalEvents).toBe(0)
+    const summary = reader.readGuardJournal({ baseDir: '/fixture/journal' })
+    expect(summary.totalEvents).toBe(48)
+    expect(summary.rows).toEqual([expect.objectContaining({ classes: { mention: 48 }, warned: 0, blocked: 0 })])
   })
+})
+
+const ENVIRONMENT_COMMANDS = ['ps e -p 1234', 'ps eww -p 1234', 'ps -p 1234 e']
+const FULL_FORMATS = ['-f', '-F', '-o args', '-o cmd', '--format=command', 'ww', '-o args:80', '-O args', '--Format=cmd']
+const WIDENING_SELECTORS = ['-u root', '-U root', '-C node', '-g 1', '-G 1', '-t tty1',
+  '-q 2', '-s 1', '--ppid 1', '--sid 1', '--user=root', '-uroot', '-Cnode', '-e', '-A', 'ax',
+  'U root', 'Uroot', 't tty1', 'ttty1', '--group=1', '-a', '-d', '-N']
+const SINGLE_PIDS = ['-p 1234', '-p1234', '--pid 1234', '--pid=1234', '-p $PID', '-p ${PID}', 'p 1234', 'p1234']
+
+function assertClassification(command: string, fires: boolean) {
+  for (const mode of ['warn', 'enforce', 'observe']) {
+    const result = sandboxRun(command, mode)
+    expect(result.status, command).toBe(0)
+    expect(result.stderr, command).toBe('')
+    const outcome = fires ? mode === 'enforce' ? 'refused' : 'fired' : 'silent-on-mention'
+    expect(result.entries, command).toEqual([expect.objectContaining({
+      class: fires ? 'full-listing-pgrep-ps' : 'mention', evidence: expect.objectContaining({ outcome }),
+    })])
+    if (!fires || mode === 'observe') expect(result.stdout, command).toBe('')
+    else expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, command)
+      .toBe(mode === 'enforce' ? 'deny' : undefined)
+  }
+}
+
+describe('process listing selector and format invariant', () => {
+  it.each(ENVIRONMENT_COMMANDS)('BSD environment always fires: %s', (command) => assertClassification(command, true))
+  it.each(['ps -p 1 -u root -f', 'ps -p 1 -C node -o args'])(
+    'widened one-PID reproduction fires: %s', (command) => assertClassification(command, true))
+  it.each(['ps -p $$', 'ps -fp 1234'])('identified process stays silent: %s', (command) => assertClassification(command, false))
+  it.each(FULL_FORMATS)('only one literal PID permits full format %s', (format) => {
+    for (const pid of SINGLE_PIDS) assertClassification(`ps ${pid} ${format}`, false)
+    for (const pid of ['-p 1,2', '-p 1 -p 2', '-p $$', '-p $(pgrep node)', '']) {
+      assertClassification(`ps ${pid} ${format}`, true)
+    }
+  })
+  it.each(WIDENING_SELECTORS)('additional selector removes the one-PID exception: %s', (selector) => {
+    for (const format of FULL_FORMATS) {
+      assertClassification(`ps -p 1 ${selector} ${format}`, true)
+      assertClassification(`ps ${format} ${selector} -p 1`, true)
+    }
+  })
+  it.each(['grep ps notes.txt', 'ls ps', 'ps -C node', 'ps -u alice', 'pgrep -ualice node',
+    'command -p -v ps -f'])('precision remains silent: %s', (command) => assertClassification(command, false))
 })
