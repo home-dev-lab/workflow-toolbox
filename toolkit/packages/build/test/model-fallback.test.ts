@@ -1,9 +1,11 @@
-import { privateRuntime, runPrivateCli, mkdtempSync } from './helpers/private-fs-cli.js'
+import { privateRuntime, runPrivateCli } from './helpers/private-fs-cli.js'
+// Namespace import: each private root is visibly an mkdtemp directory under os.tmpdir(), registered with the private runtime.
+import * as privateFs from './helpers/private-fs-cli.js'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error plugin runtime module
 import type * as Core from '../../../../plugin/bin/lib/model-fallback-core.mjs'
 // @ts-expect-error host module
@@ -15,7 +17,7 @@ const hook = fileURLToPath(new URL('../../../../plugin/bin/wt-model-fallback-hoo
 const parent = join(root, 'parent.jsonl')
 const agent = join(root, 'agent-test.jsonl')
 // Every runtime receives the same test-owned home and explicit environment.
-const isolated = mkdtempSync(join(tmpdir(), 'wt-fallback-hook-env-'))
+const isolated = privateFs.mkdtempSync(join(tmpdir(), 'wt-fallback-hook-env-'))
 const env = { XDG_STATE_HOME: join(isolated, 'xdg'), CLAUDE_CONFIG_DIR: join(isolated, 'config'), WT_MODEL_FALLBACK_CACHE_DIR: join(isolated, 'cache') }
 const runtime = privateRuntime(isolated, env)
 const { analyseTranscript, analyseSession, createModelTracker, modelWarnings, classifyProviderRefusal } = runtime.load(fileURLToPath(new URL('../../../../plugin/bin/lib/model-fallback-core.mjs', import.meta.url))) as typeof Core
@@ -23,15 +25,18 @@ const { expandHome } = runtime.load(fileURLToPath(new URL('../../../../plugin/bi
 const process = { execPath: 'node' }
 const spawnSync: typeof runPrivateCli = (binary, argv, options) => runPrivateCli(binary, argv, { ...options, env })
 afterAll(() => rmSync(isolated, { recursive: true, force: true }))
+const scratch: string[] = []
+afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+function temporaryDir() { const dir = privateFs.mkdtempSync(join(tmpdir(), 'wt-fallback-')); scratch.push(dir); return dir }
+
+const from = 'claude-opus-5-5'; const to = 'claude-opus-4-8'
+const assistant = (id: string, model = to, fallback = true, timestamp = '2026-09-27T20:00:02Z') => ({ type: 'assistant', timestamp, message: { id, model, content: fallback ? [{ type: 'fallback', from: { model: from }, to: { model: to } }] : [] } })
+const structured = () => ({ type: 'system', subtype: 'model_refusal_fallback', originalModel: from, fallbackModel: to, apiRefusalCategory: 'cyber', timestamp: '2026-09-27T20:00:01Z' })
+const notice = (time: string, parentUuid?: string) => ({ type: 'system', subtype: 'informational', content: 'Safeguards stopped this response', timestamp: time, parentUuid })
 
 describe('model fallback observations', () => {
-  const from = 'claude-opus-5-5'; const to = 'claude-opus-4-8'
-  const assistant = (id: string, model = to, fallback = true, timestamp = '2026-09-27T20:00:02Z') => ({ type: 'assistant', timestamp, message: { id, model, content: fallback ? [{ type: 'fallback', from: { model: from }, to: { model: to } }] : [] } })
-  const structured = () => ({ type: 'system', subtype: 'model_refusal_fallback', originalModel: from, fallbackModel: to, apiRefusalCategory: 'cyber', timestamp: '2026-09-27T20:00:01Z' })
-  const notice = (time: string, parentUuid?: string) => ({ type: 'system', subtype: 'informational', content: 'Safeguards stopped this response', timestamp: time, parentUuid })
-  const temporary = (run: (dir: string) => void) => { const dir = mkdtempSync(join(tmpdir(), 'wt-fallback-')); try { run(dir) } finally { rmSync(dir, { recursive: true, force: true }) } }
-
-  it('F1 reads chunk-split CRLF and skips JSON parsing unrelated lines in target-only mode', () => temporary((dir) => {
+  it('F1 reads chunk-split CRLF and skips JSON parsing unrelated lines in target-only mode', () => {
+    const dir = temporaryDir()
     const file = join(dir, 'parent.jsonl')
     writeFileSync(file, `${JSON.stringify({ type: 'assistant', message: { id: 'noise', model: from } })}\r\n${JSON.stringify(structured())}\r\n`)
     const spy = vi.spyOn(JSON, 'parse')
@@ -40,7 +45,7 @@ describe('model fallback observations', () => {
       expect(result.fallbacks).toHaveLength(1)
       expect(spy).toHaveBeenCalledTimes(1)
     } finally { spy.mockRestore() }
-  }))
+  })
 
   it('F6 merges both record orders and replay, but not pairs separated by return to from', () => {
     const progress = Array.from({ length: 8 }, () => ({ type: 'progress' }))
@@ -63,7 +68,9 @@ describe('model fallback observations', () => {
     ;[assistant('a', from, false), structured(), assistant('b'), assistant('c', from, false), assistant('d', to, false)].forEach(tracker.observe)
     expect(modelWarnings(tracker.result()).filter((line: string) => line.includes('model changed') && !line.includes('fallback model changed') && line.includes(`${from} -> ${to}`))).toHaveLength(1)
   })
+})
 
+describe('model fallback observations', () => {
   it('F8 separates notice-only stops and merges only a recent refusal, including replay', () => {
     const tracker = createModelTracker()
     ;[notice('one'), { type: 'assistant', message: { id: 'between', model: from } }, notice('two')].forEach(tracker.observe)
@@ -84,7 +91,8 @@ describe('model fallback observations', () => {
     expect(analyseTranscript(join(root, 'notice.jsonl')).refusals).toHaveLength(1)
   })
 
-  it('F9 scopes parent targets to agent start time and never shares a sibling fallback', () => temporary((dir) => {
+  it('F9 scopes parent targets to agent start time and never shares a sibling fallback', () => {
+    const dir = temporaryDir()
     const parentFile = join(dir, 'session.jsonl'); const agents = join(dir, 'session', 'subagents'); mkdirSync(agents, { recursive: true })
     writeFileSync(parentFile, `${JSON.stringify({ ...structured(), timestamp: '2026-09-27T20:00:10Z' })}\n`)
     writeFileSync(join(agents, 'agent-early.jsonl'), `${JSON.stringify(assistant('early', to, false, '2026-09-27T20:00:01Z'))}\n`)
@@ -94,9 +102,12 @@ describe('model fallback observations', () => {
     const warnings = session.agents.map((entry: { name: string; result: unknown }) => [entry.name, modelWarnings(entry.result, { fallbacks: session.parent.fallbacks })])
     expect(warnings.find(([name]: [string]) => name === 'agent-early')?.[1]).toEqual([])
     expect(warnings.find(([name]: [string]) => name === 'agent-late')?.[1]).toHaveLength(1)
-  }))
+  })
+})
 
-  it('F9 never shares sibling fallbacks with other agents or the parent', () => temporary((dir) => {
+describe('model fallback observations', () => {
+  it('F9 never shares sibling fallbacks with other agents or the parent', () => {
+    const dir = temporaryDir()
     const parentFile = join(dir, 'session.jsonl'); const agents = join(dir, 'session', 'subagents'); mkdirSync(agents, { recursive: true })
     writeFileSync(parentFile, `${JSON.stringify(assistant('parent', to, false))}\n`)
     writeFileSync(join(agents, 'agent-first.jsonl'), `${JSON.stringify(structured())}\n`)
@@ -106,7 +117,7 @@ describe('model fallback observations', () => {
     expect(session.fallbacks).toEqual([])
     expect(modelWarnings(session.agents.find((entry: { name: string }) => entry.name === 'agent-second')!.result, { fallbacks: session.fallbacks })).toEqual([])
     expect(modelWarnings(session.parent, { fallbacks: session.fallbacks })).toEqual([])
-  }))
+  })
 
   it('F10 ignores interleaved child assistant messages', () => {
     const tracker = createModelTracker('opus')
@@ -127,19 +138,23 @@ describe('model fallback observations', () => {
   it('F12 expands Windows-style home prefix', () => {
     expect(expandHome('~\\example')).not.toBe('~\\example')
   })
+})
 
-  it('F14 verifies clean parent hook reads and normalized PostToolUse receipt', () => temporary((dir) => {
+describe('model fallback observations', () => {
+  it('F14 verifies clean parent hook reads and normalized PostToolUse receipt', () => {
+    const dir = temporaryDir()
     const cleanParent = join(dir, 'clean.jsonl'); writeFileSync(cleanParent, `${JSON.stringify(assistant('clean', from, false))}\n`)
     const stopped = spawnSync(process.execPath, [hook], { input: JSON.stringify({ hook_event_name: 'SubagentStop', agent_transcript_path: agent, transcript_path: cleanParent }), encoding: 'utf8' })
     expect(stopped.stdout).toBe('')
     const post = spawnSync(process.execPath, [hook], { input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Agent', transcript_path: cleanParent, tool_input: { model: 'opus[1m]' }, tool_response: { resolvedModel: `${from}[1m]` } }), encoding: 'utf8' })
     expect(post.stdout).toBe('')
-  }))
+  })
 
   it('F4 normalizes PostToolUse served suffix before fallback target comparison', () => {
     const post = spawnSync(process.execPath, [hook], { input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Agent', transcript_path: parent, tool_input: { model: 'opus[1m]' }, tool_response: { resolvedModel: `${to}[1m]` } }), encoding: 'utf8' })
     expect(post.stdout).toContain('session fallback target')
   })
+
   it('merges the classifier stop and both fallback representations', () => {
     const result = analyseTranscript(parent, { requested: 'opus' })
     expect(result.refusals).toHaveLength(1)
@@ -156,7 +171,9 @@ describe('model fallback observations', () => {
     opus.observe({ type: 'assistant', timestamp: '2026-09-27T20:00:00Z', message: { id: 'one', model: 'claude-opus-5-5' } })
     expect(modelWarnings(opus.result(), { name: 'agent', fallbacks: [{ from: 'claude-fable-1', to: 'claude-opus-5-5' }] })).toEqual([])
   })
+})
 
+describe('model fallback observations', () => {
   it('notices a classifier stop even without an assistant model', () => {
     const result = analyseTranscript(join(root, 'notice.jsonl'))
     expect(result.unknown).toBe(false)
@@ -190,7 +207,9 @@ describe('model fallback observations', () => {
     clean.observe({ type: 'assistant', message: { model: 'proxy/claude-opus-4-8', id: 'clean' } })
     expect(modelWarnings(clean.result(), { name: 'agent', fallbacks: result.fallbacks })).toEqual([])
   })
+})
 
+describe('model fallback observations', () => {
   it('classifies only anchored Codex cyber errors', () => {
     const evidence = readFileSync(join(root, 'codex-refusal.txt'), 'utf8')
     expect(classifyProviderRefusal(evidence)).toEqual({ provider: 'openai', category: 'cyber' })
