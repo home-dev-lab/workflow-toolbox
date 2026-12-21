@@ -104,7 +104,8 @@ function scanPsCluster(state, cluster, value, bsd) {
 function psCluster(state, arg, value) {
   if (!/^-[A-Za-z]/.test(arg)) return bsdCluster(state, arg, value)
   const cluster = arg.slice(1)
-  const bsd = cluster.includes('x') || /u[A-Za-z]+$/.test(cluster)
+  // Attached selector values are arguments, not BSD format/selection flags.
+  const bsd = !/^[uUGtC]./.test(cluster) && (cluster.includes('x') || /u[A-Za-z]+$/.test(cluster))
   if (bsd) state.bsd = true
   return scanPsCluster(state, cluster, value, bsd)
 }
@@ -149,8 +150,8 @@ function journal(input, hit, refuse, command, unparsed) {
   let outcome = unparsed ? 'unparsed' : 'silent-on-mention'
   let decision = 'silent'
   if (hit && !unparsed) {
-    outcome = refuse ? 'refused' : 'fired'
     decision = guardMode() === 'observe' ? 'silent' : refuse ? 'blocked' : 'warned'
+    outcome = decision === 'blocked' ? 'refused' : 'fired'
   }
   recordGuardEvent({
     guard: 'wt-pgrep-env-dump-guard-hook.mjs',

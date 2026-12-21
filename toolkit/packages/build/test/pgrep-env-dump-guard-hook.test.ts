@@ -373,6 +373,31 @@ const EXTRA_HITS = ['pgrep --list-f node', "ps -eo '%p %a'", 'ps -eo %a',
 const FORMAT_OVERRIDES = ['ps -f -o pid,comm', 'ps -o pid,comm -F', 'ps axo pid,comm e',
   'ps -o pid,comm -E', 'ps -O user -o pid,comm', 'ps -o pid,comm O user']
 
+const ATTACHED_SELECTORS = [
+  ['-uroot', '-u root'], ['-Uroot', '-U root'], ['-Groot', '-G root'],
+  ['-ttty1', '-t tty1'], ['-Cexample', '-C example'],
+] as const
+
+describe('attached selector values preserve the selection and format invariant', () => {
+  it.each(ATTACHED_SELECTORS)('%s widens exactly like %s', (attached, separated) => {
+    for (const format of FULL_FORMATS) {
+      assertClassification(`ps -p 1 ${format}`, false)
+      for (const selector of [attached, separated]) {
+        assertClassification(`ps -p 1 ${selector} ${format}`, true)
+        assertClassification(`ps ${format} ${selector} -p 1`, true)
+      }
+    }
+  })
+  it.each(ATTACHED_SELECTORS)('%s keeps narrow output silent like %s', (attached, separated) => {
+    for (const selector of [attached, separated]) {
+      assertClassification(`ps ${selector}`, false)
+      assertClassification(`ps -p 1 ${selector}`, false)
+      assertClassification(`ps -p 1 ${selector} -o pid,comm`, false)
+      assertClassification(`ps -o pid,comm ${selector} -p 1`, false)
+    }
+  })
+})
+
 describe('one fullness decision per ps invocation', () => {
   it.each(MODEL_HITS)('%s warns and enforces: %s', (_id, command) => assertClassification(command, true))
   it.each(MODEL_SILENCE)('explicit names-only and identified PID stay silent: %s',
