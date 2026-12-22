@@ -1,3 +1,4 @@
+// Integration: each case runs an admission selftest under a child `node --test`; those selftests start real watchdogs, lock CLIs and namespaces.
 import { fileURLToPath } from 'node:url'
 import { it } from 'vitest'
 // @ts-expect-error standalone Node test support

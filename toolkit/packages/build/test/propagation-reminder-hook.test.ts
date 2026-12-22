@@ -23,14 +23,21 @@ function spawnSync(command: string, args: string[], options: { input: string; en
     env: { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir, TMPDIR: dedupDir, ...options.env } })
 }
 
+const scratchDirs: string[] = []
+
+function scratchDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  scratchDirs.push(dir)
+  return dir
+}
+
 beforeEach(() => {
-  journalDir = mkdtempSync(join(tmpdir(), 'wt-propagation-journal-'))
-  dedupDir = mkdtempSync(join(tmpdir(), 'wt-propagation-dedup-'))
+  journalDir = scratchDir('wt-propagation-journal-')
+  dedupDir = scratchDir('wt-propagation-dedup-')
 })
 
 afterEach(() => {
-  rmSync(journalDir, { recursive: true, force: true })
-  rmSync(dedupDir, { recursive: true, force: true })
+  for (const dir of scratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
 function run(toolName: string, filePath: string, sessionId?: string, agentId?: string) {

@@ -6,6 +6,7 @@ From `toolkit/`:
 pnpm test-conversion ..
 pnpm vitest run scripts/test/test-conversion.test.ts
 pnpm vitest run scripts/test/test-conversion-provenance.test.ts
+pnpm vitest run scripts/test/test-conversion-temp-flow.test.ts
 pnpm vitest run scripts/test/test-conversion-vitest.test.ts
 ```
 
@@ -33,7 +34,12 @@ casts and `satisfies` without shifting source coordinates. Exported bodies and
 enum initializers remain executable. Helpers are parsed, never executed.
 
 Repository and temporary path provenance propagates through constants, aliases,
-returned objects, destructuring, callbacks and scanners. Committed reads and
+returned objects, destructuring, callbacks and scanners. Simple variable and dotted
+property assignments accumulate origins, including assignments in hooks. Local
+helpers that invoke callback parameters and named-list `forEach` callbacks pass
+their argument origins onward. Empty-string, null and undefined placeholders do
+not add a path origin; a non-temp assignment keeps a write flagged even when the
+same target also receives a temporary path. Committed reads and
 temporary fixture IO are deterministic. Unknown reads and repository writes stay
 flagged. Environment-selected committed alternatives are safe; an arbitrary
 environment path with a committed fallback remains unknown.
@@ -58,7 +64,7 @@ time alone does not replace timers.
 ## Boundaries
 
 This is static triage, not a proof of runtime isolation. Dynamic imports,
-reassignment, arbitrary inter-file execution and complex escaped callbacks need
+complex reassignment, arbitrary inter-file execution and complex escaped callbacks need
 review. Owned fixture conventions assume those modules keep sealing their
 exports; a fixture name is not a general exemption for disk-backed helpers.
 Dynamic timer option subsets, conditional hook execution, aliased Vitest APIs, async

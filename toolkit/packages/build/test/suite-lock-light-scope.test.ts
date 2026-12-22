@@ -179,7 +179,9 @@ const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'wt-light-scope-
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 const cli = fileURLToPath(new URL('../../../../plugin/bin/wt-suite-lock.mjs', import.meta.url))
 
-async function runCli(args: string[], env: Record<string, string>, cwd: string) {
+// One alias keeps the parameter list free of a generic comma.
+type CliEnv = Record<string, string>
+async function runCli(args: string[], env: CliEnv, cwd: string) {
   let stderr = ''; let stdout = ''
   const process = Object.assign(new EventEmitter(), { pid: 4242, platform: 'linux',
     argv: ['node', 'fixture'], execPath: '/fixture/node', cwd: () => cwd,

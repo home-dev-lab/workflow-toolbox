@@ -194,8 +194,13 @@ function acquisitionNode(node: ts.Node, source: ts.SourceFile) {
   return false
 }
 
-function moduleFacts(file: string, text = readFileSync(file, 'utf8')) {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+// Committed modules are read from the checkout; a synthetic module passes its text.
+function moduleText(file: string, text: string | undefined) {
+  return text === undefined ? readFileSync(file, 'utf8') : text
+}
+
+function moduleFacts(file: string, text?: string) {
+  const source = ts.createSourceFile(file, moduleText(file, text), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
   const imports: string[] = []; const selections: string[] = []; let acquires = false
   function visit(node: ts.Node) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text.startsWith('.')) {
