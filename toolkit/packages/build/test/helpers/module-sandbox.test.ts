@@ -36,3 +36,21 @@ it('takes a file URL as a URL and refuses the drive-letter pathname a Windows fi
   const windowsUrl = new URL('file:///D:/a/workflow-toolbox/plugin/bin/lib/host/suite-lock-reservations.mjs')
   expect(() => moduleSandbox({}, {}, source).load(windowsUrl.pathname)).toThrow(/file URL pathname with a drive letter: \/D:\/a\//)
 })
+
+it('loads the modules of one sandbox in one context, and another sandbox in its own', () => {
+  const source = () => 'const own = 1; export const realm = Array; export const timer = typeof setTimeout'
+  const sandbox = moduleSandbox({}, {}, source)
+  const first = sandbox.load('/fixture/first.mjs')
+  expect(sandbox.load('/fixture/second.mjs').realm, 'a context per module fills the heap under coverage').toBe(first.realm)
+  expect(moduleSandbox({}, {}, source).load('/fixture/first.mjs').realm).not.toBe(first.realm)
+  expect(first.timer).toBe('undefined')
+})
+
+it('gives each module the globals present when it loads', () => {
+  const globals = { value: 1 }
+  const sandbox = moduleSandbox({}, globals, () => 'export const read = () => value')
+  const first = sandbox.load('/fixture/first.mjs') as { read: () => number }
+  globals.value = 2
+  const second = sandbox.load('/fixture/second.mjs') as { read: () => number }
+  expect([first.read(), second.read()]).toEqual([1, 2])
+})
