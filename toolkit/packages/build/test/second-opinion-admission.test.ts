@@ -9,6 +9,8 @@ import { sealedSecondOpinionSdk } from './helpers/sealed-second-opinion-provider
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { admittingImportPolicy, admissionTestPlatform, containmentLoader, platformRefusal, policyCause, refusingImportPolicy } from './helpers/admission-platform.js'
 import { fileEvent } from './helpers/file-event.js'
+// @ts-expect-error -- runtime .mjs module intentionally has no declaration file.
+import { boundedAdmission } from '../../../../plugin/bin/lib/host/admission.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const CLI = process.env.WT_SECOND_OPINION_TEST_CLI ?? join(ROOT, 'plugin/bin/wt-second-opinion.mjs')
@@ -23,11 +25,14 @@ if (!Number.isInteger(containmentCeiling) || containmentCeiling < 1 || containme
 }
 const roots: string[] = []
 
-it.each(['', './policy.mjs'])('rejects module spelling %j before the Windows containment gate', admission => {
-  const f = fixture()
-  f.platform = 'win32'
-  expectRefusal(f, admission, 'absolute ES module path', 5000, false)
-  expect(existsSync(join(f.root, 'policy-imported'))).toBe(false)
+it.each(['', './policy.mjs'])('rejects module spelling %j before the Windows containment gate', async path => {
+  let hostRead = false
+  const refusal = await boundedAdmission({ repo: '/fixture', request: '/fixture/request.md' }, {}, {
+    moduleVariable: 'WT_SECOND_OPINION_ADMISSION', timeoutVariable: 'WT_SECOND_OPINION_ADMISSION_TIMEOUT_MS',
+    admission: { path }, host: { get platform() { hostRead = true; return 'win32' } },
+  })
+  expect(refusal).toBe('WT_SECOND_OPINION_ADMISSION: must name an absolute ES module path')
+  expect(hostRead).toBe(false)
 })
 
 // These cases require policy execution or an admitted model; unsupported hosts
@@ -416,9 +421,10 @@ describe('second-opinion admission round 3 publication', () => {
   })
 
   policyIt.each(['module import', 'policy call'])('publishes pending before a synchronous hang in %s', async (kind) => {
-    const witness = `writeFileSync(new URL('./pending-seen', import.meta.url), readFileSync(new URL('./out.log', import.meta.url), 'utf8')); while (true) {}`
+    // Published by rename: the parent wakes on the file's creation and must never read it half written.
+    const witness = `writeFileSync(new URL('./pending-copy', import.meta.url), readFileSync(new URL('./out.log', import.meta.url), 'utf8')); renameSync(new URL('./pending-copy', import.meta.url), new URL('./pending-seen', import.meta.url)); while (true) {}`
     const source = kind === 'module import' ? `${witness}; export default () => null` : `export default () => { ${witness} }`
-    const f = fixture(`import { readFileSync, writeFileSync } from 'node:fs'; ${source}`)
+    const f = fixture(`import { readFileSync, renameSync, writeFileSync } from 'node:fs'; ${source}`)
     writeFileSync(f.out, 'OLD\nEXIT=0\n')
     const result = await interruptAfterPolicyEntry(f)
     expect(result.signalCode).toBe('SIGKILL')
@@ -597,6 +603,14 @@ it.each(['darwin', 'win32'])('platform containment contract: %s refuses even an 
   expect(readFileSync(f.out, 'utf8')).toBe(`REFUSED: ${refusal}\nEXIT=3\n`)
   expect(existsSync(f.marker)).toBe(false)
   expect(existsSync(join(f.root, 'policy-imported'))).toBe(false)
+})
+
+it.each(['darwin', 'win32'])('unit containment gate refuses %s without starting its host', async platform => {
+  const refusal = await boundedAdmission({ repo: '/fixture', request: '/fixture/request.md' }, {}, {
+    moduleVariable: 'WT_SECOND_OPINION_ADMISSION', timeoutVariable: 'WT_SECOND_OPINION_ADMISSION_TIMEOUT_MS',
+    admission: { path: '/fixture/policy.mjs' }, host: { platform },
+  })
+  expect(refusal).toBe(`WT_SECOND_OPINION_ADMISSION: ${platformRefusal(platform)}`)
 })
 
 it.each(['absolute', 'dot-relative', 'relative'] as const)('validates an omitted %s input before injected Windows containment', spelling => {

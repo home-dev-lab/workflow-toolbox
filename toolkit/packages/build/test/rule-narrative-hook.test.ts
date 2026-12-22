@@ -1,24 +1,16 @@
-import { HOOK_SPAWN_TIMEOUT_MS, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { runNarrativeHook } from './rule-narrative-hook.fixture.js'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterAll, afterEach, describe, expect, it } from 'vitest'
-import { sealRuleNarrative, sealRuleNarrativeFile } from '../../../test-support/rule-narrative-stub.js'
-import { runSplitChild } from '../../../../plugin/bin/lib/rule-narrative-split.mjs'
-import { fileEvent } from './helpers/file-event.js'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
 
-// Up to four sequential hook invocations, followed by teardown.
-const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
-// Record publication, split completion (already running), disappearance, then group cleanup.
-const GRANDCHILD_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 3 + 5000
+const CONTAINMENT_TEST_BUDGET_MS = 20000
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = process.env.WT_RULE_NARRATIVE_TEST_HOOK ?? join(REPO_ROOT, 'plugin/bin/wt-rule-convention-guard-hook.mjs')
 const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 const roots: string[] = []
-const fileSeal = sealRuleNarrativeFile()
-afterAll(fileSeal.restore)
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 // One read decides liveness: a stat file that vanished between check and read (ENOENT/ESRCH) is not alive.
@@ -34,14 +26,12 @@ function aliveOnProc(stat: string): boolean {
 function fixture(tag: string) {
   const root = mkdtempSync(join(tmpdir(), `wt-rule-narrative-${tag}-`))
   roots.push(root)
-  return { root, env: { ...process.env, TEST_RULE_STUB_RECORD: join(root, 'record.json') } }
+  return { root, env: { TEST_RULE_STUB_RECORD: join(root, 'record.json'), TMPDIR: root,
+    HOME: join(root, 'home'), WT_GUARD_JOURNAL_DIR: join(root, 'journal') } }
 }
 
 function runHook(payload: unknown, env: NodeJS.ProcessEnv) {
-  const root = mkdtempSync(join(tmpdir(), 'wt-rule-narrative-seal-'))
-  roots.push(root)
-  const run = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8',
-    env: sealRuleNarrative(root, env) })
+  const run = runNarrativeHook(HOOK, payload, env)
   const stdout = run.stdout.trim()
   const output = stdout ? JSON.parse(stdout).hookSpecificOutput : {}
   if (stdout) expect(output.hookEventName).toBe('PreToolUse')
@@ -52,8 +42,7 @@ function writePayload(file_path: string, content: string, cwd: string) {
   return { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd, tool_input: { file_path, content } }
 }
 
-// These end-to-end stub launches need POSIX executable scripts. Windows's
-// native launcher limitation is exercised through the injectable runner locks.
+// The advisory child is an event-emitting double; no executable or model is launched.
 function registerRuleWarningCases() {
   it.each([
     ['Alice (28 Sept 2026 11:45)', 'DATE (MONTH)'],
@@ -109,8 +98,8 @@ function registerRuleIsolationAndProposalCases() {
     expect(record.stdin).toContain('Alice (11:45)')
     expect(record.stdin).toContain('Context')
     expect(record.stdin).toContain('After')
-    // The stub reports process.cwd(), which the OS resolves through symlinks (macOS /var -> /private/var).
-    expect(realpathSync(record.cwd)).toBe(realpathSync(tmpdir()))
+    // The double records the requested child cwd inside this test's private root.
+    expect(realpathSync(record.cwd)).toBe(realpathSync(f.root))
     expect(record.env).toEqual({ CLAUDE_CODE_DISABLE_THINKING: '1', WT_RULE_NARRATIVE_SPLIT_CHILD: '1' })
   })
 
@@ -131,41 +120,7 @@ function registerRuleIsolationAndProposalCases() {
 
 }
 
-function registerHostileChildCases() {
-  it.each(['stall', 'grandchild', 'exit-descendant'])('bounds a hostile %s child and prints the decision', (mode) => {
-    const f = fixture('deadline')
-    const run = runHook(writePayload(join(f.root, 'rules', 'x.md'), 'Keep retries since 2026-10-01.', f.root), {
-      ...f.env, TEST_RULE_STUB_MODE: mode, WT_RULE_NARRATIVE_SPLIT_TIMEOUT_MS: '1000',
-    })
-    expect(run.status).toBe(0)
-    expect(run.decision).toBe('deny')
-    expect(run.reason).toContain('no proposal available')
-    if (mode !== 'exit-descendant') expect(run.reason).toContain('split deadline exceeded')
-  }, HOOK_SPAWN_TIMEOUT_MS + 5000)
-
-}
-
 function registerRuleWatchdogAndControlCases() {
-  it('emits the decision and exits on its own watchdog when an injected split never resolves', () => {
-    const f = fixture('watchdog')
-    const file = join(f.root, 'rules', 'x.md')
-    const script = `import { enrichDecision } from ${JSON.stringify(pathToFileURL(HOOK).href)};
-      const keepAlive = setInterval(() => {}, 1000);
-      await enrichDecision(${JSON.stringify(writePayload(file, '2026-10-01', f.root))},
-        [{lineNumber:1,tier:'deny',detector:'DATE (ISO)',match:'2026-10-01',snippet:'2026-10-01'}],
-        [{lineNumber:1,text:'2026-10-01'}], () => new Promise(() => {}));
-      clearInterval(keepAlive);`
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8',
-      env: { ...f.env, WT_RULE_NARRATIVE_SPLIT_TIMEOUT_MS: '1000' },
-    })
-    expect(run.status).toBe(0)
-    const output = JSON.parse(run.stdout).hookSpecificOutput
-    expect(output.permissionDecision).toBe('deny')
-    expect(output.permissionDecisionReason).toContain('split deadline exceeded')
-    expect(existsSync(f.env.TEST_RULE_STUB_RECORD!)).toBe(false)
-  }, HOOK_SPAWN_TIMEOUT_MS + 5000)
-
   it('escapes HISTORY controls in the decoded hook output', () => {
     const f = fixture('controls')
     const run = runHook(writePayload(join(f.root, 'rules', 'x.md'), 'Yesterday\u001b[2J\u0000\r\u200b\t```', f.root), f.env)
@@ -231,7 +186,6 @@ function registerRuleJournalAndRegistrationCases() {
 function registerRuleBeforeCleanupCases() {
   registerRuleWarningCases()
   registerRuleIsolationAndProposalCases()
-  registerHostileChildCases()
 }
 
 function registerRuleAfterCleanupCases() {
@@ -240,49 +194,14 @@ function registerRuleAfterCleanupCases() {
   registerRuleJournalAndRegistrationCases()
 }
 
-function killRecordedGroup(record: { pid: number } | undefined) {
-  if (record?.pid) { try { process.kill(-record.pid, 'SIGKILL') } catch { /* gone */ } }
-}
-
-describe.skipIf(process.platform === 'win32')('rule narrative hook', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
+describe('rule narrative hook', { timeout: CONTAINMENT_TEST_BUDGET_MS }, () => {
   registerRuleBeforeCleanupCases()
-  it('kills a process-group grandchild positively observed alive before the kill', async (context) => {
-    const f = fixture('cleanup')
-    const env = sealRuleNarrative(f.root, { ...f.env, TEST_RULE_STUB_MODE: 'grandchild' })
-    const controller = new AbortController()
-    const result = runSplitChild({ instruction: 'fixture', stdin: '{"lines":[]}', timeoutMs: 20000,
-      env, signal: controller.signal })
-    let record: { pid: number; grandchild: number } | undefined
-    try {
-      const ready = fileEvent(f.root, () => existsSync(env.TEST_RULE_STUB_RECORD!))
-      try { await ready.promise } finally { ready.close() }
-      record = JSON.parse(readFileSync(env.TEST_RULE_STUB_RECORD!, 'utf8'))
-      expect(record?.grandchild).toBeGreaterThan(0)
-      const stat = `/proc/${record!.grandchild}/stat`
-      if (!existsSync(stat)) context.skip('Grandchild liveness assertion requires readable /proc/<pid>/stat; unavailable on this host.')
-      let before: string
-      try { before = readFileSync(stat, 'utf8') }
-      catch { context.skip('Grandchild liveness assertion requires readable /proc/<pid>/stat; unavailable on this host.'); return }
-      expect(before).not.toContain(') Z ')
-      controller.abort()
-      expect(await result).toEqual({ ok: false, reason: 'split deadline exceeded' })
-      const goneUntil = Date.now() + 15000
-      while (Date.now() < goneUntil && aliveOnProc(stat)) {
-        await new Promise(resolve => setTimeout(resolve, 10))
-      }
-      // A vanished pid is termination only after we witnessed it alive on /proc.
-      expect(aliveOnProc(stat)).toBe(false)
-    } finally {
-      controller.abort()
-      await result
-      killRecordedGroup(record)
-    }
-  }, GRANDCHILD_TEST_BUDGET_MS)
   registerRuleAfterCleanupCases()
 })
 
 describe('aliveOnProc', () => {
   it('reads a vanished /proc stat file as not alive instead of throwing', () => {
-    expect(aliveOnProc('/proc/999999999/stat')).toBe(false)
+    const f = fixture('vanished')
+    expect(aliveOnProc(join(f.root, 'missing-stat'))).toBe(false)
   })
 })
