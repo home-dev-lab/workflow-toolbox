@@ -24,6 +24,8 @@ const root = resolve(import.meta.dirname, '../../../..')
 const fixtureDir = join(import.meta.dirname, 'fixtures/crossos-dispatch')
 const temporary: string[] = []
 const worlds = new Map<string, GitWorld>()
+// Windows files have no execute bit, so a case that needs a non-executable file names it here instead of changing its mode.
+const withoutExecuteBit = new Set<string>()
 const historicalJobs = ['ubuntu-latest', 'windows-latest', 'macos-latest'].map((os) => `matrix (${os})`)
 const historicalWindowsJobs = ['matrix (ubuntu-latest)', 'matrix (macos-latest)', 'matrix (windows-latest, 1)', 'matrix (windows-latest, 2)']
 // Supply the independently fixed roster of the two historical pure-test fixtures.
@@ -34,7 +36,7 @@ function verdictFromEvidence(run: unknown, sha: string) {
   const sharded = Array.isArray(jobs) && jobs.some((job) => job.name?.startsWith('matrix (windows-latest,'))
   return liveVerdictFromEvidence(run && typeof run === 'object' ? { ...run, expectedJobs: sharded ? historicalWindowsJobs : historicalJobs } : run, sha)
 }
-afterEach(() => { worlds.clear(); for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true }) })
+afterEach(() => { worlds.clear(); withoutExecuteBit.clear(); for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true }) })
 function publicHead(cwd: string) {
   const tracking = worlds.get(cwd)?.state.tracking
   if (!tracking) throw new Error(`no public/main tracking ref in ${cwd}`)
@@ -49,7 +51,7 @@ function worldIO(world: GitWorld) {
   return { ...commandIO, run(program: string, args: string[], opts: { cwd: string }) {
     if (program !== 'git') throw new Error(`unexpected program ${program}`)
     return git(args, opts.cwd)
-  }, push: worldPush(world), now: () => clock += 1000, sleep: async () => {}, onSignal: () => () => {} }
+  }, executable: (file: string) => existsSync(file) && !withoutExecuteBit.has(file), push: worldPush(world), now: () => clock += 1000, sleep: async () => {}, onSignal: () => () => {} }
 }
 const matrixWorkflow = JSON.stringify({ jobs: { matrix: { 'runs-on': '${{ matrix.os }}', strategy: {
   matrix: { include: ['ubuntu-latest', 'windows-latest', 'macos-latest'].map((os) => ({ os })) },
@@ -62,7 +64,6 @@ function correlatedWorkflow(source: string) {
 function installHook(dir: string, text = '#!/bin/sh\nexec node wt-push-scope-check.mjs "$@"\n') {
   mkdirSync(join(dir, '.git/hooks'), { recursive: true })
   writeFileSync(join(dir, '.git/hooks/pre-push'), text)
-  chmodSync(join(dir, '.git/hooks/pre-push'), 0o755)
 }
 function fixture(workflowSource = matrixWorkflow) {
   const dir = mkdtempSync(join(tmpdir(), 'crossos-unit-')); temporary.push(dir)
@@ -579,13 +580,25 @@ describe('cross-OS dispatch pre-push hook file', () => {
   it.each(['missing', 'not executable', 'not the scope guard'])('refuses before any push when the hook is %s', async (kind) => {
     const f = publicFixture(); const out = output(); const hook = join(f.dir, '.git/hooks/pre-push')
     if (kind === 'missing') rmSync(hook)
-    if (kind === 'not executable') chmodSync(hook, 0o644)
+    if (kind === 'not executable') withoutExecuteBit.add(hook)
     if (kind === 'not the scope guard') installHook(f.dir, '#!/bin/sh\nexit 0\n')
     expect(await dispatch(runArgs(f), { io: fakeGh(f).io, print: out.print })).toBe(2)
     expect(out.lines).toContain(`ERROR: pre-push scope guard missing or not executable at ${hook}`)
     expect(out.lines.at(-1)).toBe('RESULT: error')
     expect(f.world.pushes).toEqual([])
     expect(existsSync(join(f.dir, AUTH))).toBe(false)
+  })
+})
+
+describe('cross-OS dispatch host adapter', () => {
+  it('reads the execute bit of a file, or its presence on Windows, where files have no such bit', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'crossos-unit-')); temporary.push(dir)
+    const file = join(dir, 'pre-push'); writeFileSync(file, '#!/bin/sh\n')
+    chmodSync(file, 0o644)
+    expect(commandIO.executable(file)).toBe(process.platform === 'win32')
+    chmodSync(file, 0o755)
+    expect(commandIO.executable(file)).toBe(true)
+    expect(commandIO.executable(join(dir, 'missing'))).toBe(false)
   })
 })
 
