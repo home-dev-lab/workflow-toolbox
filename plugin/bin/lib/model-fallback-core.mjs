@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { effectiveModel } from './pilot-model-config.mjs'
-import { readText, readLines, entries } from './host/model-fallback-files.mjs'
+import { readText, entries } from './host/model-fallback-files.mjs'
 import { scanFile } from './model-fallback-scan.mjs'
 import { trackerState, snapshotTrackerState } from './model-fallback-state.mjs'
 
@@ -104,7 +104,7 @@ export function createModelTracker(requested = null, env = process.env, snapshot
   return {
     observe,
     result: () => trackerResult(state, requested, env, unreadable),
-    snapshot: () => snapshotTrackerState(state),
+    snapshot: (limits) => snapshotTrackerState(state, limits),
     restored: Boolean(snapshot),
     markUnknown() { unreadable = true },
   }
@@ -113,16 +113,37 @@ export function createModelTracker(requested = null, env = process.env, snapshot
 // The one matching rule for targets-only reads: a line can describe a fallback only if it contains this.
 export const TARGET_NEEDLE = 'fallback'
 
+// The two record types observeRecord() reads. Any other line changes nothing in the tracker, so it is
+// refused on its raw bytes: decoding and parsing are what a large transcript costs.
+const TYPE_KEY = Buffer.from('"type"')
+// Keyed by the first letter of the value, so most values are ruled out by one byte.
+const READ_TYPES = new Map(['"assistant"', '"system"'].map((value) => [value.charCodeAt(1), Buffer.from(value)]))
+const COLON = 58
+const isSpace = (byte) => byte === 32 || byte === 9 || byte === 13
+const afterSpaces = (bytes, at) => { while (isSpace(bytes[at])) at++; return at }
+
+function namesReadType(bytes, afterKey) {
+  const colon = afterSpaces(bytes, afterKey)
+  if (bytes[colon] !== COLON) return false
+  const value = afterSpaces(bytes, colon + 1)
+  const type = READ_TYPES.get(bytes[value + 1])
+  return type !== undefined && bytes.subarray(value, value + type.length).equals(type)
+}
+
+export function mayHoldReadRecord(bytes) {
+  for (let at = bytes.indexOf(TYPE_KEY); at >= 0; at = bytes.indexOf(TYPE_KEY, at + TYPE_KEY.length)) if (namesReadType(bytes, at + TYPE_KEY.length)) return true
+  return false
+}
+export const RECORD_NEEDLE = '"type"'
+
 const observeLine = (tracker) => (line) => {
   try { tracker.observe(JSON.parse(line)) } catch { /* corrupt lines do not mask good observations */ }
 }
 
-export function analyseTranscript(file, { requested = null, env = process.env, targetsOnly = false, chunkSize, io } = {}) {
+export function analyseTranscript(file, { requested = null, env = process.env, targetsOnly = false, chunkSize, io, maxBytes } = {}) {
   const tracker = createModelTracker(requested, env)
-  const onLine = observeLine(tracker)
   try {
-    if (targetsOnly) scanFile(file, TARGET_NEEDLE, { io, chunkSize, onLine })
-    else for (const line of readLines(file, chunkSize)) if (line.trim()) onLine(line)
+    scanFile(file, targetsOnly ? TARGET_NEEDLE : RECORD_NEEDLE, { io, chunkSize, maxBytes, accept: mayHoldReadRecord, onLine: observeLine(tracker) })
   } catch { tracker.markUnknown() }
   return tracker.result()
 }

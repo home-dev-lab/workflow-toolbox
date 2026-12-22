@@ -7,6 +7,13 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The model-fallback hook no longer rereads the whole session transcript at every agent stop. The
+  stored progress of a long session outgrew its size limit and was dropped each time, so a session
+  of several gigabytes cost minutes of processor time per stop and the hook was cut off before it
+  could warn. One call now reads at most 128 MiB and the next one continues from there; an agent
+  that stops again costs only its new lines, and a very long line is no longer copied once per
+  chunk. While a long session is still being caught up, a warning that depends on a later fallback
+  of that session can be missing.
 - The process-listing guard always detects BSD environment output and rejects full-command
   formats when another selector widens a one-PID query. Combined `-fp` queries for one literal
   PID and default-format `ps -p $$` queries stay silent; bare process-word mentions are

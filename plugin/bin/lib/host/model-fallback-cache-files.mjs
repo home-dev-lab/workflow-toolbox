@@ -17,6 +17,8 @@ export const transcriptIo = {
   read: (fd, buffer, offset, length, position) => readSync(fd, buffer, offset, length, position),
   close: (fd) => closeSync(fd),
 }
+// Whole-file reads start at 0 and never seek, so a pipe given as a transcript still works.
+export const streamIo = { ...transcriptIo, read: (fd, buffer, offset, length) => readSync(fd, buffer, offset, length, null) }
 
 function pruneEntry(dir, name, cutoff) {
   try {

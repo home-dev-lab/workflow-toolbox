@@ -8,10 +8,17 @@ function freshTrackerState() {
   return { runs: [], fallbacks: [], refusals: [], notices: [], seenMessages: new Set(), seenRefusals: new Set(), lastFromRun: new Map(), position: 0, initialModel: null, lastServedPosition: 0 }
 }
 
-export function snapshotTrackerState(state) {
+// A message is written as consecutive lines with one id, so only recent ids can come back. Keeping all
+// of them made the snapshot grow with the transcript until it was too large to be stored at all.
+export const SNAPSHOT_IDS = 4096
+const recentIds = (ids) => [...ids].slice(-SNAPSHOT_IDS)
+
+// events bounds the lists a targets-only reader does not use; fallbacks are always kept whole.
+export function snapshotTrackerState(state, { events = Infinity } = {}) {
+  const recent = (list) => list.length > events ? list.slice(-events) : list
   return {
-    runs: state.runs, fallbacks: state.fallbacks, refusals: state.refusals, notices: state.notices,
-    seenMessages: [...state.seenMessages], seenRefusals: [...state.seenRefusals], lastFromRun: [...state.lastFromRun],
+    runs: recent(state.runs), fallbacks: state.fallbacks, refusals: recent(state.refusals), notices: recent(state.notices),
+    seenMessages: recentIds(state.seenMessages), seenRefusals: recentIds(state.seenRefusals), lastFromRun: [...state.lastFromRun],
     position: state.position, initialModel: state.initialModel, lastServedPosition: state.lastServedPosition,
   }
 }
