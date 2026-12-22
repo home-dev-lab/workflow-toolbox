@@ -41,6 +41,7 @@ const PROCESS_FUNCTIONS = new Set([
 // Pin their imports rather than claiming static target inference can follow those runtime paths.
 export const boundedHookTestFiles = [
   'packages/build/test/adopt-ssh-sign-retry.test.ts',
+  'packages/build/test/duplicate-pilot-guard.integration.test.ts',
   'packages/build/test/helpers/suite-lock-currency-fixes.selftest.mjs',
   'packages/build/test/sdk-pilot-lifecycle-server.test.ts',
   'packages/build/test/signatures-workflow-step.integration.test.ts',
