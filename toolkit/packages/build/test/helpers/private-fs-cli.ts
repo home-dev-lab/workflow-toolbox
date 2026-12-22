@@ -7,7 +7,7 @@ import { moduleSandbox } from './module-sandbox.js'
 import { fixedDate } from './unit-host-clock.mjs'
 
 type Environment = Record<string, string | undefined>
-type Options = { input?: string; env?: Environment; encoding?: string; filesystem?: FilesystemDecorator }
+type Options = { input?: string; env?: Environment; encoding?: string; filesystem?: FilesystemDecorator; clock?: () => number }
 /** Optional seam over the private filesystem, e.g. a read that fails the way one OS fails it. */
 export type FilesystemDecorator = (files: typeof fs) => typeof fs
 const instant = 1_797_120_000_000
@@ -39,8 +39,9 @@ function privateFilesystem() {
 }
 
 /** Execute the original entry and all its imports, with real files in caller-owned roots. */
-export function privateRuntime(home: string, env: Environment = {}, input = '', args: string[] = [], filesystem: FilesystemDecorator = (files) => files) {
+export function privateRuntime(home: string, env: Environment = {}, input = '', args: string[] = [], filesystem: FilesystemDecorator = (files) => files, clock?: () => number) {
   let stdout = '', stderr = '', status = 0
+  // A given clock replaces performance.now() only.
   let now = instant
   const exit = new Error('private CLI exit')
   const process = { env, argv: ['node', ...args], execPath: 'node', pid: 42, ppid: 1, platform: 'linux',
@@ -60,7 +61,7 @@ export function privateRuntime(home: string, env: Environment = {}, input = '', 
   writeSync: (fd: number, text: string) => { if (fd === 1) stdout += text; else if (fd === 2) stderr += text; else throw new Error('unexpected output descriptor'); return Buffer.byteLength(text) } },
   'node:os': { homedir: () => env.HOME || home, tmpdir },
   'node:child_process': { spawnSync, spawn: unavailable, exec: unavailable, execSync: unavailable, execFile: unavailable, execFileSync: unavailable, fork: unavailable } },
-  { process, JSON, Date: fixedDate(() => now), performance: { now: () => now },
+  { process, JSON, Date: fixedDate(() => now), performance: { now: clock ?? (() => now) },
     Atomics: { wait: (_array: unknown, _index: number, _value: number, ms: number) => { now += ms; return 'timed-out' } }, SharedArrayBuffer, Int32Array,
     console: { log: (...text: unknown[]) => { stdout += `${text.join(' ')}\n` }, error: (...text: unknown[]) => { stderr += `${text.join(' ')}\n` } } })
   return { load: sandbox.load, execute(file: string) {
@@ -72,7 +73,7 @@ export function privateRuntime(home: string, env: Environment = {}, input = '', 
 export function runPrivateCli(binary: string, argv: string[], options: Options = {}) {
   if (binary !== 'node' || options.encoding !== 'utf8') throw new Error('expected node entry with utf8 output')
   const home = mkdtempSync(join(tmpdir(), 'wt-private-cli-'))
-  try { return privateRuntime(home, options.env, options.input, argv, options.filesystem).execute(argv[0]!) }
+  try { return privateRuntime(home, options.env, options.input, argv, options.filesystem, options.clock).execute(argv[0]!) }
   finally { fs.rmSync(home, { recursive: true, force: true }) }
 }
 

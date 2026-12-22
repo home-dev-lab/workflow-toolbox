@@ -16,18 +16,19 @@ const to = 'claude-opus-4-8'
 
 type Read = (fd: number, buffer: Buffer, offset: number, length: number, position: number) => number
 type Io = { open: (file: string) => number; read: Read }
-type Stats = { hit: boolean; start: number; end: number; committedEnd: number; complete: boolean; written: boolean }
+type Stats = { hit: boolean; start: number; end: number; committedEnd: number; complete: boolean; written: boolean; timedOut?: boolean; readError?: boolean }
 type Result = { runs: object[]; fallbacks: { requestId: string }[]; unknown: boolean }
-type Options = { stateDir: string; env: object; io?: Io; maxBytes?: number; onStats?: (stats: Stats) => void }
-type Cache = { cachedTargets: (file: string, options: Options) => Result; entryPathFor: (dir: string, file: string) => string }
+type Files = { writeAtomic: (file: string, text: string) => void }
+type Options = { stateDir: string; env?: object; io?: Io; files?: Files; expired?: () => boolean; now?: () => number; onStats?: (stats: Stats) => void }
+type Cache = { cachedTargets: (file: string, options: Options) => Result }
 type Core = { analyseTranscript: (file: string, options?: object) => Result; createModelTracker: () => { observe: (record: unknown) => void; result: () => Result } }
 
 const home = privateFs.mkdtempSync(join(tmpdir(), 'wt-fallback-cost-runtime-'))
 const runtime = privateRuntime(home)
 const load = (name: string) => runtime.load(fileURLToPath(new URL(`../../../../plugin/bin/lib/${name}.mjs`, import.meta.url)))
-const { cachedTargets, entryPathFor } = load('model-fallback-cache') as Cache
+const { cachedTargets } = load('model-fallback-cache') as Cache
 const { analyseTranscript, createModelTracker } = load('model-fallback-core') as Core
-const { transcriptIo } = load('host/model-fallback-cache-files') as { transcriptIo: Io }
+const { cacheFiles, transcriptIo } = load('host/model-fallback-cache-files') as { cacheFiles: Files; transcriptIo: Io }
 const hook = fileURLToPath(new URL('../../../../plugin/bin/wt-model-fallback-hook.mjs', import.meta.url))
 const scratch: string[] = []
 afterAll(() => rmSync(home, { recursive: true, force: true }))
@@ -80,29 +81,19 @@ function stop({ root, state, parent, agent }: ReturnType<typeof sandbox>) {
   }) as typeof files
   const input = JSON.stringify({ hook_event_name: 'SubagentStop', transcript_path: parent, agent_transcript_path: agent, agent_id: 'a1' })
   const run = runPrivateCli('node', [hook], { encoding: 'utf8', input, filesystem, env: { HOME: root, WT_MODEL_FALLBACK_CACHE_DIR: state } })
-  return { stdout: run.stdout, parentBytes: bytes.get(parent) ?? 0, agentBytes: bytes.get(agent) ?? 0 }
+  return { stdout: run.stdout, parentBytes: bytes.get(parent) ?? 0 }
 }
 
-function countingIo(onRead: (total: number) => void = () => {}) {
-  const counts = { bytes: 0 }
-  const io: Io = { ...transcriptIo, read(...args) { const count = transcriptIo.read(...args); counts.bytes += count; onRead(counts.bytes); return count } }
-  return { io, counts }
-}
-
-function bounded(file: string, stateDir: string, maxBytes: number, onRead?: (total: number) => void) {
-  const { io, counts } = countingIo(onRead)
+// One call that runs out of time after `reads` reads of the transcript. onRead runs after each of them.
+function timed(file: string, stateDir: string, reads: number, { onRead = () => {}, ...options }: Partial<Options> & { onRead?: () => void } = {}) {
+  let count = 0
+  let bytes = 0
+  const io: Io = { ...transcriptIo, read(...args) { const got = transcriptIo.read(...args); count++; bytes += got; onRead(); return got } }
   let stats: Stats | undefined
-  const result = cachedTargets(file, { stateDir, env: {}, io, maxBytes, onStats: (value) => { stats = value } })
-  return { result, stats: stats!, bytes: counts.bytes }
+  const result = cachedTargets(file, { stateDir, env: {}, io, expired: () => count >= reads, onStats: (value) => { stats = value }, ...options })
+  return { result, stats: stats!, bytes }
 }
-
-function converge(file: string, stateDir: string, maxBytes: number) {
-  for (let calls = 1; calls <= 100; calls++) {
-    const run = bounded(file, stateDir, maxBytes)
-    if (run.stats.complete) return { ...run, calls }
-  }
-  throw new Error('100 bounded calls did not reach the end of the transcript')
-}
+const unlimited = (file: string, stateDir: string) => timed(file, stateDir, Infinity)
 
 describe('one line of a transcript', () => {
   it('copies a 20 MB line a fixed number of times, whatever the number of chunks it spans', () => {
@@ -121,7 +112,7 @@ describe('one line of a transcript', () => {
     const { parent, state } = sandbox()
     writeLines(parent, 200, (i) => i === 100 ? structured(i) : toolResult(2000))
     const parse = vi.spyOn(JSON, 'parse')
-    const { result } = bounded(parent, state, Infinity)
+    const { result } = unlimited(parent, state)
     const lines = parse.mock.calls.filter(([source]) => String(source).startsWith('{"type"'))
     expect(requestIds(result)).toEqual(['req-100'])
     expect(lines).toHaveLength(1)
@@ -146,95 +137,125 @@ describe('a stop with a large parent', () => {
     const second = stop(box)
     expect(second.stdout).toBe(first.stdout)
     expect(second.parentBytes).toBe(WINDOWS)
-    expect(statSync(entryPathFor(box.state, box.parent)).size).toBeLessThan(MIB)
+    const entries = readdirSync(box.state)
+    expect(entries).toHaveLength(1)
+    expect(statSync(join(box.state, entries[0]!)).size).toBeLessThan(MIB)
   })
 })
 
-describe('a stop of an agent that already stopped', () => {
-  it('reads only the lines added since, and warns as a full read does', () => {
-    const box = sandbox()
-    writeLines(box.agent, 9000, (i) => i % 9 ? toolResult(1100) : assistant(`m${i}`, from))
-    writeFileSync(box.parent, structured(1))
-    stop(box)
-    const before = statSync(box.agent).size
-    appendFileSync(box.agent, assistant('late', to))
-    const added = statSync(box.agent).size - before
-    const again = stop(box)
-    expect(again.stdout).toContain(`model changed ${from} -> ${to}`)
-    expect(again.agentBytes).toBe(added + WINDOWS)
-    rmSync(box.state, { recursive: true })
-    expect(stop(box).stdout).toBe(again.stdout)
-  })
-
-  it('leaves no entry for a small agent transcript', () => {
-    const box = sandbox()
-    writeFileSync(box.agent, assistant('m1', to))
-    writeFileSync(box.parent, structured(1))
-    stop(box)
-    expect(readdirSync(box.state)).toHaveLength(1)
-  })
-})
-
+// About 4 MiB: sixteen reads.
 const parentOf = (file: string) => writeLines(file, 4000, (i) => i % 400 === 399 ? structured(i) : toolResult(1000))
 
-describe('a parent larger than one call may read', () => {
-  it('two calls at once with an empty cache each read one share, and the next calls continue to the full answer', () => {
+describe('a parent that takes longer than one call', () => {
+  it('is read once: each call starts where the last one stopped', () => {
     const { parent, state } = sandbox()
     parentOf(parent)
-    let nested: ReturnType<typeof bounded> | undefined
-    const first = bounded(parent, state, MIB, () => { if (!nested) { nested = {} as never; nested = bounded(parent, state, MIB) } })
-    for (const run of [first, nested!]) {
-      expect(run.bytes).toBeLessThanOrEqual(MIB + CHUNK)
-      expect(run.stats).toMatchObject({ start: 0, complete: false })
-    }
-    const last = converge(parent, state, MIB)
-    expect(last.stats.start).toBeGreaterThan(0)
-    expect(last.calls).toBeLessThanOrEqual(4)
-    expect(requestIds(last.result)).toEqual(oracle(parent))
+    const runs = [timed(parent, state, 5)]
+    // Two of the reads of a later call are the windows that validate its entry.
+    while (!runs.at(-1)!.stats.complete && runs.length < 10) runs.push(timed(parent, state, 7))
+    expect(runs.length).toBeGreaterThan(2)
+    expect(runs.slice(0, -1).every((run) => run.stats.timedOut && run.stats.written)).toBe(true)
+    expect(runs.slice(1).map((run) => run.stats.start)).toEqual(runs.slice(0, -1).map((run) => run.stats.committedEnd))
+    expect(requestIds(runs.at(-1)!.result)).toEqual(oracle(parent))
+    const total = runs.reduce((sum, run) => sum + run.bytes, 0)
+    expect(total).toBeLessThan(statSync(parent).size + runs.length * (WINDOWS + 1100))
   })
 
-  it('a call that ends late does not take back the progress of the others', () => {
+  it('an older position saved last does not replace a newer one', () => {
     const { parent, state } = sandbox()
     parentOf(parent)
-    let started = false
-    const late = bounded(parent, state, MIB, () => { if (!started) { started = true; converge(parent, state, MIB) } })
-    expect(late.stats).toMatchObject({ complete: false, written: false })
-    expect(bounded(parent, state, MIB).stats).toMatchObject({ hit: true, complete: true, start: statSync(parent).size })
+    // The other call runs whole between the moment this one decides to save and the moment it does.
+    const files = { ...cacheFiles, writeAtomic(file: string, text: string) { unlimited(parent, state); cacheFiles.writeAtomic(file, text) } }
+    expect(timed(parent, state, 3, { files }).stats).toMatchObject({ complete: false, timedOut: true })
+    expect(unlimited(parent, state).stats).toMatchObject({ hit: true, complete: true, start: statSync(parent).size })
+    expect(readdirSync(state).length).toBeLessThanOrEqual(2)
   })
 
-  it('a partial answer holds the first fallbacks of the full one, never another', () => {
+  it('an entry replaced by a newer one while it is looked for is followed to the newer one', () => {
     const { parent, state } = sandbox()
     parentOf(parent)
-    const partial = requestIds(bounded(parent, state, MIB).result)
-    expect(partial.length).toBeGreaterThan(0)
-    expect(partial).toEqual(oracle(parent).slice(0, partial.length))
-    expect(partial.length).toBeLessThan(oracle(parent).length)
+    timed(parent, state, 5)
+    let raced = false
+    const files = { ...cacheFiles, read(file: string, limit: number) {
+      if (!raced) { raced = true; unlimited(parent, state) }
+      return (cacheFiles as unknown as { read: (file: string, limit: number) => string }).read(file, limit)
+    } }
+    expect(timed(parent, state, Infinity, { files }).stats).toMatchObject({ hit: true, start: statSync(parent).size })
   })
 })
 
-describe('the share of one call', () => {
-  it('lets a call get past a line longer than it', () => {
+describe('the number of saved positions', () => {
+  it('stays at one per transcript, however often the transcript grows and however often a call is cut', () => {
     const { parent, state } = sandbox()
-    writeFileSync(parent, toolResult(3 * MIB) + structured(1) + toolResult(2 * MIB) + structured(2))
-    const last = converge(parent, state, MIB)
-    expect(requestIds(last.result)).toEqual(['req-1', 'req-2'])
+    writeFileSync(parent, '')
+    let saved = 0
+    // A cut call: the two windows that validate the position, then one chunk of the 580 KB added.
+    for (let call = 0; call < 30; call++) {
+      appendFileSync(parent, Array.from({ length: 200 }, () => toolResult(2900)).join(''))
+      if (timed(parent, state, call % 3 ? Infinity : 3).stats.written) saved++
+      expect(readdirSync(state), `call ${call}`).toHaveLength(1)
+    }
+    expect(saved).toBe(30)
   })
 
-  it('holds when nothing can be stored', () => {
+  it('returns to one after calls that saved late', () => {
+    const { parent, state } = sandbox()
+    parentOf(parent)
+    // Four calls that each read a little further all save after a complete one.
+    const late = (reads: number): Files => ({ ...cacheFiles, writeAtomic(file, text) {
+      if (reads < 5) timed(parent, state, reads + 1, { files: late(reads + 1) })
+      else unlimited(parent, state)
+      cacheFiles.writeAtomic(file, text)
+    } })
+    timed(parent, state, 2, { files: late(2) })
+    expect(readdirSync(state).length).toBeLessThanOrEqual(5)
+    appendFileSync(parent, toolResult(100))
+    unlimited(parent, state)
+    expect(readdirSync(state)).toHaveLength(1)
+  })
+
+  it('drops the positions of other transcripts after 14 days', () => {
+    const { root, parent, state } = sandbox()
+    writeFileSync(parent, toolResult(100))
+    unlimited(parent, state)
+    const [old] = readdirSync(state)
+    const other = join(root, 'other.jsonl')
+    writeFileSync(other, toolResult(100))
+    timed(other, state, Infinity, { now: () => Date.now() + 15 * 24 * 60 * 60 * 1000 })
+    expect(readdirSync(state)).toHaveLength(1)
+    expect(readdirSync(state)).not.toContain(old)
+  })
+})
+
+describe('the time limit of one call', () => {
+  it('holds when nothing can be saved', () => {
     const { parent, root } = sandbox()
     parentOf(parent)
     const state = join(root, 'not-a-directory')
     writeFileSync(state, '')
-    for (let call = 0; call < 2; call++) expect(bounded(parent, state, MIB).bytes).toBeLessThanOrEqual(MIB + CHUNK)
+    for (let call = 0; call < 2; call++) {
+      const run = timed(parent, state, 4)
+      expect(run.stats).toMatchObject({ start: 0, complete: false, timedOut: true, written: false })
+      expect(run.bytes).toBe(4 * CHUNK)
+    }
   })
 
   it('holds when a read fails and the plain scan answers', () => {
     const { parent, state } = sandbox()
     parentOf(parent)
     let failed = false
-    const run = bounded(parent, state, MIB, () => { if (!failed) { failed = true; throw new Error('EIO') } })
-    expect(run.stats).toMatchObject({ readError: true, written: false })
-    expect(run.bytes).toBeLessThanOrEqual(MIB + 2 * CHUNK)
-    expect(run.result.unknown).toBe(false)
+    const run = timed(parent, state, 4, { onRead: () => { if (!failed) { failed = true; throw new Error('EIO') } } })
+    expect(run.stats).toMatchObject({ readError: true, complete: false, timedOut: true, written: false })
+    expect(run.bytes).toBe(4 * CHUNK)
   })
+})
+
+it('a malformed record costs that record, never the saved position', () => {
+  const { parent, state } = sandbox()
+  const bad = [[null], { find: 1 }, [null, { type: 'fallback' }]].map((content, i) => text({ type: 'assistant', note: 'fallback', message: { id: `bad${i}`, model: from, content } })).join('')
+  writeFileSync(parent, toolResult(10) + bad + structured(1))
+  const run = unlimited(parent, state)
+  expect(run.stats).toMatchObject({ complete: true, written: true, start: 0 })
+  expect(requestIds(run.result)).toEqual(['req-1'])
+  expect(unlimited(parent, state)).toMatchObject({ bytes: Math.min(WINDOWS, 2 * statSync(parent).size), stats: { hit: true, written: false } })
 })

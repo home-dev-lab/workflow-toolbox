@@ -61,7 +61,6 @@ const fallbackEvent = (record, message, change, time, position) => ({ from: chan
 // Adjacent descriptions of one transition can have different requestIds. The
 // structured record wins; distinct transitions without ids are not collapsed.
 function recordFallback(state, record, message, change, time, position) {
-  if (state.closed) return
   const previous = state.fallbacks.at(-1)
   if (describesPrevious(state, previous, change)) {
     if (change.structured) Object.assign(previous, { time, category: record.apiRefusalCategory ?? null, requestId: record.requestId ?? null, source: 'system' })
@@ -114,10 +113,12 @@ export function createModelTracker(requested = null, env = process.env, snapshot
 export const TARGET_NEEDLE = 'fallback'
 
 // The two record types observeRecord() reads. Any other line changes nothing in the tracker, so it is
-// refused on its raw bytes: decoding and parsing are what a large transcript costs.
+// refused on its raw bytes: decoding and parsing are what a large transcript costs. JSON can also spell a
+// letter of the key or the value as \u and four digits, so a line that holds any such escape is parsed.
 const TYPE_KEY = Buffer.from('"type"')
 // Keyed by the first letter of the value, so most values are ruled out by one byte.
 const READ_TYPES = new Map(['"assistant"', '"system"'].map((value) => [value.charCodeAt(1), Buffer.from(value)]))
+const ESCAPE = Buffer.from('\\u')
 const COLON = 58
 const isSpace = (byte) => byte === 32 || byte === 9 || byte === 13
 const afterSpaces = (bytes, at) => { while (isSpace(bytes[at])) at++; return at }
@@ -131,20 +132,21 @@ function namesReadType(bytes, afterKey) {
 }
 
 export function mayHoldReadRecord(bytes) {
+  if (bytes.indexOf(ESCAPE) >= 0) return true
   for (let at = bytes.indexOf(TYPE_KEY); at >= 0; at = bytes.indexOf(TYPE_KEY, at + TYPE_KEY.length)) if (namesReadType(bytes, at + TYPE_KEY.length)) return true
   return false
 }
-export const RECORD_NEEDLE = '"type"'
 
 export const observeLine = (tracker) => (line) => {
   try { tracker.observe(JSON.parse(line)) } catch { /* corrupt lines do not mask good observations */ }
 }
 
-// onEnd receives whether the transcript was read to its end; it is not called when a read fails.
-export function analyseTranscript(file, { requested = null, env = process.env, targetsOnly = false, chunkSize, io, maxBytes, onEnd } = {}) {
+// expired() is asked before each chunk. onEnd receives true when the transcript was read to its end, false
+// when expired() stopped it; it is not called when a read fails.
+export function analyseTranscript(file, { requested = null, env = process.env, targetsOnly = false, chunkSize, io, expired, onEnd } = {}) {
   const tracker = createModelTracker(requested, env)
   try {
-    const complete = scanFile(file, targetsOnly ? TARGET_NEEDLE : RECORD_NEEDLE, { io, chunkSize, maxBytes, accept: mayHoldReadRecord, onLine: observeLine(tracker) })
+    const complete = scanFile(file, targetsOnly ? TARGET_NEEDLE : null, { io, chunkSize, expired, accept: mayHoldReadRecord, onLine: observeLine(tracker) })
     onEnd?.(complete)
   } catch { tracker.markUnknown() }
   return tracker.result()
@@ -176,11 +178,6 @@ function targetWarning(result, run, fallbacks) {
 }
 
 const warningLine = (name, time, text) => `WARN model-fallback: ${name} ${text} at ${time}`
-
-// The warnings of modelWarnings() that depend on the session's own fallbacks, and only those.
-export function sessionTargetWarnings(result, { name, fallbacks }) {
-  return result.runs.flatMap((run) => { const text = targetWarning(result, run, fallbacks); return text ? [warningLine(name, run.time, text)] : [] })
-}
 
 // Each part below gives [time, text] pairs, in the order they are said.
 function initialChange({ initialModel, runs, fallbacks }) {

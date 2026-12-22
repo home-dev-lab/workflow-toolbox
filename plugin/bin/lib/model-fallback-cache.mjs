@@ -1,44 +1,38 @@
-// Incremental analysis of a transcript: the fallback targets of a parent session (cachedTargets) and
-// the served models of one agent (cachedTranscript). The cache decides how many bytes are read to
-// reach the answer a full scan would give.
+// Incremental analysis of a parent transcript: the fallbacks analyseTranscript(file, { targetsOnly: true })
+// finds, reading only what was added since the last call.
 //
-// A parent can be many gigabytes, and no single hook call can read that. One call therefore scans at
-// most maxBytes and stores how far it got; the next call continues there. Until a call reaches the end
-// (stats.complete), the answer is that of the transcript's beginning, not the full scan's: a later record
-// can add a fallback or change the time of the last one. A caller must not warn from it.
+// A parent can be many gigabytes, and no single hook call can read that. A call that runs out of time
+// (expired()) saves how far it got, and the next one continues there. stats.complete tells the two apart:
+// only a complete read gives the answer of a full scan. A caller must not warn from any other, because a
+// later record can add a fallback or change the time of the last one.
 //
-// One entry per transcript: the tracker snapshot after every complete line before `offset`, plus the
-// file identity (dev, ino), two hashes (the first WINDOW bytes, and the WINDOW bytes before `offset`),
-// and the hash of the serialized snapshot. A call validates the entry against the current file, scans only [offset, size), and
-// writes a whole new entry atomically. Anything that does not validate is a miss: a full scan from 0.
+// One entry: the tracker snapshot after every complete line before `offset`, the file identity (path, dev,
+// ino), two hashes (the first WINDOW bytes, and the WINDOW bytes before `offset`), and the hash of the
+// serialized snapshot. A call validates it against the current file and scans only [offset, size).
+// Anything that does not validate is a miss: a scan from 0.
 //
-// Two calls that save at the same moment can leave the smaller progress of the two: the check for a newer
-// entry and the replacement are two steps. Each entry is a whole snapshot with its own offset, so this
-// costs a repeated read, never a skipped line or another answer.
+// Several calls can run at once. An entry file is named by its file identity and its offset, is never
+// changed, and the reader takes the valid one with the highest offset. So a call that saves an older
+// position late adds a file nobody chooses: it cannot replace a newer one, and no lock is needed.
 //
 // Residual, by design: an in-place rewrite that keeps the inode and the size (or grows the file) and
-// changes only bytes strictly between the two hash windows is not detected: the cache assumes a transcript is only ever appended to.
+// changes only bytes strictly between the two hash windows is not detected: the cache assumes a transcript
+// is only ever appended to.
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
-import { RECORD_NEEDLE, TARGET_NEEDLE, analyseTranscript, createModelTracker, mayHoldReadRecord, observeLine } from './model-fallback-core.mjs'
+import { TARGET_NEEDLE, analyseTranscript, createModelTracker, mayHoldReadRecord, observeLine } from './model-fallback-core.mjs'
 import { WINDOW, scanRange } from './model-fallback-scan.mjs'
 import { cacheFiles, defaultCacheBase, readModuleSources, transcriptIo } from './host/model-fallback-cache-files.mjs'
 import { pluginName, resolvePluginDataDir } from './plugin-data-dir.mjs'
 
 const MAX_ENTRY_BYTES = 4 * 1024 * 1024
-// What an entry holds beside its snapshot: hashes, numbers and a path.
-const IDENTITY_BYTES = 64 * 1024
 const PRUNE_AGE_MS = 14 * 24 * 60 * 60 * 1000
 const EMPTY = Buffer.alloc(0)
-// Most bytes one hook call scans, and the least its parent scan keeps when the agent used most of it.
-export const CALL_BYTES = 128 * 1024 * 1024
-export const MIN_PARENT_BYTES = 16 * 1024 * 1024
-// A smaller agent transcript is rescanned whole: cheaper than one more entry file per agent.
-export const MIN_CACHED_AGENT_BYTES = 8 * 1024 * 1024
-// The hook reads only the fallbacks of a parent, so its snapshot is made to fit whatever it holds. Every
-// run of an agent is part of its answer: an agent snapshot that does not fit is not stored.
-const TARGETS = { suffix: '', needle: TARGET_NEEDLE, targetsOnly: true, limits: { events: 4096, bytes: MAX_ENTRY_BYTES - IDENTITY_BYTES }, minBytes: 0 }
-const RECORDS = { suffix: '\0records', needle: RECORD_NEEDLE, targetsOnly: false, limits: {}, minBytes: MIN_CACHED_AGENT_BYTES }
+// The hook reads only the fallbacks of a parent, so the event lists it does not use are kept short.
+const SNAPSHOT_LIMITS = { events: 4096 }
+const OFFSET_DIGITS = 16
+// How often the entries are listed again when one disappears because a newer one replaced it.
+const LOOKUPS = 3
 // Sibling module names, resolved against this module's URL.
 const LOGIC = ['model-fallback-core.mjs', 'model-fallback-state.mjs', 'model-fallback-scan.mjs', 'model-fallback-cache.mjs']
 
@@ -60,7 +54,14 @@ export function cacheDirectory(env = process.env) {
   return join(resolvePluginDataDir({ env, fallback: defaultCacheBase(env), pluginName: pluginName() }).dir, 'fallback-cache')
 }
 
-export const entryPathFor = (dir, file, suffix = '') => join(dir, `${sha256(resolve(file) + suffix)}.json`)
+const entryPrefix = (file, stat, version) => `${sha256([version, resolve(file), stat.dev, stat.ino].join('\0'))}-`
+const entryName = (prefix, offset) => `${prefix}${String(offset).padStart(OFFSET_DIGITS, '0')}.json`
+
+// The entries of one transcript as [name, offset], the highest offset first.
+function entryNames({ files, dir }, prefix) {
+  return files.names(dir).filter((name) => name.startsWith(prefix) && name.endsWith('.json'))
+    .map((name) => [name, Number(name.slice(prefix.length, -'.json'.length))]).sort((a, b) => b[1] - a[1])
+}
 
 function readExact(io, fd, position, length) {
   const buffer = Buffer.alloc(length)
@@ -85,32 +86,51 @@ const entryApplies = (entry, file, stat, version) => isRecord(entry) && isRecord
 // The offset must sit just after a newline; the window ending there is already in memory.
 const endsLine = (recent) => recent[recent.length - 1] === 10
 
-function miss(context, dir) {
-  try { context.files.prune(dir, PRUNE_AGE_MS, context.now()) } catch { /* pruning is housekeeping */ }
-  return { hit: false, offset: 0, head: EMPTY, recent: EMPTY, headHash: null, tracker: createModelTracker(context.requested, context.env) }
+function miss({ files, dir, now, env }) {
+  try { files.prune(dir, PRUNE_AGE_MS, now()) } catch { /* pruning is housekeeping */ }
+  return { hit: false, offset: 0, head: EMPTY, recent: EMPTY, headHash: null, tracker: createModelTracker(null, env) }
 }
 
-// The stored entry when it was written for this file by this code, else null.
-function storedEntry(file, stat, context) {
+// The stored entry when the file still holds the bytes it was written from, else null.
+function resume(entry, file, fd, stat, { io, env, version }) {
+  if (!entryApplies(entry, file, stat, version)) return null
+  const head = readExact(io, fd, 0, Math.min(WINDOW, entry.offset))
+  const recent = readExact(io, fd, Math.max(0, entry.offset - WINDOW), Math.min(WINDOW, entry.offset))
+  if (sha256(head) !== entry.headHash || sha256(recent) !== entry.tailHash || !endsLine(recent)) return null
+  return { hit: true, offset: entry.offset, head, recent, headHash: entry.headHash, tracker: createModelTracker(null, env, entry.snapshot) }
+}
+
+// prior: what the entry gives, or null when it cannot be used. gone: another call has removed it.
+function tryEntry(name, file, fd, stat, context) {
   try {
     // An entry file larger than any entry this code writes is not read, let alone parsed.
-    const entry = JSON.parse(context.files.read(context.entryPath, MAX_ENTRY_BYTES))
-    return entryApplies(entry, file, stat, context.version) ? entry : null
-  } catch { return null }
+    return { prior: resume(JSON.parse(context.files.read(join(context.dir, name), MAX_ENTRY_BYTES)), file, fd, stat, context) }
+  } catch (error) { return { prior: null, gone: error?.code === 'ENOENT' } }
 }
 
-// The same, when the file still holds the bytes the entry was written from.
-function validEntry(entry, fd, context) {
-  if (!entry) return null
+// The size is measured after the entries are listed: an append-only file has then reached every listed offset.
+function lookUp(file, fd, context) {
+  const names = entryNames(context, entryPrefix(file, context.io.fstat(fd), context.version))
+  const stat = context.io.fstat(fd)
+  let gone = false
+  for (const [name, offset] of names) if (offset <= stat.size) {
+    const tried = tryEntry(name, file, fd, stat, context)
+    if (tried.prior) return { stat, prior: tried.prior }
+    gone ||= Boolean(tried.gone)
+  }
+  return { stat, prior: null, gone }
+}
+
+function newestEntry(file, fd, context) {
   try {
-    const head = readExact(context.io, fd, 0, Math.min(WINDOW, entry.offset))
-    const recent = readExact(context.io, fd, Math.max(0, entry.offset - WINDOW), Math.min(WINDOW, entry.offset))
-    if (sha256(head) !== entry.headHash || sha256(recent) !== entry.tailHash || !endsLine(recent)) return null
-    return { hit: true, offset: entry.offset, head, recent, headHash: entry.headHash, tracker: createModelTracker(context.requested, context.env, entry.snapshot) }
-  } catch { return null }
+    for (let lookup = 1; lookup <= LOOKUPS; lookup++) {
+      const found = lookUp(file, fd, context)
+      if (found.prior) return found
+      if (!found.gone) break
+    }
+  } catch { /* no directory yet, or one that cannot be listed */ }
+  return { stat: context.io.fstat(fd), prior: miss(context) }
 }
-
-const loadEntry = (file, fd, stat, context) => validEntry(storedEntry(file, stat, context), fd, context) ?? miss(context, context.dir)
 
 // Hashes come only from bytes this call already read: the validation windows and the scanned range.
 function headHash(prior, scan) {
@@ -118,11 +138,11 @@ function headHash(prior, scan) {
   return sha256(Buffer.concat([prior.head, scan.head]).subarray(0, Math.min(WINDOW, scan.committedEnd)))
 }
 
-// Calls that started together scan the same slice: the one that ends last must not take back progress.
-// The size is read again, because the other call may have stored lines added since this one measured it.
-function overtaken(file, fd, scan, context) {
-  const entry = storedEntry(file, context.io.fstat(fd), context)
-  return entry !== null && entry.offset > scan.committedEnd && validEntry(entry, fd, context) !== null
+// Only entries behind the one just written are removed: a newer one is another call's progress.
+function removeOlder(prefix, offset, context) {
+  try {
+    for (const [name, older] of entryNames(context, prefix)) if (older < offset) context.files.remove(join(context.dir, name))
+  } catch { /* left for the next call, or for pruning */ }
 }
 
 function saveEntry(file, stat, prior, scan, committed, context) {
@@ -131,47 +151,45 @@ function saveEntry(file, stat, prior, scan, committed, context) {
   // An entry that does not fit leaves the previous one in place: the next call continues from that.
   if (Buffer.byteLength(text) > MAX_ENTRY_BYTES) return false
   try {
-    context.files.writeAtomic(context.entryPath, text)
+    const prefix = entryPrefix(file, stat, context.version)
+    context.files.writeAtomic(join(context.dir, entryName(prefix, scan.committedEnd)), text)
+    removeOlder(prefix, scan.committedEnd, context)
     return true
   } catch { return false }
 }
 
-function scanFrom(fd, prior, stat, context) {
-  return scanRange({ io: context.io, fd, needle: context.mode.needle, accept: mayHoldReadRecord, start: prior.offset, end: stat.size, softEnd: prior.offset + context.maxBytes, chunkSize: context.chunkSize, onLine: observeLine(prior.tracker), recent: prior.recent })
-}
-
 function analyseOpen(file, fd, context) {
-  const stat = context.io.fstat(fd)
-  if (stat.size < context.mode.minBytes) return plainScan(file, context, { hit: false, start: 0, end: stat.size })
-  const prior = loadEntry(file, fd, stat, context)
+  const { stat, prior } = newestEntry(file, fd, context)
+  const { io, chunkSize, expired } = context
   let scan
-  try { scan = scanFrom(fd, prior, stat, context) } catch {
+  try {
+    scan = scanRange({ io, fd, needle: TARGET_NEEDLE, accept: mayHoldReadRecord, start: prior.offset, end: stat.size, chunkSize, onLine: observeLine(prior.tracker), recent: prior.recent, expired })
+  } catch {
     // A transcript read failure: the plain full scan answers (unknown only if it fails too); no entry.
     return plainScan(file, context, { hit: prior.hit, start: prior.offset, readError: true })
   }
   // The file ended before the size this call measured (truncated meanwhile): nothing cached is trusted.
   if (scan.ended) return plainScan(file, context, { hit: prior.hit, start: prior.offset, shortRead: true })
-  return finish(file, fd, stat, prior, scan, context)
+  return finish(file, stat, prior, scan, context)
 }
 
-function finish(file, fd, stat, prior, scan, context) {
+function finish(file, stat, prior, scan, context) {
   const complete = scan.end >= stat.size
-  const snapshot = prior.tracker.snapshot(context.mode.limits)
-  const committed = JSON.stringify(snapshot)
+  const committed = JSON.stringify(prior.tracker.snapshot(SNAPSHOT_LIMITS))
   // The unterminated last line belongs to this call's answer only: the entry was serialized before it is
-  // observed. A line cut by the byte bound is not a last line: the next call reads it whole.
+  // observed. A line cut because time ran out is not a last line: the next call reads it whole.
   if (complete && scan.tail !== null) observeLine(prior.tracker)(scan.tail)
-  const moved = scan.committedEnd !== prior.offset && !overtaken(file, fd, scan, context)
-  const written = moved && saveEntry(file, stat, prior, scan, committed, context)
-  const stats = { hit: prior.hit, start: prior.offset, end: scan.end, committedEnd: scan.committedEnd, complete, written, kept: !moved || written, closed: snapshot.closed }
+  const written = scan.committedEnd !== prior.offset && saveEntry(file, stat, prior, scan, committed, context)
+  const stats = { hit: prior.hit, start: prior.offset, end: scan.end, committedEnd: scan.committedEnd, complete, timedOut: !complete, written }
   return { result: prior.tracker.result(), stats }
 }
 
-// The answer without the cache, under the same byte bound; it keeps no progress. complete stays false when a read fails.
-function plainScan(file, { mode, requested, env, io, chunkSize, maxBytes }, stats) {
-  let complete = false
-  const result = analyseTranscript(file, { targetsOnly: mode.targetsOnly, requested, env, io, chunkSize, maxBytes, onEnd: (ended) => { complete = ended } })
-  return { result, stats: { ...stats, complete, written: false } }
+// The answer without the cache, under the same time limit; it saves no position. After a read failure both
+// complete and timedOut stay false: the transcript was not read, and not for want of time.
+function plainScan(file, { env, io, chunkSize, expired }, stats) {
+  let ended = null
+  const result = analyseTranscript(file, { targetsOnly: true, env, io, chunkSize, expired, onEnd: (value) => { ended = value } })
+  return { result, stats: { ...stats, complete: ended === true, timedOut: ended === false, written: false } }
 }
 
 function analyseWithEntry(file, context) {
@@ -182,34 +200,22 @@ function analyseWithEntry(file, context) {
   } finally { context.io.close(fd) }
 }
 
-function scanOptions(mode, options) {
-  const { requested = null, env = process.env, io = transcriptIo, chunkSize, maxBytes = Infinity } = options
-  return { mode, requested, env, io, chunkSize, maxBytes }
-}
-
-function createContext(file, scan, options) {
-  const dir = options.stateDir ?? cacheDirectory(scan.env)
-  const { version = entryVersion(), files = cacheFiles, now = Date.now } = options
-  return { ...scan, dir, entryPath: entryPathFor(dir, file, scan.mode.suffix), version, files, now }
-}
-
-function cached(file, mode, options) {
-  const scan = scanOptions(mode, options)
-  let outcome
-  try { outcome = analyseWithEntry(file, createContext(file, scan, options)) } catch {
-    outcome = plainScan(file, scan, { hit: false, fallback: true })
-  }
-  try { options.onStats?.({ ...outcome.stats, fallbacks: outcome.result.fallbacks.length }) } catch { /* a reporting callback never changes the answer */ }
-  return outcome.result
+function analyseCached(file, scan, options) {
+  try {
+    const { stateDir: dir = cacheDirectory(scan.env), version = entryVersion(), files = cacheFiles, now = Date.now } = options
+    return analyseWithEntry(file, { ...scan, dir, version, files, now })
+  } catch { return plainScan(file, scan, { hit: false, fallback: true }) }
 }
 
 /**
- * The fallbacks analyseTranscript(file, { targetsOnly: true, env }) finds, reading only what changed
- * since the last call when a valid entry exists, and at most about maxBytes. Any cache-layer failure
- * falls back to that plain scan, under the same bound.
- * options: stateDir, env, io (transcript reads), files (entry files), version, now, chunkSize, maxBytes, onStats.
+ * The fallbacks analyseTranscript(file, { targetsOnly: true, env }) finds, reading only what changed since
+ * the last call when a valid entry exists. Any cache-layer failure falls back to that plain scan.
+ * options: stateDir, env, io (transcript reads), files (entry files), version, now, chunkSize, onStats, and
+ * expired(): true once the caller's time is up. onStats receives complete (read to the end) and timedOut.
  */
-export const cachedTargets = (file, options = {}) => cached(file, TARGETS, { maxBytes: CALL_BYTES, ...options })
-
-/** Same result as analyseTranscript(file, { requested, env }); an agent that stops again costs only its new lines. */
-export const cachedTranscript = (file, options = {}) => cached(file, RECORDS, options)
+export function cachedTargets(file, options = {}) {
+  const { env = process.env, io = transcriptIo, chunkSize, expired, onStats } = options
+  const { result, stats } = analyseCached(file, { env, io, chunkSize, expired }, options)
+  try { onStats?.({ ...stats, fallbacks: result.fallbacks.length }) } catch { /* a reporting callback never changes the answer */ }
+  return result
+}

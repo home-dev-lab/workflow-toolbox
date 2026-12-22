@@ -1,6 +1,6 @@
 // Integration: concurrent OS processes and atomic cache publication are the purpose of this case.
 import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -55,8 +55,10 @@ it('I5 concurrent instances on a growing parent answer consistently and leave a 
     }
     expect(stats.some((entry) => entry.hit)).toBe(true)
     const runtime = privateRuntime(root)
-    const cache = runtime.load(fileURLToPath(new URL('../../../../plugin/bin/lib/model-fallback-cache.mjs', import.meta.url))) as { entryPathFor: (dir: string, file: string) => string; cachedTargets: (file: string, options: object) => object }
-    JSON.parse(readFileSync(cache.entryPathFor(env.WT_MODEL_FALLBACK_CACHE_DIR, file), 'utf8'))
+    const cache = runtime.load(fileURLToPath(new URL('../../../../plugin/bin/lib/model-fallback-cache.mjs', import.meta.url))) as { cachedTargets: (file: string, options: object) => object }
+    const names = readdirSync(env.WT_MODEL_FALLBACK_CACHE_DIR)
+    expect(names.length).toBeGreaterThan(0)
+    for (const name of names) JSON.parse(readFileSync(join(env.WT_MODEL_FALLBACK_CACHE_DIR, name), 'utf8'))
     const expected = reference(runtime, file)
     expect(cache.cachedTargets(file, { stateDir: env.WT_MODEL_FALLBACK_CACHE_DIR })).toEqual(expected)
     expect(expected.fallbacks).toHaveLength(23)
