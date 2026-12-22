@@ -14,6 +14,12 @@ const instant = 1_797_120_000_000
 const roots = new Set<string>()
 const repository = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/[\\/]$/, '')
 
+/** Register an existing caller-owned temporary directory for in-process CLI fixtures. */
+export function allowPrivateRoot(root: string) {
+  roots.add(root)
+  roots.add(fs.realpathSync(root))
+}
+
 export function mkdtempSync(prefix: string) {
   const root = fs.mkdtempSync(prefix)
   roots.add(root)

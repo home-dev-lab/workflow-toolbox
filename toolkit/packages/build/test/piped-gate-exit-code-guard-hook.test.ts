@@ -1,10 +1,9 @@
-import * as fs from 'node:fs'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { moduleSandbox } from './helpers/entry-module-sandbox.js'
+import { allowPrivateRoot, runPrivateCli } from './helpers/private-fs-cli.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-piped-gate-exit-code-guard-hook.mjs')
@@ -12,15 +11,11 @@ const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
 function run(command: unknown, fields = {}) {
   const journalDir = mkdtempSync(join(tmpdir(), 'wt-piped-gate-journal-'))
+  allowPrivateRoot(journalDir)
   try {
     const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 'session-test-123', tool_input: { command }, ...fields }
-    let stdout = '', stderr = ''
-    const process = { env: { CLAUDE_CONFIG_DIR: journalDir, WT_GUARD_JOURNAL_DIR: journalDir, WT_GUARD_JOURNAL_TEST_ORIGIN: '1' },
-      cwd: () => journalDir, exitCode: 0, stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } } }
-    const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => file === 0 ? JSON.stringify(input) : fs.readFileSync(file, encoding),
-      writeSync: (fd: number, text: string) => { if (fd === 1) stdout += text; else stderr += text; return Buffer.byteLength(text) } }
-    moduleSandbox(HOOK, { process, modules: { 'node:fs': adapter, 'node:os': { homedir: () => journalDir, tmpdir } } })
-    const result = { stdout, stderr, status: process.exitCode }
+    const env = { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir, WT_GUARD_JOURNAL_DIR: journalDir, WT_GUARD_JOURNAL_TEST_ORIGIN: '1' }
+    const result = runPrivateCli('node', [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env })
     const entries = readdirSync(journalDir)
       .filter((file) => file.endsWith('.ndjson'))
       .flatMap((file) => readFileSync(join(journalDir, file), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)))
@@ -29,6 +24,7 @@ function run(command: unknown, fields = {}) {
     rmSync(journalDir, { recursive: true, force: true })
   }
 }
+
 
 it.each([
   { hook_event_name: 'PostToolUse' }, { tool_name: 'Read' },

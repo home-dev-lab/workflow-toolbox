@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
-import { execPrivateCli, privateRuntime, runPrivateCli } from './private-fs-cli.js'
+import { allowPrivateRoot, execPrivateCli, privateRuntime, runPrivateCli } from './private-fs-cli.js'
 import { withoutRealDeps } from './no-real-deps.js'
 
 const entry = fileURLToPath(new URL('../../../../../plugin/bin/wt-memory-index-check.mjs', import.meta.url))
@@ -36,6 +36,18 @@ it('keeps the import entry condition inactive unless argv names the hook', () =>
 it('rejects a transport other than the explicit node/utf8 contract', () => {
   expect(() => runPrivateCli('shell', [entry], { encoding: 'utf8' })).toThrow('expected node entry with utf8 output')
   expect(() => runPrivateCli('node', [entry])).toThrow('expected node entry with utf8 output')
+})
+
+it('admits caller-owned temporary roots for CLI data reads', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wt-private-admit-'))
+  try {
+    writeFileSync(join(root, 'fact.md'), 'Fact.\n')
+    writeFileSync(join(root, 'MEMORY.md'), '- [Fact](fact.md)\n')
+    allowPrivateRoot(root)
+    const result = runPrivateCli('node', [entry, '--store', root, '--json'], { encoding: 'utf8' })
+    expect(result.status).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({ hasIndex: true, reachableFiches: 1 })
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 it.each([undefined, '', 'explicit-home'])('HOME uses the private fallback for %j', (home) => {
