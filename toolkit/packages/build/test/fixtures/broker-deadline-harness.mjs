@@ -6,9 +6,10 @@ import { readLaneQueue } from '../../../../../plugin/bin/lib/host/lane-suite-que
 
 const worker = process.env.WT_LANE_DEADLINE_MODULE ?? new URL('../../../../../plugin/bin/lib/host/lane-deadline-worker.mjs', import.meta.url)
 const { createLaneDeadline } = await import(worker)
+export const WALL_START = 1_700_000_000_000
 
 function configureHarnessTimers(t, options) {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100_000 })
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: WALL_START })
   if (options.withoutOwnerPoll) {
     const interval = globalThis.setInterval
     t.mock.method(globalThis, 'setInterval', (callback, ms, ...args) => interval(callback, ms === 100 ? 1_000_000_000 : ms, ...args))
@@ -26,12 +27,12 @@ export function harness(t, options = {}) {
   const current = () => store ? store.current() : state
   const terminal = [], journal = []
   const opts = { dir: root, log, timeout: 2, decisionGrace: 1, maxExtensions: 0, idleWindow: 0.5, idleTimeout: 0, ...options }
-  const modules = { argvSummary: () => 'stub', latestWorktreeWrite: () => ({ status: 'known', at: 100_000 }), readLogTail: () => '', processEvidenceStatus: () => 'live', hostAdapter: { readProcessSnapshot: () => ({ processes: [{ pid: 4, ppid: 2, cpuTicks: 0 }, { pid: 6, ppid: 2, cpuTicks: 0, startIdentity: 123, pidNamespace: 'fixture' }] }) } }
-  const monotonicNow = () => 100_000 + elapsed
+  const modules = { argvSummary: () => 'stub', latestWorktreeWrite: () => ({ status: 'known', at: WALL_START }), readLogTail: () => '', processEvidenceStatus: () => 'live', hostAdapter: { readProcessSnapshot: () => ({ processes: [{ pid: 4, ppid: 2, cpuTicks: 0 }, { pid: 6, ppid: 2, cpuTicks: 0, startIdentity: 123, pidNamespace: 'fixture' }] }) } }
+  const monotonicNow = () => 100 + (options.monotonic ? elapsed : Date.now() - WALL_START)
   let elapsed = 0, deadline, authorize = options.authorizeTimeout
-  t.mock.method(performance, 'now', options.monotonic ? monotonicNow : () => Date.now())
+  t.mock.method(performance, 'now', monotonicNow)
   t.after(() => { deadline?.clear(); t.mock.timers.reset(); t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(scratch, { recursive: true, force: true }) })
-  deadline = createLaneDeadline({ opts, runId: '1-1', args: [], child: options.child ?? { pid: 4 }, childPid: 4, workerPid: 2, launchedAtMs: 100_000, monotonicNow: options.monotonic ? monotonicNow : () => Date.now(), transitionBoundMs: 0, decisionFile, suiteLockRoot: lock, modules, supervisorFiles: [root],
+  deadline = createLaneDeadline({ opts, runId: '1-1', args: [], child: options.child ?? { pid: 4 }, childPid: 4, workerPid: 2, launchedAtMs: WALL_START, monotonicNow, transitionBoundMs: 0, decisionFile, suiteLockRoot: lock, modules, supervisorFiles: [root],
     ...(options.child ? {} : { authorizeTimeout: async () => authorize ? authorize() : { terminate: (await readLaneQueue({ runId: '1-1', monotonicNow, readSuiteQueue: async () => typeof evidence === 'function' ? evidence() : evidence }))?.status !== 'queued' },
       readSuiteQueue: async () => { if (evidence instanceof Error) throw evidence; return typeof evidence === 'function' ? evidence() : evidence } }),
     current: () => { if (readFailure) throw readFailure; return current() }, writeState: (extra) => { if (failure) failure(extra); if (store) store.writeState(extra); else state = { ...state, ...extra } }, journal: (event) => journal.push(event), cleanupBrief: () => opts.cleanupHandler?.(), endGroup: (...args) => opts.terminalHandler ? opts.terminalHandler(...args) : terminal.push(args), appendLine: (line) => { fs.appendFileSync(log, `${line}\n`); return true } })

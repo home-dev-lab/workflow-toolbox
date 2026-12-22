@@ -288,10 +288,11 @@ function registerExecutorSandboxCases() {
   it('filters the SDK query environment even when the worker itself was launched with the full owner environment', () => {
     const f = fixture(); const report = join(f.worktree, '.lane', 'tdd-report.worker-env.md'); const brief = join(f.root, 'brief.md'); const log = join(laneHostDir(f.worktree), 'worker-env.log'); const receipt = join(f.root, 'receipt.json')
     writeFileSync(brief, `Write the report to \`${report}\`.\n`); mkdirSync(laneHostDir(f.worktree), { recursive: true })
-    const result = spawnSync(process.execPath, [f.cli, '--worker', '--sdk-path', f.env.WT_AGENT_SDK_PATH, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, GITHUB_TOKEN: 'CANARY_GH', WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside') } })
+    const result = spawnSync(process.execPath, [f.cli, '--worker', '--sdk-path', f.env.WT_AGENT_SDK_PATH, '--dir', f.worktree, '--model', 'sonnet', '--brief', brief, '--log', log, '--timeout', '2', '--role', 'tdd'], { encoding: 'utf8', env: { ...f.env, GITHUB_TOKEN: 'CANARY_GH', CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '0', WT_FAKE_RECEIPT: receipt, WT_FAKE_OUTSIDE: join(f.root, 'outside') } })
     expect(result.status).toBe(0)
     const sdkReceipt = JSON.parse(readFileSync(receipt, 'utf8'))
     expect(sdkReceipt.workerEnvKeys).toContain('GITHUB_TOKEN')
+    expect(sdkReceipt.workerEnvKeys).toContain('CLAUDE_CODE_SUBPROCESS_ENV_SCRUB')
     expect(sdkReceipt.envKeys).not.toContain('GITHUB_TOKEN')
     expect(sdkReceipt.scrub).toBeUndefined()
     expect(sdkReceipt.sandbox.credentials).toEqual({ envVars: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'].map((name) => ({ name, mode: 'deny' })) })

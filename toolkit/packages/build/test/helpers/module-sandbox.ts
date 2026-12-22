@@ -40,6 +40,7 @@ function compile(absolute: string, readSource: (file: string) => string, names: 
 export function moduleSandbox(modules: Modules, globals: Record<string, unknown>, readSource = defaultSource) {
   const cache = new Map<string, { exports: Record<string, unknown> }>()
   const shared = createContext({})
+  let suppliedNames: string[] = []
   function load(file: string | URL): Record<string, unknown> {
     const absolute = resolve(modulePath(file))
     const cached = cache.get(absolute)
@@ -58,6 +59,10 @@ export function moduleSandbox(modules: Modules, globals: Record<string, unknown>
     const names = Object.keys(scope).filter((name) => IDENTIFIER.test(name))
     const { script, asynchronous } = compile(absolute, readSource, names)
     const context = asynchronous ? createContext({}, { microtaskMode: 'afterEvaluate' }) : shared
+    if (!asynchronous) {
+      for (const name of suppliedNames) if (!Object.hasOwn(scope, name)) Reflect.deleteProperty(shared, name)
+      suppliedNames = Object.keys(scope)
+    }
     script.runInContext(Object.assign(context, scope))(scope)
     // The body ran after the evaluation ended; its promise jobs wait for the next evaluation in that context.
     if (asynchronous) runInContext('0', context)

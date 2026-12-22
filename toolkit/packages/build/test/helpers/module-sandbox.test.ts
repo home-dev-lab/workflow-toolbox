@@ -54,3 +54,16 @@ it('gives each module the globals present when it loads', () => {
   const second = sandbox.load('/fixture/second.mjs') as { read: () => number }
   expect([first.read(), second.read()]).toEqual([1, 2])
 })
+
+it('removes obsolete supplied globals while retaining supplied names in the shared context', () => {
+  const globals: Record<string, unknown> = { removed: 'first only', retained: 'both' }
+  const source = () => 'export const missing = typeof removed; export const kept = retained; export const realm = Array'
+  const sandbox = moduleSandbox({}, globals, source)
+  const first = sandbox.load('/fixture/first.mjs')
+  expect(first.missing).toBe('string')
+  delete globals.removed
+  const second = sandbox.load('/fixture/second.mjs')
+  expect(second.missing).toBe('undefined')
+  expect(second.kept).toBe('both')
+  expect(second.realm).toBe(first.realm)
+})

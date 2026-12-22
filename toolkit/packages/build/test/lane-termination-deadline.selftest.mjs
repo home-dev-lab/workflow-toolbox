@@ -16,6 +16,18 @@ function observeTermination(t, h) {
 
 function eio() { throw Object.assign(new Error('fixture EIO'), { code: 'EIO' }) }
 
+test('termination: fractional grace expires exactly at 0.1 seconds', async (t) => {
+  const h = harness(t, { decisionGrace: 0.1 })
+  await h.tick(1999)
+  assert.equal(h.current().state, 'running', 'separate clock origins must not shorten the timeout')
+  await h.tick(1)
+  assert.equal(h.current().state, 'decision-needed', 'separate clock origins must not delay the timeout')
+  await h.tick(99)
+  assert.equal(h.terminal.length, 0, 'fractional grace must not terminate one millisecond early')
+  await h.tick(1)
+  assert.equal(h.terminal.length, 1, 'fractional grace must terminate at exactly 100 milliseconds')
+})
+
 test('termination: pre-signal adapter failure keeps supervision armed until recovery', async (t) => {
   const h = harness(t)
   let attempts = 0, unavailable = true
