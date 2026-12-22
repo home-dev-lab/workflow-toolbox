@@ -63,6 +63,22 @@ function waitForProcessGone(pid: number) {
   return !processAlive(pid)
 }
 
+// What the executor child needs from the host: where programs and scratch files live, and the suite's own isolation.
+// Everything else the machine sets stays out, so no ambient variable can add a line to the child's stderr.
+const HOST_NAMES = ['PATH', 'SystemRoot', 'TMPDIR', 'TMP', 'TEMP',
+  'WT_LANE_HOST_STATE', 'WT_TEST_RUN_TAG', 'WT_GUARD_JOURNAL_DIR', 'WT_GUARD_JOURNAL_TEST_ORIGIN']
+
+function hostEnvironment(source: NodeJS.ProcessEnv = process.env) {
+  return Object.fromEntries(HOST_NAMES.flatMap((name) => source[name] === undefined ? [] : [[name, source[name]]]))
+}
+
+describe('executor fixture environment', () => {
+  it('hands the child the named host variables only, whatever the machine sets', () => {
+    const ambient = { PATH: '/bin', WT_CLAUDE_LANE_POOL: 'authorization=synthetic', ANY_AMBIENT_NAME: 'x' }
+    expect(hostEnvironment(ambient)).toEqual({ PATH: '/bin' })
+  })
+})
+
 function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-claude-executor-'))); roots.push(root)
   const worktree = join(root, 'worktree'); mkdirSync(join(worktree, '.lane'), { recursive: true })
@@ -85,7 +101,7 @@ exports.query=({prompt,options})=>(async function*(){
   else if(mode==='first-result') yield {type:'result',subtype:'success',is_error:false,result:'too early'};
    else if(mode!=='empty') { const report=new RegExp('Write the report to \\x60([^\\x60]+)\\x60').exec(prompt)[1]; if(mode!=='no-write') fs.writeFileSync(report,'executor report\\n'); if(mode==='commands-first') yield {type:'system',subtype:'commands_changed',commands:[]}; yield {type:'system',subtype:'init',model:'claude-sonnet-test',tools:options.tools,plugins:options.plugins.map((plugin)=>({path:plugin.path,name:plugin.path.endsWith('/tdd')?'wt-sdk-tdd':undefined})),skills:options.tools.includes('Bash')?['wt-sdk-tdd:changelog']:[]}; if(mode==='notice'||mode==='report-dir'||mode==='signal-notice') for(const line of fs.readFileSync(process.env.WT_FAKE_STREAM,'utf8').trim().split('\\n')) yield JSON.parse(line); if(mode==='report-dir') { fs.rmSync(report); fs.mkdirSync(report); } if(mode==='multiple') { yield {type:'result',is_error:false,usage:{input_tokens:2,cache_creation_input_tokens:3,cache_read_input_tokens:5,output_tokens:7}}; yield {type:'result',is_error:false,usage:{input_tokens:11,cache_creation_input_tokens:13,cache_read_input_tokens:17,output_tokens:19}}; } else yield {type:'result',subtype:'success',is_error:mode==='error',usage:{input_tokens:3,cache_creation_input_tokens:5,cache_read_input_tokens:7,output_tokens:11},result:mode==='no-write'?' generated review ': 'executor report'}; }
 })()`)
-  return { root, worktree, cli: join(ROOT, 'plugin', 'bin', 'wt-claude-executor.mjs'), env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: pluginData, WT_AGENT_SDK_PATH: join(sdk, 'index.cjs'), XDG_STATE_HOME: state } }
+  return { root, worktree, cli: join(ROOT, 'plugin', 'bin', 'wt-claude-executor.mjs'), env: { ...hostEnvironment(), HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: pluginData, WT_AGENT_SDK_PATH: join(sdk, 'index.cjs'), XDG_STATE_HOME: state } }
 }
 
 function registerExecutorNoticeCases() {
