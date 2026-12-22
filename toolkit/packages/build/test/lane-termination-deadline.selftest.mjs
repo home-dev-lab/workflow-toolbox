@@ -89,16 +89,19 @@ test('termination: journal storage failure is diagnosed before a legacy adapter 
 })
 
 test('termination: wall-clock rollback cannot extend timeout or grace', async (t) => {
-  const h = harness(t, { realTime: true, monotonic: true, timeout: 0.2, decisionGrace: 0.1 })
-  await h.tick(100)
+  const h = harness(t, { monotonic: true })
+  await h.tick(1000)
   const now = Date.now
   let rollback = 3_600_000
   t.mock.method(Date, 'now', () => now() - rollback)
-  await h.tick(125)
+  await h.tick(999)
+  assert.equal(h.current().state, 'running', 'rollback must not shorten the monotonic timeout')
+  await h.tick(1)
   assert.equal(h.current().state, 'decision-needed', 'rollback must not delay the monotonic timeout')
   rollback += 3_600_000
+  await h.tick(999)
   assert.equal(h.terminal.length, 0, 'rollback must not shorten the monotonic grace')
-  await h.tick(150)
+  await h.tick(1)
   assert.equal(h.terminal.length, 1, 'rollback must not delay termination beyond timeout plus grace')
 })
 

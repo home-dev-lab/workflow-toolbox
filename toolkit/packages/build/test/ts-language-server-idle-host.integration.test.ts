@@ -12,28 +12,44 @@ function backendProgram(normal = false) {
   return `import {spawn} from 'node:child_process';
     import {tsFrame,tsFrameReader} from ${JSON.stringify(url('ts-lsp-wire'))};
     process.on('SIGTERM',()=>{});
-    const descendant=spawn(process.execPath,['-e','process.on("SIGTERM",()=>{});setInterval(()=>{},1000)'],{stdio:${normal ? "'ignore'" : "['ignore',process.stdout,process.stderr]"}});
+    let ready=false,id;const answer=()=>{if(ready&&id!==undefined)process.stdout.write(tsFrame({jsonrpc:'2.0',id,result:{capabilities:{}}}))};
+    const descendant=spawn(process.execPath,['-e','process.on("SIGTERM",()=>{});process.send("ready");process.disconnect();setInterval(()=>{},1000)'],{stdio:${normal ? "['ignore','ignore','ignore','ipc']" : "['ignore',process.stdout,process.stderr,'ipc']"}});
+    descendant.on('message',()=>{ready=true;answer()});
     process.stderr.write('DESCENDANT='+descendant.pid+'\\n');
-    process.stdin.on('data',tsFrameReader(m=>{if(m.method==='initialize')process.stdout.write(tsFrame({jsonrpc:'2.0',id:m.id,result:{capabilities:{}}}));${normal ? "if(m.method==='shutdown')process.stdout.write(tsFrame({jsonrpc:'2.0',id:m.id,result:null}));if(m.method==='exit')process.exit(0);" : ''}}));
+    process.stdin.on('data',tsFrameReader(m=>{if(m.method==='initialize'){id=m.id;answer()}${normal ? "if(m.method==='shutdown')process.stdout.write(tsFrame({jsonrpc:'2.0',id:m.id,result:null}));if(m.method==='exit')process.exit(0);" : ''}}));
     ${normal ? "process.stdin.on('end',()=>process.exit(0));" : ''}
     setInterval(()=>{},1000);`
 }
 
+// The proof drives the session's own timers; only the processes are real. The backend answers initialize once its
+// descendant ignores TERM, so the first output byte means the tree is ready. Each step waits for the timer it fires.
+function driveStop(signal: boolean | 'normal' | 'eof' | 'hup') {
+  const start = signal === true ? "process.emit('SIGTERM')" : signal === 'hup' ? "process.emit('SIGHUP')" : signal === 'eof' ? 'input.end()' : 'mock.timers.tick(1000)'
+  const force = typeof signal === 'string' ? '' : 'await until(()=>armed.includes(30));mock.timers.tick(30);'
+  return `const until=async check=>{while(!check())await new Promise(done=>realTimeout(done,5))};
+    const drive=async()=>{armed.length=0;${start};${force}await until(()=>armed.includes(1000));mock.timers.tick(1000);
+      await until(()=>!alive(descendantPid())&&!alive(child.pid));report()};`
+}
+
 function stopProof(signal: boolean | 'normal' | 'eof' | 'hup') {
-  return `import {spawn} from 'node:child_process';import{PassThrough}from'node:stream';import{readFileSync}from'node:fs';
+  return `import {spawn} from 'node:child_process';import{PassThrough}from'node:stream';import{readFileSync}from'node:fs';import{mock}from'node:test';
     import{runTsIdleSession}from ${JSON.stringify(url('ts-idle-session'))};import{tsFrame}from ${JSON.stringify(url('ts-lsp-wire'))};
     const input=new PassThrough(),output=new PassThrough(),stderr=new PassThrough();let log='',child,exits=[];
+    const realTimeout=globalThis.setTimeout,armed=[];mock.timers.enable({apis:['setTimeout','Date'],now:1_000_000});
+    const schedule=globalThis.setTimeout;globalThis.setTimeout=(run,ms,...rest)=>{armed.push(ms);return schedule(run,ms,...rest)};
+    const descendantPid=()=>Number(/DESCENDANT=(\\d+)/.exec(log)?.[1]);
     stderr.on('data',c=>log+=c);const alive=pid=>{if(!pid)return true;try{process.kill(pid,0);return !/\\) Z /.test(readFileSync('/proc/'+pid+'/stat','utf8'))}catch(e){return e.code!=='ESRCH'&&e.code!=='ENOENT'}};
     runTsIdleSession({input,output,stderr,idleMs:1000,stopMs:30,exit:c=>exits.push(c),exitSignal:s=>exits.push(s),
       select:()=>({status:'launch',backend:'typescript-go',command:process.execPath,args:[]}),
       start:(_c,_a,o)=>child=spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(backendProgram(typeof signal === 'string'))}],o)});
-    const report=()=>{const pid=Number(/DESCENDANT=(\\d+)/.exec(log)?.[1]);
+    const report=()=>{const pid=descendantPid();
       const result={descendantPid:pid,descendantAlive:alive(pid),leaderAlive:alive(child.pid),exits,log};
       try{process.kill(-child.pid,'SIGKILL')}catch{};try{process.kill(pid,'SIGKILL')}catch{};child.kill('SIGKILL');
       console.log(JSON.stringify(result));process.exit(0)};
-    output.once('data',()=>{${signal === true ? "setTimeout(()=>process.emit('SIGTERM'),0);" : signal === 'hup' ? "setTimeout(()=>process.emit('SIGHUP'),100);" : signal === 'eof' ? "setTimeout(()=>input.end(),100);" : ''}setTimeout(report,2200)});
+    ${driveStop(signal)}
+    output.once('data',()=>setImmediate(drive));
     input.write(tsFrame({jsonrpc:'2.0',id:1,method:'initialize',params:{}}));
-    setTimeout(report,6000).unref();`
+    realTimeout(report,6000).unref();`
 }
 
 it.skipIf(process.platform !== 'linux').each([false, true])('bounds a real TERM-resistant process tree and inherited pipes (wrapper signal=%s)', signal => {
