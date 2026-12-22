@@ -225,12 +225,12 @@ export function rulePaths(root, rule, scope = 'project') {
   return { name, source, destination: resolve(scope === 'user' ? locations.user : locations.project, name) };
 }
 
-export async function ledger(root, entry, scope = 'project') {
+export async function ledger(root, entry, scope = 'project', clock = () => new Date()) {
   const path = ledgerPathOf(root, scope);
   await mkdir(dirname(path), { recursive: true });
   const previous = await readFile(path, 'utf8').catch((error) => error.code === 'ENOENT' ? '' : Promise.reject(error));
   const temp = `${path}.${process.pid}.tmp`;
-  try { await writeFile(temp, `${previous}${JSON.stringify({ ...entry, time: new Date().toISOString() })}\n`); await rename(temp, path); }
+  try { await writeFile(temp, `${previous}${JSON.stringify({ ...entry, time: clock().toISOString() })}\n`); await rename(temp, path); }
   finally { await rm(temp, { force: true }); }
 }
 
@@ -428,65 +428,88 @@ async function transaction(root, scope, source, destination, rendered, plans, { 
 // Lifecycle commands must be single-writer per scope. This lock is a best-effort guard
 // against accidental overlap, not an exclusivity guarantee across processes or hosts.
 // Keep it through planning, writes, rollback and the ledger snapshot.
-async function withScopeLock(root, scope, fn) {
+// Optional lock facts let callers order contention without a real pause or process probe.
+const processLockHost = {
+  pid: () => process.pid, hostname: () => hostname(), now: () => Date.now(),
+  wait: () => new Promise((resolveDelay) => setTimeout(resolveDelay, 20)),
+  signal: (pid) => process.kill(pid, 0),
+};
+async function withScopeLock(root, scope, fn, lock) {
+  const host = { ...processLockHost, ...lock };
   const dir = resolve(root, scope === 'user' ? '.' : '.claude');
   await mkdir(dir, { recursive: true });
   const path = join(dir, 'rules-on-demand.lock');
-  const staleMs = 5 * 60_000;
-  let handle;
-  const ownerText = JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: Date.now() });
-  const wait = () => new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
-  for (let attempt = 0; attempt < 100; attempt++) {
-    try {
-      handle = await open(path, 'wx');
-      try { await handle.writeFile(ownerText); }
-      catch (failure) {
-        await handle.close();
-        handle = undefined;
-        if (await readFile(path, 'utf8').catch(() => null) === ownerText) await rm(path, { force: true });
-        throw failure;
-      }
-      break;
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      let recorded;
-      let owner;
-      try { recorded = await readFile(path, 'utf8'); owner = JSON.parse(recorded); } catch { /* Unknown owner is never safe to reclaim. */ }
-      let dead = false;
-      if (owner?.hostname === hostname() && Number.isInteger(owner.pid) && owner.pid > 0) {
-        try { process.kill(owner.pid, 0); } catch (failure) { dead = failure.code === 'ESRCH'; }
-      }
-      const age = Date.now() - (await stat(path).catch(() => null))?.mtimeMs;
-      if (recorded && (dead || owner?.hostname && owner.hostname !== hostname() && age > staleMs)) {
-        const moved = `${path}.stale.${randomUUID()}`;
-        try {
-          await rename(path, moved);
-        } catch (failure) {
-          if (failure.code !== 'ENOENT') throw failure;
-          continue;
-        }
-        try {
-          if (await readFile(moved, 'utf8') !== recorded) {
-            // Avoid overwriting a newer lock observed after reclaim; this does not fence other writers.
-            try { await link(moved, path); await unlink(moved); }
-            catch (failure) { if (failure.code !== 'EEXIST') throw failure; }
-            continue;
-          }
-           console.warn(`rules-on-demand: reclaimed apparently stale lifecycle lock ${path} (${Math.round(age / 1000)}s old); run lifecycle commands single-writer per scope (best-effort guard, not cross-process or cross-host exclusivity)`);
-        } finally {
-          if (await readFile(moved, 'utf8').catch(() => null) === recorded) await rm(moved, { force: true });
-        }
-      }
-       if (attempt === 99) throw new Error(`lifecycle lock held by ${owner?.hostname ?? 'unknown'}:${owner?.pid ?? 'unknown'} at ${path}; run lifecycle commands single-writer per scope and retry when the other operation finishes (best-effort guard, not cross-process or cross-host exclusivity)`, { cause: error });
-      await wait();
-    }
-  }
-   if (!handle) throw new Error(`lifecycle lock held by unknown at ${path}; run lifecycle commands single-writer per scope and retry when the other operation finishes (best-effort guard, not cross-process or cross-host exclusivity)`);
+  const ownerText = JSON.stringify({ pid: host.pid(), hostname: host.hostname(), startedAt: host.now() });
+  const handle = await acquireScopeLock(path, ownerText, host);
   try { return await fn(); }
   finally {
     await handle.close();
     if (await readFile(path, 'utf8').catch(() => null) === ownerText) await rm(path, { force: true });
   }
+}
+
+async function createScopeLock(path, ownerText) {
+  const handle = await open(path, 'wx');
+  try { await handle.writeFile(ownerText); }
+  catch (failure) {
+    await handle.close();
+    if (await readFile(path, 'utf8').catch(() => null) === ownerText) await rm(path, { force: true });
+    throw failure;
+  }
+  return handle;
+}
+
+async function scopeOwner(path, host) {
+  let recorded, owner;
+  try { recorded = await readFile(path, 'utf8'); owner = JSON.parse(recorded); } catch { /* Unknown owner is never safe to reclaim. */ }
+  let dead = false;
+  if (owner?.hostname === host.hostname() && Number.isInteger(owner.pid) && owner.pid > 0) {
+    try { host.signal(owner.pid); } catch (failure) { dead = failure.code === 'ESRCH'; }
+  }
+  const age = host.now() - (await stat(path).catch(() => null))?.mtimeMs;
+  const stale = staleScopeOwner(recorded, owner, dead, age, host);
+  return { recorded, owner, age, stale };
+}
+
+function staleScopeOwner(recorded, owner, dead, age, host) {
+  return recorded && (dead || owner?.hostname && owner.hostname !== host.hostname() && age > 5 * 60_000);
+}
+
+async function reclaimScopeLock(path, recorded, age) {
+  const moved = `${path}.stale.${randomUUID()}`;
+  try { await rename(path, moved); }
+  catch (failure) {
+    if (failure.code !== 'ENOENT') throw failure;
+    return true;
+  }
+  try {
+    if (await readFile(moved, 'utf8') !== recorded) {
+      // Avoid overwriting a newer lock observed after reclaim; this does not fence other writers.
+      try { await link(moved, path); await unlink(moved); }
+      catch (failure) { if (failure.code !== 'EEXIST') throw failure; }
+      return true;
+    }
+    console.warn(`rules-on-demand: reclaimed apparently stale lifecycle lock ${path} (${Math.round(age / 1000)}s old); run lifecycle commands single-writer per scope (best-effort guard, not cross-process or cross-host exclusivity)`);
+  } finally {
+    if (await readFile(moved, 'utf8').catch(() => null) === recorded) await rm(moved, { force: true });
+  }
+  return false;
+}
+
+const lockGuidance = 'run lifecycle commands single-writer per scope and retry when the other operation finishes (best-effort guard, not cross-process or cross-host exclusivity)';
+async function acquireScopeLock(path, ownerText, host) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      return await createScopeLock(path, ownerText);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const { recorded, owner, age, stale } = await scopeOwner(path, host);
+      if (stale && await reclaimScopeLock(path, recorded, age)) continue;
+      if (attempt === 99) throw new Error(`lifecycle lock held by ${owner?.hostname ?? 'unknown'}:${owner?.pid ?? 'unknown'} at ${path}; ${lockGuidance}`, { cause: error });
+      await host.wait();
+    }
+  }
+  throw new Error(`lifecycle lock held by unknown at ${path}; ${lockGuidance}`);
 }
 
 export async function migrateRule(root, rule, spec, proof, { scope = 'project', mirrorDirs = [], configDir = configDirectory(process.env), profileDirs = [], io } = {}) {
@@ -505,7 +528,7 @@ export async function migrateRule(root, rule, spec, proof, { scope = 'project', 
         state: 'provisional', generation, profiles, profileIdentities,
      }, io });
    return paths;
- });
+ }, io?.lock);
 }
 
 export async function revertRule(root, rule, reason = 'manual', { scope = 'project', mirrorDirs = [] } = {}) {

@@ -9,9 +9,11 @@ import { verdictPath, readVerdicts, pendingRules, recordRollback } from './verdi
 import { rollbackStoreDirectory, rollbackArchiveDirectory, rollbackInputLocations } from './rollback-input-paths.mjs';
 import { journalDeliveries, joinDeliveries } from './delivery-join.mjs';
 import { readStoreArchives, readVerdictArchives, reportUnreadable, withArchivedSessions } from './store-archives.mjs';
+import { scriptHost } from './script-host.mjs';
 
-const args = process.argv.slice(2);
-const options = { project: process.cwd(), stores: [], storeArchiveDir: '', verdictFiles: [], dryRun: false, json: false, user: false, configDir: '', mirrorDirs: [], profileDirs: [], serveWindowHours: 168 };
+const host = scriptHost(import.meta.url);
+const args = host.argv().slice(2);
+const options = { project: host.cwd(), stores: [], storeArchiveDir: '', verdictFiles: [], dryRun: false, json: false, user: false, configDir: '', mirrorDirs: [], profileDirs: [], serveWindowHours: 168 };
 for (let index = 0; index < args.length; index += 1) {
   if (args[index] === '--project') options.project = args[++index] ?? '';
   else if (args[index] === '--store') options.stores.push(args[++index] ?? '');
@@ -27,13 +29,13 @@ for (let index = 0; index < args.length; index += 1) {
   else if (args[index] === '--user') options.user = true;
   else if (args[index] === '--config-dir') options.configDir = args[++index] ?? '';
   else if (args[index] === '--mirror-dir') options.mirrorDirs.push(resolve(args[++index] ?? ''));
-  else { console.error(`unknown option: ${args[index]}`); process.exit(2); }
+  else { host.error(`unknown option: ${args[index]}`); host.exit(2); }
 }
-if (!options.user && (options.configDir || options.mirrorDirs.length)) { console.error('--config-dir and --mirror-dir require --user'); process.exit(2); }
-if (options.mechanicalOnly && !options.verdictFiles.length && !options.provisionalOnly) { console.error('--mechanical-only requires --verdicts'); process.exit(2); }
+if (!options.user && (options.configDir || options.mirrorDirs.length)) { host.error('--config-dir and --mirror-dir require --user'); host.exit(2); }
+if (options.mechanicalOnly && !options.verdictFiles.length && !options.provisionalOnly) { host.error('--mechanical-only requires --verdicts'); host.exit(2); }
 const project = resolve(options.project);
 const scope = options.user ? 'user' : 'project';
-const configDir = resolve(options.configDir || configDirectory(process.env) || (() => { throw new Error('HOME or USERPROFILE required'); })());
+const configDir = resolve(options.configDir || configDirectory(host.env()) || (() => { throw new Error('HOME or USERPROFILE required'); })());
 // User scope: the rules, ledger and default store live under the config dir.
 // In-hook verdict archives are store keys; quality scan verdicts live under qualityDataDir(configDir).
 const lifecycleRoot = scope === 'user' ? configDir : project;
@@ -59,8 +61,8 @@ try {
 } catch (error) {
   if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
   if (!ledgerNames.length) {
-    console.error(`rollback-check: on-demand rules directory does not exist: ${rulesDir} (${scope} scope${scope === 'user' ? '' : '; pass --user [--config-dir <dir>] for a config dir'}); refusing to report a scan that did not happen`);
-    process.exit(1);
+    host.error(`rollback-check: on-demand rules directory does not exist: ${rulesDir} (${scope} scope${scope === 'user' ? '' : '; pass --user [--config-dir <dir>] for a config dir'}); refusing to report a scan that did not happen`);
+    host.exit(1);
   }
   names = [];
 }
@@ -90,7 +92,7 @@ async function storePaths() {
   try { return [await defaultStorePath()]; } catch (error) {
     if (error.code !== 'STORE_ABSENT') unreadableStores.push({ path: rollbackStoreDirectory(configDir), error: error.message });
     if (!options.verdictFiles.length && (!hasProvisional || hasLegacy && error.code === 'STORE_ABSENT')) throw error;
-    console.error(`rollback-check: ${error.message}; in-hook verdicts not read, transcript rows only`);
+    host.error(`rollback-check: ${error.message}; in-hook verdicts not read, transcript rows only`);
     return [];
   }
 }
@@ -121,7 +123,7 @@ const unreadableArchives = reportUnreadable('rollback-check', [...storeKeyRead.u
 const joined = joinDeliveries(verdictLines.join('\n').split('\n').filter(Boolean).map((line) => JSON.parse(line)), journalDeliveries(store.sessions), {
   contexts: Object.fromEntries(Object.entries(store.sessions).map(([id, session]) => [id, session.contexts ?? {}])), sessionOf: store.sessions });
 const verdicts = joined.rows;
-if (joined.copies.length || joined.duplicateRows.length || joined.discarded.length) console.error(`rollback-check: delivery join dropped ${joined.copies.length} copies, ${joined.duplicateRows.length} duplicate and ${joined.discarded.length} discarded in-hook rows`);
+if (joined.copies.length || joined.duplicateRows.length || joined.discarded.length) host.error(`rollback-check: delivery join dropped ${joined.copies.length} copies, ${joined.duplicateRows.length} duplicate and ${joined.discarded.length} discarded in-hook rows`);
 let legacyRowsSkipped = verdicts.filter((row) => !row.ruleIdentity).length;
 const transcriptRows = (await Promise.all(options.verdictFiles.map(async (path) => (await readFile(path, 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line))))).flat();
 const rateSummary = [];
@@ -154,7 +156,7 @@ for (const session of Object.values(store.sessions ?? {})) {
     }
   }
 }
-if (legacyRowsSkipped) console.error(`rollback-check: legacy rows skipped: ${legacyRowsSkipped}`);
+if (legacyRowsSkipped) host.error(`rollback-check: legacy rows skipped: ${legacyRowsSkipped}`);
 // Where this profile's on-demand files must physically live for a revert to be this profile's to make.
 const ownDemandDir = join(await realOr(lifecycleRoot), scope === 'user' ? 'rules-on-demand' : DEMAND_DIR);
 const realRulesDir = await realOr(rulesDir);
@@ -165,10 +167,10 @@ let refused = 0;
 let failures = unreadableStores.length ? 1 : 0;
 const exposureCache = new Map(), activityCache = new Map();
 const results = [];
-const log = (message) => { if (!options.json) console.log(message); };
+const log = (message) => { if (!options.json) host.log(message); };
 
 function revertNotification(result) {
-  return { ...result, action: 'reverted', at: new Date().toISOString(), ...(scope === 'user' ? { configDir } : { root: project }) };
+  return { ...result, action: 'reverted', at: host.now().toISOString(), ...(scope === 'user' ? { configDir } : { root: project }) };
 }
 
 async function journalRevert(notification, state) {
@@ -188,8 +190,8 @@ async function reportRevertFailure(result, error) {
   if (result.action === 'reverted') result.reportingError = error.message;
   else {
     result.action = 'attention'; result.reason = `revert failed: ${error.message}`; result.restorationFailed = true;
-    console.error(`rollback-check: ${result.rule}: ${result.reason}`);
-    if (options.journal) await appendFile(options.journal, JSON.stringify({ ...result, state: 'restoration-failed', at: new Date().toISOString(), ...(scope === 'user' ? { configDir } : { root: project }) }) + '\n');
+    host.error(`rollback-check: ${result.rule}: ${result.reason}`);
+    if (options.journal) await appendFile(options.journal, JSON.stringify({ ...result, state: 'restoration-failed', at: host.now().toISOString(), ...(scope === 'user' ? { configDir } : { root: project }) }) + '\n');
   }
 }
 
@@ -337,7 +339,7 @@ for (const name of names) {
 }
 
 if (rateSummary.length && !options.dryRun) {
-  const report = { generatedAt: new Date().toISOString(), dryRun: options.dryRun, defaults: { threshold: 0.8, minimumSamples: 5 }, reverted: rateSummary };
+  const report = { generatedAt: host.now().toISOString(), dryRun: options.dryRun, defaults: { threshold: 0.8, minimumSamples: 5 }, reverted: rateSummary };
     const suffix = scope === 'user' ? 'user' : `project-${createHash('sha256').update(await realOr(project)).digest('hex').slice(0, 12)}`;
     const path = join(qualityDataDir(configDir), `rollback-${suffix}-latest.json`);
   await mkdir(dirname(path), { recursive: true });
@@ -348,10 +350,10 @@ if (rateSummary.length && !options.dryRun) {
 const pending = hasRecord ? await pendingRules(project) : [];
 for (const row of pending) {
   const priorState = row.priorState ? `changed since ${row.priorState}` : 'new';
-  console.error(`rollback-check: pending ${row.rule}: ${priorState}`);
+   host.error(`rollback-check: pending ${row.rule}: ${priorState}`);
 }
-if (options.json) console.log(JSON.stringify(results.map((result) => ({ ...result, unreadableArchives }))));
+if (options.json) host.log(JSON.stringify(results.map((result) => ({ ...result, unreadableArchives }))));
 
 // A refused revert is not a clean run: the rollback it would have made did not happen.
-if (refused && !options.dryRun) process.exitCode = 3;
-else if (failures) process.exitCode = 1;
+if (refused && !options.dryRun) host.setExitCode(3);
+else if (failures) host.setExitCode(1);

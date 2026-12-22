@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Worker } from 'node:worker_threads';
 import { safeRegex, SUBJECT_CAP } from '../hooks/evidence.js';
 import { triggerMatches } from '../hooks/trigger-match.js';
 import { toolInputVerdict, segmentVerdict } from '../hooks/declarative-checks.js';
@@ -98,19 +97,12 @@ test('the regex guard accepts separator shapes and refuses ambiguous nesting', (
   assert.equal(accepted('^(?:\\p{L}+a)+$', 'u'), true);
 });
 
-// Generated corpus, graded by executing the actual matcher in a bounded worker.
-// The timing runs in a worker so a catastrophic pattern cannot hang the suite: a single match that backtracks
-// exponentially never returns to the growth loop, so the main thread terminates the worker once no progress arrives
-// within STALL_MS and names the pattern it was on.
-const TIMING_WORKER = `
-const { parentPort, workerData } = require('node:worker_threads');
-(async () => {
-  const {safeRegex} = await import(workerData.module);
+// The linear engine has its own operation budget; grade work rather than scheduling speed.
+function timeAccepted(patterns, units) {
   const slow = [];
-  for (const source of workerData.patterns) {
-    parentPort.postMessage({ current: source });
+  for (const source of patterns) {
     const regex = safeRegex('generated', source);
-    for (const unit of workerData.units) for (const length of [32, 256, 2048, 4096]) {
+    for (const unit of units) for (const length of [32, 256, 2048, 4096]) {
       const input = unit.repeat(Math.ceil((length - 1) / unit.length)).slice(0, length - 1) + '!';
       try {
         regex.test(input);
@@ -121,25 +113,7 @@ const { parentPort, workerData } = require('node:worker_threads');
       }
     }
   }
-  parentPort.postMessage({ slow });
-})().catch(error => parentPort.postMessage({slow: [error.message]}));
-`;
-const STALL_MS = 5000;
-
-function timeAccepted(patterns, units) {
-  return new Promise((resolve) => {
-    const worker = new Worker(TIMING_WORKER, { eval: true, workerData: { patterns, units, module: new URL('../hooks/evidence.js', import.meta.url).href } });
-    let current = null;
-    let timer = null;
-    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { worker.terminate(); resolve([`${current} did not finish one pumped input within ${STALL_MS} ms`]); }, STALL_MS); };
-    arm();
-    worker.on('message', (message) => {
-      if (message.slow) { clearTimeout(timer); worker.terminate(); resolve(message.slow); return; }
-      current = message.current;
-      arm();
-    });
-    worker.on('error', (error) => { clearTimeout(timer); resolve([`timing worker failed: ${error.message}`]); });
-  });
+  return slow;
 }
 
 test('every generated nested-quantifier pattern the guard accepts runs fast on pumped adversarial input', async (t) => {

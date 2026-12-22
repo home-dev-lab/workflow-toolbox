@@ -9,6 +9,9 @@ import { Readable } from 'node:stream';
 import { scanTranscripts } from '../scripts/transcript-verdicts.mjs';
 import { qualityCheck } from '../scripts/quality-check.mjs';
 
+const SCAN_NOW = Date.parse('2026-01-02T03:04:05.000Z');
+const RECORD_AT = '2026-01-02T03:00:00.000Z';
+
 async function fixture(t) {
   const root = await promises.mkdtemp(join(tmpdir(), 'scan-'));
   t.after(() => promises.rm(root, { recursive: true, force: true }));
@@ -33,11 +36,11 @@ Follow.
   const put = async (name) => {
     const path = join(projects, name);
     await promises.mkdir(join(path, '..'), { recursive: true });
-    await promises.writeFile(path, JSON.stringify({ type: 'assistant', cwd: root, timestamp: new Date().toISOString(),
+    await promises.writeFile(path, JSON.stringify({ type: 'assistant', cwd: root, timestamp: RECORD_AT,
       message: { content: [{ type: 'tool_use', id: name, name: 'Agent', input: { prompt: 'yes' } }] } }) + '\n');
     return path;
   };
-  const scan = () => scanTranscripts({ projectsDirs: [projects], scopes: [{ scope: 'user', rulesDir }],
+  const scan = () => scanTranscripts({ projectsDirs: [projects], scopes: [{ scope: 'user', rulesDir }], now: SCAN_NOW,
     migrationDateOf: async () => '2020-01-01T00:00:00Z', lastChangeOf: async () => '2020-01-01T00:00:00Z' });
   return { root, projects, put, scan };
 }
@@ -151,11 +154,12 @@ test('quality report preserves failed count and paths when zero transcripts are 
   const f = await fixture(t); const gone = await f.put('gone.jsonl');
   intercept(t, fs, 'createReadStream', (original, path, options) => { fs.unlinkSync(path); return original(path, options); });
   const dataDir = join(f.root, 'quality');
-  await assert.rejects(qualityCheck({ configDirs: [f.root], projectsDirs: [f.projects], project: f.root, dataDir }),
+  await assert.rejects(qualityCheck({ configDirs: [f.root], projectsDirs: [f.projects], project: f.root, dataDir, now: () => SCAN_NOW }),
     /0 transcript files read;.*files failed: 1;/, 'zero-read quality failure must name the failed count');
   const latest = JSON.parse(await promises.readFile(join(dataDir, 'latest.json'), 'utf8'));
   assert.equal(latest.ok, false);
   assert.ok(latest.error.includes(`${gone}: ENOENT`));
+  assert.equal(latest.finishedAt, '2026-01-02T03:04:05.000Z');
 });
 
 test('renamed transcript fails closed without retrying a changing tree', async (t) => {
@@ -260,7 +264,7 @@ test('zero-read quality failure preserves failed directory diagnostics', async (
     return original(path, ...args);
   });
   const dataDir = join(f.root, 'quality');
-  await assert.rejects(qualityCheck({ configDirs: [f.root], projectsDirs: [f.projects], project: f.root, dataDir }),
+  await assert.rejects(qualityCheck({ configDirs: [f.root], projectsDirs: [f.projects], project: f.root, dataDir, now: () => SCAN_NOW }),
     /0 transcript files read;.*files failed: 1;/, 'zero-read failure must retain unknown-subtree diagnostics');
   const latest = JSON.parse(await promises.readFile(join(dataDir, 'latest.json'), 'utf8'));
   assert.equal(latest.ok, false);
@@ -297,15 +301,15 @@ test('snapshot reached through a renamed directory alias remains excluded physic
 
 test('cleanup close error after processing exception is included in diagnostics', async (t) => {
   const f = await fixture(t); await f.put('kept.jsonl'); const bad = await f.put('bad.jsonl');
-  await promises.writeFile(bad, JSON.stringify({ type: 'assistant', cwd: {}, timestamp: new Date().toISOString() }) + '\n');
+  await promises.writeFile(bad, JSON.stringify({ type: 'assistant', cwd: {}, timestamp: RECORD_AT }) + '\n');
   let closed = false;
   intercept(t, fs, 'createReadStream', (original, path, options) => original(path, path !== bad ? options : {
     ...options, fs: { open: fs.open, read: fs.read,
       close(fd, callback) {
-        fs.close(fd, () => setTimeout(() => {
+        fs.close(fd, () => setImmediate(() => {
           closed = true;
           callback(Object.assign(new Error('injected cleanup close failure'), { code: 'EIO', syscall: 'close' }));
-        }, 10));
+        }));
       } },
   }));
   const result = await f.scan();

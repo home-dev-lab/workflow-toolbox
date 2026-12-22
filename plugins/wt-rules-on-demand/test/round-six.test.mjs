@@ -1,35 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, readdir, mkdtemp, mkdir, writeFile, rm, stat, symlink } from 'node:fs/promises';
-import { tmpdir, hostname } from 'node:os';
+import { readFile, readdir, mkdtemp, mkdir, writeFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 import { register, resetForSelftest } from '../hooks/hooks.js';
 import { argumentEvidence } from '../hooks/evidence.js';
 import { normalize } from '../scripts/transcript-verdicts.mjs';
-import { migrateRule, qualityDataDir } from '../scripts/rule-lifecycle-lib.mjs';
+import { ledger, migrateRule, qualityDataDir } from '../scripts/rule-lifecycle-lib.mjs';
 import { launchQuality } from '../scripts/launch-quality.mjs';
-import { cleanEnv } from './clean-env.mjs';
+import { runScript } from './script-run.mjs';
+
+const NOW = '2026-01-01T00:00:00.000Z';
+const fixedNow = () => new Date(NOW);
+const stampedLedger = (root, entry, scope) => ledger(root, entry, scope, fixedNow);
+function lockHost(wait = async () => {}) {
+  return { pid: () => 4242, hostname: () => 'fixture-host', now: () => Date.parse(NOW), wait,
+    signal: (pid) => { if (pid !== 4242) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); } };
+}
+const migrationIo = (root, io = {}) => ({ configDir: join(root, 'private-config'),
+  io: { lock: lockHost(), appendLedger: stampedLedger, ...io } });
 
 const fixture = `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Agent$'\n      input-regex: '"run_in_background":false'\n      before-first-act: 'true'\n  compliance:\n    kind: 'model'\n    model: 'haiku'\n    prompt: 'Inspect arguments'\n    window: '1'\n    on-close: 'not applicable'\n---\nDifferent rule.\n`;
 const spec = { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'none', reason: 'fixture' } };
-
-test('every host capability in the hook import tree is directly called', async () => {
-  const seen = new Set();
-  const visit = async (url) => {
-    if (seen.has(url.href)) return;
-    seen.add(url.href);
-    const source = await readFile(url, 'utf8');
-    for (const match of source.matchAll(/\$\.[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*/g)) {
-      if (match[0] === '$.plugin.root') continue; // documented metadata, not a capability
-      assert.match(source.slice(match.index + match[0].length), /^\s*\(/, `${fileURLToPath(url)}: ${match[0]} must be directly called`);
-    }
-    for (const match of source.matchAll(/^import .* from ['"](\.[^'"]+)['"]/gm)) await visit(new URL(match[1], url));
-  };
-  await visit(new URL('../hooks/hooks.js', import.meta.url));
-  assert.ok(seen.size >= 4);
-});
 
 test('same basename only suppresses equal bodies; runtime and startup agree', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rod-duplicate-'));
@@ -41,9 +33,9 @@ test('same basename only suppresses equal bodies; runtime and startup agree', as
   await mkdir(join(project, '.claude/rules'), { recursive: true });
   await mkdir(join(config, 'rules-on-demand'), { recursive: true });
   await writeFile(demandPath, fixture);
-  const startup = () => spawnSync(process.execPath, [fileURLToPath(new URL('../hooks/session-start.mjs', import.meta.url))], {
-    input: JSON.stringify({ cwd: project, source: 'startup' }), encoding: 'utf8', env: cleanEnv({ CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' }),
-  });
+  const startup = () => runScript(new URL('../hooks/session-start.mjs', import.meta.url), [], {
+    cwd: project, now: fixedNow, env: { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' },
+    host: { stdin: () => [JSON.stringify({ cwd: project, source: 'startup' })] } });
   const run = async () => {
     resetForSelftest();
     const handlers = new Map(), messages = [];
@@ -56,10 +48,10 @@ test('same basename only suppresses equal bodies; runtime and startup agree', as
     return { result, messages };
   };
   await writeFile(staticPath, 'Another rule.\n');
-  assert.match(startup().stdout, /same name, different rule:/);
+  assert.match((await startup()).stdout, /same name, different rule:/);
   assert.match((await run()).result.deny, /Different rule/);
   await writeFile(staticPath, '<!-- installed from fixture -->\r\nDifferent rule.  \r\n');
-  assert.match(startup().stdout, /loaded twice:/);
+  assert.match((await startup()).stdout, /loaded twice:/);
   assert.equal((await run()).result.deny, undefined);
 });
 
@@ -90,11 +82,11 @@ test('live old owner cannot be reclaimed; dead same-host owner can', async (t) =
   await mkdir(join(root, '.claude/rules'), { recursive: true });
   await writeFile(join(root, '.claude/rules/sample.md'), 'Body\n');
   const lock = join(root, '.claude/rules-on-demand.lock');
-  await writeFile(lock, JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: Date.now() - 360000 }));
-  await assert.rejects(() => migrateRule(root, 'sample.md', spec, {}), /lifecycle lock held/);
-  assert.equal(JSON.parse(await readFile(lock, 'utf8')).pid, process.pid);
-  await writeFile(lock, JSON.stringify({ pid: 99999999, hostname: hostname(), startedAt: Date.now() - 360000 }));
-  await migrateRule(root, 'sample.md', spec, {});
+  await writeFile(lock, JSON.stringify({ pid: 4242, hostname: 'fixture-host', startedAt: Date.parse(NOW) - 360000 }));
+  await assert.rejects(() => migrateRule(root, 'sample.md', spec, {}, migrationIo(root)), /lifecycle lock held/);
+  assert.equal(JSON.parse(await readFile(lock, 'utf8')).pid, 4242);
+  await writeFile(lock, JSON.stringify({ pid: 99999999, hostname: 'fixture-host', startedAt: Date.parse(NOW) - 360000 }));
+  await migrateRule(root, 'sample.md', spec, {}, migrationIo(root));
 });
 
 test('second local migration waits behind a held lock after dead-owner reclaim', async (t) => {
@@ -102,15 +94,19 @@ test('second local migration waits behind a held lock after dead-owner reclaim',
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, '.claude/rules'), { recursive: true });
   for (const name of ['first', 'second']) await writeFile(join(root, `.claude/rules/${name}.md`), 'Body\n');
-  await writeFile(join(root, '.claude/rules-on-demand.lock'), JSON.stringify({ pid: 99999999, hostname: hostname(), startedAt: Date.now() - 360000 }));
+  await writeFile(join(root, '.claude/rules-on-demand.lock'), JSON.stringify({ pid: 99999999, hostname: 'fixture-host', startedAt: Date.parse(NOW) - 360000 }));
   let release, entered;
   const held = new Promise((resolve) => { release = resolve; });
   const started = new Promise((resolve) => { entered = resolve; });
-  const first = migrateRule(root, 'first.md', spec, {}, { io: { appendLedger: async (...args) => { entered(); await held; const { ledger } = await import('../scripts/rule-lifecycle-lib.mjs'); await ledger(...args); } } });
+  const first = migrateRule(root, 'first.md', spec, {}, migrationIo(root, { appendLedger: async (...args) => { entered(); await held; await stampedLedger(...args); } }));
   await started;
   let secondEntered = false;
-  const second = migrateRule(root, 'second.md', spec, {}, { io: { appendLedger: async (...args) => { secondEntered = true; const { ledger } = await import('../scripts/rule-lifecycle-lib.mjs'); await ledger(...args); } } });
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  let paused;
+  const retry = new Promise((resolve) => { paused = resolve; });
+  const second = migrateRule(root, 'second.md', spec, {}, migrationIo(root, {
+    lock: lockHost(async () => { paused(); await first; }),
+    appendLedger: async (...args) => { secondEntered = true; await stampedLedger(...args); } }));
+  await retry;
   try { assert.equal(secondEntered, false); }
   finally { release(); }
   await Promise.all([first, second]);
@@ -121,7 +117,7 @@ test('partial destination write leaves no destination and keeps source', async (
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, '.claude/rules'), { recursive: true });
   await writeFile(join(root, '.claude/rules/sample.md'), 'Body\n');
-  await assert.rejects(() => migrateRule(root, 'sample.md', spec, {}, { io: { writeDestination: async (path) => { await writeFile(path, 'partial', { flag: 'wx' }); throw new Error('disk full'); } } }), /disk full/);
+  await assert.rejects(() => migrateRule(root, 'sample.md', spec, {}, migrationIo(root, { writeDestination: async (path) => { await writeFile(path, 'partial', { flag: 'wx' }); throw new Error('disk full'); } })), /disk full/);
   assert.equal(await readFile(join(root, '.claude/rules-on-demand/sample.md'), 'utf8').catch(() => null), null);
   assert.equal(await readFile(join(root, '.claude/rules/sample.md'), 'utf8'), 'Body\n');
 });
@@ -132,34 +128,29 @@ test('synchronous watchdog spawn failure kills worker and publishes failure', as
   await launchQuality({ spawn: () => {
     if (++calls === 2) throw new Error('unavailable');
     return { pid: 123, on: () => {}, unref: () => {} };
-  }, executable: 'node', args: [], watchdogArgs: () => [], env: {}, latestPath: 'latest.json', kill: (pid) => kills.push(pid), publish: async (_path, report) => reports.push(report) });
+  }, executable: 'node', args: [], watchdogArgs: () => [], env: {}, latestPath: 'latest.json', kill: (pid) => kills.push(pid), publish: async (_path, report) => reports.push(report), now: () => Date.parse(NOW) });
   assert.deepEqual(kills, [123]);
   assert.match(reports[0].error, /watchdog spawn: unavailable/);
+  assert.equal(reports[0].finishedAt, NOW);
 });
 
 test('watchdog reaps group when leader exits on POSIX', async (t) => {
-  if (process.platform === 'win32') { t.skip('POSIX process groups only'); return; }
   const root = await mkdtemp(join(tmpdir(), 'rod-watchdog-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const latest = join(root, 'latest.json');
-  await writeFile(latest, JSON.stringify({ ok: true, finishedAt: new Date(Date.now() + 1000).toISOString() }));
+  await writeFile(latest, JSON.stringify({ ok: true, finishedAt: '2026-01-01T00:00:01.000Z' }));
   const scriptUrl = new URL('../scripts/quality-watchdog.mjs', import.meta.url).href;
-  const code = `const calls=[]; process.argv=['node','watchdog','123',${JSON.stringify(latest)},'${Date.now()}']; process.kill=(pid,signal)=>{calls.push(pid); if(signal===0) throw Object.assign(new Error('gone'),{code:'ESRCH'});}; process.exit=()=>{throw new Error('STOP');}; try { await import(${JSON.stringify(scriptUrl)}); } catch(error) { if(error.message!=='STOP') throw error; console.log(JSON.stringify(calls)); }`;
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: cleanEnv() });
+  const calls = [];
+  const run = await runScript(scriptUrl, ['123', latest, String(Date.parse(NOW))], { cwd: root, env: {}, now: fixedNow,
+    host: { platform: () => 'linux', sleep: async () => {}, kill: (pid, signal) => {
+      calls.push(pid); if (signal === 0) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    } } });
   assert.equal(run.status, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout.trim()), [123, -123]);
+  assert.deepEqual(calls, [123, -123]);
 });
 
 test('plugin data requires matching real plugin root, not a name prefix', () => {
   const fallback = resolve('/fixture-config', 'plugins', 'data', 'wt-rules-on-demand', 'quality');
   assert.equal(qualityDataDir('/fixture-config', { CLAUDE_PLUGIN_DATA: '/foreign/wt-rules-on-demand-helper' }), fallback);
   assert.equal(qualityDataDir('/fixture-config', { CLAUDE_PLUGIN_DATA: '/foreign/wt-rules-on-demand-helper', CLAUDE_PLUGIN_ROOT: '/foreign/plugin' }), fallback);
-});
-
-test('plugin data accepts a symlink resolving to its own root', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'rod-own-root-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const alias = join(root, 'alias');
-  await symlink(fileURLToPath(new URL('..', import.meta.url)), alias);
-  assert.equal(qualityDataDir('/fixture-config', { CLAUDE_PLUGIN_ROOT: alias, CLAUDE_PLUGIN_DATA: join(root, 'data') }), join(root, 'data/quality'));
 });

@@ -1,5 +1,7 @@
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 
+const workerThreads = { MessageChannel, receiveMessageOnPort, Worker };
+
 const STARTUP_DEADLINE_MS = 30_000;
 const WORK_DEADLINE_FLOOR_MS = 5_000;
 const defaultWorkerURL = new URL('./regex-timing-worker.mjs', import.meta.url);
@@ -7,11 +9,11 @@ const defaultWorkerURL = new URL('./regex-timing-worker.mjs', import.meta.url);
 // A stuck-worker backstop, measured in wall time, not CPU time: a worker starved beyond it honestly reports error.
 export const workDeadline = ({ boundMs, corpus }) => Math.max(WORK_DEADLINE_FLOOR_MS, boundMs * 5, corpus.length / 10);
 
-function drainPort(port, accept) {
-  for (let queued = receiveMessageOnPort(port); queued; queued = receiveMessageOnPort(port)) accept(queued.message);
+function drainPort(port, accept, receive) {
+  for (let queued = receive(port); queued; queued = receive(port)) accept(queued.message);
 }
 
-function timingSession(worker, port, done, workMs) {
+function timingSession(worker, port, done, workMs, receive) {
   let startupTimer, workTimer, settled = false;
   const finish = (value) => {
     if (settled) return;
@@ -26,7 +28,7 @@ function timingSession(worker, port, done, workMs) {
     if (!settled && !workTimer) workTimer = setTimeout(() => expired('timing worker deadline exceeded'), ms);
   };
   const accept = (value) => { if (value.ready) ready(workMs); else finish(value); };
-  const drain = () => drainPort(port, accept);
+  const drain = () => drainPort(port, accept, receive);
   // Timers can run before queued callbacks: observe readiness and terminal answers on the same port.
   const expired = (error, startup = false) => {
     drain();
@@ -38,11 +40,11 @@ function timingSession(worker, port, done, workMs) {
   };
 }
 
-export function timeRegex(data, { workerURL = defaultWorkerURL, startupMs = STARTUP_DEADLINE_MS, workMs = workDeadline(data), onWorker = () => {} } = {}) {
+export function timeRegex(data, { workerURL = defaultWorkerURL, startupMs = STARTUP_DEADLINE_MS, workMs = workDeadline(data), onWorker = () => {}, threads = workerThreads } = {}) {
   return new Promise((done) => {
-    const { port1, port2 } = new MessageChannel();
-    const worker = new Worker(workerURL, { workerData: { ...data, resultPort: port2 }, transferList: [port2] });
-    const session = timingSession(worker, port1, done, workMs);
+    const { port1, port2 } = new threads.MessageChannel();
+    const worker = new threads.Worker(workerURL, { workerData: { ...data, resultPort: port2 }, transferList: [port2] });
+    const session = timingSession(worker, port1, done, workMs, threads.receiveMessageOnPort);
     session.start(startupMs);
     port1.on('message', session.accept);
     worker.on('message', session.accept);
