@@ -7,6 +7,15 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The process-listing guard always detects BSD environment output and rejects full-command
+  formats when another selector widens a one-PID query. Combined `-fp` queries for one literal
+  PID and default-format `ps -p $$` queries stay silent; bare process-word mentions are
+  accounted for separately from full-listing detections.
+- The process-listing guard checks parsed invocations rather than mentions in quoted arguments or
+  data heredocs, follows common wrappers and shell bodies, and distinguishes option values and
+  single-PID queries from full listings. Enforcement requires `WT_PGREP_GUARD_MODE=enforce`;
+  its default remains a warning. Ordinary commands no longer inflate the journal, and tokenizer
+  failures use a journaled warning fallback even for fail-closed SDK callers.
 - The lane launcher's `--dir` check no longer accepts a Git child that printed `true` but then
   timed out, was killed or exited non-zero: only a clean exit with status 0 confirms a work tree,
   and the failure prints the usual "not inside a git work tree" remedy.
