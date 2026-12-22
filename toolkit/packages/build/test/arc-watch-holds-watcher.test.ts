@@ -85,6 +85,12 @@ describe('what must not cancel a silence kept back', () => {
     const polls = await timeline(30, 125, { 33: () => { fs.renameSync(inFolder('away'), sessions) } })
     expect(about(polls, PILOT).flat()).toEqual([OVERDUE])
   })
+  it('a sessions folder that is missing for a moment while the watch runs', async () => {
+    pilotAlone()
+    const [sessions, away] = [inFolder('config', 'projects'), inFolder('away')]
+    const polls = await timeline(5, 125, { 15: () => { fs.renameSync(sessions, away) }, 17: () => { fs.renameSync(away, sessions) } })
+    expect(about(polls, PILOT).flat()).toEqual([OVERDUE])
+  })
   it('the stop of another agent of the same type', async () => {
     sleepingPair()
     const other = () => { stopped({ agentId: 'aother00001', name: 'pilot' }) }
@@ -164,6 +170,12 @@ describe('an agent that disappears while its silence is kept back', () => {
     const polls = await timeline(5, 30, { 6: pilotAlone, 20: () => { remove(PILOT); repairScans() } })
     expect(about(polls, PILOT).flat()).toEqual(GONE)
   })
+  it('is reported when it was still at work and only partial scans saw it', async () => {
+    agent('aother00001', [told(4, 'go')])
+    breakScans()
+    const polls = await timeline(5, 14, { 6: pilotAlone, 10: () => { remove(PILOT); repairScans() } })
+    expect(about(polls, PILOT).flat()).toEqual(GONE)
+  })
   it('is reported when it was already silent before this watch, then worked again', async () => {
     agent(PILOT, [told(-40, 'go'), endTurn(-39)])
     const polls = await timeline(0, 30, { 2: () => { agent(PILOT, [told(-40, 'go'), endTurn(-39), ...launch(1, 'bwait1'), endTurn(2)]); declare(PILOT) }, 20: () => { remove(PILOT) } })
@@ -223,6 +235,25 @@ describe('what does end a silence kept back', () => {
     const polls = await timeline(5, 45, { 30: () => { agent(PILOT, [...pilotAsleep, ended(30, 'bwait1')]) } })
     expect(linesAt(polls, PILOT, 5)).toEqual([40])
   })
+  it('a pilot that never answers a message is reported, although its command still runs', async () => {
+    pilotAlone()
+    const polls = await timeline(5, 45, { 20: () => { agent(PILOT, [...pilotAsleep, told(20, 'still there?')]) } })
+    expect(linesAt(polls, PILOT, 5)).toEqual([30])
+  })
+  it('a child whose lane is at work is reported only when the lane stops', async () => {
+    sleepingPair()
+    const file = inFolder('lane', 'work.txt')
+    const laneWrites = (minute: number) => { write(file, 'x'); fs.utimesSync(file, at(minute), at(minute)) }
+    const polls = await timeline(5, 50, { 15: () => { declare(CHILD, { waitingOn: 'lane', worktree: inFolder('lane') }) },
+      20: () => { wakePilotAt(20) }, ...every(5, 25, 35, laneWrites) })
+    expect(linesAt(polls, CHILD, 5)).toEqual([46])
+  })
+  it('nothing is sent about a child that declared itself complete, once its declaration is cleaned up', async () => {
+    sleepingPair()
+    const polls = await timeline(5, 45, { 15: () => { heartbeat(CHILD, 15) }, 20: () => { declare(CHILD, { complete: true }) },
+      22: () => { fs.rmSync(inFolder('liveness', `${CHILD}.json`)) }, 23: () => { wakePilotAt(23) } })
+    expect(about(polls, CHILD).flat()).toEqual([])
+  })
   it('nothing is sent about a pilot that declares itself complete', async () => {
     pilotAlone()
     expect(about(await timeline(5, 140, { 60: () => { declare(PILOT, { complete: true }) } }), PILOT).flat()).toEqual([])
@@ -246,6 +277,14 @@ describe('one line per silence, also across failures', () => {
     const again = () => { agent(PILOT, [...pilotAsleep, ended(60, 'bwait1'), ...launch(61, 'bwait2'), endTurn(62)]) }
     const polls = await timeline(5, 185, { 62: again })
     expect(linesAt(polls, PILOT, 5)).toEqual([181])
+  })
+  it('counts the two hours again for a child that worked in between, under a parent at work', async () => {
+    const busy = (minute: number) => { agent(PILOT, Array.from({ length: minute }, (_, i) => endTurn(i + 1))) }
+    busy(5)
+    agent(CHILD, childStuck, childOf)
+    const works = { 60: () => { busy(60); agent(CHILD, [...childStuck, calls(60, 'toolu_d')], childOf) } }
+    const polls = await timeline(5, 185, { ...every(1, 6, 185, busy), ...works })
+    expect(linesAt(polls, CHILD, 5)).toEqual([180])
   })
   it('does not send a second line for one heartbeat, a full silence later', async () => {
     agent(PILOT, [told(0, 'go'), calls(1, 'toolu_a')])
@@ -286,6 +325,11 @@ describe('what a new watch judges again', () => {
     agent(PILOT, childStuck)
     agent('aother00001', [told(181, 'go'), endTurn(182)])
     expect((await armed(200)).filter((line) => line.includes(PILOT))).toEqual([])
+  })
+  it('judges again a silence two hours and a half older than the last activity', async () => {
+    agent(PILOT, childStuck)
+    agent('aother00001', [told(151, 'go'), endTurn(152)])
+    expect((await armed(170)).filter((line) => line.includes(PILOT))).toHaveLength(1)
   })
   it('leaves alone an observer', async () => {
     agent(PILOT, childStuck, { isObserver: true })

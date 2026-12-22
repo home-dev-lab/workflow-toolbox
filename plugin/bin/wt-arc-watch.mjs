@@ -569,13 +569,22 @@ function heardAt(name) {
   return lastRecordTimestampMs(sessionName, transcriptFile) ?? -Infinity
 }
 
+// False only when the entry is known to be missing: any other failure leaves it possibly there.
+async function isPresent(file) {
+  try {
+    await lstat(file)
+    return true
+  } catch (error) {
+    return error?.code !== 'ENOENT'
+  }
+}
+
 // True when the agent wrote a declaration that cannot be read now: that is not the absence of one.
 async function isDeclarationUnreadable(name) {
   const rawId = TRANSCRIPT_RAW_ID_RE.exec(splitTranscriptName(name)?.transcriptFile ?? '')?.[1]
   for (const id of [rawId, metaOf(name)?.name].filter(Boolean)) {
     const key = sanitizeLivenessKey(id)
-    const exists = key && await lstat(path.join(LIVENESS_DIR, `${key}.json`)).then(() => true, (error) => error?.code !== 'ENOENT')
-    if (exists && !(await readLivenessRecord(LIVENESS_DIR, key))) return true
+    if (key && await isPresent(path.join(LIVENESS_DIR, `${key}.json`)) && !(await readLivenessRecord(LIVENESS_DIR, key))) return true
   }
   return false
 }

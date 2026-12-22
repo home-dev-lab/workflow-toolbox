@@ -211,6 +211,11 @@ describe('a delegate asleep on its own command', () => {
       records: { [CHILD]: [...launch(0, 'bload1'), endTurn(100)], [PILOT]: [endTurn(MAX_MIN)] } })
     expect((await judge(CHILD, at(MAX_MIN, true))).suffix).toContain('background command bload1')
   })
+  it('does not blame an old command when it stopped in the middle of a later call', async () => {
+    const { judge, at } = world({ metas: { [CHILD]: childMeta }, times: { [PILOT]: MAX_MIN, [CHILD]: 100 },
+      records: { [CHILD]: [...launch(0, 'bload1'), call(100, 'toolu_x', 'Bash', { command: 'x' })], [PILOT]: [endTurn(MAX_MIN)] } })
+    expect(await judge(CHILD, at(MAX_MIN, true))).toEqual(QUIET)
+  })
   it.each([
     ['no command at all', [endTurn(1)]],
     ['a command that already ended', [...launch(0, 'bload1'), told(1, notice('bload1')), endTurn(1)]],
