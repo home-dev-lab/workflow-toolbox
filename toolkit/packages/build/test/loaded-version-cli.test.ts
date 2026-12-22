@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { isAbsolute, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
@@ -6,6 +7,14 @@ import { moduleSandbox } from './helpers/module-sandbox.js'
 import { loadedVersionModule } from '../../../test-support/loaded-version-fixture.mjs'
 
 const cli = fileURLToPath(loadedVersionModule('bin/wt-loaded-version.mjs'))
+const pluginRoot = fileURLToPath(new URL('../../../../plugin', import.meta.url))
+// Source loading is the only checkout IO; application filesystem calls are refused.
+function source(file: string) {
+  const local = relative(pluginRoot, file)
+  if (local.startsWith('..') || isAbsolute(local)) throw new Error('source outside plugin')
+  return fs.readFileSync(file, 'utf8').replaceAll('catch (error) {', 'catch (error) { if (error === __exit) throw error;')
+}
+const noFiles = new Proxy({}, { get: (_target, name) => () => { throw new Error(`unexpected filesystem call ${String(name)}`) } })
 const verdicts: unknown[] = []
 afterEach(() => { verdicts.length = 0 })
 function run(...args: string[]) {
@@ -16,11 +25,16 @@ function run(...args: string[]) {
   const hostProcfs = { readSelfLink: () => { verdicts.push('self'); return '41' },
     listProcesses: () => { verdicts.push('census'); return [] } }
   try {
-    moduleSandbox({ 'node:fs': fs, '../procfs.mjs': { hostProcfs } }, { process, __exit: exit },
-      (file) => fs.readFileSync(file, 'utf8').replaceAll('catch (error) {', 'catch (error) { if (error === __exit) throw error;')).load(cli)
+    moduleSandbox({ 'node:fs': noFiles, '../procfs.mjs': { hostProcfs },
+      './lib/host/entry-guard.mjs': { isInvokedDirectly: () => true } }, { process, __exit: exit }, source).load(cli)
   } catch (error) { if (error !== exit) throw error }
   return { status: process.exitCode, stdout, stderr }
 }
+
+it('refuses source outside the plugin and all application filesystem access', () => {
+  expect(() => source(fileURLToPath(import.meta.url))).toThrow('source outside plugin')
+  expect(() => (noFiles as typeof fs).readFileSync('/outside')).toThrow('unexpected filesystem call readFileSync')
+})
 
 it('--help prints usage and exits 0', () => {
   const result = run('--help')

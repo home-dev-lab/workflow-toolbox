@@ -1,3 +1,6 @@
+// Integration: every harness-result case verifies the shipped selftest against real Node/shell
+// adapters. The isolation and bin cases verify their dependency-free Node entry points.
+// Privacy and URL-path cases inspect the actual shipped bytes, rather than invented fixtures.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import type { SpawnSyncReturns } from 'node:child_process'

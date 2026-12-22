@@ -1,6 +1,6 @@
 import { spawnSync, process, Date, realFilesPath } from './helpers/envelope-private-host.mjs'
 import { pathModels } from './helpers/windows-path-model.js'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -29,7 +29,7 @@ afterEach(() => {
 })
 
 function makeRoot() {
-  const root = mkdtempSync(join(tmpdir(), 'wt-opencode-envelope-each-'))
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'wt-opencode-envelope-each-'))
   roots.push(root)
   mkdirSync(join(root, 'config'))
   return root
@@ -634,3 +634,13 @@ describe('envelope recorded model call', () => {
 function readdirRequest(out: string) {
   return readdirSync(out).find((name) => name.startsWith('requests-'))!
 }
+
+it('refuses application reads outside the owned fixture root', () => {
+  const root = makeRoot()
+  const result = spawnSync(process.execPath, [SCRIPT, '--each-json', join(dirname(root), 'outside-items.json'),
+    '--prompt-template', '{{item}}', '--id-template', '{{item}}', '--dir', root], {
+    encoding: 'utf8', env: { HOME: root, XDG_STATE_HOME: root },
+  })
+  expect(result.status).toBe(2)
+  expect(result.stdout).toContain('application IO outside fixture root')
+})
