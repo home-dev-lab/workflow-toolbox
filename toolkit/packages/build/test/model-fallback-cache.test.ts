@@ -276,7 +276,7 @@ describe('cache failures fall back to a correct answer', () => {
     expect(normal(cachedTargets(file, { stateDir: state }))).toEqual(reference(file))
   })
 
-  it('an unusable cache directory, entry store or restored state still gives the full-scan answer', () => {
+  it('an unusable cache directory, entry store or malformed record still gives the full-scan answer', () => {
     const { root, file } = sandbox()
     largeParent(file)
     writeFileSync(join(root, 'not-a-dir'), '')
@@ -287,7 +287,7 @@ describe('cache failures fall back to a correct answer', () => {
     appendFileSync(file, '{"type":"assistant","message":{"model":"claude-opus-4-8","content":[null,{"type":"fallback"}]}}\n')
     const stats: Stats[] = []
     expect(normal(cachedTargets(file, { stateDir: join(root, 'ok'), onStats: (s: Stats) => stats.push(s) }))).toEqual(reference(file))
-    expect(stats[0]).toMatchObject({ fallback: true })
+    expect(stats[0]).toMatchObject({ hit: true, written: true })
   })
 
   it('resolves the cache directory from the override, else under the state home', () => {
@@ -442,7 +442,7 @@ describe('fix round 2: snapshot integrity and bounded entry read', () => {
     expect(normal(cachedTargets(emptied.file, { stateDir: emptied.state }))).toEqual(fullScan(emptied.file))
   })
 
-  it('G2 an entry larger than its measured size is refused after bound + 1 bytes from one descriptor, never parsed', () => {
+  it('G2 an entry larger than its measured size is refused after bound + 1 bytes each time it is read, never parsed', () => {
     const box = primedEntry()
     const bound = 4 * 1024 * 1024
     writeFileSync(box.entryPath, `${readFileSync(box.entryPath, 'utf8')}${' '.repeat(bound)}`)
@@ -454,8 +454,9 @@ describe('fix round 2: snapshot integrity and bounded entry read', () => {
     try {
       const answer = normal(cachedTargets(box.file, { stateDir: box.state, onStats: (s: Stats) => stats.push(s) }))
       expect(parse.mock.calls.some(([text]) => typeof text === 'string' && text.length > bound)).toBe(false)
-      expect(bytesRead(read)).toBe(bound + 1)
-      expect(open).toHaveBeenCalledTimes(1)
+      // Read twice: to resume from it, and before saving, to see whether another call went further.
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(bytesRead(read)).toBe(2 * (bound + 1))
       expect(answer).toEqual(fullScan(box.file))
     } finally { size.mockRestore(); open.mockRestore(); read.mockRestore(); parse.mockRestore() }
     expect(stats[0]).toMatchObject({ hit: false })

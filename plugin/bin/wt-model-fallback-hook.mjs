@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path'
-import { modelWarnings, requestedFromMeta } from './lib/model-fallback-core.mjs'
-import { CALL_BYTES, MIN_PARENT_BYTES, cachedTargets, cachedTranscript } from './lib/model-fallback-cache.mjs'
+import { spawnNotices, stopNotices } from './lib/model-fallback-notices.mjs'
 import { expandHome, readStdin } from './lib/host/model-fallback-files.mjs'
 
 // WT_MODEL_FALLBACK_CACHE_DEBUG=1 reports how each read went (cache hit, bytes range, whether it
@@ -9,36 +8,26 @@ import { expandHome, readStdin } from './lib/host/model-fallback-files.mjs'
 const report = (label, stats) => {
   if (process.env.WT_MODEL_FALLBACK_CACHE_DEBUG === '1') process.stderr.write(`${label} ${JSON.stringify(stats)}\n`)
 }
+const options = { env: process.env, report }
 
-function fallbackTargets(file, usedBytes = 0) {
-  const maxBytes = Math.max(MIN_PARENT_BYTES, CALL_BYTES - usedBytes)
-  return file ? cachedTargets(file, { maxBytes, onStats: (stats) => report('model-fallback-cache', stats) }).fallbacks : []
-}
-
-function agentResult(file) {
-  let bytes = 0
-  const onStats = (stats) => { bytes = (stats.end ?? 0) - (stats.start ?? 0); report('model-fallback-agent', stats) }
-  return { result: cachedTranscript(file, { requested: requestedFromMeta(file), onStats }), bytes }
+function print({ lines, forget }, output) {
+  if (lines.length) process.stdout.write(`${JSON.stringify(output(lines.join(' ')))}\n`)
+  forget()
 }
 
 function onSubagentStop(payload, parent) {
   const file = expandHome(payload.agent_transcript_path)
   if (!file || !/^agent-[A-Za-z0-9_-]+\.jsonl$/.test(path.basename(file))) return
-  const { result, bytes } = agentResult(file)
-  if (result.unknown) return
-  const warnings = modelWarnings(result, { name: `agent ${payload.agent_id ?? path.basename(file, '.jsonl')}`, fallbacks: [...result.fallbacks, ...fallbackTargets(parent, bytes)] })
-  if (warnings.length) process.stdout.write(`${JSON.stringify({ systemMessage: warnings.join(' ') })}\n`)
+  const name = `agent ${payload.agent_id ?? path.basename(file, '.jsonl')}`
+  print(stopNotices({ file, name, parent }, options), (systemMessage) => ({ systemMessage }))
 }
 
 function onAgentSpawned(payload, parent) {
   const response = payload.tool_response ?? {}
   if (!response.resolvedModel) return
-  const requested = payload.tool_input?.model ?? null
-  const tracker = { requested, runs: [{ model: response.resolvedModel.replace(/\[\d+m\]$/, ''), calls: 1, time: new Date().toISOString() }], fallbacks: [], refusals: [], unknown: false, env: process.env }
-  const warnings = modelWarnings(tracker, { name: `agent ${response.agentId ?? payload.agent_id ?? 'spawn'}`, fallbacks: fallbackTargets(parent) })
-  if (!warnings.length) return
-  const notice = warnings.join(' ')
-  process.stdout.write(`${JSON.stringify({ systemMessage: notice, hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notice } })}\n`)
+  const name = `agent ${response.agentId ?? payload.agent_id ?? 'spawn'}`
+  const agent = { name, requested: payload.tool_input?.model ?? null, model: response.resolvedModel.replace(/\[\d+m\]$/, ''), time: new Date().toISOString(), parent }
+  print(spawnNotices(agent, options), (notice) => ({ systemMessage: notice, hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notice } }))
 }
 
 function run(payload) {

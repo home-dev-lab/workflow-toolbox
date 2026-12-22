@@ -74,6 +74,7 @@ export const cacheFiles = {
     }
   },
   remove: (file) => rmSync(file, { force: true }),
+  names: (dir) => readdirSync(dir),
   prune(dir, maxAgeMs, now) {
     const cutoff = now - maxAgeMs
     for (const name of readdirSync(dir)) if (name.endsWith('.json') || name.endsWith('.tmp')) pruneEntry(dir, name, cutoff)

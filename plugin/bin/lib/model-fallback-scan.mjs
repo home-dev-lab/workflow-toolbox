@@ -82,9 +82,10 @@ function lastLine(line) {
 // A bounded scan stops at softEnd, but never before its first newline: a call always makes progress.
 const wants = (scan, { start, end, softEnd }) => scan.position < end && (scan.position < softEnd || scan.committedEnd === start)
 
-// Reads and scans the next chunk; true when the read found the end of the file.
-function step(scan, buffer, { io, fd, end }) {
-  const count = io.read(fd, buffer, 0, Math.min(buffer.length, end - scan.position), scan.position)
+// Reads and scans the next chunk, up to softEnd exactly; true when the read found the end of the file.
+function step(scan, buffer, { io, fd, end, softEnd }) {
+  const limit = scan.position < softEnd ? Math.min(end, softEnd) : end
+  const count = io.read(fd, buffer, 0, Math.min(buffer.length, limit - scan.position), scan.position)
   if (count <= 0) return true
   advance(scan, buffer.subarray(0, count))
   return false
@@ -93,7 +94,7 @@ function step(scan, buffer, { io, fd, end }) {
 /**
  * Scan [start, end) of an open descriptor. onLine receives every newline-terminated line containing
  * the needle and accepted by accept(bytes), in file order, as it is found (nothing is accumulated).
- * softEnd bounds the bytes read to about softEnd - start; the scan then ends before `end`. Returns:
+ * softEnd bounds the bytes read to softEnd - start, or to the chunk that ends the first line when it is longer; the scan then ends before `end`. Returns:
  * - committedEnd: the offset just after the last newline in range (start when the range holds none);
  * - tail: the unterminated last line when it contains the needle, else null (never passed to onLine);
  * - window: the WINDOW bytes ending at committedEnd, seeded by `recent` (the bytes ending at start);
@@ -111,11 +112,14 @@ export function scanRange({ io = transcriptIo, fd, needle, start = 0, end = Infi
 }
 
 // Whole-file form used by the plain analysis: the unterminated last line is reported through onLine
-// too. maxBytes bounds it as softEnd does; the line cut by that bound is not reported.
+// too. maxBytes bounds it as softEnd does; the line cut by that bound is not reported, a last line that
+// ends exactly there is. Returns whether the file was read to its end.
 export function scanFile(file, needle, { io = streamIo, chunkSize, onLine, accept, maxBytes = Infinity }) {
   const fd = io.open(file)
   try {
-    const { tail, ended } = scanRange({ io, fd, needle, chunkSize, onLine, accept, softEnd: maxBytes })
-    if (tail !== null && ended) onLine(tail)
+    const { tail, ended, end } = scanRange({ io, fd, needle, chunkSize, onLine, accept, softEnd: maxBytes })
+    const complete = ended || io.read(fd, Buffer.alloc(1), 0, 1, end) <= 0
+    if (tail !== null && complete) onLine(tail)
+    return complete
   } finally { io.close(fd) }
 }

@@ -12,8 +12,11 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   of several gigabytes cost minutes of processor time per stop and the hook was cut off before it
   could warn. One call now reads at most 128 MiB and the next one continues from there; an agent
   that stops again costs only its new lines, and a very long line is no longer copied once per
-  chunk. While a long session is still being caught up, a warning that depends on a later fallback
-  of that session can be missing.
+  chunk. While a long session is still being caught up, no warning that depends on that session's
+  own fallback is given; the agents concerned wait and are judged by the first later agent start or
+  stop that has read the session to its end. A `NOTE model-fallback:` line says when the progress
+  or a waiting agent could not be kept. `WT_MODEL_FALLBACK_CALL_BYTES` changes the bytes per call.
+- The model-fallback hook no longer loses its stored progress to one malformed transcript record.
 - The process-listing guard always detects BSD environment output and rejects full-command
   formats when another selector widens a one-PID query. Combined `-fp` queries for one literal
   PID and default-format `ps -p $$` queries stay silent; bare process-word mentions are
