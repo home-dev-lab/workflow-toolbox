@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createContext, Script } from 'node:vm'
+import { createContext, runInContext, Script } from 'node:vm'
 import ts from 'typescript'
 
 type Modules = Record<string, unknown>
@@ -59,6 +59,8 @@ export function moduleSandbox(modules: Modules, globals: Record<string, unknown>
     const { script, asynchronous } = compile(absolute, readSource, names)
     const context = asynchronous ? createContext({}, { microtaskMode: 'afterEvaluate' }) : shared
     script.runInContext(Object.assign(context, scope))(scope)
+    // The body ran after the evaluation ended; its promise jobs wait for the next evaluation in that context.
+    if (asynchronous) runInContext('0', context)
     return module.exports
   }
   return { load }
