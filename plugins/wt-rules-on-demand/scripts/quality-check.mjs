@@ -122,8 +122,8 @@ function addHealthDays(health, item) {
   }
 }
 
-export async function qualityCheck({ configDirs, projectsDirs, project, followedRoots = [], dataDir, days = 7, since, volume = 20, verdictPath: privateVerdictPath, serveWindowHours: windowHours }) {
-  const steps = qualitySteps({ configDirs, projectsDirs, project, followedRoots, dataDir, days, since, volume, privateVerdictPath, windowHours });
+export async function qualityCheck({ configDirs, projectsDirs, project, followedRoots = [], dataDir, days = 7, since, volume = 20, verdictPath: privateVerdictPath, serveWindowHours: windowHours, now = Date.now }) {
+  const steps = qualitySteps({ configDirs, projectsDirs, project, followedRoots, dataDir, days, since, volume, privateVerdictPath, windowHours, now });
   let step = steps.next();
   while (!step.done) {
     try { step = steps.next(await step.value); }
@@ -132,18 +132,18 @@ export async function qualityCheck({ configDirs, projectsDirs, project, followed
   return step.value;
 }
 
-function* qualitySteps({ configDirs, projectsDirs, project, followedRoots, dataDir, days, since, volume, privateVerdictPath, windowHours }) {
+function* qualitySteps({ configDirs, projectsDirs, project, followedRoots, dataDir, days, since, volume, privateVerdictPath, windowHours, now }) {
   const target = yield assertSafeDataDir(dataDir ?? qualityDataDir(configDirs[0]));
   yield mkdir(target, { recursive: true });
   const latest = join(target, 'latest.json');
   try {
     const scopes = yield* qualityScopes(configDirs, project, followedRoots);
-    const runNow = Date.now();
+    const runNow = now();
     const initial = yield scanTranscripts({ projectsDirs, scopes, days, since, now: runNow, collect: true, discoverProjects: true, nonProofNames: process.env.WT_ROD_NON_PROOF_NAMES?.split(',').filter(Boolean) ?? [] });
     if (!initial.stats.filesRead) throw new Error(`0 transcript files read; files failed: ${initial.stats.filesFailed}; errors: ${initial.stats.errors.join('; ')}; skipped ${initial.stats.skipped.length}: ${initial.stats.skipped.join('; ')}`);
-    return yield* qualityReport({ initial, configDirs, target, latest, days, since, volume, privateVerdictPath, windowHours, runNow });
+    return yield* qualityReport({ initial, configDirs, target, latest, days, since, volume, privateVerdictPath, windowHours, runNow, now });
   } catch (error) {
-    yield atomicLatest(latest, { ok: false, finishedAt: new Date().toISOString(), error: error.message });
+    yield atomicLatest(latest, { ok: false, finishedAt: new Date(now()).toISOString(), error: error.message });
     throw error;
   }
 }
@@ -186,9 +186,9 @@ function* projectScopes(scopes, physical, configDirs, project, followedRoots) {
   }
 }
 
-function* qualityReport({ initial, configDirs, target, latest, days, since, volume, privateVerdictPath, windowHours, runNow }) {
+function* qualityReport({ initial, configDirs, target, latest, days, since, volume, privateVerdictPath, windowHours, runNow, now }) {
   const rows = initial.rows;
-  const date = new Date().toISOString().slice(0, 10);
+  const date = new Date(now()).toISOString().slice(0, 10);
   const verdictPath = privateVerdictPath ?? join(target, `verdicts-${date}.jsonl`);
   if (privateVerdictPath && (resolve(privateVerdictPath) !== resolve(target, 'daily', privateVerdictPath.split(/[\\/]/).at(-1)))) throw new Error('private verdict path must be inside the daily quality directory');
   yield writeFile(verdictPath, rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : ''));
@@ -200,7 +200,7 @@ function* qualityReport({ initial, configDirs, target, latest, days, since, volu
   const measures = qualityMeasures(rows, initial, inputs, volume, runNow, since, days);
   const raw = rawMeasures(rows, initial);
   yield writeFile(join(target, `measure-rows-${date}.jsonl`), raw.map((row) => JSON.stringify(row)).join('\n') + (raw.length ? '\n' : ''));
-  const report = finishedReport({ initial, applicableSamples, malformedLedgerLines, since, days, verdictPath, unproven, measures, rows, rollback, rollbackNotes });
+  const report = finishedReport({ initial, applicableSamples, malformedLedgerLines, since, days, verdictPath, unproven, measures, rows, rollback, rollbackNotes, now });
   yield writeFile(join(target, `quality-${date}.json`), JSON.stringify(report, null, 2) + '\n');
   yield atomicLatest(latest, report);
   yield atomicLatest(join(target, 'measures-state.json'), measures.state);
@@ -259,8 +259,8 @@ function rawMeasures(rows, initial) {
     ...initial.effective.map((context) => ({ type: 'context', ...context })), ...initial.uncertainContexts.map((context) => ({ type: 'uncertain-context', ...context })), ...Object.entries(initial.acts).map(([key, value]) => ({ type: 'act-key', key, ...value }))];
 }
 
-function finishedReport({ initial, applicableSamples, malformedLedgerLines, since, days, verdictPath, unproven, measures, rows, rollback, rollbackNotes }) {
-  return { ok: true, complete: initial.complete && applicableSamples > 0 && !malformedLedgerLines, coverage: { ...initial.coverage, applicableSamples, malformedLedgerLines }, finishedAt: new Date().toISOString(), window: since ? `since ${since}` : `${days}d`, verdictPath, unproven, measures: { rules: measures.rules, coverage: measures.coverage, health: measures.health },
+function finishedReport({ initial, applicableSamples, malformedLedgerLines, since, days, verdictPath, unproven, measures, rows, rollback, rollbackNotes, now }) {
+  return { ok: true, complete: initial.complete && applicableSamples > 0 && !malformedLedgerLines, coverage: { ...initial.coverage, applicableSamples, malformedLedgerLines }, finishedAt: new Date(now()).toISOString(), window: since ? `since ${since}` : `${days}d`, verdictPath, unproven, measures: { rules: measures.rules, coverage: measures.coverage, health: measures.health },
     scopes: initial.scopes, table: summarise(rows), rollback, rollbackNotes, scan: initial.stats };
 }
 

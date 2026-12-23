@@ -1,13 +1,12 @@
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { runInNewContext } from 'node:vm';
 import { frontmatter, splitRuleIdentity } from '../scripts/rule-lifecycle-lib.mjs';
+import { runScript } from './script-run.mjs';
 
-const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
+const rollback = new URL('../scripts/rollback-check.mjs', import.meta.url);
 const spec = { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'check', check: 'agent-model' } };
 
 beforeEach((t) => {
@@ -15,27 +14,10 @@ beforeEach((t) => {
   t.mock.method(performance, 'now', () => 0);
 });
 
-// Run the original unconditional CLI body with its actual filesystem imports and an isolated host.
-async function runRollback(project, store) {
-  const source = await readFile(rollback, 'utf8');
-  const bindings = {};
-  for (const match of source.matchAll(/^import \{ ([^}]+) \} from '([^']+)';$/gm)) {
-    const imported = await import(new URL(match[2], pathToFileURL(rollback)).href);
-    for (const name of match[1].split(', ')) bindings[name] = imported[name];
-  }
-  let stdout = '', stderr = '';
-  const process = { argv: ['node', rollback, '--project', project, '--store', store, '--dry-run', '--json'],
-    env: { HOME: project, CLAUDE_CONFIG_DIR: join(project, 'config') }, cwd: () => project, exitCode: 0,
-    exit: (status) => { throw new Error(`unexpected exit ${status}`); } };
-  const qualityDataDir = bindings.qualityDataDir;
-  bindings.qualityDataDir = (config) => qualityDataDir(config, process.env);
-  const console = { log: (text) => { stdout += `${text}\n`; }, error: (text) => { stderr += `${text}\n`; } };
-  // Only the committed rollback entry is executable; fixture contents remain filesystem data.
-  // eslint-disable-next-line sonarjs/code-eval
-  await runInNewContext(`(async () => {${source.replace(/^#![^\n]*\n/, '').replace(/^import .*\n/gm, '')}\n})()`,
-    { ...bindings, process, console, Date });
-  return { status: process.exitCode, stdout, stderr };
-}
+// Run the shipped command in this process with private argv, environment and clock.
+const runRollback = (project, store) => runScript(rollback,
+  ['--project', project, '--store', store, '--dry-run', '--json'],
+  { cwd: project, env: { HOME: project, CLAUDE_CONFIG_DIR: join(project, 'config') }, now: () => new Date() });
 
 // macOS hands out temp dirs under /var, whose real path is /private/var; Windows can hand out a short 8.3 name
 // (RUNNER~1) whose real path is the long one. The hook records the path it saw; the CLI resolves real paths. Reproduce

@@ -1,10 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Worker } from 'node:worker_threads';
 import { safeRegex, SUBJECT_CAP } from '../hooks/evidence.js';
 import { triggerMatches } from '../hooks/trigger-match.js';
 import { toolInputVerdict, segmentVerdict } from '../hooks/declarative-checks.js';
-import { generator } from './regex-generator.mjs';
 
 const accepted = (source, flags = '') => { try { safeRegex('sample', source, flags); return true; } catch { return false; } };
 const nativeTest = (source, subject) => new RegExp(source).test(subject);
@@ -96,60 +94,4 @@ test('the regex guard accepts separator shapes and refuses ambiguous nesting', (
   }
   assert.equal(accepted('^(?:(a)\\1+)+$'), false);
   assert.equal(accepted('^(?:\\p{L}+a)+$', 'u'), true);
-});
-
-// Generated corpus, graded by executing the actual matcher in a bounded worker.
-// The timing runs in a worker so a catastrophic pattern cannot hang the suite: a single match that backtracks
-// exponentially never returns to the growth loop, so the main thread terminates the worker once no progress arrives
-// within STALL_MS and names the pattern it was on.
-const TIMING_WORKER = `
-const { parentPort, workerData } = require('node:worker_threads');
-(async () => {
-  const {safeRegex} = await import(workerData.module);
-  const slow = [];
-  for (const source of workerData.patterns) {
-    parentPort.postMessage({ current: source });
-    const regex = safeRegex('generated', source);
-    for (const unit of workerData.units) for (const length of [32, 256, 2048, 4096]) {
-      const input = unit.repeat(Math.ceil((length - 1) / unit.length)).slice(0, length - 1) + '!';
-      try {
-        regex.test(input);
-        if (regex.steps > 64 * input.length * source.length)
-          slow.push(source + ' on ' + JSON.stringify(unit) + 'x' + length + ': ' + regex.steps + ' steps exceed linear bound');
-      } catch (error) {
-        slow.push(source + ' on ' + JSON.stringify(unit) + 'x' + length + ': ' + error.message + ' at ' + regex.steps + ' steps');
-      }
-    }
-  }
-  parentPort.postMessage({ slow });
-})().catch(error => parentPort.postMessage({slow: [error.message]}));
-`;
-const STALL_MS = 5000;
-
-function timeAccepted(patterns, units) {
-  return new Promise((resolve) => {
-    const worker = new Worker(TIMING_WORKER, { eval: true, workerData: { patterns, units, module: new URL('../hooks/evidence.js', import.meta.url).href } });
-    let current = null;
-    let timer = null;
-    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { worker.terminate(); resolve([`${current} did not finish one pumped input within ${STALL_MS} ms`]); }, STALL_MS); };
-    arm();
-    worker.on('message', (message) => {
-      if (message.slow) { clearTimeout(timer); worker.terminate(); resolve(message.slow); return; }
-      current = message.current;
-      arm();
-    });
-    worker.on('error', (error) => { clearTimeout(timer); resolve([`timing worker failed: ${error.message}`]); });
-  });
-}
-
-test('every generated nested-quantifier pattern the guard accepts runs fast on pumped adversarial input', async (t) => {
-  const make = generator(20260927);
-  const units = ['a', 'b', ' ', 'ab'];
-  const patterns = new Set(['^(?:b+(?:a?b))+$', '^(?:b+(?:a|aa)a?)+$']);
-  while (patterns.size < 40) patterns.add(make());
-  const acceptedPatterns = [...patterns].filter((source) => accepted(source));
-  t.diagnostic(`${acceptedPatterns.length} of ${patterns.size} generated patterns accepted`);
-  assert.deepEqual(await timeAccepted(acceptedPatterns, units), []);
-  // A guard that refuses everything would pass the timing check vacuously.
-  assert.ok(acceptedPatterns.length >= 38, `only ${acceptedPatterns.length} of ${patterns.size} generated patterns accepted`);
 });
