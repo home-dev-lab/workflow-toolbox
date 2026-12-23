@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { cp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,11 +9,14 @@ import { frontmatter, readSpec } from './rule-lifecycle-lib.mjs';
 import { parseRuntimeRule } from '../hooks/runtime-rule.js';
 import { addFollowed, removeFollowed } from './followed-projects.mjs';
 import { readVerdicts, updateVerdicts, sha256, validateParts } from './verdict-record.mjs';
+import { scriptHost } from './script-host.mjs';
+
+const host = scriptHost(import.meta.url);
 
 const defaultEngine = fileURLToPath(new URL('./rules.mjs', import.meta.url));
 // `WT_ROD_ONBOARD_ENGINE` is a test-only seam: production never sets it, and `cleanEnv` in the
 // test harness strips inherited `WT_ROD_*` vars before a fixture opts back in deliberately.
-const enginePath = () => process.env.WT_ROD_ONBOARD_ENGINE || defaultEngine;
+const enginePath = () => host.env().WT_ROD_ONBOARD_ENGINE || defaultEngine;
 const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'));
 const save = async (path, data) => { await mkdir(dirname(path), { recursive: true }); await writeFile(path, `${JSON.stringify(data, null, 2)}\n`); };
 const exists = async (path) => readFile(path).then(() => true, (error) => { if (error.code === 'ENOENT') { return false; } throw error; });
@@ -25,11 +28,13 @@ const hash = (body) => createHash('sha256').update(body).digest('hex');
 const itemDir = (out, rule) => join(out, 'items', rule.slice(0, -3).replaceAll('/', '__'));
 const staticPath = (project, rule) => join(project, '.claude', 'rules', rule);
 const subjectOf = (row) => row.decision === 'split' ? row.rule.replace(/\.md$/, '-at-act.md') : row.rule;
-const child = (...args) => spawnSync(process.execPath, [enginePath(), ...args], { encoding: 'utf8' });
+const child = (...args) => host.child
+  ? host.child(...args)
+  : spawnSync(host.execPath(), [enginePath(), ...args], { encoding: 'utf8' });
 // Async counterpart used by prove()'s concurrency pool. Same argv shape and same {status,
 // stdout, stderr} return shape as `child`, so `proofFor` can await either interchangeably.
-const childAsync = (...args) => new Promise((settle) => {
-  const proc = spawn(process.execPath, [enginePath(), ...args]);
+const childAsync = (...args) => host.childAsync ? host.childAsync(...args) : new Promise((settle) => {
+  const proc = host.spawn(host.execPath(), [enginePath(), ...args]);
   let stdout = '';
   let stderr = '';
   proc.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -106,8 +111,8 @@ async function propose(project, out) {
     }
     selected.push(rule);
   }
-  await save(join(out, 'propose-manifest.json'), { project, generatedAt: new Date().toISOString(), rules: selected, skipped, changedSince });
-  console.log(`proposed ${selected.length} rules`);
+  await save(join(out, 'propose-manifest.json'), { project, generatedAt: host.now().toISOString(), rules: selected, skipped, changedSince });
+  host.log(`proposed ${selected.length} rules`);
 }
 
 async function assessed(out) {
@@ -173,7 +178,7 @@ async function report(project, out, previous = null) {
   const manifest = await readJson(join(out, 'propose-manifest.json'));
   data.skipped = manifest.skipped ?? [];
   data.project = project;
-  data.generatedAt = new Date().toISOString();
+  data.generatedAt = host.now().toISOString();
   data.counts = { proposed: data.rows.length, proven: data.rows.filter((row) => row.decision !== 'static' && !row.reason).length, static: data.rows.filter((row) => row.decision === 'static' || row.reason).length, skipped: data.skipped.length };
   await save(join(out, 'onboard-report.json'), data);
   const cell = (value) => String(value ?? '').replaceAll('\\', '\\\\').replaceAll('|', '\\|').replace(/\r?\n/g, ' ');
@@ -207,7 +212,7 @@ async function report(project, out, previous = null) {
 
 async function prove(project, out, transcripts, concurrency = 2) {
   await readVerdicts(project);
-  const started = Date.now();
+  const started = host.now().getTime();
   const rows = await assessed(out);
   const stage = join(out, 'stage');
   await rm(stage, { recursive: true, force: true });
@@ -225,7 +230,7 @@ async function prove(project, out, transcripts, concurrency = 2) {
   // the manifest order throughout — proofFor mutates each row object in place, never reorders it.
   const pending = rows.filter((row) => row.decision !== 'static');
   await runPool(pending, concurrency, (row) => proofFor(stage, transcripts, row, join(itemDir(out, row.rule), 'proof.json'), out, childAsync));
-  const data = await report(project, out, { transcripts, transcriptFiles: (await files(transcripts)).filter((name) => name.endsWith('.jsonl')).length, elapsedMs: Date.now() - started, rows });
+  const data = await report(project, out, { transcripts, transcriptFiles: (await files(transcripts)).filter((name) => name.endsWith('.jsonl')).length, elapsedMs: host.now().getTime() - started, rows });
   const staticRows = rows.filter((row) => row.declared && row.reason);
   if (staticRows.length) await updateVerdicts(project, async (record) => {
     let changed = false;
@@ -233,16 +238,16 @@ async function prove(project, out, transcripts, concurrency = 2) {
       const item = await readJson(join(itemDir(out, row.rule), 'item.json'));
       const current = await readFile(staticPath(project, row.rule)).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
       if (!current || sha256(current) !== item.sha256) {
-        console.log(`skipped static verdict ${row.rule}: source changed since propose`);
+        host.log(`skipped static verdict ${row.rule}: source changed since propose`);
         continue;
       }
-      record.rules[row.rule] = { sha256: item.sha256, state: 'static', reason: row.reason, date: new Date().toISOString(), ...(row.parts === undefined ? {} : { parts: row.parts }) };
+      record.rules[row.rule] = { sha256: item.sha256, state: 'static', reason: row.reason, date: host.now().toISOString(), ...(row.parts === undefined ? {} : { parts: row.parts }) };
       changed = true;
     }
     return changed;
   });
-  console.log(`proven ${data.counts.proven}, static ${data.counts.static} (${data.transcriptFiles} transcripts, ${data.elapsedMs} ms)`);
-  if (rows.some((row) => row.reason && row.reason !== 'no proposal' && !row.reason.includes('frontmatter'))) process.exitCode = 1;
+  host.log(`proven ${data.counts.proven}, static ${data.counts.static} (${data.transcriptFiles} transcripts, ${data.elapsedMs} ms)`);
+  if (rows.some((row) => row.reason && row.reason !== 'no proposal' && !row.reason.includes('frontmatter'))) host.setExitCode(1);
 }
 
 async function apply(project, out, configDir, confirm, io = { writeFile }) {
@@ -252,7 +257,7 @@ async function apply(project, out, configDir, confirm, io = { writeFile }) {
   if (!confirm) {
     for (const row of candidates) {
       const splitWrite = row.decision === 'split' ? `; write ${staticPath(project, row.rule)} and ${staticPath(project, subjectOf(row))}` : '';
-      console.log(`${row.rule}: backup ${join(out, 'backup', row.rule)}; migrate ${subjectOf(row)}${splitWrite}`);
+      host.log(`${row.rule}: backup ${join(out, 'backup', row.rule)}; migrate ${subjectOf(row)}${splitWrite}`);
     }
     return;
   }
@@ -290,7 +295,8 @@ async function apply(project, out, configDir, confirm, io = { writeFile }) {
       if (row.decision === 'whole' && hash(original) !== row.proof?.bodyHash) throw new Error('rule changed since prove');
       const proof = join(itemDir(out, row.rule), 'apply-proof.json');
       if (!await proofFor(project, data.transcripts, row, proof, out)) throw new Error(row.reason);
-      const run = child('migrate', subject, '--project', project, '--spec', join(itemDir(out, row.rule), 'spec.json'), '--proof', proof);
+      const migrationArgs = ['migrate', subject, '--project', project, '--spec', join(itemDir(out, row.rule), 'spec.json'), '--proof', proof];
+      const run = host.child ? await child(...migrationArgs) : child(...migrationArgs);
       if (run.status !== 0) throw new Error((run.stderr || run.stdout).trim().split('\n')[0]);
       migrated = true;
       const entry = { rule: row.rule, subject, decision: row.decision, backup,
@@ -302,7 +308,10 @@ async function apply(project, out, configDir, confirm, io = { writeFile }) {
     } catch (error) {
       failed = true;
       row.reason = `apply failed: ${error.message}`;
-      if (migrated) child('revert', subject, '--project', project);
+      if (migrated) {
+        if (host.child) await child('revert', subject, '--project', project);
+        else child('revert', subject, '--project', project);
+      }
       if (changed) { await rm(act, { force: true }); await writeFile(source, await readFile(backup)); }
     }
   }
@@ -311,13 +320,13 @@ async function apply(project, out, configDir, confirm, io = { writeFile }) {
   if (!failed) {
     const entries = [];
     for (const entry of newlyApplied) if (entry.verdictSha256) entries.push([entry.rule, { sha256: entry.verdictSha256, state: 'migrated', subject: entry.subject, out,
-      date: new Date().toISOString(), ...(entry.parts === undefined ? {} : { parts: entry.parts }) }]);
+      date: host.now().toISOString(), ...(entry.parts === undefined ? {} : { parts: entry.parts }) }]);
     if (entries.length) await updateVerdicts(project, (record) => {
       for (const [rule, entry] of entries) record.rules[rule] = entry;
     });
   }
-  console.log(`applied ${applied.length}, failed ${failed ? 'at least one' : 'none'}`);
-  if (failed) process.exitCode = 1;
+  host.log(`applied ${applied.length}, failed ${failed ? 'at least one' : 'none'}`);
+  if (failed) host.setExitCode(1);
 }
 
 async function revert(project, out, configDir) {
@@ -340,16 +349,17 @@ async function revert(project, out, configDir) {
         remaining.splice(remaining.indexOf(entry), 1);
         reverted.push(entry);
         await save(path, remaining);
-        console.log(`already reverted: ${entry.rule}`);
+        host.log(`already reverted: ${entry.rule}`);
       } else {
         entry.reason = `revert failed: neither ${demand} nor ${staticPath(project, entry.subject)} exists; cannot confirm the rule's state`;
-        console.error(entry.reason);
+        host.error(entry.reason);
         failed = true;
       }
       continue;
     }
-    const run = child('revert', entry.subject, '--project', project);
-    if (run.status !== 0) { console.error(run.stderr); failed = true; continue; }
+    const args = ['revert', entry.subject, '--project', project];
+    const run = host.child ? await child(...args) : child(...args);
+    if (run.status !== 0) { host.error(run.stderr); failed = true; continue; }
     if (entry.decision === 'split') await rm(staticPath(project, entry.subject), { force: true });
     await mkdir(dirname(staticPath(project, entry.rule)), { recursive: true });
     await writeFile(staticPath(project, entry.rule), await readFile(entry.backup));
@@ -368,12 +378,12 @@ async function revert(project, out, configDir) {
     return changed;
   });
   if (!remaining.length) await removeFollowed(configDir, project);
-  console.log(`reverted ${applied.length - remaining.length}`);
-  if (failed) process.exitCode = 1;
+  host.log(`reverted ${applied.length - remaining.length}`);
+  if (failed) host.setExitCode(1);
 }
 
 try {
-  const [command, ...args] = process.argv.slice(2);
+  const [command, ...args] = host.argv().slice(2);
   const options = {};
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
@@ -385,16 +395,16 @@ try {
   const project = await realpath(options.project);
   const out = await canonicalTarget(options.out);
   if (within(project, out)) throw Object.assign(new Error('proposals directory must be outside project'), { usage: true });
-  const configDir = resolve(options['config-dir'] || configDirectory(process.env));
+  const configDir = resolve(options['config-dir'] || configDirectory(host.env()));
   if (command === 'propose') await propose(project, out);
   else if (command === 'prove') await prove(project, out, resolve(options.transcripts), options.concurrency ? Number(options.concurrency) : 2);
   else if (command === 'apply') {
     // Test-only I/O fault seam: simulate a write that truncates its destination before rejecting.
-    const io = process.env.WT_ROD_ONBOARD_FAIL_WRITE === '1'
+    const io = host.env().WT_ROD_ONBOARD_FAIL_WRITE === '1'
       ? { writeFile: async (path) => { await writeFile(path, 'truncated'); throw new Error('injected write failure after truncation'); } }
       : { writeFile };
     await apply(project, out, configDir, options.confirm, io);
   }
   else if (command === 'revert') await revert(project, out, configDir);
   else await report(project, out);
-} catch (error) { console.error(`onboard-project: ${error.message}`); process.exitCode = error.usage ? 2 : 1; }
+} catch (error) { host.error(`onboard-project: ${error.message}`); host.setExitCode(error.usage ? 2 : 1); }
