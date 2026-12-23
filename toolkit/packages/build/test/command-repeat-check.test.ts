@@ -1,17 +1,17 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { hookSandbox } from './helpers/hook-sandbox.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { classifyCommandShape, classifyVerdict, fingerprintResult, normalizeCommandShape, observeCommandRepeat } from '../../../../plugin/bin/lib/command-repeat-core.mjs'
 
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const CLI = join(REPO_ROOT, 'plugin/bin/wt-command-repeat-check.mjs')
-
 const roots: string[] = []
+// The core eagerly evaluates its clock fallback even when a case supplies nowMs.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: 1_797_120_000_000 }) })
 afterEach(() => {
+  vi.useRealTimers()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -22,8 +22,21 @@ function mkRoot(tag: string) {
 }
 
 function runCli(args: string[]) {
-  return spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' })
+  // Execute the shipped CLI body with private process/clock doubles. All state and
+  // stdout/stderr fixture paths supplied by these cases belong to mkRoot().
+  return hookSandbox().run('wt-command-repeat-check.mjs', {}, {}, args, { 'node:fs': fs })
 }
+
+it('uses the sandbox clock and cwd when the CLI flags are omitted', () => {
+  const root = mkRoot('defaults')
+  const result = runCli(['--session', 'defaults', '--command', 'pnpm test', '--exit-code', '0', '--state-dir', root, '--json'])
+  expect(result.status).toBe(0)
+  const report = JSON.parse(result.stdout)
+  expect(report.normalizedCwd).toBe('/fixture')
+  expect(report.statePath).toBe(join(root, '-fixture--defaults.json'))
+  const state = JSON.parse(readFileSync(join(root, '-fixture--defaults.json'), 'utf8'))
+  expect(state.updatedAtMs).toBe(1_797_120_000_000)
+})
 
 function cliArgs({
   session,
