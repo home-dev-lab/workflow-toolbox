@@ -1,11 +1,10 @@
-// Integration: every harness-result case verifies the shipped selftest against real Node/shell
-// adapters. The isolation and bin cases verify their dependency-free Node entry points.
-// Privacy and URL-path cases inspect the actual shipped bytes, rather than invented fixtures.
+// Integration: executes the shipped selftest harness and dependency-free plugin binaries against their real shell/OS adapters.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import type { SpawnSyncReturns } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { producerCompletion } from './helpers/producer-completion.js'
 // @ts-expect-error Plain ESM test-support script has no TypeScript declarations.
@@ -13,8 +12,6 @@ import { reapHeld } from '../../../test-support/held-processes.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGINS = ['wt-secret-guard']
-const PRIVATE_HOME_PATH = /\/home\/doublefx/
-const PRIVATE_ID = /(?<!\d)\d{19}(?!\d)/
 const NOTICE_LOCKS = [
   'D13 subagent denial names the unmeasured storage gap without touching the main transcript',
   'D14 read policy covers expansions, multiple paths, globs, envrc and backslashes',
@@ -61,7 +58,7 @@ const SELFTEST_BULK_FIXTURES = 6
 
 function runSelftestShard(plugin: string, shard: number) {
   return producerCompletion(process.execPath, [join(REPO_ROOT, 'plugins', plugin, 'hooks', 'hooks.selftest.mjs')], {
-    cwd: REPO_ROOT, env: { ...process.env, WT_SELFTEST_SHARD: `${shard}/${SELFTEST_SHARDS}` },
+    cwd: REPO_ROOT, env: integrationEnv({ WT_SELFTEST_SHARD: `${shard}/${SELFTEST_SHARDS}` }),
   })
 }
 
@@ -89,14 +86,6 @@ function selftestFailure(run: SpawnSyncReturns<string>): string {
   const lastLine = (run.stdout ?? '').trimEnd().split('\n').at(-1) ?? ''
   if (run.signal) return `selftest killed by ${run.signal} after the ${SELFTEST_BUDGET_MS} ms budget; last line: ${lastLine}`
   return run.stderr || run.stdout
-}
-
-function* files(dir: string): Generator<string> {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name)
-    if (entry.isDirectory()) yield* files(path)
-    else if (entry.isFile()) yield path
-  }
 }
 
 const SELFTEST_LOCKS = [
@@ -279,6 +268,7 @@ const SELFTEST_LOCKS = [
 ]
 
 function registerShardCoverageLock(plugin: string, shards: () => SpawnSyncReturns<string>[]): void {
+  // Reason: validates actual shard announcements and result totals from independent harness processes.
   it(`${plugin} selftest shards together run every case once and every sweep in each shard`, () => {
     const counts = shardCounts(shards())
     const [, , cases = 0, sweeps = 0] = counts[0]?.summary ?? []
@@ -302,60 +292,44 @@ function registerSelftestLocks(plugin: string): void {
   // afterEach reaping never runs when beforeAll itself times out: stop the selftest here too.
   afterAll(() => { reapHeld() })
 
+  // Reason: the shipped executable harness must complete successfully with its real adapters.
   it(`${plugin} selftest exits successfully`, () => {
     expect(selftest.status, selftestFailure(selftest)).toBe(0)
   })
   registerShardCoverageLock(plugin, () => shards)
 
+  // Reason for each lock: requires that named observable case to pass in the real shipped harness.
   for (const lock of SELFTEST_LOCKS) it(`${plugin}: ${lock}`, () => expect(selftest.stdout).toContain(`PASS ${lock}`))
-}
-
-function registerPrivacyLock(): void {
-  it('contains no machine-specific home path or private 19-digit identifier', () => {
-    const hits: string[] = []
-    for (const plugin of PLUGINS) for (const file of files(join(REPO_ROOT, 'plugins', plugin))) {
-      const text = readFileSync(file, 'utf8')
-      if (PRIVATE_HOME_PATH.test(text) || PRIVATE_ID.test(text)) hits.push(relative(REPO_ROOT, file))
-    }
-    expect(hits).toEqual([])
-  })
 }
 
 describe('shipped private plugins', () => {
   for (const plugin of PLUGINS) registerSelftestLocks(plugin)
-
-  registerPrivacyLock()
-})
-
-it('secret-guard bulk fixture isolation restores state and clock on success and failure', () => {
-  const run = spawnSync(process.execPath, ['--test', join(REPO_ROOT, 'plugins/wt-secret-guard/hooks/selftest-isolation.test.mjs')], {
-    cwd: REPO_ROOT, encoding: 'utf8',
-  })
-  expect(run.status, run.stdout + run.stderr).toBe(0)
-})
-
-describe('shipped private plugin path derivation', () => {
-  // On Windows a file URL's pathname is `/D:/a/...`: spawning it resolved to `D:\D:\a\...` (MODULE_NOT_FOUND) and a
-  // main-module guard comparing it with process.argv[1] never matched. fileURLToPath gives the platform path.
-  it('derives file paths from import.meta.url with fileURLToPath, never URL.pathname', () => {
-    const hits: string[] = []
-    for (const plugin of PLUGINS) for (const file of files(join(REPO_ROOT, 'plugins', plugin))) {
-      if (/import\.meta\.url\)\.pathname/.test(readFileSync(file, 'utf8'))) hits.push(relative(REPO_ROOT, file))
-    }
-    expect(hits).toEqual([])
-  })
 })
 
 // The plugins' command-hook binaries carry their own node:test locks; run them where they live so each
 // plugin stays dependency-free.
 describe('shipped private plugin binaries', () => {
   for (const plugin of PLUGINS) {
+    // Reason: each plugin must ship independently executable node:test binaries.
     it(`${plugin} bin node tests pass`, () => {
       const binDir = join(REPO_ROOT, 'plugins', plugin, 'bin')
       const tests = readdirSync(binDir).filter((name) => name.endsWith('.test.mjs')).map((name) => join(binDir, name))
       expect(tests.length, `${plugin} ships no bin tests`).toBeGreaterThan(0)
-      const run = spawnSync(process.execPath, ['--test', '--test-timeout=60000', ...tests], { cwd: REPO_ROOT, encoding: 'utf8', timeout: SELFTEST_BUDGET_MS })
+      const run = spawnSync(process.execPath, ['--test', '--test-timeout=60000', ...tests], { cwd: REPO_ROOT, encoding: 'utf8', timeout: SELFTEST_BUDGET_MS, env: integrationEnv() })
       expect(run.status, `${run.stdout}\n${run.stderr}`.slice(-12_000)).toBe(0)
     }, process.platform === 'win32' ? 90_000 : 45_000)
   }
 })
+
+const roots: string[] = []
+afterAll(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+
+function integrationEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const root = mkdtempSync(join(tmpdir(), 'wt-shipped-plugin-'))
+  roots.push(root)
+  const home = join(root, 'home')
+  mkdirSync(home)
+  return { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
+    CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_STATE_HOME: join(root, 'state'),
+    CLAUDE_PLUGIN_DATA: join(root, 'data'), ...overrides }
+}

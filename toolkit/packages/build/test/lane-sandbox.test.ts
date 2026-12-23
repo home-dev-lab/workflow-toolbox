@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import os, { tmpdir, userInfo } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
 
 // Card 1871036638205838753, round 2: external lanes run in a bubblewrap sandbox on Linux that is
@@ -16,6 +16,18 @@ import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
 // PID namespace — and skips, naming why, where no working bubblewrap exists (CI macOS/Windows).
 
 isolateOpencodeAdmission()
+
+// The plan reads the OS account home (suite lock and lane host state roots): every case gets a fixed
+// account, never the one of the machine running the suite.
+const ACCOUNT_HOME = '/home/lane-account'
+beforeEach(() => {
+  const account = vi.spyOn(os, 'userInfo').mockReturnValue({ uid: 1000, gid: 1000, username: 'lane-account', homedir: ACCOUNT_HOME, shell: '/bin/sh' })
+  syncBuiltinESMExports()
+  return () => {
+    account.mockRestore()
+    syncBuiltinESMExports()
+  }
+})
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const LIB = join(ROOT, 'plugin/bin/lib')
@@ -652,18 +664,6 @@ describe('lane sandbox plan — availability and pass-through', () => {
       expect(result.line).toBe(`lane sandbox: none (${reason}); running with the environment allow-list only`)
       expect(result.wrap('opencode', ['run'])).toEqual(['opencode', ['run']])
     }
-  })
-
-  // Runs on every non-Linux host (the Windows and macOS CI jobs) with the REAL platform, no override:
-  // the unavailable branch must say so and pass the command through, unsandboxed.
-  it.runIf(process.platform !== 'linux')('on this non-Linux host, a real lane plan is unsandboxed, says why, and passes the command through', () => {
-    const lines: string[] = []
-    const real = sandbox.resolveLaneSandbox({ profile: 'opencode', bin: 'opencode', args: ['run', 'x', '--model', 'openai/m'], cwd: tmpdir(), env: { HOME: tmpdir() }, optionEnv: {} })
-    sandbox.announceUnsandboxedLane(real, (text) => lines.push(text))
-    expect(real.kind).toBe('none')
-    expect(real.line).toBe(`lane sandbox: none (bubblewrap sandbox is Linux-only; this host is ${process.platform}); running with the environment allow-list only`)
-    expect(real.wrap('opencode', ['run', 'x'])).toEqual(['opencode', ['run', 'x']])
-    expect(lines).toEqual([`workflow-toolbox: ${real.line}\n`])
   })
 
   it('REFUSES the launch when a present bwrap probe fails — never falling open to unsandboxed (M3)', () => {

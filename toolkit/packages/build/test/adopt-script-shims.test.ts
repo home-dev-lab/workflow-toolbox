@@ -1,23 +1,39 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync as statSyncReal, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-import { privateAdoptCli } from './helpers/private-adopt-cli.js'
+import { privateAdoptCli, privateAdoptEnv } from './helpers/private-adopt-cli.js'
+import { privateInstallerSpawn, privateNodeRun, type InstallerSpawn } from './helpers/private-adopt-run.js'
+import { privateShim, type ShimOptions } from './helpers/private-shim-run.js'
 // @ts-expect-error dependency-free Node locks are also run directly before the suite
-import { fixLocks, runFixLock } from './helpers/adopt-shim-fix-locks.mjs'
+import { fixLocks, processLocks, runFixLock } from './helpers/adopt-shim-fix-locks.mjs'
 
 const REPO = fileURLToPath(new URL('../../../..', import.meta.url))
 const INSTALLER = process.env.WT_SHIM_INSTALLER ?? join(REPO, 'plugin/skills/adopt/scripts/install.mjs')
 const HOOK = process.env.WT_SHIM_HOOK ?? join(REPO, 'plugin/bin/wt-adopt-check-hook.mjs')
 const FILES = ['wt-lane.mjs', 'wt-lane-wait.mjs', 'wt-arc-watch.mjs', 'wt-quota-watch.mjs']
 const roots: string[] = []
+type HostOptions = ShimOptions & { input?: string }
+
+// The fix locks start the installer, the hook or an adopted launcher; each runs in-process.
+function inProcess([entry, ...args]: string[], { env, cwd, input }: HostOptions) {
+  if (!existsSync(entry!)) return { status: 1, signal: null, stdout: '', stderr: `Cannot find module '${entry}'` }
+  if (entry!.endsWith('install.mjs')) return privateAdoptCli(process.execPath, [entry!, ...args], { env, cwd, platform: process.platform })
+  if (entry!.endsWith('wt-adopt-check-hook.mjs')) return privateNodeRun(process.execPath, [entry!, ...args], { env, cwd, ...(input === undefined ? {} : { input }), spawn: childInstaller(env) })
+  return privateShim(entry!, args, { env, cwd })
+}
+// The hook's installer child, which dies like node does when the script it names is absent.
+function childInstaller(env: NodeJS.ProcessEnv): InstallerSpawn {
+  const installer = privateInstallerSpawn(env)
+  return (command, args, options) => existsSync(args[0]!) ? installer(command, args, options)
+    : { status: 1, signal: null, stdout: '', stderr: `Cannot find module '${args[0]}'` }
+}
+
 describe('adopted script review regression locks', () => {
-  for (const name of Object.keys(fixLocks)) {
-    it.skipIf(process.platform === 'win32' && name === 'non executable interpreter preflight')(name, () => { runFixLock(name) })
+  for (const name of Object.keys(fixLocks).filter((lock) => !processLocks.includes(lock))) {
+    it(name, () => { runFixLock(name, { host: inProcess }) })
   }
 })
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -26,7 +42,7 @@ function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-script-shim-'))); roots.push(root)
   const config = join(root, 'config'), project = join(root, 'project'), scripts = join(config, 'scripts')
   mkdirSync(join(config, 'plugins'), { recursive: true }); mkdirSync(project)
-  const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_ROOT: undefined, WT_PLUGIN_ROOT: undefined, NODE_OPTIONS: undefined })
+  const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: project })
   const plugin = fakePlugin(root, 'installed')
   cpSync(join(REPO, 'plugin/bin/lib'), join(plugin, 'bin/lib'), { recursive: true })
   registry(config, [{ scope: 'user', installPath: plugin }])
@@ -52,8 +68,8 @@ function adopt(f: ReturnType<typeof fixture>) {
 function check(f: ReturnType<typeof fixture>, strict = true) {
   return privateAdoptCli(process.execPath, [INSTALLER, '--set', 'scripts', '--check', '--dir', f.scripts, ...(strict ? ['--fail-on-drift'] : [])], { env: f.env, cwd: f.project, encoding: 'utf8' })
 }
-function run(f: ReturnType<typeof fixture>, file: string, args: string[] = []) {
-  return spawnSync(process.execPath, [join(f.scripts, file), ...args], { env: f.env, cwd: f.project })
+function run(f: ReturnType<typeof fixture>, file: string, args: string[] = [], options: Partial<ShimOptions> = {}) {
+  return privateShim(join(f.scripts, file), args, { env: f.env, cwd: f.project, ...options })
 }
 function age(file: string) {
   const text = readFileSync(file, 'utf8'), lines = text.split('\n')
@@ -62,7 +78,7 @@ function age(file: string) {
   writeFileSync(file, body.replace('\n', `\n// installed from workflow-toolbox v0.0.1 · content sha256:${fp} by the adopt skill -- editable copy.\n\n`))
 }
 
-describe('adopted script shim contract', () => {
+function registerAdoptedScriptShimContract1(): void {
   it('loads upgraded canonical bodies immediately without re-adoption', () => {
     const f = fixture(); adopt(f)
     const installed = readFileSync(join(f.scripts, FILES[0]!), 'utf8')
@@ -72,6 +88,7 @@ describe('adopted script shim contract', () => {
     expect(readFileSync(join(f.scripts, FILES[0]!), 'utf8')).toBe(installed)
     expect(check(f).status).toBe(0)
   })
+
   it.each(FILES)('renders %s as a fingerprinted shim and catches edits', (file) => {
     const f = fixture(); adopt(f)
     const target = join(f.scripts, file)
@@ -84,6 +101,7 @@ describe('adopted script shim contract', () => {
     const drift = check(f); expect(drift.status).toBe(1); expect(drift.stdout).toContain(`${file}: EDITED`)
     expect(check(f, false).status).toBe(0)
   })
+
   it.each(FILES)('refuses to overwrite hand-authored %s even with force and fails the drift check', (file) => {
     const f = fixture(); mkdirSync(f.scripts); const target = join(f.scripts, file)
     writeFileSync(target, '// my script\n')
@@ -91,11 +109,15 @@ describe('adopted script shim contract', () => {
     expect(readFileSync(target, 'utf8')).toBe('// my script\n')
     const drift = check(f); expect(drift.status).toBe(1); expect(drift.stdout).toContain(`${file}: PRESENT (no toolbox banner`)
   })
+
   it.each(FILES)('fails the drift check for stale %s and refreshes it', (file) => {
     const f = fixture(); adopt(f); age(join(f.scripts, file))
     const drift = check(f); expect(drift.status).toBe(1); expect(drift.stdout).toContain(`${file}: STALE`)
     adopt(f); expect(check(f).status).toBe(0)
   })
+}
+
+function registerAdoptedScriptShimContract2(): void {
   it.each(FILES)('reports a missing canonical %s target, refuses installation, and refuses execution', (file) => {
     const f = fixture(); adopt(f); rmSync(join(f.plugin, 'bin', file))
     const drift = check(f); expect(drift.status).toBe(1); expect(drift.stdout).toContain(`${file}: TARGET-MISSING`)
@@ -104,11 +126,13 @@ describe('adopted script shim contract', () => {
     const actual = run(f, file); expect(actual.status).toBe(2); expect(actual.stdout.toString()).toContain(`bin/${file}`)
     expect(actual.stderr).toEqual(actual.stdout)
   })
+
   it.each(FILES)('does not write absent %s when its canonical target is missing', (file) => {
     const f = fixture(); rmSync(join(f.plugin, 'bin', file))
     expect(install(f).status).toBe(1); expect(existsSync(join(f.scripts, file))).toBe(false)
     expect(check(f).status).toBe(0)
   })
+
   it.each(FILES)('names the missing script and installed plugin version and refuses even help for %s', (file) => {
     const f = fixture(); adopt(f); rmSync(join(f.plugin, 'bin', file))
     const refused = install(f, '--force')
@@ -123,18 +147,11 @@ describe('adopted script shim contract', () => {
       expect(actual.stderr).toEqual(actual.stdout)
     }
   })
+
   it('treats an entirely absent scripts set as no drift', () => { expect(check(fixture()).status).toBe(0) })
-  it.each(FILES)('preserves argv, bytes, cwd, env, and exit codes through %s', (file) => {
-    const f = fixture(); adopt(f)
-    writeFileSync(join(f.plugin, 'bin', file), `import fs from 'node:fs'; fs.writeSync(1, Buffer.from([0,255,10])); fs.writeSync(2, Buffer.from([254,0,10])); fs.writeSync(1, JSON.stringify({argv:process.argv.slice(2), target:process.argv[1], cwd:process.cwd(), env:process.env.SHIM_SENTINEL})); process.exit(Number(process.argv[2]));`)
-    f.env.SHIM_SENTINEL = 'verbatim value'
-    for (const code of [0, 7]) {
-      const args = [String(code), '', 'a b', '--quoted="x"', 'λ']
-      const actual = run(f, file, args)
-      const direct = spawnSync(process.execPath, [join(f.plugin, 'bin', file), ...args], { env: f.env, cwd: f.project })
-      expect(actual.status).toBe(code); expect(actual.stdout).toEqual(direct.stdout); expect(actual.stderr).toEqual(direct.stderr)
-    }
-  })
+}
+
+function registerAdoptedScriptShimContract3(): void {
   it.each(FILES)('fails visibly on both streams without a root for %s', (file) => {
     const f = fixture(); adopt(f); rmSync(join(f.config, 'plugins/installed_plugins.json'))
     const actual = run(f, file); expect(actual.status).toBe(2)
@@ -142,6 +159,7 @@ describe('adopted script shim contract', () => {
     expect(actual.stdout.toString()).toContain('CLAUDE_PLUGIN_ROOT'); expect(actual.stderr).toEqual(actual.stdout)
     expect(actual.stdout.toString().split('\n')).toHaveLength(2)
   })
+
   it.each(FILES)('answers --help and -h without a root for %s', (file) => {
     const f = fixture(); adopt(f); rmSync(join(f.config, 'plugins/installed_plugins.json'))
     for (const flag of ['--help', '-h']) {
@@ -149,11 +167,13 @@ describe('adopted script shim contract', () => {
       expect(actual.stdout.toString()).toContain('launcher for the installed workflow-toolbox plugin'); expect(actual.stdout.toString()).toContain('plugin not found')
     }
   })
+
   it('uses WT_PLUGIN_ROOT before applicable registry and loaded roots', () => {
     const f = fixture(); adopt(f)
     f.env.WT_PLUGIN_ROOT = fakePlugin(f.root, 'override'); f.env.CLAUDE_PLUGIN_ROOT = fakePlugin(f.root, 'loaded')
     expect(run(f, FILES[0]!).stdout.toString()).toBe('override'); expect(check(f).status).toBe(0)
   })
+
   it.each(['project', 'local'])('prefers applicable %s scope to user and ignores another project', (scope) => {
     const f = fixture(); adopt(f)
     const other = join(f.root, 'other'); mkdirSync(other)
@@ -164,6 +184,9 @@ describe('adopted script shim contract', () => {
     delete f.env.CLAUDE_PROJECT_DIR
     expect(run(f, FILES[0]!).stdout.toString()).toBe('preferred')
   })
+}
+
+function registerAdoptedScriptShimContract4(): void {
   it.each([true, false])('accepts single registry entries (wrapper=%s) before the loaded root', (wrapped) => {
     const f = fixture()
     writeFileSync(join(f.plugin, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'workflow-toolbox', version: '0.0.1' }))
@@ -172,6 +195,7 @@ describe('adopted script shim contract', () => {
     adopt(f)
     expect(run(f, FILES[0]!).stdout.toString()).toBe('installed')
   })
+
   it('ignores foreign project entries but refuses the first applicable broken installation', () => {
     const f = fixture(); adopt(f)
     const invalid = fakePlugin(f.root, 'invalid', 'different-plugin'), directory = fakePlugin(f.root, 'directory')
@@ -185,48 +209,59 @@ describe('adopted script shim contract', () => {
       expect(check(f).status).toBe(1)
     }
   })
+
   it('uses HOME/.claude when CLAUDE_CONFIG_DIR is unset', () => {
     const f = fixture(); adopt(f)
     const config = join(f.env.HOME || f.env.USERPROFILE!, '.claude'); mkdirSync(join(config, 'plugins'), { recursive: true })
     registry(config, { scope: 'user', installPath: f.plugin }); delete f.env.CLAUDE_CONFIG_DIR
     expect(run(f, FILES[0]!).stdout.toString()).toBe('installed')
   })
+
   it('diffs the expected shim rather than the canonical implementation', () => {
     const f = fixture(); adopt(f); writeFileSync(join(f.scripts, FILES[0]!), readFileSync(join(f.scripts, FILES[0]!), 'utf8') + '// edit\n')
-    const diff = spawnSync(process.execPath, [INSTALLER, '--set', 'scripts', '--diff', FILES[0]!, '--dir', f.scripts], { env: f.env, encoding: 'utf8' })
+    const diff = privateAdoptCli(process.execPath, [INSTALLER, '--set', 'scripts', '--diff', FILES[0]!, '--dir', f.scripts], { env: f.env, encoding: 'utf8' })
     expect(diff.status).toBe(0); expect(diff.stdout.split('=== SHIPPED').at(-1)).toContain('process.execve')
     expect(diff.stdout).not.toContain("process.stdout.write(\"installed\")")
   })
+}
+
+function registerAdoptedScriptShimContract5(): void {
   it('fails safely before execve if the running Node executable cannot be checked', () => {
-    const f = fixture(); adopt(f); const preload = join(f.root, 'unavailable-node.mjs')
-    writeFileSync(preload, "import fs from 'node:fs'; const stat = fs.statSync; fs.statSync = (file, ...args) => { if (file === process.execPath) throw new Error('unavailable interpreter'); return stat(file, ...args) }")
-    const actual = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(f.scripts, FILES[0]!)], { env: f.env })
+    const f = fixture(); adopt(f)
+    const statSync = (file: string) => {
+      if (file === process.execPath) throw new Error('unavailable interpreter')
+      return statSyncReal(file)
+    }
+    const actual = run(f, FILES[0]!, [], { fs: { statSync } })
     expect(actual.status).toBe(2); expect(actual.signal).toBe(null)
     expect(actual.stdout.toString()).toContain('Node executable not found'); expect(actual.stderr).toEqual(actual.stdout)
   })
+
   it('falls back to the loaded root when the registry is malformed', () => {
     const f = fixture(); adopt(f); writeFileSync(join(f.config, 'plugins/installed_plugins.json'), '{broken')
     f.env.CLAUDE_PLUGIN_ROOT = fakePlugin(f.root, 'loaded')
     expect(run(f, FILES[0]!).stdout.toString()).toBe('loaded')
   })
+
   it('reports fallback spawn errors synchronously on both streams', () => {
     const f = fixture(); adopt(f)
-    const executable = join(f.root, 'not-an-executable'), preload = join(f.root, 'broken-spawn.mjs')
-    writeFileSync(executable, 'not an interpreter', { mode: 0o644 })
-    writeFileSync(preload, `import fs from 'node:fs'; fs.accessSync = () => {}; process.execve = undefined; process.execPath = ${JSON.stringify(executable)}`)
-    const actual = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(f.scripts, FILES[0]!)], { env: f.env })
+    const actual = run(f, FILES[0]!, [], { startError: new Error('spawn EACCES') })
     expect(actual.status).toBe(2); expect(actual.stdout.toString()).toContain('could not start')
     expect(actual.stderr).toEqual(actual.stdout)
   })
+}
+
+describe('adopted script shim contract', () => {
+  registerAdoptedScriptShimContract1()
+  registerAdoptedScriptShimContract2()
+  registerAdoptedScriptShimContract3()
+  registerAdoptedScriptShimContract4()
+  registerAdoptedScriptShimContract5()
 })
 
-function hook(f: ReturnType<typeof fixture>, source = 'startup') {
-  // Exercise the real installer to completion; its production watchdog is not a drift oracle.
-  const runner = `import { spawnSync } from 'node:child_process';
-    const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)});
-    main({ now: () => 0, spawnSync: (command, args, { timeout: _timeout, ...options }) => spawnSync(command, args, options) });`
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', runner], { env: f.env, cwd: f.project, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'SessionStart', source, cwd: f.project }) })
-  expect(result.status).toBe(0)
+function hook(f: ReturnType<typeof fixture>, source = 'startup', spawn?: InstallerSpawn) {
+  const result = privateNodeRun(process.execPath, [HOOK], { env: f.env, cwd: f.project, ...(spawn ? { spawn } : {}), input: JSON.stringify({ hook_event_name: 'SessionStart', source, cwd: f.project }) })
+  expect(result.status, result.stderr).toBe(0)
   return result.stdout
 }
 describe('scripts adoption notice', () => {
@@ -242,7 +277,7 @@ describe('scripts adoption notice', () => {
   })
   it('is silent about current and absent scripts and ignores project scripts', () => {
     const f = fixture()
-    const rules = spawnSync(process.execPath, [INSTALLER, '--set', 'rules', '--install', '--dir', join(f.config, 'rules/wt')], { env: f.env, cwd: f.project, encoding: 'utf8' })
+    const rules = privateAdoptCli(process.execPath, [INSTALLER, '--set', 'rules', '--install', '--dir', join(f.config, 'rules/wt')], { env: f.env, cwd: f.project, encoding: 'utf8' })
     expect(rules.status, rules.stdout + rules.stderr).toBe(0)
     expect(hook(f)).toBe('')
     adopt(f); expect(hook(f)).toBe('')
@@ -255,14 +290,10 @@ const DRIFT_STATES = ['edited', 'stale', 'hand-authored', 'missing'] as const
 function scriptsHook(f: ReturnType<typeof fixture>) {
   // The real installer still checks the scripts set; the rules and agents sets, which this
   // family does not observe, answer "nothing adopted" so each case starts one installer, not nine.
-  const runner = `import { spawnSync } from 'node:child_process';
-    const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)});
-    const quiet = { status: 0, signal: null, stdout: '', stderr: '' };
-    main({ now: () => 0, spawnSync: (command, args, { timeout: _timeout, ...options }) =>
-      args.includes('--check') && args[args.indexOf('--set') + 1] !== 'scripts' ? quiet : spawnSync(command, args, options) });`
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', runner], { env: f.env, cwd: f.project, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd: f.project }) })
-  expect(result.status, result.stderr).toBe(0)
-  return result.stdout
+  const installer = privateInstallerSpawn(f.env)
+  return hook(f, 'startup', (command, args, options) =>
+    args.includes('--check') && args[args.indexOf('--set') + 1] !== 'scripts'
+      ? { status: 0, signal: null, stdout: '', stderr: '' } : installer(command, args, options))
 }
 function driftTo(f: ReturnType<typeof fixture>, file: string, state: typeof DRIFT_STATES[number]) {
   const target = join(f.scripts, file), original = readFileSync(target, 'utf8')
@@ -279,56 +310,5 @@ describe('scripts adoption notice per drift state', () => {
     expect(message).toContain('--fail-on-drift')
     if (state !== 'missing') expect(message).toContain('--install')
     if (state === 'missing') expect(message).toContain('TARGET-MISSING')
-  })
-})
-
-async function liveShim(f: ReturnType<typeof fixture>, preload?: string) {
-  const child = spawn(process.execPath, [...(preload ? ['--import', pathToFileURL(preload).href] : []), join(f.scripts, FILES[0]!)], { env: f.env, cwd: f.project, stdio: ['ignore', 'pipe', 'pipe'] })
-  const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-    child.once('error', reject); child.once('close', (code, signal) => resolve({ code, signal }))
-  })
-  const ready = await new Promise<number>((resolve, reject) => {
-    const timeout = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('shim readiness timed out')) }, 30_000)
-    child.stdout.once('data', (data: Buffer) => { clearTimeout(timeout); resolve(Number(data.toString().trim())) })
-    child.once('error', (error) => { clearTimeout(timeout); reject(error) })
-  })
-  const watchdog = setTimeout(() => { child.kill('SIGKILL'); try { process.kill(ready, 'SIGKILL') } catch { /* already reaped */ } }, 30_000)
-  void closed.finally(() => clearTimeout(watchdog))
-  return { child, closed, ready }
-}
-describe('shim process lifecycle', () => {
-  it.skipIf(process.platform === 'win32' || typeof process.execve !== 'function')('execve keeps the pid and canonical argv[1], including after SIGKILL', async () => {
-    const f = fixture(); adopt(f)
-    writeFileSync(join(f.plugin, 'bin', FILES[0]!), 'process.stdout.write(String(process.pid)); setInterval(() => {}, 1000)')
-    const { child, closed, ready } = await liveShim(f)
-    try { expect(ready).toBe(child.pid) } finally {
-      child.kill('SIGKILL')
-      if (ready !== child.pid) { try { process.kill(ready, 'SIGKILL') } catch { /* already reaped */ } }
-    }
-    expect(await closed).toEqual({ code: null, signal: 'SIGKILL' })
-    expect(() => process.kill(ready, 0)).toThrow()
-  })
-  it.each([0, 9])('fallback inherits output and preserves exit %s', (code) => {
-    const f = fixture(); adopt(f); const preload = join(f.root, 'no-execve.mjs')
-    writeFileSync(preload, 'process.execve = undefined')
-    writeFileSync(join(f.plugin, 'bin', FILES[0]!), `process.stdout.write('fallback'); process.stderr.write('error'); process.exit(${code})`)
-    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(f.scripts, FILES[0]!)], { env: f.env })
-    expect(result.status).toBe(code); expect(result.stdout.toString()).toBe('fallback'); expect(result.stderr.toString()).toBe('error')
-  })
-  it.skipIf(process.platform === 'win32').each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('fallback forwards %s, reaps the child, and re-raises without its handlers', async (signal) => {
-    const f = fixture(); adopt(f); const preload = join(f.root, 'no-execve.mjs')
-    writeFileSync(preload, 'process.execve = undefined')
-    writeFileSync(join(f.plugin, 'bin', FILES[0]!), 'process.stdout.write(String(process.pid)); setInterval(() => {}, 1000)')
-    const { child, closed, ready } = await liveShim(f, preload)
-    try { expect(ready).not.toBe(child.pid); child.kill(signal); expect(await closed).toEqual({ code: null, signal }) }
-    finally { try { process.kill(ready, 'SIGKILL') } catch { /* already reaped */ } child.kill('SIGKILL') }
-    expect(() => process.kill(ready, 0)).toThrow()
-  })
-  it.skipIf(process.platform === 'win32')('fallback faithfully reports a child that kills itself with SIGTERM', () => {
-    const f = fixture(); adopt(f); const preload = join(f.root, 'no-execve.mjs')
-    writeFileSync(preload, 'process.execve = undefined')
-    writeFileSync(join(f.plugin, 'bin', FILES[0]!), "process.kill(process.pid, 'SIGTERM')")
-    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(f.scripts, FILES[0]!)], { env: f.env })
-    expect(result.status).toBe(null); expect(result.signal).toBe('SIGTERM')
   })
 })

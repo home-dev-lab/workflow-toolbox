@@ -1,19 +1,23 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { spawnSync as nativeSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir as nativeTmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve, posix, win32 } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterAll, afterEach, describe, expect, it as vitestIt, vi } from 'vitest'
+import { afterAll, expect, vi } from 'vitest'
+import { pilotSuiteHost } from './helpers/pilot-suite-host.js'
+import { pilotSuiteIntegration } from './helpers/pilot-suite-mode.js'
+import { afterEach, describe, pilotSuiteTests } from './helpers/pilot-suite-registration.js'
+import { pilotSuiteSdk } from './helpers/pilot-suite-sdk.js'
+import { withoutRealDepsAsync } from './helpers/no-real-deps.js'
 import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 import { fixturePaths } from '../../../test-support/fixture-paths.mjs'
-import { createSdkMcpServer, query as sdkQuery, tool } from '@anthropic-ai/claude-agent-sdk'
-import { prepareContextModeFixture } from './helpers/context-mode-fixture.js'
+import type * as AgentSdk from '@anthropic-ai/claude-agent-sdk'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 // @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+import { laneHostDir as nativeLaneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { defaultArchiveRoot, lifecycleCanUseTool, loadProfileEnv, parsePilotRunnerArgs, runPilot as rawRunPilot } from '../../../../plugin/bin/lib/pilot-runner-core.mjs'
+import type * as Runner from '../../../../plugin/bin/lib/pilot-runner-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { resolveAgentSdk, resolveAgentSdkRequire, resolvedAgentSdkCodePaths } from '../../../../plugin/bin/lib/sdk-resolution.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -25,11 +29,35 @@ import { costReportSection } from '../../../../plugin/bin/lib/run-cost-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { assertCostReportMatches } from '../../../../plugin/bin/lib/lifecycle-report-edge.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { decidePilotRun } from '../../../../plugin/bin/lib/host/pilot-decision-store.mjs'
+import type * as Decisions from '../../../../plugin/bin/lib/host/pilot-decision-store.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createAccountGate, PROFILE_AUTH_KEYS } from '../../../../plugin/bin/lib/sdk-account-check.mjs'
+import type * as Account from '../../../../plugin/bin/lib/sdk-account-check.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createParentWakeManager } from '../../../../plugin/bin/lib/pilot-parent-wake.mjs'
+import type * as ParentWake from '../../../../plugin/bin/lib/pilot-parent-wake.mjs'
+const integration = pilotSuiteIntegration()
+const host = pilotSuiteHost()
+const process = (integration ? globalThis.process : host.process) as typeof globalThis.process
+const Date = integration ? globalThis.Date : host.Date
+const setTimeout = (integration ? globalThis.setTimeout : host.setTimeout) as typeof globalThis.setTimeout
+const setImmediate = (integration ? globalThis.setImmediate : host.setImmediate) as typeof globalThis.setImmediate
+const tmpdir = integration ? nativeTmpdir : () => host.root
+const spawnSync = (integration ? nativeSpawnSync : host.spawnSync) as typeof nativeSpawnSync
+// @ts-expect-error runtime ESM module
+const runner = integration ? await import('../../../../plugin/bin/lib/pilot-runner-core.mjs') : host.load('pilot-runner-core.mjs')
+const { defaultArchiveRoot, lifecycleCanUseTool, loadProfileEnv, parsePilotRunnerArgs, runPilot: rawRunPilot } = runner as typeof Runner
+// @ts-expect-error runtime ESM module
+const decisions = integration ? await import('../../../../plugin/bin/lib/host/pilot-decision-store.mjs') : host.load('host/pilot-decision-store.mjs')
+const { decidePilotRun } = decisions as typeof Decisions
+// @ts-expect-error runtime ESM module
+const account = integration ? await import('../../../../plugin/bin/lib/sdk-account-check.mjs') : host.load('sdk-account-check.mjs')
+const { createAccountGate, PROFILE_AUTH_KEYS } = account as typeof Account
+// @ts-expect-error runtime ESM module
+const wake = integration ? await import('../../../../plugin/bin/lib/pilot-parent-wake.mjs') : host.load('pilot-parent-wake.mjs')
+const { createParentWakeManager } = wake as typeof ParentWake
+const laneHostDir = (integration ? nativeLaneHostDir : host.load('host/lane-host-dir.mjs').laneHostDir) as typeof nativeLaneHostDir
+const vitestIt = pilotSuiteTests('runner', integration, host.settle)
+const { createSdkMcpServer, query: sdkQuery, tool } = (integration
+  ? await import('@anthropic-ai/claude-agent-sdk') : pilotSuiteSdk) as typeof AgentSdk
 // Production resolveExecutorProfile always resolves a model per role; a lane launch needs it to pick its family's variant base.
 const GPT_LANE_MODELS = { critic: 'openai/gpt-6-sol', code: 'openai/gpt-6.1-sol', review: 'openai/gpt-6-astra', refutation: 'openai/gpt-6-astra' }
 const CONTEXT_PREFIX = 'mcp__plugin_context-mode_context-mode__'
@@ -42,7 +70,10 @@ const ROLE_CONTEXT_TOOLS = [CONTEXT_MODE_TOOLS.fetchAndIndex, CONTEXT_MODE_TOOLS
 const DISALLOWED_CONTEXT_TOOLS = Object.values(CONTEXT_MODE_TOOLS).filter((tool) => !ROLE_CONTEXT_TOOLS.includes(tool))
 const DISCOVERY_RECORD = 'test discovery\n\n## External-source ledger\n- Claim: fixture claim\n  Source: fixture source\n  Fetched content: fixture evidence\n  Verdict: confirmed\n\nGrounding route: proceed\n'
 const FIXED_CRITIC_ROUNDS = 3
-prepareContextModeFixture()
+const contextModeRoot = join(host.root, 'context-mode')
+mkdirSync(join(contextModeRoot, '.claude-plugin'), { recursive: true }); mkdirSync(join(contextModeRoot, 'hooks'))
+writeFileSync(join(contextModeRoot, '.claude-plugin', 'plugin.json'), '{}\n'); writeFileSync(join(contextModeRoot, 'hooks', 'hooks.json'), '{}\n')
+process.env.WT_CONTEXT_MODE_ROOT = contextModeRoot
 const resolveContextModeRoot = (env: NodeJS.ProcessEnv) => env.WT_CONTEXT_MODE_ROOT || join(env.CLAUDE_CONFIG_DIR || join(env.HOME ?? '', '.claude'), 'plugins', 'cache', 'context-mode', 'context-mode', '1.0.177')
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -50,8 +81,8 @@ const CLI = join(ROOT, 'plugin/bin/wt-pilot-runner.mjs')
 const PLUGIN_ROOT = join(ROOT, 'plugin')
 const SHIPPED_PILOT = readFileSync(join(PLUGIN_ROOT, 'launch-agents/agents/pilot.md'), 'utf8')
 const SDK_RESOLVER = join(PLUGIN_ROOT, 'bin/lib/sdk-resolution.mjs')
-const SDK_ENTRY = resolveAgentSdkRequire().resolve('@anthropic-ai/claude-agent-sdk')
-const ZOD_ROOT = dirname(createRequire(SDK_ENTRY).resolve('zod/package.json'))
+const SDK_ENTRY = integration ? resolveAgentSdkRequire({ env: {}, npmRoot: null }).resolve('@anthropic-ai/claude-agent-sdk') : join(host.root, 'sdk/index.cjs')
+const ZOD_ROOT = integration ? dirname(createRequire(SDK_ENTRY).resolve('zod/package.json')) : join(host.root, 'zod')
 // The runner now REQUIRES a valid first `system:init` receipt: a fake stream without one used to
 // pass while proving nothing about whether any plugin or lifecycle tool ever loaded.
 const initMessage = (model?: string) => ({
@@ -72,6 +103,8 @@ const roots: string[] = []
 const neverFiringTimer = { setTimer: () => 0, clearTimer: () => {} }
 const runPilot = (options: { dir: string; [key: string]: unknown }, dependencies: { decisionStateRoot?: string; [key: string]: unknown }) => rawRunPilot(options, {
   ...neverFiringTimer,
+  env: process.env, now: Date.now, sleep: async () => {}, costSessions: [],
+  ...(!integration ? { resolveExecutorProfile: () => ({ executor: 'gpt-lane', models: GPT_LANE_MODELS }) } : {}),
   ...dependencies,
   decisionStateRoot: dependencies.decisionStateRoot ?? join(options.dir, '..', 'decision-state'),
 })
@@ -192,6 +225,13 @@ const it = new Proxy(vitestIt, {
     }
     return Reflect.apply(target, receiver, args)
   },
+})
+
+it('unit runner completes a receipt-only stream with native clocks and processes forbidden', async () => {
+  const f = fixture()
+  const query = () => (async function* () { yield initMessage('sonnet') })()
+  const result = await withoutRealDepsAsync(() => runPilot(accountOptions(f), { query, resolvePilotModels: models }))
+  expect(result).toMatchObject({ exitCode: 1, summary: { completed: false, reason: 'stream ended without awaiting_fidelity lifecycle receipt' } })
 })
 
 function accountStream(account: Record<string, unknown> | undefined, { missing = false, pending = false } = {}) {

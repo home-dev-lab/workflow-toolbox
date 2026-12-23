@@ -1,27 +1,31 @@
 import fs, { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { execFileSync, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { execFileSync as nativeExecFileSync, spawn, spawnSync as nativeSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
+import { tmpdir as nativeTmpdir } from 'node:os'
 import { join as pathJoin, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { expect, vi } from 'vitest'
+import { pilotSuiteHost } from './helpers/pilot-suite-host.js'
+import { pilotSuiteIntegration } from './helpers/pilot-suite-mode.js'
+import { afterEach, beforeEach, describe, pilotSuiteTests } from './helpers/pilot-suite-registration.js'
+import { withoutRealDepsAsync } from './helpers/no-real-deps.js'
 import { hermeticPath } from './helpers/hermetic-path.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { deriveRoute } from '../../../../plugin/bin/lib/route-from-card.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
+import type * as Server from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { archiveLifecycle, artefactIdentitiesAtStart, removeLifecycleWorktree, writeWorktreeRetentionMarker } from '../../../../plugin/bin/lib/lifecycle-report-edge.mjs'
+import * as nativeReport from '../../../../plugin/bin/lib/lifecycle-report-edge.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { costReportSection } from '../../../../plugin/bin/lib/run-cost-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { treeSignature } from '../../../../plugin/bin/lib/gate-evidence.mjs'
+import * as nativeEvidence from '../../../../plugin/bin/lib/gate-evidence.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { classifyLane, inspectProcess, sameIdentity } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { loadRules } from '../../../../plugin/bin/lib/rules-manifest.mjs'
+import * as nativeRules from '../../../../plugin/bin/lib/rules-manifest.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { withDisputedDodTermsSection } from '../../../../plugin/bin/lib/lifecycle-dod-dispute.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -29,20 +33,49 @@ import { cardDefinitionOfDone } from '../../../../plugin/bin/lib/card-definition
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { criticFindingAfterNoReblock } from '../../../../plugin/bin/lib/lifecycle-dod-dispute.mjs'
 // @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+import { laneHostDir as nativeLaneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 // @ts-expect-error ESM runtime module
 import { insideChildUserNamespace } from '../../../../plugin/bin/lib/host/lane-sandbox.mjs'
 // @ts-expect-error ESM runtime module
-import { assertCleanPilotStart, selectDeliveryPaths, snapshotSelectedTree, stageDeliverySelection } from '../../../../plugin/bin/lib/lifecycle-selection.mjs'
+import * as nativeSelection from '../../../../plugin/bin/lib/lifecycle-selection.mjs'
 // @ts-expect-error ESM runtime module
-import { prospectivePatch } from '../../../../plugin/bin/lib/lifecycle-brief.mjs'
+import * as nativeBrief from '../../../../plugin/bin/lib/lifecycle-brief.mjs'
 // @ts-expect-error ESM runtime module
-import { createBoardClient, BoardUnavailable } from '../../../../plugin/bin/lib/board-http-client.mjs'
+import * as nativeBoard from '../../../../plugin/bin/lib/board-http-client.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import * as lifecycleEvents from '../../../../plugin/bin/lib/lifecycle-events.mjs'
+import * as nativeEvents from '../../../../plugin/bin/lib/lifecycle-events.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import * as lifecycleLaunch from '../../../../plugin/bin/lib/lifecycle-launch.mjs'
+import * as nativeLaunch from '../../../../plugin/bin/lib/lifecycle-launch.mjs'
 import { parseDependsOn, hasDependsOnLine } from '../../../../plugin/bin/lib/depends-on-parser.mjs'
+
+const integration = pilotSuiteIntegration()
+const host = pilotSuiteHost()
+const process = (integration ? globalThis.process : host.process) as typeof globalThis.process
+const Date = integration ? globalThis.Date : host.Date
+const setTimeout = (integration ? globalThis.setTimeout : host.setTimeout) as typeof globalThis.setTimeout
+const tmpdir = integration ? nativeTmpdir : () => host.root
+const execFileSync = (integration ? nativeExecFileSync : host.execFileSync) as typeof nativeExecFileSync
+const spawnSync = (integration ? nativeSpawnSync : host.spawnSync) as typeof nativeSpawnSync
+// @ts-expect-error runtime ESM module
+const server = integration ? await import('../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs') : host.load('sdk-pilot-lifecycle-server.mjs')
+const { createLifecycleServer } = server as typeof Server
+const laneHostDir = (integration ? nativeLaneHostDir : host.load('host/lane-host-dir.mjs').laneHostDir) as typeof nativeLaneHostDir
+const it = pilotSuiteTests('lifecycle', integration, host.settle)
+const { archiveLifecycle, artefactIdentitiesAtStart, removeLifecycleWorktree, writeWorktreeRetentionMarker } =
+  (integration ? nativeReport : host.load('lifecycle-report-edge.mjs')) as typeof nativeReport
+const { treeSignature } = (integration ? nativeEvidence : host.load('gate-evidence.mjs')) as typeof nativeEvidence
+const { loadRules } = (integration ? nativeRules : host.load('rules-manifest.mjs')) as typeof nativeRules
+const { assertCleanPilotStart, selectDeliveryPaths, snapshotSelectedTree, stageDeliverySelection } =
+  (integration ? nativeSelection : host.load('lifecycle-selection.mjs')) as typeof nativeSelection
+const { prospectivePatch } = (integration ? nativeBrief : host.load('lifecycle-brief.mjs')) as typeof nativeBrief
+const lifecycleEvents = (integration ? nativeEvents : host.load('lifecycle-events.mjs')) as typeof nativeEvents
+const lifecycleLaunch = (integration ? nativeLaunch : host.load('lifecycle-launch.mjs')) as typeof nativeLaunch
+const { createBoardClient, BoardUnavailable } = (integration ? nativeBoard : host.load('board-http-client.mjs')) as typeof nativeBoard
+
+it('unit lifecycle reaches verify with native clocks and processes forbidden', async () => {
+  const lifecycle = await withoutRealDepsAsync(() => lifecycleAtVerify())
+  expect(lifecycle.state().phase).toBe('verify')
+})
 
 function join(...parts: string[]): string {
   const index = parts.indexOf('.lane')
@@ -74,7 +107,7 @@ const DISCOVERY_REFUSAL_FORMAT = 'required format:\n## External-source ledger\n-
 // The fixture records a descendant's PID inside the launched lane. Inside another bwrap PID
 // namespace that number does not identify the descendant to this test process; kill(pid, 0)
 // can probe an unrelated process instead. Detect the namespace from its init, not an env flag.
-const inBwrapPidNamespace = process.platform === 'linux' && (() => {
+const inBwrapPidNamespace = integration && process.platform === 'linux' && (() => {
   try {
     const argv = readFileSync('/proc/1/cmdline', 'utf8').split('\0')
     return /(?:^|\/)bwrap$/.test(argv[0] ?? '') && argv.includes('--unshare-all')
@@ -85,7 +118,7 @@ const descendantSkipReason = inBwrapPidNamespace
   : 'requires POSIX process groups and modes'
 // A child user namespace deliberately ignores WT_LANE_HOST_STATE, including the
 // fixture override. Real-launch fixtures cannot share their private host root there.
-const realLaunchUnavailable = process.platform === 'win32' || insideChildUserNamespace() === true
+const realLaunchUnavailable = integration && (process.platform === 'win32' || insideChildUserNamespace() === true)
 
 function assertUncitedCoverageWarning(warning: string) {
   expect(warning).toMatch(/^accepted phase=critic/)
@@ -2656,6 +2689,14 @@ describe.sequential('runner-hosted SDK pilot lifecycle', () => {
     expect(await text(lifecycle.transition({ phase: 'report', tool_use_id: 'bullet-outcome' }))).toContain('missing commit')
   })
 
+  it('accepts a proven report once the repository holds a commit and the run changed a tracked file', async () => {
+    const lifecycle = realGitLifecycle(false, () => {}, { cardText: 'Route: LITE\n## DoD\n- Ship exact bytes.\n' })
+    writeFileSync(join(lifecycle.root, 'tracked.txt'), 'run change\n')
+    await realReportReady(lifecycle)
+    await lifecycle.artifact({ kind: 'pilot-report', content: `${liteReport}\n## Acceptance\n- Ship exact bytes.\n  Outcome: proven\n` })
+    expect(await text(lifecycle.transition({ phase: 'report', tool_use_id: 'held-commit' }))).toBe('accepted phase=awaiting_fidelity')
+  })
+
   it('refuses stale lifecycle state before comparing individual artifacts and gives one complete reset action', () => {
     const first = testLifecycle('LITE', [], null, null, { cardText: 'DoD: old text\n' })
     let message = ''
@@ -3927,10 +3968,8 @@ async function writePassingGate({ log, root }: { log: string, root: string }) {
   const laneMtime = Math.max(...readdirSync(hostDir)
     .filter((name) => /-run(?:\..+)?\.log$/.test(name))
     .map((name) => fs.statSync(join(hostDir, name)).mtimeMs))
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    writeFileSync(log, 'gate\n')
-    if (fs.statSync(log).mtimeMs - laneMtime >= 20) return 0
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
-  throw new Error(`fixture gate mtime did not advance 20ms past lane receipt ${laneMtime}`)
+  writeFileSync(log, 'gate\n')
+  const timestamp = (Math.max(laneMtime, Date.now()) + 20) / 1000
+  utimesSync(log, timestamp, timestamp)
+  return 0
 }

@@ -233,3 +233,14 @@ describe('launcher unit and integration scheduling', () => {
     expect(scanBindingFixture(source)).toEqual(spawning ? ['scripts/test/binding.test.ts'] : [])
   })
 })
+
+describe('published second-opinion launch scheduling', () => {
+  it.each([
+    ["import { documentedLaunch } from '../../../scripts/second-opinion-launch-e2e.mjs'; documentedLaunch(f)", true],
+    ["import { runShell } from '../../../scripts/second-opinion-launch-lifecycle.mjs'; runShell(f, 'node', [])", true],
+    ["import { windowsShortPath } from '../../../scripts/second-opinion-launch-e2e.mjs'; windowsShortPath(dir)", true],
+    ["import { lifecycleUnit } from './helpers/second-opinion-lifecycle-unit.js'; lifecycleUnit()", false],
+  ])('classifies shared launch helper %s', (source, spawning) => {
+    expect(scanBindingFixture(source)).toEqual(spawning ? ['scripts/test/binding.test.ts'] : [])
+  })
+})

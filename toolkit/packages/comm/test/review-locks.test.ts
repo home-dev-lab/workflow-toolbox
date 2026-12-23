@@ -15,7 +15,7 @@ import {
   respondToQuestion,
 } from '../src/fs.js'
 import { consumedPath, messagePath } from '../src/paths.js'
-import { decisionIdFor } from '../src/ids.js'
+import { decisionIdFor, mintQuestionId } from '../src/ids.js'
 import { DECISION_ID_PATTERN } from '../src/schemas.js'
 import type { QuestionMessage, DecisionMessage } from '../src/schemas.js'
 
@@ -185,11 +185,12 @@ describe('F1 (MED) — DECISION_ID_PATTERN matches the README grammar (base capp
 describe('F9 (MED) — teaching pack mint guidance carries the segment caps the library enforces', () => {
   it('the pack cites the 40/32 truncation caps that match ids.ts', () => {
     const pack = readFileSync(new URL('../teaching/wt-comm-participant.md', import.meta.url), 'utf8')
-    const idsSrc = readFileSync(new URL('../src/ids.ts', import.meta.url), 'utf8')
-    const runMax = /RUN_SEGMENT_MAX = (\d+)/.exec(idsSrc)?.[1]
-    const stepMax = /STEP_SEGMENT_MAX = (\d+)/.exec(idsSrc)?.[1]
-    expect(runMax).toBe('40')
-    expect(stepMax).toBe('32')
+    // The library's caps, measured on a minted id from over-long inputs.
+    const minted = /^q-(a+)-[0-9a-f]{8}-(b+)$/.exec(mintQuestionId('a'.repeat(100), 'b'.repeat(100)))
+    const runMax = minted?.[1]?.length
+    const stepMax = minted?.[2]?.length
+    expect(runMax).toBe(40)
+    expect(stepMax).toBe(32)
     expect(pack).toMatch(new RegExp(`${runMax}\\s*chars`))
     expect(pack).toMatch(new RegExp(`${stepMax}\\s*chars`))
   })

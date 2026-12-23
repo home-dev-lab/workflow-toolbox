@@ -698,3 +698,15 @@ describe('host relays die with their launcher (card 1872293505129252765)', () =>
 describe('lane sandbox socket masks under real bwrap', () => {
   registerSocketMaskTests()
 })
+
+// Integration: the host's REAL platform is what selects the branch; the unit file forces `darwin` by override.
+// Runs on every non-Linux host (the Windows and macOS CI jobs), no platform override.
+it.runIf(process.platform !== 'linux')('on this non-Linux host, a real lane plan is unsandboxed, says why, and passes the command through', () => {
+  const lines: string[] = []
+  const real = sandbox.resolveLaneSandbox({ profile: 'opencode', bin: 'opencode', args: ['run', 'x', '--model', 'openai/m'], cwd: tmpdir(), env: { HOME: tmpdir() }, optionEnv: {} })
+  sandbox.announceUnsandboxedLane(real, (text) => lines.push(text))
+  expect(real.kind).toBe('none')
+  expect(real.line).toBe(`lane sandbox: none (bubblewrap sandbox is Linux-only; this host is ${process.platform}); running with the environment allow-list only`)
+  expect(real.wrap('opencode', ['run', 'x'])).toEqual(['opencode', ['run', 'x']])
+  expect(lines).toEqual([`workflow-toolbox: ${real.line}\n`])
+})
