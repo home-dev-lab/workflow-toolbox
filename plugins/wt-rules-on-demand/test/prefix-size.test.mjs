@@ -21,11 +21,15 @@ const measureStaticPrefix = (options) => measurePrefix({ managedDir: join(option
 const dailyRollback = (options) => rollback({ runner: () => ({ status: 0, stdout: '[]', stderr: '' }), ...options,
   ...(options.prefix ? { prefix: { managedDir: join(options.prefix.home, 'managed-fixture'), now: NOW, ...options.prefix } } : {}) });
 
-async function prefixCli(home, args) {
+async function prefixCli(home, args, host = {}) {
   return runScript(new URL('../scripts/prefix-size.mjs', import.meta.url), args,
     { cwd: home, env: cleanEnv({ HOME: home }), now: () => new Date(NOW),
-      host: { prefixOptions: () => ({ managedDir: join(home, 'managed-fixture') }) } });
+      host: { prefixOptions: () => ({ managedDir: join(home, 'managed-fixture') }), ...host } });
 }
+
+const nightlyCli = (home, args, host = {}) => runScript(new URL('../scripts/daily-rollback.mjs', import.meta.url), args,
+  { cwd: home, env: cleanEnv({ HOME: home, USERPROFILE: home }), now: () => new Date(NOW),
+    host: { prefixOptions: () => ({ home, top: home, managedDir: join(home, 'managed-fixture'), now: NOW }), ...host } });
 
 
 async function put(path, text) {
@@ -287,12 +291,52 @@ test('the library does not measure the real home unless asked: existing callers 
   assert.equal(result.staticPrefix, undefined);
 });
 
+test('explicit prefix arguments win over the options of an injected host', async (t) => {
+  const { home, config, project } = await machine(t);
+  const absent = join(home, 'absent');
+  const prefixOptions = () => ({ home, top: home, managedDir: join(home, 'managed-fixture'), now: NOW, totalLimit: 1000, configDirs: [absent], roots: [absent] });
+  const run = await prefixCli(home, ['--config-dir', config, '--project', project, '--limit', '20', '--json'], { prefixOptions });
+  const nightly = await nightlyCli(home, ['--config-dir', config, '--project', project, '--data-dir', join(home, 'quality'), '--prefix-limit', '20', '--json'],
+    { prefixOptions, spawnSync: () => ({ status: 0, stdout: '[]', stderr: '' }) });
+  for (const report of [JSON.parse(run.stdout), JSON.parse(nightly.stdout).staticPrefix]) {
+    assert.equal(report.limit, 20);
+    assert.equal(report.status, 'over');
+    assert.deepEqual([...new Set(report.checks.map((check) => check.configDir))], [config]);
+    assert.deepEqual(report.checks.map((check) => check.root).sort(), [home, project].sort());
+  }
+});
+
+test('the prefix CLI reads its clock after its arguments, so a transcript at the cutoff ages out', async (t) => {
+  const { home, config } = await machine(t);
+  const other = join(home, 'work', 'other');
+  await put(join(other, 'CLAUDE.md'), 'x\n');
+  const session = join(config, 'projects', 'slug-other', 'session.jsonl');
+  await put(session, `${JSON.stringify({ type: 'user', cwd: other })}\n`);
+  const cutoff = new Date(NOW - 7 * 86400000 - 30000);
+  await utimes(session, cutoff, cutoff);
+  // The configuration directory is looked up once every argument is parsed: the clock passes the cutoff there.
+  let parsed = false;
+  const run = await prefixCli(home, ['--home', home, '--top', home, '--json'], {
+    env: () => { parsed = true; return cleanEnv({ HOME: home, CLAUDE_CONFIG_DIR: config }); },
+    now: () => new Date(parsed ? NOW : NOW - 60000) });
+  assert.deepEqual(JSON.parse(run.stdout).checks.map((check) => check.root), [home], run.stderr);
+});
+
+test('the nightly CLI refuses to start a process when its injected host provides no spawnSync', async (t) => {
+  const { home, config } = await machine(t);
+  const marker = join(home, 'launched');
+  process.env.WT_ROD_NOTIFY_COMMAND = JSON.stringify([process.execPath, '-e', 'require("node:fs").writeFileSync(process.argv[1], "")', marker]);
+  const run = await nightlyCli(home, ['--config-dir', config, '--data-dir', join(home, 'quality'), '--prefix-limit', '20', '--json']);
+  const result = JSON.parse(run.stdout);
+  assert.equal(result.staticPrefix.status, 'over', run.stderr);
+  assert.match(result.prefixNotifyFailed?.[0].error ?? 'no refusal', /spawnSync/);
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+});
+
 test('the nightly CLI measures the prefix by default, from the home it runs under', async (t) => {
   const { home, config } = await machine(t);
-  const run = await runScript(new URL('../scripts/daily-rollback.mjs', import.meta.url), ['--config-dir', config, '--data-dir', join(home, 'quality'), '--prefix-limit', '20', '--json'],
-    { cwd: home, env: cleanEnv({ HOME: home, USERPROFILE: home }), now: () => new Date(NOW),
-      host: { prefixOptions: () => ({ home, top: home, managedDir: join(home, 'managed-fixture'), now: NOW }),
-        spawnSync: () => ({ status: 0, stdout: '[]', stderr: '' }) } });
+  const run = await nightlyCli(home, ['--config-dir', config, '--data-dir', join(home, 'quality'), '--prefix-limit', '20', '--json'],
+    { spawnSync: () => ({ status: 0, stdout: '[]', stderr: '' }) });
   const result = JSON.parse(run.stdout.trim().split('\n').at(-1));
   assert.equal(result.staticPrefix.status, 'over', run.stderr);
   assert.equal(result.staticPrefix.limit, 20);

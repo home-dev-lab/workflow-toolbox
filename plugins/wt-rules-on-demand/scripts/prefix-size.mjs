@@ -255,7 +255,7 @@ export async function measureStaticPrefix({ configDirs = [process.env.CLAUDE_CON
 
 if (host.argv()[1] && resolve(host.argv()[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const options = { configDirs: [], roots: [], now: host.now().getTime(), ...host.prefixOptions?.() };
+    const options = { ...host.prefixOptions?.(), configDirs: [], roots: [] };
     let json = false;
     for (let i = 2; i < host.argv().length; i++) {
       const flag = host.argv()[i];
@@ -272,7 +272,7 @@ if (host.argv()[1] && resolve(host.argv()[1]) === fileURLToPath(import.meta.url)
       else throw new Error(`unknown option: ${flag}`);
     }
     if (!options.configDirs.length) options.configDirs = [resolve(host.env().CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'))];
-    const report = await measureStaticPrefix(options);
+    const report = await measureStaticPrefix({ now: host.now().getTime(), ...options });
     if (json) host.log(JSON.stringify(report));
     else {
       for (const check of report.checks) {

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { spawnSync as processSpawn } from 'node:child_process';
 import { mkdir, readdir, realpath, writeFile, rm, rename, stat } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 import { ruleDirectories, configDirectory } from '../paths.js';
@@ -14,10 +13,12 @@ import { readStoreArchives, reportUnreadable, withArchivedSessions } from './sto
 import { serveWindowHours } from './serve-confirmation.mjs';
 import { rollbackWindowArgs } from './daily-provisional.mjs';
 import { scriptHost } from './script-host.mjs';
+import { hostSpawnSync } from './host-spawn.mjs';
 
 const host = scriptHost(import.meta.url);
-const spawnSync = (...args) => (host.spawnSync ?? processSpawn)(...args);
-const scanTranscripts = (options) => scan({ ...options, ...host.scanOptions?.() });
+const spawnSync = hostSpawnSync(host);
+// The host only fills in what the check does not set itself.
+const scanTranscripts = (options) => scan({ ...host.scanOptions?.(), ...options });
 
 export async function measureInputs(configDirs, scopes, target) {
   const steps = measureInputSteps(configDirs, scopes, target);

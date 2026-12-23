@@ -12,6 +12,7 @@ import { provisionalPass, provisionalProjectRoots, reportExcludedProjects, check
 import { rollbackOutcomeLines } from './rollback-output.mjs';
 import { serveWindowHours } from './serve-confirmation.mjs';
 import { scriptHost } from './script-host.mjs';
+import { hostSpawnSync } from './host-spawn.mjs';
 
 const host = scriptHost(import.meta.url);
 
@@ -174,8 +175,9 @@ if (host.argv()[1] && resolve(host.argv()[1]) === fileURLToPath(import.meta.url)
     }
     if (!options.configDirs.length) options.configDirs = [resolve(host.env().CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'))];
     if (!options.projectsDirs.length) options.projectsDirs = options.configDirs.map((dir) => join(dir, 'projects'));
-    const { result, code } = await dailyRollbackWithRunner({ ...options,
-      prefix: { ...options.prefix, ...host.prefixOptions?.() }, runner: host.spawnSync ?? processSpawn });
+    // The host only fills in what the command line does not set: parsed options are spread last.
+    const prefix = { ...host.prefixOptions?.(), configDirs: options.configDirs, roots: [options.project], days: options.days, ...options.prefix };
+    const { result, code } = await dailyRollbackWithRunner({ ...options, prefix, runner: hostSpawnSync(host) });
     if (options.json) host.log(JSON.stringify(result));
     else {
       for (const line of rollbackOutcomeLines(result)) host.log(line);

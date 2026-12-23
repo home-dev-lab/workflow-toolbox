@@ -21,15 +21,19 @@ beforeEach((t) => {
 });
 const migrateRule = (root, name, spec, proof) => migrate(root, name, spec, proof, { configDir: join(root, 'private-config') });
 
-async function qualityValue(args, root, config) {
-  const result = await runScript(new URL('../scripts/quality-check.mjs', import.meta.url), args.slice(1), {
-    cwd: root, env: cleanEnv({ HOME: root, CLAUDE_CONFIG_DIR: config }), now: () => new Date(time),
-    host: { scanOptions: () => ({ migrationDateOf: async () => at(-100), lastChangeOf: async () => at(-100) }), spawnSync: (file, argv) => {
-      assert.equal(file, process.execPath);
-      assert.ok(argv.includes('--dry-run'));
-      return { status: 0, stdout: '[]', stderr: '' };
-    } } });
+const ruleDates = { migrationDateOf: async () => at(-100), lastChangeOf: async () => at(-100) };
+const qualityCli = (args, root, config, host) => runScript(new URL('../scripts/quality-check.mjs', import.meta.url), args, {
+  cwd: root, env: cleanEnv({ HOME: root, CLAUDE_CONFIG_DIR: config }), now: () => new Date(time), host });
+async function qualityValue(args, root, config, scanOptions = {}) {
+  let launches = 0;
+  const result = await qualityCli(args, root, config, { scanOptions: () => ({ ...ruleDates, ...scanOptions }), spawnSync: (file, argv) => {
+    launches++;
+    assert.equal(file, process.execPath);
+    assert.ok(argv.includes('--dry-run'));
+    return { status: 0, stdout: '[]', stderr: '' };
+  } });
   assert.equal(result.status, 0, result.stderr);
+  assert.ok(launches > 0, 'the rollback dry run must be launched');
   const rules = Object.values(JSON.parse(result.stdout).measures.rules);
   assert.equal(rules.length, 1);
   return rules[0].measures.driftAdopted.value;
@@ -381,7 +385,7 @@ test('quality-check archives measure rows and enforces strict incomplete/problem
   assert.deepEqual(result.measures.health.profiles.map((profile) => profile.status), ['OK', 'unknown']);
 });
 
-test('quality-check CLI resolves adopted user source across symlinked config profiles', async (t) => {
+async function symlinkedProfiles(t) {
   const root = await mkdtemp(join(tmpdir(), 'rod-quality-user-source-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const first = join(root, 'first'), second = join(root, 'second'), project = join(root, 'project');
@@ -406,11 +410,27 @@ test('quality-check CLI resolves adopted user source across symlinked config pro
     { type: 'attachment', cwd: project, timestamp: now, attachment: { type: 'hook_additional_context', content: '<rule name="a.md">Follow.</rule>' } },
     { type: 'assistant', cwd: project, timestamp: now, message: { content: [{ type: 'tool_use', id: 'call', name: 'Agent', input: {} }] } },
   ].map(JSON.stringify).join('\n') + '\n');
-  const args = [fileURLToPath(new URL('../scripts/quality-check.mjs', import.meta.url)), '--config-dir', first, '--config-dir', second,
-    '--projects-dir', projects, '--project', project, '--data-dir', data];
+  const args = ['--config-dir', first, '--config-dir', second, '--projects-dir', projects, '--project', project, '--data-dir', data];
+  return { root, first, install, args };
+}
+
+test('quality-check CLI resolves adopted user source across symlinked config profiles', async (t) => {
+  const { root, first, install, args } = await symlinkedProfiles(t);
   assert.equal(await qualityValue(args, root, first), 'current');
   await writeFile(join(install, 'rules', 'a.md'), 'Updated.\n');
   assert.equal(await qualityValue(args, root, first), 'behind');
+});
+
+test('quality-check CLI: explicit arguments win over the scan options of an injected host', async (t) => {
+  const { root, first, args } = await symlinkedProfiles(t);
+  assert.equal(await qualityValue(args, root, first, { projectsDirs: [join(root, 'absent')], scopes: [] }), 'current');
+});
+
+test('quality-check CLI refuses to start a process when its injected host provides no spawnSync', async (t) => {
+  const { root, first, args } = await symlinkedProfiles(t);
+  const result = await qualityCli(args, root, first, { scanOptions: () => ruleDates });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /spawnSync/);
 });
 
 test('cost crosses its ratio ceiling with five timestamped contexts, excluding old and undated contexts', () => {
