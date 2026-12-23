@@ -250,6 +250,12 @@ async function prove(project, out, transcripts, concurrency = 2) {
   if (rows.some((row) => row.reason && row.reason !== 'no proposal' && !row.reason.includes('frontmatter'))) host.setExitCode(1);
 }
 
+// Never rejects: the source restore that follows it must run even when the revert child fails to start.
+async function undoMigration(subject, project) {
+  try { await child('revert', subject, '--project', project); return ''; }
+  catch (error) { return `; revert failed: ${error.message}`; }
+}
+
 async function apply(project, out, configDir, confirm, io = { writeFile }) {
   const data = await readJson(join(out, 'onboard-report.json'));
   await readVerdicts(project);
@@ -308,10 +314,7 @@ async function apply(project, out, configDir, confirm, io = { writeFile }) {
     } catch (error) {
       failed = true;
       row.reason = `apply failed: ${error.message}`;
-      if (migrated) {
-        if (host.child) await child('revert', subject, '--project', project);
-        else child('revert', subject, '--project', project);
-      }
+      if (migrated) row.reason += await undoMigration(subject, project);
       if (changed) { await rm(act, { force: true }); await writeFile(source, await readFile(backup)); }
     }
   }

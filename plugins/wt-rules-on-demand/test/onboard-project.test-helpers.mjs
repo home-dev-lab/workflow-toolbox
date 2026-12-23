@@ -1,15 +1,9 @@
-import { test as nodeTest } from 'node:test';
 import { join } from 'node:path';
 import { runScript } from './script-run.mjs';
 import { runRulesCli } from '../test-support/rules-run.mjs';
 
-export const instant = Date.UTC(2026, 2, 14, 12);
-export function test(title, callback) {
-  return nodeTest(title, async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: instant });
-    await callback(t);
-  });
-}
+// Only the host clock carries this instant: the global Date stays real, so a command that bypasses its host shows.
+const instant = Date.UTC(2026, 2, 14, 12);
 
 export function engine(args, { root, env }) {
   return runRulesCli(args, { cwd: root, env,

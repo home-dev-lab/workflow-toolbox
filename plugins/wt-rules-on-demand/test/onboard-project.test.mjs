@@ -1,4 +1,5 @@
-import { test, onboard, followed as runFollowed, engine, concurrencyCase } from './onboard-project.test-helpers.mjs';
+import { test } from 'node:test';
+import { onboard, followed as runFollowed, engine, concurrencyCase } from './onboard-project.test-helpers.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -244,6 +245,26 @@ test('apply preserves source bytes when a write truncates then throws', async (t
   const result = await onboard('apply', ['--confirm'], { ...f, env });
   assert.equal(result.status, 1, result.stderr);
   assert.deepEqual(await readFile(source), before);
+});
+
+test('apply restores the split source when the revert of a failed bookkeeping step rejects', async (t) => {
+  const f = await fixture(t);
+  expectOk(await f.run('propose'));
+  await f.proposal([{ kind: 'prompt', regex: 'deploy' }], 'split');
+  await writeFile(join(f.item, 'core.md'), 'Core only.\n');
+  expectOk(await f.run('prove', ['--transcripts', f.transcripts]));
+  const before = await snapshot(join(f.project, '.claude', 'rules'));
+  const child = async (...args) => {
+    if (args[0] === 'revert') throw new Error('revert child lost');
+    const result = await engine(args, f);
+    // A directory in the place of applied.json makes the bookkeeping write fail after the migration.
+    if (args[0] === 'migrate') await mkdir(join(f.out, 'applied.json'));
+    return result;
+  };
+  const result = await f.run('apply', ['--confirm'], { child });
+  assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual(await snapshot(join(f.project, '.claude', 'rules')), before);
+  assert.match(await readFile(join(f.out, 'onboard-report.md'), 'utf8'), /apply failed: EISDIR.*; revert failed: revert child lost/);
 });
 
 test('hook public entry ignores registry json during rule loading', async (t) => {
