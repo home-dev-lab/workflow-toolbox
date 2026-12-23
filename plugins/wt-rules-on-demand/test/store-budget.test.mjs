@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostStore, hookFixture, atLimitStore, readerTotals, HOST_STORE_LIMIT, archivedUnits, shrinkDeliveries, sandboxRoot } from './store-host-fake.mjs';
+import { hostStore, hookFixture, atLimitStore, HOST_STORE_LIMIT, archivedUnits, shrinkDeliveries, sandboxRoot } from './store-host-fake.mjs';
+import { readerTotals, readerEnv } from './store-budget-readers.mjs';
+import { withFakeDate, fakeDateForTests } from './fake-date.mjs';
+import { settleHostOps } from './store-host-fake.mjs';
+import { runScript } from './in-process-cli.mjs';
 import { STORE_LIMIT, STORE_BUDGETS, STORE_OVERHEAD, STORE_MARGIN, FOREIGN_KEYS_BUDGET, EVICT_TO, VERDICTS, ARCHIVE_RETENTION_BYTES,
   VERDICT_ARCHIVE, STORE_ARCHIVE, archiveTexts, retentionVictims, shrink, jsonLength } from '../hooks/store-budget.js';
 import { mergeSessions, sumSessions, sumServed, archivedSegments } from '../scripts/delivery-join.mjs';
@@ -13,6 +16,7 @@ import { main as reconcile } from '../scripts/serve-verdict-reconcile.mjs';
 import { newJudgeOutput } from '../scripts/judge-output.mjs';
 
 const failures = (logs) => logs.filter((line) => /write failed|sweep failed/.test(line));
+fakeDateForTests(settleHostOps);
 const minus = (after, before) => Object.fromEntries(Object.keys(after).map((key) => [key, after[key] - before[key]]));
 const listArchives = async (f, family = STORE_ARCHIVE) => (await readdir(f.quality).catch(() => [])).filter((name) => name.startsWith(family.prefix));
 const keySizes = (store) => Object.fromEntries([...store.map].map(([key, value]) => [key, jsonLength(value)]));
@@ -70,7 +74,7 @@ test('every hook store write goes through the budgeted path', async () => {
 });
 
 test('a store at the limit recovers on the first write of any kind: journal, turn close, health alone', async (t) => {
-  for (const kind of ['tool.call', 'turn.complete', 'health']) {
+  await withFakeDate(1790848800000, async () => { for (const kind of ['tool.call', 'turn.complete', 'health']) {
     const root = await sandbox(t, `rod-kind-${kind}-`);
     const store = hostStore(atLimitStore(await identityIn(root)));
     const f = await hookFixture(root, store, kind === 'health' ? { sessionId: null } : {});
@@ -81,9 +85,9 @@ test('a store at the limit recovers on the first write of any kind: journal, tur
     assert.equal(store.refusals(), 0, `${kind}: host refusals`);
     const sizes = keySizes(store);
     for (const [name, budget] of Object.entries(STORE_BUDGETS)) assert.ok((sizes[name] ?? 0) <= budget, `${kind}: ${name} ${sizes[name]} over ${budget}`);
-    if (kind === 'health') assert.equal(store.map.get('health').days[new Date().toISOString().slice(0, 10)]?.calls, 1);
+    if (kind === 'health') assert.equal(store.map.get('health').days['2026-10-01']?.calls, 1);
     assert.ok((await listArchives(f, VERDICT_ARCHIVE)).length >= 1, `${kind}: the over-budget verdicts were archived`);
-  }
+  } });
 });
 
 test('a store another writer filled to the limit after the first sweep still takes the next act', async (t) => {
@@ -145,7 +149,7 @@ test('a store write refused without committing keeps the archive it wrote, and e
   assert.deepEqual(await readerTotals(f, store.snapshot()), before);
 });
 
-test('a single context pushed over the sessions budget by this act is still written: archived, restarted, summed by readers', async (t) => {
+test('a single context pushed over the sessions budget by this act is still written: archived, restarted, summed by readers', async (t) => withFakeDate(1790848800000, async (clock) => {
   const delta = await actDelta(t);
   const root = await sandbox(t, 'rod-huge-');
   const identity = await identityIn(root);
@@ -167,11 +171,11 @@ test('a single context pushed over the sessions budget by this act is still writ
   const after = await readerTotals(f, store.snapshot());
   assert.deepEqual(minus(after, before), delta);
   // The restarted context is a new segment: writing it again never hides the segment that moved out.
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  clock.advance(5);
   await act(f);
   const later = await readerTotals(f, store.snapshot());
   assert.deepEqual(Object.keys(later).filter((key) => later[key] < after[key]), [], `no reader total goes down: ${JSON.stringify(minus(later, after))}`);
-});
+}));
 
 test('archive retention keeps the same volume of history as the previous 14 x 3.5 MB rotation, newest first', () => {
   const files = (family, count, size) => Array.from({ length: count }, (_, i) => ({ name: `${family.prefix}${1000 + i}-${i}${family.suffix}`, size }));
@@ -256,7 +260,7 @@ test('the shrink plan never loses a row: kept plus evicted is the input, for eve
 async function splitContextConfig(t) {
   const root = await sandbox(t, 'rod-split-');
   const f = await hookFixture(root, hostStore());
-  const now = new Date().toISOString();
+  const now = '2026-10-01T10:00:00.000Z';
   const store = { sessions: { s: { first: now, last: now, contexts: { 0: { seg: 'live', served: {}, suppressedCap: {}, complianceInjected: [],
     governedActs: [{ rule: 'sample.md', ruleIdentity: f.identity, at: now, last: now, count: 1 }] } } } },
   served: { 'sample.md': { count: 2, last: now, byChannel: { 'tool.call': 2 }, seg: 'live' } }, 'compliance-verdicts-jsonl': '' };
@@ -272,14 +276,14 @@ async function splitContextConfig(t) {
 }
 
 const script = (name) => fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
-const rollback = (f, extra) => {
-  const run = spawnSync(process.execPath, [script('rollback-check.mjs'), '--user', '--config-dir', f.config, ...extra, '--dry-run', '--json'],
-    { encoding: 'utf8', env: { ...process.env, CLAUDE_PLUGIN_DATA: '', CLAUDE_PLUGIN_ROOT: '' } });
+const rollback = async (f, extra) => {
+  const run = await runScript(script('rollback-check.mjs'), ['--user', '--project', f.project, '--config-dir', f.config, ...extra, '--dry-run', '--json'],
+    { env: readerEnv(f) });
   assert.equal(run.status, 0, run.stderr);
   return JSON.parse(run.stdout)[0];
 };
-const report = (f, extra) => {
-  const run = spawnSync(process.execPath, [script('compliance-report.mjs'), ...extra, '--config-dir', f.config, '--rules-dir', join(f.config, 'rules-on-demand'), '--json'], { encoding: 'utf8' });
+const report = async (f, extra) => {
+  const run = await runScript(script('compliance-report.mjs'), [...extra, '--project', f.project, '--config-dir', f.config, '--rules-dir', join(f.config, 'rules-on-demand'), '--json'], { env: readerEnv(f) });
   assert.equal(run.status, 0, run.stderr);
   return JSON.parse(run.stdout)['sample.md'];
 };
@@ -287,14 +291,14 @@ const UNPROVEN = 'trigger miss unproven: store cannot show non-delivery';
 
 test('rollback-check reads a delivery that only an archive holds, so the governed act is not an unproven miss', async (t) => {
   const f = await splitContextConfig(t);
-  assert.notEqual(rollback(f, ['--store', f.storePath, '--store-archives', f.quality]).reason, UNPROVEN);
-  assert.notEqual(rollback(f, []).reason, UNPROVEN, 'the default store reads the config dir archives');
+  assert.notEqual((await rollback(f, ['--store', f.storePath, '--store-archives', f.quality])).reason, UNPROVEN);
+  assert.notEqual((await rollback(f, [])).reason, UNPROVEN, 'the default store reads the config dir archives');
 });
 
 test('compliance-report sums archived served counters and reads archived deliveries', async (t) => {
   const f = await splitContextConfig(t);
   for (const extra of [['--store', f.storePath, '--store-archives', f.quality], []]) {
-    const row = report(f, extra);
+    const row = await report(f, extra);
     assert.equal(row.served, 5);
     assert.equal(row.unjudged, 1, 'the delivery only an archive holds is joined');
   }
@@ -302,13 +306,13 @@ test('compliance-report sums archived served counters and reads archived deliver
 
 test('a named store snapshot reads store-key archives only from the directory named beside it, never the config dir', async (t) => {
   const f = await splitContextConfig(t);
-  const row = report(f, ['--store', f.storePath]);
+  const row = await report(f, ['--store', f.storePath]);
   assert.equal(row.served, 2, 'the snapshot alone: the config dir archives belong to another store state');
   assert.equal(row.unjudged ?? 0, 0);
-  assert.equal(rollback(f, ['--store', f.storePath]).reason, UNPROVEN, 'no archived delivery joins a named snapshot');
+  assert.equal((await rollback(f, ['--store', f.storePath])).reason, UNPROVEN, 'no archived delivery joins a named snapshot');
   const elsewhere = join(f.config, 'elsewhere');
   await mkdir(elsewhere, { recursive: true });
-  assert.equal(report(f, ['--store', f.storePath, '--store-archives', elsewhere]).served, 2);
+  assert.equal((await report(f, ['--store', f.storePath, '--store-archives', elsewhere])).served, 2);
 });
 
 test('serve-verdict-reconcile reads store archives from its archive directory only: a named snapshot without --archives reads none', async (t) => {

@@ -5,7 +5,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { cleanEnv } from './clean-env.mjs';
+import { pathToFileURL } from 'node:url';
+import { runScript } from './in-process-cli.mjs';
+import { fakeDateForTests } from './fake-date.mjs';
 import { migrateRule } from '../scripts/rule-lifecycle-lib.mjs';
 import { readVerdicts } from '../scripts/verdict-record.mjs';
 
@@ -14,6 +16,7 @@ const rollback = resolve('scripts/rollback-check.mjs');
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'));
 const ok = (run) => assert.equal(run.status, 0, run.stderr || run.stdout);
+fakeDateForTests();
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'rod-verdict-')));
@@ -28,8 +31,9 @@ async function fixture(t) {
   await mkdir(transcripts);
   await writeFile(join(rules, 'nested', 'alpha.md'), 'Original alpha\n');
   await writeFile(join(transcripts, 'session.jsonl'), JSON.stringify({ type: 'user', message: { content: 'deploy now' } }) + '\n');
-  const env = cleanEnv({ HOME: root, CLAUDE_CONFIG_DIR: config });
-  const run = (command, ...extra) => spawnSync(process.execPath, [onboard, command, '--project', project, '--out', out, '--config-dir', config, ...extra], { encoding: 'utf8', env });
+  const env = { HOME: root, CLAUDE_CONFIG_DIR: config, WT_ROD_TEST_MANAGED_SETTINGS: join(root, 'absent-managed.json'),
+    NODE_OPTIONS: `--import=${pathToFileURL(resolve('test/verdict-record-clock.mjs')).href}` };
+  const run = (command, ...extra) => runScript(onboard, [command, '--project', project, '--out', out, '--config-dir', config, ...extra], { env });
   const decide = async (name, decision = 'whole') => {
     const dir = join(out, 'items', name.replace(/\.md$/, '').replaceAll('/', '__'));
     await writeFile(join(dir, 'decision.json'), JSON.stringify({ decision }));
@@ -49,13 +53,13 @@ test('propose skips unchanged static and rolled-back rules and reports each reas
     'nested/alpha.md': { sha256: hash('Original alpha\n'), state: 'static', reason: 'no trigger' },
     'rolled.md': { sha256: hash('Rolled\n'), state: 'rolled-back', reason: 'low rate', date: '2026-09-01T00:00:00.000Z', rate: 0.2 },
   } }));
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   const manifest = await json(join(f.out, 'propose-manifest.json'));
   assert.deepEqual(manifest.rules, []);
   assert.deepEqual(manifest.skipped.map(({ rule, state, reason }) => [rule, state, reason]), [
     ['nested/alpha.md', 'static', 'no trigger'], ['rolled.md', 'rolled-back', 'low rate'],
   ]);
-  ok(f.run('prove', '--transcripts', f.transcripts));
+  ok(await f.run('prove', '--transcripts', f.transcripts));
   const report = await readFile(join(f.out, 'onboard-report.md'), 'utf8');
   assert.match(report, /skipped 2/);
   assert.match(report, /nested\/alpha\.md.*no trigger/);
@@ -68,7 +72,7 @@ test('changed recorded text is examined again with its previous verdict', async 
     'nested/alpha.md': { sha256: hash('Original alpha\n'), state: 'static', reason: 'no trigger', date: '2026-09-01T00:00:00.000Z' },
   } }));
   await writeFile(join(f.rules, 'nested', 'alpha.md'), 'Changed alpha\n');
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   const manifest = await json(join(f.out, 'propose-manifest.json'));
   assert.deepEqual(manifest.rules, ['nested/alpha.md']);
   assert.deepEqual(manifest.changedSince['nested/alpha.md'], { state: 'static', date: '2026-09-01T00:00:00.000Z' });
@@ -79,15 +83,15 @@ test('confirmed apply records split core and whole source; prove records static 
   await writeFile(join(f.rules, 'whole.md'), 'Whole\n');
   await writeFile(join(f.rules, 'static.md'), 'Static\n');
   await writeFile(join(f.rules, 'unexamined.md'), 'Unexamined\n');
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await f.decide('nested/alpha.md', 'split');
   await f.decide('whole.md');
   await writeFile(join(f.out, 'items', 'static', 'decision.json'), JSON.stringify({ decision: 'static', reason: 'cannot trigger deterministically' }));
-  assert.equal(f.run('prove', '--transcripts', f.transcripts).status, 1);
+  assert.equal((await f.run('prove', '--transcripts', f.transcripts)).status, 1);
   assert.deepEqual(Object.keys((await json(f.record)).rules), ['static.md']);
-  ok(f.run('apply'));
+  ok(await f.run('apply'));
   assert.deepEqual(Object.keys((await json(f.record)).rules), ['static.md']);
-  ok(f.run('apply', '--confirm'));
+  ok(await f.run('apply', '--confirm'));
   const { rules, version } = await json(f.record);
   assert.equal(version, 1);
   assert.deepEqual(Object.keys(rules).sort(), ['nested/alpha.md', 'static.md', 'whole.md']);
@@ -98,7 +102,7 @@ test('confirmed apply records split core and whole source; prove records static 
   assert.match(rules['static.md'].date, /^\d{4}-\d\d-\d\dT/);
   assert.match(rules['whole.md'].date, /^\d{4}-\d\d-\d\dT/);
   assert.match(rules['nested/alpha.md'].date, /^\d{4}-\d\d-\d\dT/);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   assert.deepEqual((await json(join(f.out, 'propose-manifest.json'))).rules, ['unexamined.md']);
 });
 
@@ -106,18 +110,18 @@ test('failed apply leaves an existing record byte-identical', async (t) => {
   const f = await fixture(t);
   await writeFile(join(f.rules, 'static.md'), 'Static\n');
   await writeFile(join(f.rules, 'zeta.md'), 'Zeta\n');
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await writeFile(join(f.out, 'items', 'static', 'decision.json'), JSON.stringify({ decision: 'static', reason: 'always relevant' }));
-  assert.equal(f.run('prove', '--transcripts', f.transcripts).status, 1);
-  ok(f.run('apply', '--confirm'));
+  assert.equal((await f.run('prove', '--transcripts', f.transcripts)).status, 1);
+  ok(await f.run('apply', '--confirm'));
   assert.equal((await json(f.record)).rules['static.md'].reason, 'always relevant');
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await f.decide('nested/alpha.md', 'split');
   await f.decide('zeta.md');
-  ok(f.run('prove', '--transcripts', f.transcripts));
+  ok(await f.run('prove', '--transcripts', f.transcripts));
   const before = await readFile(f.record, 'utf8');
   await writeFile(join(f.rules, 'zeta.md'), 'Changed after proof\n');
-  assert.equal(f.run('apply', '--confirm').status, 1);
+  assert.equal((await f.run('apply', '--confirm')).status, 1);
   assert.deepEqual((await json(join(f.out, 'applied.json'))).map(({ rule }) => rule), ['nested/alpha.md']);
   assert.equal(await readFile(f.record, 'utf8'), before);
 });
@@ -125,15 +129,15 @@ test('failed apply leaves an existing record byte-identical', async (t) => {
 test('onboard revert removes only its migrated entries, retaining static and rolled-back knowledge', async (t) => {
   const f = await fixture(t);
   await writeFile(join(f.rules, 'static.md'), 'Static\n');
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await f.decide('nested/alpha.md', 'split');
   await writeFile(join(f.out, 'items', 'static', 'decision.json'), JSON.stringify({ decision: 'static', reason: 'always relevant' }));
-  assert.equal(f.run('prove', '--transcripts', f.transcripts).status, 1);
-  ok(f.run('apply', '--confirm'));
+  assert.equal((await f.run('prove', '--transcripts', f.transcripts)).status, 1);
+  ok(await f.run('apply', '--confirm'));
   const record = await json(f.record);
   record.rules['other.md'] = { sha256: hash('Other\n'), state: 'rolled-back', reason: 'rate', date: '2026-09-01T00:00:00.000Z', rate: 0.1 };
   await writeFile(f.record, JSON.stringify(record));
-  ok(f.run('revert'));
+  ok(await f.run('revert'));
   const after = (await json(f.record)).rules;
   assert.deepEqual(Object.keys(after).sort(), ['other.md', 'static.md']);
   assert.deepEqual(after['static.md'], record.rules['static.md']);
@@ -143,17 +147,17 @@ test('onboard revert removes only its migrated entries, retaining static and rol
 test('malformed verdict file fails closed on propose and apply without overwriting it', async (t) => {
   const f = await fixture(t);
   await writeFile(f.record, '{malformed');
-  const result = f.run('propose');
+  const result = await f.run('propose');
   assert.equal(result.status, 1);
   assert.match(result.stderr, /rules-on-demand-verdicts\.json/);
   assert.equal(await readFile(f.record, 'utf8'), '{malformed');
-  assert.equal(f.run('apply', '--confirm').status, 1);
+  assert.equal((await f.run('apply', '--confirm')).status, 1);
   assert.equal(await readFile(f.record, 'utf8'), '{malformed');
   const invalidDate = JSON.stringify({ version: 1, rules: { 'nested/alpha.md': {
     sha256: hash('Original alpha\n'), state: 'static', reason: 'old', date: '09/27/2026',
   } } });
   await writeFile(f.record, invalidDate);
-  assert.equal(f.run('propose').status, 1);
+  assert.equal((await f.run('propose')).status, 1);
   assert.equal(await readFile(f.record, 'utf8'), invalidDate);
 });
 
@@ -221,13 +225,13 @@ test('prove records unfit rows without apply and skips unchanged text on the nex
   await writeFile(join(f.rules, 'invalid.md'), 'Invalid\n');
   await writeFile(join(f.rules, 'unproven.md'), 'No matching trigger\n');
   await writeFile(join(f.rules, 'missing.md'), 'No proposal\n');
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await writeFile(join(f.out, 'items', 'nested__alpha', 'decision.json'), JSON.stringify({ decision: 'static', reason: 'unfit' }));
   await f.decide('unproven.md');
   await writeFile(join(f.out, 'items', 'unproven', 'spec.json'), JSON.stringify({ 'on-demand': { triggers: [{ kind: 'prompt', regex: 'never-seen' }] }, compliance: { kind: 'none', reason: 'fixture' } }));
   await f.decide('invalid.md');
   await writeFile(join(f.out, 'items', 'invalid', 'spec.json'), '{}');
-  assert.equal(f.run('prove', '--transcripts', f.transcripts).status, 1);
+  assert.equal((await f.run('prove', '--transcripts', f.transcripts)).status, 1);
   const rules = (await json(f.record)).rules;
   // Only a DECLARED unfitness is recorded: the author's static decision and a source with frontmatter.
   // An unproven trigger or an invalid spec is a failed attempt (wrong transcripts dir, authoring error),
@@ -236,16 +240,16 @@ test('prove records unfit rows without apply and skips unchanged text on the nex
   assert.equal(rules['nested/alpha.md'].reason, 'unfit');
   assert.equal(rules['front.md'].reason, 'source has frontmatter');
   for (const entry of Object.values(rules)) assert.match(entry.date, /^\d{4}-\d\d-\d\dT/);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   assert.deepEqual([...(await json(join(f.out, 'propose-manifest.json'))).rules].sort(), ['invalid.md', 'missing.md', 'unproven.md']);
 });
 
 test('prove skips a static verdict when the source changed since propose and says so', async (t) => {
   const f = await fixture(t);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await writeFile(join(f.out, 'items', 'nested__alpha', 'decision.json'), JSON.stringify({ decision: 'static', reason: 'unfit' }));
   await writeFile(join(f.rules, 'nested', 'alpha.md'), 'Edited after propose\n');
-  const result = f.run('prove', '--transcripts', f.transcripts);
+  const result = await f.run('prove', '--transcripts', f.transcripts);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /skipped static verdict nested\/alpha\.md: source changed since propose/);
   assert.equal((await json(f.record).catch(() => ({ rules: {} }))).rules['nested/alpha.md'], undefined);
@@ -253,16 +257,16 @@ test('prove skips a static verdict when the source changed since propose and say
 
 test('per-part mechanise verdict is reported and recorded without creating a hook or plugin', async (t) => {
   const f = await fixture(t);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   const parts = [{ part: 'static-core', what: 'Always visible' }, { part: 'on-demand', what: 'Deploy gate' },
     { part: 'mechanise', what: 'Enforce deploy gate', how: 'hook' }];
   await f.decide('nested/alpha.md', 'split');
   await writeFile(join(f.out, 'items', 'nested__alpha', 'decision.json'), JSON.stringify({ decision: 'split', parts }));
-  ok(f.run('prove', '--transcripts', f.transcripts));
+  ok(await f.run('prove', '--transcripts', f.transcripts));
   assert.deepEqual((await json(join(f.out, 'onboard-report.json'))).rows[0].parts, parts);
   assert.match(await readFile(join(f.out, 'onboard-report.md'), 'utf8'), /mechanise.*Enforce deploy gate.*hook/);
   assert.equal(await readFile(f.record).catch(() => null), null);
-  ok(f.run('apply', '--confirm'));
+  ok(await f.run('apply', '--confirm'));
   assert.deepEqual((await json(f.record)).rules['nested/alpha.md'].parts, parts);
   assert.deepEqual((await json(join(f.out, 'applied.json'))).map(({ rule }) => rule), ['nested/alpha.md']);
   assert.equal(await readFile(join(f.project, '.claude', 'hooks', 'deploy-gate.mjs')).catch(() => null), null);
@@ -270,11 +274,11 @@ test('per-part mechanise verdict is reported and recorded without creating a hoo
 
 test('static mechanise parts are recorded at prove without changing other project files', async (t) => {
   const f = await fixture(t);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   const parts = [{ part: 'mechanise', what: 'Validate every deployment', how: 'function-plugin' }];
   await writeFile(join(f.out, 'items', 'nested__alpha', 'decision.json'), JSON.stringify({ decision: 'static', reason: 'needs code', parts }));
   const before = await readFile(join(f.rules, 'nested', 'alpha.md'));
-  assert.equal(f.run('prove', '--transcripts', f.transcripts).status, 1);
+  assert.equal((await f.run('prove', '--transcripts', f.transcripts)).status, 1);
   assert.deepEqual((await json(f.record)).rules['nested/alpha.md'].parts, parts);
   assert.deepEqual(await readFile(join(f.rules, 'nested', 'alpha.md')), before);
   assert.deepEqual((await readdir(join(f.project, '.claude'))).sort(), ['rules', 'rules-on-demand-verdicts.json']);
@@ -282,9 +286,9 @@ test('static mechanise parts are recorded at prove without changing other projec
 
 test('invalid decision parts become a named static reason and invalid stored parts fail closed', async (t) => {
   const f = await fixture(t);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await writeFile(join(f.out, 'items', 'nested__alpha', 'decision.json'), JSON.stringify({ decision: 'whole', parts: [{ part: 'mechanise', what: 'Enforce' }] }));
-  assert.equal(f.run('prove', '--transcripts', f.transcripts).status, 1);
+  assert.equal((await f.run('prove', '--transcripts', f.transcripts)).status, 1);
   const row = (await json(join(f.out, 'onboard-report.json'))).rows.find((candidate) => candidate.rule === 'nested/alpha.md');
   assert.match(row.reason, /^invalid parts: .*how/);
   // An authoring error is not a declared verdict: it is re-examined next run, so nothing is recorded.
@@ -306,7 +310,7 @@ test('trigger-miss rollback with no applicable verdicts asks for attention and r
   const verdicts = join(f.root, 'scan.jsonl');
   await writeFile(verdicts, JSON.stringify({ rule: 'alpha.md', scope: 'project', rulesDir: join(f.project, '.claude', 'rules-on-demand'),
     verdict: 'trigger miss', triggerMatched: true, file: 'session.jsonl', line: 1 }) + '\n');
-  ok(spawnSync(process.execPath, [rollback, '--project', f.project, '--store', store, '--verdicts', verdicts, '--json'], { encoding: 'utf8', env: f.env }));
+  ok(await runScript(rollback, ['--project', f.project, '--store', store, '--verdicts', verdicts, '--json'], { env: f.env }));
   // Owner decision #4731: a trigger miss alone asks for attention and never reverts, so nothing is recorded.
   assert.equal((await json(f.record)).rules['nested/alpha.md'], undefined);
   assert.equal((await readVerdicts(f.project)).rules['nested/alpha.md'], undefined);
@@ -317,7 +321,7 @@ test('propose refuses colliding item directories before writing a manifest or ei
   await mkdir(join(f.rules, 'a'), { recursive: true });
   await writeFile(join(f.rules, 'a', 'b.md'), 'Nested\n');
   await writeFile(join(f.rules, 'a__b.md'), 'Flat\n');
-  const result = f.run('propose');
+  const result = await f.run('propose');
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /a\/b\.md/);
   assert.match(result.stderr, /a__b\.md/);
@@ -327,51 +331,51 @@ test('propose refuses colliding item directories before writing a manifest or ei
 
 test('repeated apply does not replace a rolled-back verdict with a historical migration', async (t) => {
   const f = await fixture(t);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await f.decide('nested/alpha.md');
-  ok(f.run('prove', '--transcripts', f.transcripts));
-  ok(f.run('apply', '--confirm'));
+  ok(await f.run('prove', '--transcripts', f.transcripts));
+  ok(await f.run('apply', '--confirm'));
   const record = await json(f.record);
   record.rules['nested/alpha.md'] = { sha256: hash('Original alpha\n'), state: 'rolled-back', reason: 'low rate', date: '2026-09-01T00:00:00.000Z', rate: 0.2 };
   const before = JSON.stringify(record, null, 2) + '\n';
   await writeFile(f.record, before);
-  ok(f.run('apply', '--confirm'));
+  ok(await f.run('apply', '--confirm'));
   assert.equal(await readFile(f.record, 'utf8'), before);
 });
 
 test('apply report failure leaves verdict record byte-identical', async (t) => {
   const f = await fixture(t);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await f.decide('nested/alpha.md');
-  ok(f.run('prove', '--transcripts', f.transcripts));
+  ok(await f.run('prove', '--transcripts', f.transcripts));
   const before = JSON.stringify({ version: 1, rules: {} }) + '\n';
   await writeFile(f.record, before);
   await rm(join(f.out, 'propose-manifest.json'));
-  const result = f.run('apply', '--confirm');
+  const result = await f.run('apply', '--confirm');
   assert.notEqual(result.status, 0);
   assert.equal(await readFile(f.record, 'utf8'), before);
 });
 
 test('revert of one out directory preserves another out directory migration', async (t) => {
   const f = await fixture(t);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   await f.decide('nested/alpha.md');
-  ok(f.run('prove', '--transcripts', f.transcripts));
-  ok(f.run('apply', '--confirm'));
+  ok(await f.run('prove', '--transcripts', f.transcripts));
+  ok(await f.run('apply', '--confirm'));
   const engine = resolve('scripts/rules.mjs');
-  ok(spawnSync(process.execPath, [engine, 'revert', 'nested/alpha.md', '--project', f.project], { encoding: 'utf8', env: f.env }));
+  ok(await runScript(engine, ['revert', 'nested/alpha.md', '--project', f.project], { env: f.env }));
   // The first out directory still has applied.json, while a fresh onboarding run can
   // migrate the restored source from a second out directory.
   await rm(f.record);
   const other = join(f.root, 'other-out');
-  const runOther = (command, ...extra) => spawnSync(process.execPath, [onboard, command, '--project', f.project, '--out', other, '--config-dir', f.config, ...extra], { encoding: 'utf8', env: f.env });
-  ok(runOther('propose'));
+  const runOther = (command, ...extra) => runScript(onboard, [command, '--project', f.project, '--out', other, '--config-dir', f.config, ...extra], { env: f.env });
+  ok(await runOther('propose'));
   await writeFile(join(other, 'items', 'nested__alpha', 'decision.json'), JSON.stringify({ decision: 'whole' }));
   await writeFile(join(other, 'items', 'nested__alpha', 'spec.json'), JSON.stringify({ 'on-demand': { triggers: [{ kind: 'prompt', regex: 'deploy' }] }, compliance: { kind: 'none', reason: 'fixture' } }));
-  ok(runOther('prove', '--transcripts', f.transcripts));
-  ok(runOther('apply', '--confirm'));
+  ok(await runOther('prove', '--transcripts', f.transcripts));
+  ok(await runOther('apply', '--confirm'));
   assert.equal((await json(f.record)).rules['nested/alpha.md'].out, other);
-  ok(f.run('revert'));
+  ok(await f.run('revert'));
   assert.equal((await json(f.record)).rules['nested/alpha.md'].out, other);
 });
 
@@ -385,10 +389,10 @@ test('array-valued sha256 is rejected without modifying the verdict file', async
 
 test('prove validates malformed verdicts even with no declared statics', async (t) => {
   const f = await fixture(t);
-  ok(f.run('propose'));
+  ok(await f.run('propose'));
   const before = '{malformed';
   await writeFile(f.record, before);
-  const result = f.run('prove', '--transcripts', f.transcripts);
+  const result = await f.run('prove', '--transcripts', f.transcripts);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /rules-on-demand-verdicts\.json/);
   assert.equal(await readFile(f.record, 'utf8'), before);
