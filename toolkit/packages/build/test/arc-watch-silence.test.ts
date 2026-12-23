@@ -195,9 +195,9 @@ describe('whose silence it is, seen from the child', () => {
   })
 })
 
+const sleeping = { metas: { [PILOT]: { spawnDepth: 1, agentType: 'pilot', description: 'Refill the queue' } }, times: { [PILOT]: 1 } }
+const records = { [PILOT]: [...launch(0, 'bload1', 5 * MIN), endTurn(1)] }
 describe('a delegate asleep on its own command', () => {
-  const sleeping = { metas: { [PILOT]: { spawnDepth: 1, agentType: 'pilot', description: 'Refill the queue' } }, times: { [PILOT]: 1 } }
-  const records = { [PILOT]: [...launch(0, 'bload1', 5 * MIN), endTurn(1)] }
   it('does not wake main while the command may be running, then names the agent, the command and its age', async () => {
     const { judge, at } = world({ ...sleeping, records })
     expect(await judge(PILOT, at(11, true))).toEqual({ quiet: 'own-command-running' })
