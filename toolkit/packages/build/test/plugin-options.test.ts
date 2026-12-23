@@ -80,7 +80,7 @@ describe('workflow-toolbox plugin option resolver: lane model defaults', () => {
     expect(DEFAULT_LANE_MODELS).toBe(EXECUTOR_DEFAULTS_MODULE.DEFAULT_LANE_MODELS)
     const pluginRoot = fileURLToPath(new URL('../../../../plugin/', import.meta.url))
     const holders: string[] = []
-    const walk = (dir: string): void => {
+    const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = join(dir, entry.name)
         if (entry.isDirectory()) { if (entry.name !== 'node_modules') walk(full) } else if (/\.(?:mjs|cjs|js)$/.test(entry.name)) {

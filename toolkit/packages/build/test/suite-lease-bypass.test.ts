@@ -1,13 +1,18 @@
 import fs from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { withoutRealDepsAsync } from './helpers/no-real-deps.js'
 
 const roots: string[] = []
+// The lock directory a setup publishes always sits directly in the fixture's injected tmpdir: asserted, then addressed from that root.
+function underRoot(root: string, directory: string) {
+  expect(dirname(directory)).toBe(root)
+  return join(root, basename(directory))
+}
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 
 function fixture(bypass: string | undefined, failure?: Error) {
@@ -23,7 +28,7 @@ function fixture(bypass: string | undefined, failure?: Error) {
     hasSuiteLeaseAsync: async () => false,
     acquireSuiteLock: async (options: unknown) => { calls.push(['acquire', options]); if (failure) throw failure; return lease },
     suiteLeaseMarker: (value: unknown) => { expect(value).toBe(lease); return `${env.WT_SUITE_LOCK_DIR}|fixture-lease` },
-    releaseSuiteLock: (value: unknown, outcome: unknown) => { expect(value).toBe(lease); calls.push(['release', outcome, fs.existsSync(env.WT_SUITE_LOCK_DIR!)]) },
+    releaseSuiteLock: (value: unknown, outcome: unknown) => { expect(value).toBe(lease); calls.push(['release', outcome, fs.existsSync(underRoot(root, env.WT_SUITE_LOCK_DIR!))]) },
   }
   const modules = { 'node:fs': fs, 'node:os': { tmpdir: () => root },
     '../../plugin/bin/lib/suite-lock.mjs': lock }
@@ -39,7 +44,7 @@ it('a bypassed setup publishes a private lease and releases before removing its 
   await withoutRealDepsAsync(() => f.setup({ config: { watch: false } }))
   const directory = f.env.WT_SUITE_LOCK_DIR!
   expect(directory).not.toBe(join(f.root, 'host'))
-  expect(fs.existsSync(directory)).toBe(true)
+  expect(fs.existsSync(underRoot(f.root, directory))).toBe(true)
   expect(f.env).toEqual({ WT_SUITE_LOCK_DIR: directory, WT_SUITE_LEASE: `${directory}|fixture-lease` })
   f.advance()
   f.runtime.emit('exit', 7)
@@ -47,7 +52,7 @@ it('a bypassed setup publishes a private lease and releases before removing its 
     ['acquire', { argv: ['vitest', 'run'], onWait: expect.any(Function) }],
     ['release', { exit: 7, served: true }, true],
   ])
-  expect(fs.existsSync(directory)).toBe(false)
+  expect(fs.existsSync(underRoot(f.root, directory))).toBe(false)
 })
 
 it('a failed private acquisition removes its directory and rethrows the original error', async () => {
@@ -55,7 +60,7 @@ it('a failed private acquisition removes its directory and rethrows the original
   const f = fixture('0', error)
   await expect(f.setup({ config: { watch: false } })).rejects.toBe(error)
   expect(f.env.WT_SUITE_LOCK_DIR).not.toBe(join(f.root, 'host'))
-  expect(fs.existsSync(f.env.WT_SUITE_LOCK_DIR!)).toBe(false)
+  expect(fs.existsSync(underRoot(f.root, f.env.WT_SUITE_LOCK_DIR!))).toBe(false)
 })
 
 it.each([undefined, '', '1'])('without bypass (%j), setup preserves the caller directory and restores its lease', async (bypass) => {

@@ -252,6 +252,14 @@ describe('host primitive declaration data', () => {
 })
 
 describe('host primitive shell grammar exemption', () => {
+  it.each([
+    ['bin/lib/command-invocation.mjs', ['fs import']],
+    ['bin/wt-pgrep-env-dump-guard-hook.mjs', ['fs import', 'hard-coded path separator']],
+  ])('F-L1 limits the separator exemption for %s', (file, expected) => {
+    const root = fixturePlugin()
+    writeFileSync(join(root, file), "import fs from 'node:fs'; const separator = '/'\n")
+    expect(scanHostPrimitives(root).findings.map(({ primitive }) => primitive).sort()).toEqual(expected)
+  })
   it('reads separators in the declared shell-command parser as shell syntax, but still counts its host access', () => {
     const root = fixturePlugin()
     writeFileSync(join(root, 'bin', 'lib', 'rm-critical-path-core.mjs'), [

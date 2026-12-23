@@ -47,8 +47,9 @@ const BYPASS_TEXT = 'Never bypass the machine suite lock'
 const ISOLATED_TEXT = 'An isolated lock dir is legitimate only for a bounded mutation or red-proof run'
 const GUARD_TAG = '[workflow-toolbox suite-lock bypass guard]'
 
-let scratch: string
-let journalDir: string
+// Each case replaces both in beforeEach with its own mkdtemp directory; the initial values are only the tmpdir they live in.
+let scratch = tmpdir()
+let journalDir = join(scratch, 'journal')
 
 beforeEach(() => {
   scratch = mkdtempSync(join(tmpdir(), 'wt-suite-lock-bypass-guard-'))

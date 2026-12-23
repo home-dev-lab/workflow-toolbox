@@ -2,28 +2,45 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { runInNewContext } from 'node:vm'
+import { createContext, runInContext, Script } from 'node:vm'
 import ts from 'typescript'
 
 type Modules = Record<string, unknown>
-const compiled = new Map<string, { source: string; code: string }>()
+type Compiled = { source: string; script: Script; asynchronous: boolean }
+const compiled = new Map<string, Compiled>()
 
-function compile(absolute: string, readSource: (file: string) => string) {
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
+
+// The module body runs inside a function that takes its globals by name, so modules sharing one context keep their own
+// top-level names, and each keeps the globals it was loaded with.
+function wrap(code: string, asynchronous: boolean, names: string[]) {
+  const body = `(${asynchronous ? 'async ' : ''}function () {${code.replace(/^#![^\n]*/, '')}\n}).call(globalThis)`
+  return `(function ({ ${names.join(', ')} }) { return ${body} })`
+}
+
+function compile(absolute: string, readSource: (file: string) => string, names: string[]): Compiled {
   const source = readSource(absolute)
-  const cached = compiled.get(absolute)
-  if (cached?.source === source) return cached.code
+  const key = [absolute, ...names].join('\0')
+  const cached = compiled.get(key)
+  if (cached?.source === source) return cached
   const code = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
     transformers: { before: [replaceImportMeta(absolute)] },
   }).outputText
-  compiled.set(absolute, { source, code })
-  return code
+  const asynchronous = hasTopLevelAwait(code)
+  const entry = { source, script: new Script(wrap(code, asynchronous, names), { filename: absolute }), asynchronous }
+  compiled.set(key, entry)
+  return entry
 }
 
 // Execute the real module body, including its entry call, with isolated host adapters.
 // Only source loading reads the checkout. Application reads go to the supplied fs.
+// One context serves every synchronous module of a sandbox: V8 precise coverage keeps each context alive until the
+// worker ends, and one context per module and per run filled the heap of a file that runs a hook hundreds of times.
 export function moduleSandbox(modules: Modules, globals: Record<string, unknown>, readSource = defaultSource) {
   const cache = new Map<string, { exports: Record<string, unknown> }>()
+  const shared = createContext({})
+  let suppliedNames: string[] = []
   function load(file: string | URL): Record<string, unknown> {
     const absolute = resolve(modulePath(file))
     const cached = cache.get(absolute)
@@ -36,11 +53,19 @@ export function moduleSandbox(modules: Modules, globals: Record<string, unknown>
       if (specifier.startsWith('.')) return load(localRequire.resolve(specifier))
       return localRequire(specifier)
     }
-    const code = compile(absolute, readSource)
-    const asynchronous = hasTopLevelAwait(code)
-    runInNewContext(asynchronous ? `(async () => {${code.replace(/^#![^\n]*\n/, '')}\n})()` : code, { ...globals, require: requireModule, module, exports: module.exports,
+    const scope = { ...globals, require: requireModule, module, exports: module.exports,
       __filename: absolute, __dirname: dirname(absolute), Buffer, URL, TextDecoder, TextEncoder,
-      structuredClone, Error, TypeError, Map, Set }, { filename: absolute, ...(asynchronous ? { microtaskMode: 'afterEvaluate' as const } : {}) })
+      structuredClone, Error, TypeError, Map, Set }
+    const names = Object.keys(scope).filter((name) => IDENTIFIER.test(name))
+    const { script, asynchronous } = compile(absolute, readSource, names)
+    const context = asynchronous ? createContext({}, { microtaskMode: 'afterEvaluate' }) : shared
+    if (!asynchronous) {
+      for (const name of suppliedNames) if (!Object.hasOwn(scope, name)) Reflect.deleteProperty(shared, name)
+      suppliedNames = Object.keys(scope)
+    }
+    script.runInContext(Object.assign(context, scope))(scope)
+    // The body ran after the evaluation ended; its promise jobs wait for the next evaluation in that context.
+    if (asynchronous) runInContext('0', context)
     return module.exports
   }
   return { load }

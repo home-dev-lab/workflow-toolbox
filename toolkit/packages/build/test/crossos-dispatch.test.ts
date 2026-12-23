@@ -1,29 +1,31 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { join, resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
-// @ts-expect-error JS quality scanner
-import { scanHostPrimitives } from '../../../scripts/host-primitive-census.mjs'
-// @ts-expect-error JS scheduling policy
-import { spawningTestFiles } from '../../../scripts/spawning-test-files.mjs'
 // @ts-expect-error host adapter is a JS module
 import { commandIO } from '../../../../plugin/bin/lib/host/command-io.mjs'
 // @ts-expect-error JS plugin entrypoint
 import { dispatch as liveDispatch } from '../../../../plugin/bin/lib/crossos-dispatch.mjs'
 // @ts-expect-error JS plugin module
-import { ciBranchFor, matchesHostPath, verdictFromEvidence as liveVerdictFromEvidence } from '../../../../plugin/bin/lib/crossos-verdict.mjs'
+import { ciBranchFor, verdictFromEvidence as liveVerdictFromEvidence } from '../../../../plugin/bin/lib/crossos-verdict.mjs'
 // @ts-expect-error JS plugin module
 import { workflowJobNames } from '../../../../plugin/bin/lib/crossos-evidence.mjs'
 import { ancestryFixture } from './helpers/crossos-ancestry-fixture.js'
-// Long-running tests: the root performance fix is tracked separately. Set for the whole file so the
-// over-limit describe below stays unedited.
+import { crossosGhDouble } from './helpers/crossos-gh-double.js'
+import { gitWorld, worldPush, worldRun, type GitWorld } from './helpers/crossos-git-world.js'
+// The file-wide bound is kept as it was when these cases used real Git fixtures.
 vi.setConfig({ testTimeout: 120_000 })
 
+// Real Git, the installed pre-push hook and printed shell recipes are covered by crossos-dispatch.integration.test.ts.
+// Here Git is the in-memory world of helpers/crossos-git-world.ts, and the dispatcher's files live in a private
+// temporary directory per case.
 const root = resolve(import.meta.dirname, '../../../..')
 const fixtureDir = join(import.meta.dirname, 'fixtures/crossos-dispatch')
 const temporary: string[] = []
+const worlds = new Map<string, GitWorld>()
+// Windows files have no execute bit, so a case that needs a non-executable file names it here instead of changing its mode.
+const withoutExecuteBit = new Set<string>()
 const historicalJobs = ['ubuntu-latest', 'windows-latest', 'macos-latest'].map((os) => `matrix (${os})`)
 const historicalWindowsJobs = ['matrix (ubuntu-latest)', 'matrix (macos-latest)', 'matrix (windows-latest, 1)', 'matrix (windows-latest, 2)']
 // Supply the independently fixed roster of the two historical pure-test fixtures.
@@ -34,190 +36,63 @@ function verdictFromEvidence(run: unknown, sha: string) {
   const sharded = Array.isArray(jobs) && jobs.some((job) => job.name?.startsWith('matrix (windows-latest,'))
   return liveVerdictFromEvidence(run && typeof run === 'object' ? { ...run, expectedJobs: sharded ? historicalWindowsJobs : historicalJobs } : run, sha)
 }
-// The historical scenarios below predate the current matrix. Adapt their gh view
-// fixture to REST pages while retaining each scenario's injected job outcomes.
-async function dispatch(argv: string[], options: { io?: typeof commandIO; print: (line: string) => void }) {
-  const io = publicVisibilityIO(options.io ?? commandIO)
-  let lastJobs: Record<string, unknown>[] = []
-  let displayFailed = false
-  const print = (line: string) => {
-    if (io.failEarlyPrintOnce && !displayFailed && line.startsWith('EARLY JOB ')) { displayFailed = true; throw new Error('display unavailable') }
-    options.print(line)
-  }
-  return liveDispatch(argv, { ...options, print, io: { ...io, run(program: string, args: string[], opts: { cwd: string }) {
-    if (isRunJobsApi(program, args)) {
-      const jobs = lastJobs.map((job, index) => ({ ...job, id: job.databaseId ?? index + 1, completed_at: job.completedAt }))
-      return { status: 0, stdout: JSON.stringify({ total_count: jobs.length, jobs }), stderr: '' }
-    }
-    const result = io.run(program, program === 'gh' && args[0] === 'api' ? legacyGhArgs(args) : args, opts)
-    if (program === 'gh' && args[1] === 'view' && !args.includes('--job') && result.status === 0) lastJobs = JSON.parse(result.stdout).jobs ?? []
-    return result
-  } } })
+afterEach(() => { worlds.clear(); withoutExecuteBit.clear(); for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true }) })
+function publicHead(cwd: string) {
+  const tracking = worlds.get(cwd)?.state.tracking
+  if (!tracking) throw new Error(`no public/main tracking ref in ${cwd}`)
+  return tracking
 }
-const sealedHome = mkdtempSync(join(tmpdir(), 'crossos-seal-'))
-const env = { ...process.env, HOME: sealedHome, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0' }
-afterAll(() => rmSync(sealedHome, { recursive: true, force: true }))
-afterEach(() => { for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true }) })
-function git(cwd: string, ...args: string[]) {
-  // This helper prepares fixture state. Product pushes use commandIO.push and
-  // explicit guard probes use spawnSync, so setup can skip the installed hook.
-  const argv = args[0] === 'push' ? ['push', '--no-verify', ...args.slice(1)] : args
-  const result = spawnSync('git', argv, { cwd, env, encoding: 'utf8' })
-  if (result.status !== 0) throw new Error(result.stderr)
-  return result.stdout.trim()
-}
+const { dispatch, fakeGh: fakeGhWith } = crossosGhDouble(publicHead)
 
-describe('cross-OS fixture publication', () => {
-  it('prepares a completed-run branch without launching the installed push guard', () => {
-    const f = publicFixture(); const auth = authPathOf(f.dir)
-    const branch = ciBranchFor(f.host)
-    writeFileSync(auth, JSON.stringify({ commits: [f.host] }))
-    git(f.dir, 'push', 'public', `${f.host}:refs/heads/${branch}`)
-    expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/${branch}`)).toBe(`${f.host}\trefs/heads/${branch}`)
-    expect(readdirSync(join(f.dir, '.git')).filter((name) => name.startsWith('wt-push-authorized.consumed-')),
-      'fixture publication must not launch the installed push guard').toEqual([])
-    expect(existsSync(auth), 'fixture publication must leave guard authorization unconsumed').toBe(true)
-  })
-})
-// The fixture repository is reached through a NON-canonical path, the way macOS (/var -> /private/var) and Windows
-// runners (8.3 short names in TEMP) present it: git reports the canonical path, the test holds the other spelling.
-// On POSIX a symlink reproduces that on every runner; Windows runners already present a short-name TEMP.
-function scratchDir() {
-  const real = mkdtempSync(join(tmpdir(), 'crossos-')); temporary.push(real)
-  if (process.platform === 'win32') return real
-  const link = `${real}-link`; symlinkSync(real, link); temporary.unshift(link)
-  return link
+// The dispatcher's io over the in-memory Git: every other program is refused, the clock advances one second per
+// read, waits return at once and no process signal handler is installed. Files go to the real filesystem.
+function worldIO(world: GitWorld) {
+  const git = worldRun(world); let clock = 1_800_000_000_000
+  return { ...commandIO, run(program: string, args: string[], opts: { cwd: string }) {
+    if (program !== 'git') throw new Error(`unexpected program ${program}`)
+    return git(args, opts.cwd)
+  }, executable: (file: string) => existsSync(file) && !withoutExecuteBit.has(file), push: worldPush(world), now: () => clock += 1000, sleep: async () => {}, onSignal: () => () => {} }
 }
-// The authorization path exactly as the dispatcher and the hook resolve it (git --absolute-git-dir), never a spelling
-// built from the fixture directory.
-function authPathOf(dir: string) {
-  return join(git(dir, 'rev-parse', '--absolute-git-dir'), 'wt-push-authorized.json')
-}
-function fixture(workflowSource = JSON.stringify({ jobs: { matrix: { 'runs-on': '${{ matrix.os }}', strategy: {
+const matrixWorkflow = JSON.stringify({ jobs: { matrix: { 'runs-on': '${{ matrix.os }}', strategy: {
   matrix: { include: ['ubuntu-latest', 'windows-latest', 'macos-latest'].map((os) => ({ os })) },
-} } } }), directory?: string) {
-  const dir = directory ?? scratchDir()
-  git(dir, 'init', '-q', '-b', 'main')
-  git(dir, 'config', 'user.name', 'Fixture')
-  git(dir, 'config', 'user.email', 'fixture@example.test')
-  git(dir, 'config', 'commit.gpgsign', 'false')
-  mkdirSync(join(dir, '.github'))
-  copyFileSync(join(root, '.github/cross-os-host-layer.json'), join(dir, '.github/cross-os-host-layer.json'))
-  mkdirSync(join(dir, '.github/workflows'))
-   writeFileSync(join(dir, '.github/workflows/cross-os.yml'), correlatedWorkflow(workflowSource))
-  writeFileSync(join(dir, 'README.md'), 'base')
-  git(dir, 'add', '.')
-  git(dir, 'commit', '-qm', 'base')
-  const base = git(dir, 'rev-parse', 'HEAD')
-  git(dir, 'branch', 'develop', base)
-  mkdirSync(join(dir, 'plugin/bin'), { recursive: true })
-  writeFileSync(join(dir, 'plugin/bin/host.mjs'), 'host')
-  git(dir, 'add', '.')
-  git(dir, 'commit', '-qm', 'host change')
-  const host = git(dir, 'rev-parse', 'HEAD')
-  writeFileSync(join(dir, 'README.md'), 'docs')
-  git(dir, 'commit', '-qam', 'documentation')
-  const docs = git(dir, 'rev-parse', 'HEAD')
-  return { dir, base, host, docs }
-}
-function output() { const lines: string[] = []; return { lines, print: (line: string) => lines.push(line) } }
-function publicFixture() {
-  const f = fixture(); const bare = join(f.dir, 'public.git')
-  git(f.dir, 'init', '-q', '--bare', bare)
-  git(f.dir, 'remote', 'add', 'public', bare)
-  git(f.dir, 'push', 'public', `${f.base}:refs/heads/main`)
-  git(f.dir, 'fetch', 'public', 'main')
-  const installed = spawnSync(process.execPath, [join(root, 'plugin/bin/wt-push-guard-install.mjs'), '--install', '--repo', f.dir, '--guard-remote', 'public'], { cwd: f.dir, env, encoding: 'utf8' })
-  if (installed.status !== 0) throw Error(`fixture guard installation failed: ${installed.stderr}`)
-  return f
-}
-function fakeGh(f: ReturnType<typeof fixture>, conclusion = 'success', status = 'completed') {
-  const calls: string[][] = []
-  let dispatched = false
-  const io = {
-    ...commandIO,
-    run(program: string, args: string[], opts: { cwd: string }) {
-      if (program !== 'gh') return commandIO.run(program, args, opts)
-      calls.push(args)
-      if (!args.includes('-R') || args[args.indexOf('-R') + 1] !== 'owner/repo') throw new Error('gh must pin -R')
-      if (args[0] === 'workflow') { dispatched = true; return { status: 0, stdout: '', stderr: '' } }
-      let value: unknown
-      if (args[1] === 'list') value = dispatched ? [{ databaseId: 23, url: 'https://github.com/owner/repo/actions/runs/23', event: 'workflow_dispatch', headBranch: `card/ci-${f.host.slice(0, 12)}`, headSha: f.host, status }] : []
-       else if (args.includes('--job')) return { status: 0, stdout: readFileSync(join(fixtureDir, 'sample-job-log-excerpt.txt'), 'utf8'), stderr: '' }
-       else {
-         const sample = JSON.parse(readFileSync(join(fixtureDir, 'sample-run-view.json'), 'utf8'))
-          // The platform reports the run's own head: the commit whose record names this run id, else the fixture's host commit.
-          const runId = Number(args[2])
-          const store = join(f.dir, '.git/wt-crossos')
-          const owner = existsSync(store) ? readdirSync(store).filter((name) => name.endsWith('.json'))
-            .map((name) => JSON.parse(readFileSync(join(store, name), 'utf8'))).find((record) => record.runId === runId) : undefined
-          const headSha = owner?.sha ?? f.host
-          value = { ...sample, event: 'workflow_dispatch', headBranch: `card/ci-${headSha.slice(0, 12)}`, headSha, status, conclusion, jobs: [
-            { databaseId: 42, name: 'matrix (macos-latest)', conclusion },
-            { databaseId: 43, name: 'matrix (ubuntu-latest)', conclusion: 'success' },
-            { databaseId: 44, name: 'matrix (windows-latest)', conclusion: 'success' },
-          ] }
-       }
-      return { status: 0, stdout: JSON.stringify(value), stderr: '' }
-    },
-    sleep: async () => {},
-  }
-  return { io: publicVisibilityIO(io), calls }
-}
-function publicVisibilityIO(io: typeof commandIO) {
-  let token = ''
-  return { ...io, run(program: string, args: string[], opts: { cwd: string }) {
-    if (program === 'gh' && args[0] === 'repo') return { status: 0, stdout: '{"visibility":"PUBLIC"}', stderr: '' }
-    const head = defaultHeadAnswer(program, args, opts.cwd)
-    if (head) return head
-    if (isWorkflowDispatch(program, args)) token = historicalToken(args)
-    // The local bare remote stands in for the GitHub repository every scenario names with --repo-slug owner/repo.
-    if (program === 'git' && args[0] === 'remote' && args.includes('--push')) return { status: 0, stdout: 'https://github.com/owner/repo.git\n', stderr: '' }
-    const legacy = legacyGhArgs(args)
-    const result = io.run(program, adaptedArgs(program, legacy, args), opts)
-    return program === 'gh' ? historicalGhIdentity(args, result, token) : result
-  } }
-}
-
-const isWorkflowDispatch = (program: string, args: string[]) => program === 'gh' && args[0] === 'workflow'
-const historicalToken = (args: string[]) => args.find((arg) => arg.startsWith('wt_dispatch_id='))?.slice('wt_dispatch_id='.length) ?? ''
-
-const isRunJobsApi = (program: string, args: string[]) => program === 'gh' && args[0] === 'api' && args.some((arg) => arg.includes('/actions/runs/'))
-const adaptedArgs = (program: string, legacy: string[], args: string[]) => program === 'gh' ? legacy : args
-
-function defaultHeadAnswer(program: string, args: string[], cwd: string) {
-  if (program !== 'gh' || !args.some((arg) => arg.endsWith('/commits/HEAD'))) return null
-  return { status: 0, stdout: JSON.stringify({ sha: git(cwd, 'rev-parse', 'public/main') }), stderr: '' }
-}
-
+} } } })
 function correlatedWorkflow(source: string) {
   return JSON.stringify({ ...parse(source), 'run-name': '${{ inputs.wt_dispatch_id }}',
     on: { workflow_dispatch: { inputs: { wt_dispatch_id: { type: 'string' } } } } })
 }
-
-// Older scenarios assert legacy argv locally; the round-five cost fixtures assert the full public target.
-function legacyGhArgs(args: string[]) {
-  const legacy = args.map((arg) => arg.replace(/^github\.com\//, '').replace('repos/github.com/', 'repos/'))
-  const host = legacy.indexOf('--hostname')
-  if (host >= 0) legacy.splice(host, 2)
-  return legacy
+// The installed guard's hook file: the dispatcher checks it exists, is executable and names the scope check.
+function installHook(dir: string, text = '#!/bin/sh\nexec node wt-push-scope-check.mjs "$@"\n') {
+  mkdirSync(join(dir, '.git/hooks'), { recursive: true })
+  writeFileSync(join(dir, '.git/hooks/pre-push'), text)
 }
-
-function historicalGhIdentity(args: string[], result: { status: number; stdout: string; stderr: string }, token: string) {
-  if (result.status !== 0 || !args.includes('--json')) return result
-  let value
-  try { value = JSON.parse(result.stdout) } catch { return result }
-  if (args[1] === 'list' && Array.isArray(value)) value = value.map((row) => ({
-    workflowDatabaseId: 7, conclusion: null, createdAt: '2026-01-01T00:00:00Z', displayTitle: token, ...row }))
-  if (needsHistoricalId(args, value)) value.databaseId = Number(args[2])
-  // Keep historical job payloads available to the adapter above while it converts them to REST pages.
-  return { ...result, stdout: JSON.stringify(value) }
+function fixture(workflowSource = matrixWorkflow) {
+  const dir = mkdtempSync(join(tmpdir(), 'crossos-unit-')); temporary.push(dir)
+  installHook(dir)
+  const world = gitWorld(dir); worlds.set(dir, world)
+  const files = { '.github/cross-os-host-layer.json': readFileSync(join(root, '.github/cross-os-host-layer.json'), 'utf8'),
+    '.github/workflows/cross-os.yml': correlatedWorkflow(workflowSource), 'README.md': 'base' }
+  const base = world.commit(null, files, 'base')
+  world.heads.set('develop', base)
+  const host = world.commit(base, { ...files, 'plugin/bin/host.mjs': 'host' }, 'host change')
+  const docs = world.commit(host, { ...world.filesOf(host), 'README.md': 'docs' }, 'documentation')
+  world.heads.set('main', docs)
+  return { dir, base, host, docs, world, io: worldIO(world) }
 }
-
-function needsHistoricalId(args: string[], value: { databaseId?: number } | null) {
-  return args[1] === 'view' && !args.includes('--job') && value && (value.databaseId === undefined || value.databaseId === 36267006216)
+type Fixture = ReturnType<typeof fixture>
+// The public remote holds main at the base commit and the tracking ref has been fetched.
+function publicFixture() {
+  const f = fixture()
+  f.world.remote.set('refs/heads/main', f.base); f.world.state.tracking = f.base
+  return f
 }
-function loggedGh(f: ReturnType<typeof fixture>, log: string, failingJob = 'matrix (windows-latest)', conclusion = 'failure') {
+const fakeGh = (f: Fixture, conclusion?: string, status?: string) => fakeGhWith(f, f.io, conclusion, status)
+// The authorization file, relative to the fixture repository, exactly where the dispatcher writes it (<git dir>/wt-push-authorized.json).
+const AUTH = '.git/wt-push-authorized.json'
+const remoteBranch = (f: Fixture, sha = f.host) => f.world.remote.get(`refs/heads/card/ci-${sha.slice(0, 12)}`) ?? ''
+// Setup only: a branch already on the public remote, as a guarded push would have left it.
+const publishBranch = (f: Fixture) => f.world.remote.set(`refs/heads/card/ci-${f.host.slice(0, 12)}`, f.host)
+function output() { const lines: string[] = []; return { lines, print: (line: string) => lines.push(line) } }
+function loggedGh(f: Fixture, log: string, failingJob = 'matrix (windows-latest)', conclusion = 'failure') {
   const fake = fakeGh(f, conclusion)
   const io = { ...fake.io, run(program: string, args: string[], opts: { cwd: string }) {
     if (program === 'gh' && args.includes('--job')) return { status: 0, stdout: log, stderr: '' }
@@ -229,7 +104,7 @@ function loggedGh(f: ReturnType<typeof fixture>, log: string, failingJob = 'matr
   } }
   return io
 }
-// Narrows the authorized commit list to one wrong commit so the real hook refuses. The range is matched by
+// Narrows the authorized commit list to one wrong commit so the guard refuses. The range is matched by
 // content, not position: options such as `--end-of-options` may precede it. `state.narrowed` proves it fired.
 function narrowedRangeIO(fake: ReturnType<typeof fakeGh>, base: string) {
   const state = { narrowed: 0 }
@@ -240,124 +115,24 @@ function narrowedRangeIO(fake: ReturnType<typeof fakeGh>, base: string) {
   } }
   return { io, state }
 }
-
-// New ancestry scenarios stay entirely local, including the non-dry-run refusal path.
-function localOnlyIO() {
-  return { ...commandIO, run(program: string, args: string[], opts: { cwd: string }) {
-    expect(program, 'ancestry checks must not call gh').toBe('git')
-    expect(['fetch', 'push', 'ls-remote']).not.toContain(args[0])
-    const result = spawnSync(program, args, { ...opts, env, encoding: 'utf8' })
-    return { status: result.status ?? 2, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
-  }, push() { throw new Error('ancestry scenarios must not push') } }
-}
 const developCommands = [['decide'], ['run'], ['run', '--dry-run']].map((argv) => ({ command: argv.join(' '), argv }))
-function advanceDevelop(f: ReturnType<typeof fixture>, from: string) {
-  git(f.dir, 'checkout', '-q', '--detach', from)
-  git(f.dir, 'commit', '--allow-empty', '-qm', 'advance develop')
-  const tip = git(f.dir, 'rev-parse', 'HEAD')
-  git(f.dir, 'branch', '-f', 'develop', tip)
+function advanceDevelop(f: Fixture, from: string) {
+  const tip = f.world.commit(from, f.world.filesOf(from), 'advance develop')
+  f.world.heads.set('develop', tip)
   return tip
 }
 const shellArgument = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
-function executeRecoveryRecipe(text: string, cwd: string, preview: string, branch: string) {
-  const commands = text.split('\n').filter((line) => /^(?:# )?(?:git |node )/.test(line))
-  expect(commands, 'refusal must print three executable recovery commands').toHaveLength(3)
-  let finalOutput = ''
-  for (const [index, printed] of commands.entries()) {
-    const command = printed.replaceAll('<dir>', shellArgument(preview)).replaceAll('<branch>', shellArgument(branch))
-    const result = spawnSync('bash', ['-c', command + (index === 2 ? ' --dry-run --repo-slug owner/repo' : '')], {
-      cwd, env: { ...env, GIT_MERGE_AUTOEDIT: 'no' }, encoding: 'utf8',
-    })
-    expect(result.status, `${command}\n${result.stdout}\n${result.stderr}`).toBe(0)
-    finalOutput = result.stdout
-  }
-  return finalOutput
-}
-
-function recoveryFixture(directory?: string) {
-  const f = fixture(undefined, directory)
-  const tip = advanceDevelop(f, f.base)
-  git(f.dir, 'update-ref', 'refs/remotes/public/main', f.base)
-  return { ...f, tip, outside: fixture().dir, preview: join(scratchDir(), 'preview merge') }
-}
 
 describe('cross-OS recovery path bytes', () => {
-  it.skipIf(process.platform === 'win32')('preserves a real repository root ending in carriage return', async () => {
-    const directory = join(scratchDir(), 'selected\r'); mkdirSync(directory)
-    const f = recoveryFixture(directory); const out = output(); const io = localOnlyIO()
-    const rootOutput = io.run('git', ['rev-parse', '--show-toplevel'], { cwd: f.dir }).stdout
-    expect(rootOutput.endsWith('\r\n')).toBe(true)
-    expect(await liveDispatch(['decide', '--repo', f.dir, '--merge', f.host], { io, print: out.print })).toBe(2)
-    const text = out.lines.join('\n')
-    expect(text, 'printed root must retain the filename carriage return').toContain(`git -C ${shellArgument(rootOutput.slice(0, -1))} worktree add`)
-    expect(executeRecoveryRecipe(text, f.outside, f.preview, f.host)).toContain('RESULT: dry-run')
-    expect(git(f.preview, 'merge-base', '--is-ancestor', f.tip, 'HEAD')).toBe('')
-  })
-
   it.each(['ordinary', 'carriage return', 'line feed'])('removes only Git LF from a %s root spelling', async (suffix) => {
-    const f = recoveryFixture(); const out = output(); const local = localOnlyIO()
+    const f = ancestryFixture('host behind'); const out = output()
     const selected = `C:/selected ' $repo; &${suffix === 'carriage return' ? '\r' : suffix === 'line feed' ? '\n' : ''}`
-    const io = { ...local, run(program: string, args: string[], opts: { cwd: string }) {
+    const io = { ...f.io, run(program: string, args: string[], opts: { cwd: string }) {
       if (program === 'git' && args.includes('--show-toplevel')) return { status: 0, stdout: `${selected}\n`, stderr: '' }
-      return local.run(program, args, opts)
+      return f.io.run(program, args, opts)
     } }
     expect(await liveDispatch(['decide', '--repo', f.dir, '--merge', f.host], { io, print: out.print })).toBe(2)
     expect(out.lines.join('\n')).toContain(`git -C ${shellArgument(selected)} worktree add --detach <dir> develop`)
-  })
-})
-
-describe('cross-OS recovery without a worktree', () => {
-  it.each(['bare', 'administrative'])('keeps the ancestry refusal and usable recipe for a %s repository', async (kind) => {
-    const f = recoveryFixture(); const out = output()
-    const selected = kind === 'bare' ? join(scratchDir(), 'selected.git') : join(f.dir, '.git')
-    if (kind === 'bare') git(f.dir, 'clone', '-q', '--bare', f.dir, selected)
-    expect(await liveDispatch(['decide', '--repo', selected, '--merge', f.host], { io: localOnlyIO(), print: out.print })).toBe(2)
-    const text = out.lines.join('\n')
-    expect(text).toContain(`commit ${f.host} does not contain current local develop tip ${f.tip}; refusing decide.`)
-    expect(text).toContain('Cannot resolve selected repository root: fatal: this operation must be run in a work tree')
-    expect(text).toContain('Replace <repository> with an absolute repository path, shell-quoted.')
-    expect(text).toContain('git -C <repository> worktree add --detach <dir> develop')
-    expect(out.lines.at(-1)).toBe('RESULT: error')
-    expect(executeRecoveryRecipe(text.replaceAll('<repository>', shellArgument(f.dir)), f.outside, f.preview, f.host)).toContain('RESULT: dry-run')
-  })
-})
-
-describe('cross-OS installed recovery', () => {
-  it('executes recovery with the dispatcher installed under a shell-special path', () => {
-    const f = recoveryFixture()
-    const installed = join(scratchDir(), "installed ' $tool; &", 'bin')
-    cpSync(join(root, 'plugin/bin'), installed, { recursive: true })
-    const result = spawnSync(process.execPath, [join(installed, 'wt-crossos-dispatch.mjs'), 'decide', '--repo', f.dir, '--merge', f.host], {
-      cwd: f.outside, env, encoding: 'utf8',
-    })
-    expect(result.status, result.stdout + result.stderr).toBe(2)
-    expect(executeRecoveryRecipe(result.stdout, f.outside, f.preview, f.host), 'installed dispatcher must execute as one shell argument').toContain('RESULT: dry-run')
-  })
-})
-
-describe('cross-OS printed recovery', () => {
-  it.each(['absolute', 'relative'])('executes the printed recipe from another repository with a %s repo path', async (mode) => {
-    const directory = join(scratchDir(), "target ' $repo; &" + (process.platform === 'win32' ? '' : ' '))
-    mkdirSync(directory)
-    const f = fixture(undefined, directory); const outside = fixture(); const out = output()
-    const tip = advanceDevelop(f, f.base)
-    const branch = "feature's-$topic"
-    git(f.dir, 'branch', branch, f.host)
-    git(f.dir, 'update-ref', 'refs/remotes/public/main', f.base)
-    const preview = join(scratchDir(), "preview ' $merge; &")
-    const before = git(outside.dir, 'worktree', 'list', '--porcelain')
-    const previous = process.cwd()
-    process.chdir(outside.dir)
-    try {
-      const repo = mode === 'absolute' ? f.dir : relative(outside.dir, f.dir)
-      expect(await liveDispatch(['decide', '--repo', repo, '--merge', f.host], { io: localOnlyIO(), print: out.print })).toBe(2)
-    } finally { process.chdir(previous) }
-    const finalOutput = executeRecoveryRecipe(out.lines.join('\n'), outside.dir, preview, branch)
-    expect(finalOutput, 'printed dispatcher must run the recovered preview').toContain('RESULT: dry-run')
-    expect(git(preview, 'merge-base', '--is-ancestor', tip, 'HEAD')).toBe('')
-    expect(git(preview, 'merge-base', '--is-ancestor', f.host, 'HEAD')).toBe('')
-    expect(git(preview, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3)
-    expect(git(outside.dir, 'worktree', 'list', '--porcelain')).toBe(before)
   })
 })
 
@@ -427,7 +202,6 @@ describe('option-like child-process values', () => {
   })
 })
 
-type Fixture = ReturnType<typeof fixture>
 type Fake = ReturnType<typeof fakeGh>
 type Out = ReturnType<typeof output>
 const progressTestName = 'packages/build/test/sdk-pilot-lifecycle-server.test.ts > runner-hosted SDK pilot lifecycle > the shipped launcher keeps ordinary descendants in the terminated lane group [requires POSIX process groups and modes]'
@@ -542,19 +316,25 @@ function unavailableViewIo(fake: Fake) {
     return fake.io.run(program, argv, opts)
   } }
 }
-function completedRunWithJobsIo(fake: Fake, f: Fixture, jobs: unknown[]) {
+function completedRunWithJobsIo(fake: Fake, f: Fixture, jobs: unknown[], conclusion = 'success') {
   return { ...fake.io, run(program: string, argv: string[], opts: { cwd: string }) {
-    if (program === 'gh' && argv[1] === 'view' && !argv.includes('--job')) return { status: 0, stdout: JSON.stringify({ event: 'workflow_dispatch', headBranch: `card/ci-${f.host.slice(0, 12)}`, headSha: f.host, status: 'completed', conclusion: 'success', jobs }), stderr: '' }
+    if (program === 'gh' && argv[1] === 'view' && !argv.includes('--job')) return { status: 0, stdout: JSON.stringify({ event: 'workflow_dispatch', headBranch: `card/ci-${f.host.slice(0, 12)}`, headSha: f.host, status: 'completed', conclusion, jobs }), stderr: '' }
     return fake.io.run(program, argv, opts)
   } }
 }
-function timedOutBranchIo(fake: Fake, auth: string) {
+// Records the authorization present at each deletion push in the fixture directory `dir`, then pushes through the
+// in-memory guard.
+function deletionScopeIo(io: Fake['io'], scopes: unknown[], dir: string, push: Fixture['io']['push']) {
+  return { ...io, push(args: string[], cwd: string) {
+    if (args.includes('--delete')) scopes.push(JSON.parse(readFileSync(join(dir, AUTH), 'utf8')))
+    return push(args, cwd)
+  } }
+}
+function timedOutBranchIo(fake: Fake, f: Fixture) {
   const state = { pending: true }; const authAtDelete: unknown[] = []
   let clock = 100000
-  const io = { ...fake.io, now: () => clock += 1000, push(args: string[], cwd: string) {
-    if (args.includes('--delete')) authAtDelete.push(JSON.parse(readFileSync(auth, 'utf8')))
-    return commandIO.push(args, cwd)
-  }, run(program: string, args: string[], opts: { cwd: string }) {
+  const scoped = deletionScopeIo(fake.io, authAtDelete, f.dir, f.io.push)
+  const io = { ...scoped, now: () => clock += 1000, run(program: string, args: string[], opts: { cwd: string }) {
     const result = fake.io.run(program, args, opts)
     if (state.pending && program === 'gh' && args[1] === 'view' && !args.includes('--job')) return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), status: 'in_progress', conclusion: '', jobs: [] }) }
     return result
@@ -562,7 +342,7 @@ function timedOutBranchIo(fake: Fake, auth: string) {
   return { io, authAtDelete, state }
 }
 // Records every gh argv; answers `gh run list` with one new workflow_dispatch row whose databaseId is `id`.
-function runListIdIO(f: ReturnType<typeof fixture>, id: unknown) {
+function runListIdIO(f: Fixture, id: unknown) {
   const calls: string[][] = []
   let dispatched = false
   const fake = fakeGh(f)
@@ -574,77 +354,62 @@ function runListIdIO(f: ReturnType<typeof fixture>, id: unknown) {
   } }
   return { io, calls }
 }
-describe('cross-OS dispatch', () => {
-  it('reconciles every primitive and spawning test with a live host-layer glob', () => {
-    const entries = JSON.parse(readFileSync(join(root, '.github/cross-os-host-layer.json'), 'utf8')).entries
-    const globs = entries.map((entry: { glob: string; why: string }) => entry.glob)
-    expect(new Set(globs).size).toBe(globs.length)
-    for (const entry of entries) expect(entry.why.trim().length).toBeGreaterThan(0)
-    const tracked = [...git(root, 'ls-files').split('\n'), '.github/cross-os-host-layer.json']
-    for (const glob of globs) expect(tracked.some((file) => matchesHostPath(file, glob)), glob).toBe(true)
-    for (const finding of scanHostPrimitives().findings) {
-      expect(globs.some((glob: string) => matchesHostPath(`plugin/${finding.file}`, glob)), finding.file).toBe(true)
-    }
-    for (const file of spawningTestFiles) {
-      expect(globs.some((glob: string) => matchesHostPath(`toolkit/${file}`, glob)), file).toBe(true)
-    }
-    // Shipped secondary plugins run their hooks and scripts on every OS; a change to any of their files must
-    // trigger the matrix, whose suite drives their own tests (shipped-rules-on-demand.test.ts).
-    for (const file of tracked.filter((path) => path.startsWith('plugins/'))) {
-      expect(globs.some((glob: string) => matchesHostPath(file, glob)), file).toBe(true)
-    }
-  })
+const runArgs = (f: Fixture, ...extra: string[]) => ['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo', ...extra]
+const collectArgs = (f: Fixture, ...extra: string[]) => ['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo', ...extra]
+const releaseArgs = (f: Fixture, ref = f.docs) => ['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', ref]
+const storeOf = (f: Fixture) => { const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store, { recursive: true }); return store }
+const cardOf = (f: Fixture) => readFileSync(join(f.dir, '.git/wt-crossos', `${f.host}.card.md`), 'utf8')
+const recordRun = (f: Fixture, fields: Record<string, unknown>) => writeFileSync(join(storeOf(f), `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, ...fields }))
+const collectableRecord = { workflow: 'cross-os.yml', url: 'https://github.com/owner/repo/actions/runs/23' }
 
+describe('cross-OS dispatch decisions', () => {
   it('decides host and docs commits from the list in each commit', async () => {
     const f = fixture(); const out = output()
-    expect(await dispatch(['decide', '--merge', f.host, '--repo', f.dir], { print: out.print })).toBe(0)
+    expect(await dispatch(['decide', '--merge', f.host, '--repo', f.dir], { io: f.io, print: out.print })).toBe(0)
     expect(out.lines.join('\n')).toContain('DECISION: run')
     expect(out.lines.at(-1)).toBe('RESULT: run')
     out.lines.length = 0
-    expect(await dispatch(['decide', '--merge', f.docs, '--repo', f.dir], { print: out.print })).toBe(0)
+    expect(await dispatch(['decide', '--merge', f.docs, '--repo', f.dir], { io: f.io, print: out.print })).toBe(0)
     expect(out.lines.join('\n')).toContain('REASON: none of 1 changed files')
     expect(out.lines.at(-1)).toBe('RESULT: skip')
   })
 
   it('release-check applies the ref list to commits made before that list existed', async () => {
-    const f = fixture(); const out = output()
-    git(f.dir, 'checkout', '-q', f.base)
-    git(f.dir, 'rm', '-q', '.github/cross-os-host-layer.json')
-    git(f.dir, 'commit', '-qm', 'remove list')
-    mkdirSync(join(f.dir, 'plugin/bin'), { recursive: true })
-    writeFileSync(join(f.dir, 'plugin/bin/host.mjs'), 'old host')
-    git(f.dir, 'add', '.')
-    git(f.dir, 'commit', '-qm', 'old host')
-    const old = git(f.dir, 'rev-parse', 'HEAD')
-    mkdirSync(join(f.dir, '.github'), { recursive: true })
-    copyFileSync(join(root, '.github/cross-os-host-layer.json'), join(f.dir, '.github/cross-os-host-layer.json'))
-    git(f.dir, 'add', '.')
-    git(f.dir, 'commit', '-qm', 'restore list')
-    const ref = git(f.dir, 'rev-parse', 'HEAD')
-    const code = await dispatch(['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', ref], { print: out.print })
+    const f = fixture(); const out = output(); const { world } = f
+    const { '.github/cross-os-host-layer.json': list, ...unlisted } = world.filesOf(f.base)
+    const removed = world.commit(f.base, unlisted, 'remove list')
+    const old = world.commit(removed, { ...unlisted, 'plugin/bin/host.mjs': 'old host' }, 'old host')
+    const ref = world.commit(old, { ...world.filesOf(old), '.github/cross-os-host-layer.json': list! }, 'restore list')
+    const code = await dispatch(['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', ref], { io: f.io, print: out.print })
     expect(code, out.lines.join('\n')).toBe(0)
     expect(out.lines).toContain(`UNCHECKED ${old} old host`)
   })
 
-  it('reads command output larger than the default execFile buffer', () => {
-    const result = commandIO.run(process.execPath, ['-e', "process.stdout.write('x'.repeat(3*1024*1024))"], { cwd: root })
-    expect(result.status).toBe(0)
-    expect(result.stdout.length).toBe(3 * 1024 * 1024)
+  it('keeps push triggers confined to main and release tags, with ref-scoped non-cancelling concurrency', () => {
+    const workflow = readFileSync(join(root, '.github/workflows/cross-os.yml'), 'utf8')
+    expect(workflow).toContain('branches: [main]')
+    expect(workflow).toContain("tags: ['workflow-toolbox--v*']")
+    expect(workflow).toContain('group: cross-os-${{ github.ref }}')
+    expect(workflow).toContain('cancel-in-progress: false')
+    expect(workflow).toContain('names beginning "Diagnose " are diagnostic and never gate the job')
+    expect(workflow).toContain('- name: Diagnose artifact-server fork (Windows)')
   })
+})
 
+describe('cross-OS dispatch failed-test extraction', () => {
   it('parses a colored prefix before the last log tab', async () => {
     const f = publicFixture(); const fake = fakeGh(f, 'failure'); const out = output()
     const io = { ...fake.io, run(program: string, args: string[], opts: { cwd: string }) {
       if (program === 'gh' && args.includes('--job')) return { status: 0, stdout: "job\t\u001b[31mstep\u001b[0m\t2026-09-28T10:00:00Z FAIL packages/build/test/example.test.ts > suite > case", stderr: '' }
       return fake.io.run(program, args, opts)
     } }
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(1)
+    expect(await dispatch(runArgs(f), { io, print: out.print })).toBe(1)
     expect(out.lines).toContain('FAILED TEST [gating step: step] packages/build/test/example.test.ts > suite > case')
   })
 
   it('labels Windows gating tests as blockers and a diagnostic-only test as non-blocking', async () => {
     const f = publicFixture(); const out = output()
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: loggedGh(f, windowsMixedLog), print: out.print })).toBe(1)
+    expect(await dispatch(runArgs(f), { io: loggedGh(f, windowsMixedLog), print: out.print })).toBe(1)
     expect(out.lines.filter((line) => line.startsWith('FAILED TEST [gating'))).toEqual([
       'FAILED TEST [gating step: Test (Windows)] packages/build/test/launcher.test.ts > suite > first',
       'FAILED TEST [gating step: Test (Windows)] packages/build/test/launcher.test.ts > suite > second',
@@ -655,46 +420,51 @@ describe('cross-OS dispatch', () => {
     expect(blocker).toContain('launcher.test.ts > suite > first')
     expect(blocker).toContain('launcher.test.ts > suite > second')
     expect(blocker).not.toContain('artifact-server')
-    expectWindowsMixedDraft(readFileSync(join(f.dir, '.git/wt-crossos', `${f.host}.card.md`), 'utf8'))
+    expectWindowsMixedDraft(cardOf(f))
     expect(out.lines.at(-1)).toBe('RESULT: red')
   })
+})
 
+describe('cross-OS dispatch tabs in test names', () => {
   it('keeps tabs inside a gating test name in the blocker and card', async () => {
     const f = publicFixture(); const out = output()
     const test = 'packages/build/test/launcher.test.ts > suite > accepts\ttabs'
     const log = `matrix (windows-latest)\tTest (Windows)\t2026-09-28T10:00:00Z FAIL ${test}`
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: loggedGh(f, log), print: out.print })).toBe(1)
+    expect(await dispatch(runArgs(f), { io: loggedGh(f, log), print: out.print })).toBe(1)
     expect(out.lines).toContain(`FAILED TEST [gating step: Test (Windows)] ${test}`)
     expect(out.lines.find((line) => line.startsWith('BLOCKER:'))).toContain(test)
     expect(out.lines.some((line) => line.startsWith('FAILED TEST (none extracted'))).toBe(false)
-    expect(readFileSync(join(f.dir, '.git/wt-crossos', `${f.host}.card.md`), 'utf8')).toContain(`- ${test} (gating step: Test (Windows))`)
+    expect(cardOf(f)).toContain(`- ${test} (gating step: Test (Windows))`)
   })
 
   it('keeps tabs inside a diagnostic test name out of the blocker', async () => {
     const f = publicFixture(); const out = output()
     const test = 'packages/build/test/artifact-server.test.ts > suite > accepts\ttabs'
     const log = `matrix (windows-latest)\tDiagnose artifact-server fork (Windows)\t2026-09-28T10:00:00Z FAIL ${test}`
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: loggedGh(f, log), print: out.print })).toBe(1)
+    expect(await dispatch(runArgs(f), { io: loggedGh(f, log), print: out.print })).toBe(1)
     expect(out.lines).toContain(`FAILED TEST [diagnostic step: Diagnose artifact-server fork (Windows)] ${test}`)
     expect(out.lines.find((line) => line.startsWith('BLOCKER:'))).not.toContain(test)
-    expect(readFileSync(join(f.dir, '.git/wt-crossos', `${f.host}.card.md`), 'utf8')).toContain(`- ${test} (diagnostic step: Diagnose artifact-server fork (Windows))`)
+    expect(cardOf(f)).toContain(`- ${test} (diagnostic step: Diagnose artifact-server fork (Windows))`)
   })
 
   it('fails closed when a prefixless failure contains tabs that look like a diagnostic step', async () => {
     const f = publicFixture(); const out = output()
     const test = 'packages/build/test/launcher.test.ts > suite > case'
     const log = `runner output\tDiagnose injected\tFAIL ${test}`
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: loggedGh(f, log), print: out.print })).toBe(1)
+    expect(await dispatch(runArgs(f), { io: loggedGh(f, log), print: out.print })).toBe(1)
     expect(out.lines).toContain(`FAILED TEST [gating step: (unknown step)] ${test}`)
     expect(out.lines.find((line) => line.startsWith('BLOCKER:'))).toContain(test)
-    expect(readFileSync(join(f.dir, '.git/wt-crossos', `${f.host}.card.md`), 'utf8')).toContain(`- ${test} (gating step: (unknown step))`)
+    expect(cardOf(f)).toContain(`- ${test} (gating step: (unknown step))`)
   })
+})
 
+const diagnosticLog = 'matrix (windows-latest)\tDiagnose artifact-server fork (Windows)\t2026-09-28T10:00:00Z FAIL packages/build/test/artifact-server.test.ts > suite > case'
+describe('cross-OS dispatch gating and diagnostic steps', () => {
   it('keeps continue-on-error macOS shard tests blocking when shard results fail the job', async () => {
     const f = publicFixture(); const out = output()
     const log = readFileSync(join(fixtureDir, 'sample-job-log-excerpt.txt'), 'utf8')
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: loggedGh(f, log, 'matrix (macos-latest)'), print: out.print })).toBe(1)
-    expect(out.lines).toContain('FAILED TEST [gating step: Test (macOS shard 2/2)] packages/build/test/sdk-pilot-lifecycle-server.test.ts > runner-hosted SDK pilot lifecycle > the shipped launcher keeps ordinary descendants in the terminated lane group [requires POSIX process groups and modes]')
+    expect(await dispatch(runArgs(f), { io: loggedGh(f, log, 'matrix (macos-latest)'), print: out.print })).toBe(1)
+    expect(out.lines).toContain(`FAILED TEST [gating step: Test (macOS shard 2/2)] ${progressTestName}`)
     expect(out.lines.at(-1)).toBe('RESULT: red')
     // Windows worst 12115 ms on cross-os runs 36967768077/36971793287/36974201587; budget about 2.5x (was 20000 ms).
   }, 31_000)
@@ -702,40 +472,29 @@ describe('cross-OS dispatch', () => {
   it('fails closed on an unknown step and retains the no-gating-test fallback for diagnostic-only logs', async () => {
     const f = publicFixture(); const out = output()
     const unknown = 'matrix (windows-latest)\tNew test step\t2026-09-28T10:00:00Z FAIL packages/build/test/new.test.ts > suite > case'
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: loggedGh(f, unknown), print: out.print })).toBe(1)
+    expect(await dispatch(runArgs(f), { io: loggedGh(f, unknown), print: out.print })).toBe(1)
     expect(out.lines).toContain('FAILED TEST [gating step: New test step] packages/build/test/new.test.ts > suite > case')
     out.lines.length = 0
-    const diagnostic = 'matrix (windows-latest)\tDiagnose artifact-server fork (Windows)\t2026-09-28T10:00:00Z FAIL packages/build/test/artifact-server.test.ts > suite > case'
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: loggedGh(f, diagnostic), print: out.print })).toBe(1)
+    expect(await dispatch(runArgs(f), { io: loggedGh(f, diagnosticLog), print: out.print })).toBe(1)
     expect(out.lines).toContain('FAILED TEST (none extracted — read https://github.com/owner/repo/actions/runs/23/job/44)')
     expect(out.lines.filter((line) => line.startsWith('FAILED TEST [gating'))).toEqual([])
     expect(out.lines).toContain('FAILED TEST [diagnostic step: Diagnose artifact-server fork (Windows)] packages/build/test/artifact-server.test.ts > suite > case')
-    expect(readFileSync(join(f.dir, '.git/wt-crossos', `${f.host}.card.md`), 'utf8')).toContain('Blocking failed tests (gating steps):\n- None extracted; read the failed job logs.')
+    expect(cardOf(f)).toContain('Blocking failed tests (gating steps):\n- None extracted; read the failed job logs.')
   })
 
   it('keeps a successful job green despite a diagnostic-step failure in its log', async () => {
     const f = publicFixture(); const out = output()
-    const diagnostic = 'matrix (windows-latest)\tDiagnose artifact-server fork (Windows)\t2026-09-28T10:00:00Z FAIL packages/build/test/artifact-server.test.ts > suite > case'
-    const io = loggedGh(f, diagnostic, 'matrix (windows-latest)', 'success')
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(0)
+    const io = loggedGh(f, diagnosticLog, 'matrix (windows-latest)', 'success')
+    expect(await dispatch(runArgs(f), { io, print: out.print })).toBe(0)
     expect(out.lines).toContain('DIAGNOSTIC FAILURES (did not block): matrix (windows-latest)')
     expect(out.lines).toContain('FAILED TEST [diagnostic step: Diagnose artifact-server fork (Windows)] packages/build/test/artifact-server.test.ts > suite > case')
     expect(out.lines.at(-1)).toBe('RESULT: green')
     expect(out.lines.some((line) => line.startsWith('BLOCKER:'))).toBe(false)
     expect(existsSync(join(f.dir, '.git/wt-crossos', `${f.host}.card.md`))).toBe(false)
   })
+})
 
-  it('permits replaying an already-public commit with empty authorized commits', async () => {
-    const f = publicFixture(); const auth = authPathOf(f.dir)
-    writeFileSync(auth, JSON.stringify({ commits: [f.host] }))
-    git(f.dir, 'push', 'public', `${f.host}:refs/heads/main`)
-    rmSync(auth, { force: true })
-    git(f.dir, 'fetch', 'public', 'main')
-    const out = output()
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: fakeGh(f).io, print: out.print }), out.lines.join('\n')).toBe(0)
-    expect(out.lines.at(-1)).toBe('RESULT: green')
-  })
-
+describe('cross-OS dispatch run identity and branch lifetime', () => {
   it('rejects mismatched evidence and multiple new dispatches and deletes their branches', async () => {
     for (const kind of ['headSha', 'multiple']) {
       const f = publicFixture(); const fake = fakeGh(f); const out = output()
@@ -747,109 +506,103 @@ describe('cross-OS dispatch', () => {
         else runs.push({ ...runs[0], databaseId: 24 })
         return { ...result, stdout: JSON.stringify(runs) }
       } }
-      expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print }), out.lines.join('\n')).toBe(3)
+      expect(await dispatch(runArgs(f), { io, print: out.print }), out.lines.join('\n')).toBe(3)
       expect(out.lines.at(-1)).toBe('RESULT: mismatch')
-      expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).toBe('')
+      expect(remoteBranch(f)).toBe('')
     }
   })
 
   it('retains a timed-out branch for collect, then deletes it with deletion-only authorization', async () => {
     const f = publicFixture(); const out = output()
-    const auth = authPathOf(f.dir)
-    const { io, authAtDelete, state } = timedOutBranchIo(fakeGh(f), auth)
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo', '--timeout-min', '0.000001'], { io, print: out.print })).toBe(4)
+    const { io, authAtDelete, state } = timedOutBranchIo(fakeGh(f), f)
+    expect(await dispatch(runArgs(f, '--timeout-min', '0.000001'), { io, print: out.print })).toBe(4)
     expect(JSON.parse(readFileSync(join(f.dir, '.git/wt-crossos', `${f.host}.json`), 'utf8')).status).toBe('timed_out')
-    expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).not.toBe('')
+    expect(remoteBranch(f)).not.toBe('')
     state.pending = false
-    expect(await dispatch(['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(0)
+    expect(await dispatch(collectArgs(f), { io, print: out.print })).toBe(0)
     expect(authAtDelete).toEqual([{ maxCount: 0 }])
-    expect(existsSync(auth)).toBe(false)
-    expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).toBe('')
+    expect(existsSync(join(f.dir, AUTH))).toBe(false)
+    expect(remoteBranch(f)).toBe('')
   })
 
   it('deletes a successful run with maxCount zero and removes its authorization', async () => {
-    const f = publicFixture(); const auth = authPathOf(f.dir)
-    const deletionScopes: unknown[] = []
-    const io = { ...fakeGh(f).io, push(args: string[], cwd: string) {
-      if (args.includes('--delete')) deletionScopes.push(JSON.parse(readFileSync(auth, 'utf8')))
-      return commandIO.push(args, cwd)
-    } }
+    const f = publicFixture(); const deletionScopes: unknown[] = []
+    const io = deletionScopeIo(fakeGh(f).io, deletionScopes, f.dir, f.io.push)
     const out = output()
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(0)
+    expect(await dispatch(runArgs(f), { io, print: out.print })).toBe(0)
     expect(deletionScopes).toEqual([{ maxCount: 0 }])
-    expect(existsSync(auth)).toBe(false)
-    expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).toBe('')
+    expect(existsSync(join(f.dir, AUTH))).toBe(false)
+    expect(remoteBranch(f)).toBe('')
   })
+})
 
+describe('cross-OS dispatch push guard receipt and authorization', () => {
   it('refuses a push whose hook exited 0 without the scope-check receipt, and removes the branch it created', async () => {
     const f = publicFixture(); const out = output()
     // A hook that names the guard but never runs it: the push succeeds, so only the receipt can tell.
-    writeFileSync(join(f.dir, '.git/hooks/pre-push'), '#!/bin/sh\n# wt-push-scope-check is not called here\nexit 0\n')
-    chmodSync(join(f.dir, '.git/hooks/pre-push'), 0o755)
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: fakeGh(f).io, print: out.print })).toBe(2)
+    installHook(f.dir, '#!/bin/sh\n# wt-push-scope-check is not called here\nexit 0\n'); f.world.state.receipt = false
+    expect(await dispatch(runArgs(f), { io: fakeGh(f).io, print: out.print })).toBe(2)
     expect(out.lines.join('\n')).toContain('guard did not run')
     expect(out.lines.at(-1)).toBe('RESULT: error')
-    expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).toBe('')
-    expect(existsSync(authPathOf(f.dir))).toBe(false)
+    expect(remoteBranch(f)).toBe('')
+    expect(existsSync(join(f.dir, AUTH))).toBe(false)
   })
 
   it('refuses to delete a branch outside the generated CI namespace', async () => {
-    const f = publicFixture(); const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-    writeFileSync(join(store, `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, branch: 'main', url: 'https://example.test/run/23' }))
+    const f = publicFixture()
+    recordRun(f, { branch: 'main', url: 'https://example.test/run/23' })
     const out = output()
-    expect(await dispatch(['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io: fakeGh(f).io, print: out.print })).toBe(2)
+    expect(await dispatch(collectArgs(f), { io: fakeGh(f).io, print: out.print })).toBe(2)
     expect(out.lines.join('\n')).toContain('refusing branch deletion: main')
   })
 
   it('removes its authorization after the hook refuses a push', async () => {
     const f = publicFixture(); const out = output()
     const { io, state } = narrowedRangeIO(fakeGh(f), f.base)
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(2)
+    expect(await dispatch(runArgs(f), { io, print: out.print })).toBe(2)
     expect(state.narrowed).toBe(1)
     expect(out.lines.join('\n')).toContain('git push public')
-    expect(existsSync(authPathOf(f.dir))).toBe(false)
+    expect(existsSync(join(f.dir, AUTH))).toBe(false)
   })
 
-  it('checks the pinned hook installed from this source tree', () => {
-    const f = publicFixture()
-    expect(readFileSync(join(f.dir, '.git/hooks/pre-push'), 'utf8')).toContain('wt-push-scope-check')
-    expect(existsSync(join(f.dir, '.git/hooks/wt-push-guard/manifest.json'))).toBe(true)
-    const auth = authPathOf(f.dir)
-    writeFileSync(auth, JSON.stringify({ commits: git(f.dir, 'rev-list', `public/main..${f.host}`).split('\n') }))
-    const push = spawnSync('git', ['push', 'public', `${f.host}:refs/heads/card/ci-${f.host.slice(0, 12)}`], { cwd: f.dir, env, encoding: 'utf8' })
-    expect(push.status, push.stderr).toBe(0)
-    rmSync(auth, { force: true })
-    const refused = spawnSync('git', ['push', 'public', `${f.docs}:refs/heads/card/ci-${f.docs.slice(0, 12)}`], { cwd: f.dir, env, encoding: 'utf8' })
-    expect(refused.status).not.toBe(0)
-    expect(refused.stderr).toContain('single-use authorization missing')
+  it('refuses an existing authorization with its metadata and does not remove it', async () => {
+    const f = publicFixture(); const { io } = fakeGh(f); const out = output()
+    const path = join(f.dir, AUTH)
+    writeFileSync(path, JSON.stringify({ commits: [f.base, f.host] }))
+    expect(await dispatch(runArgs(f), { io, print: out.print })).toBe(2)
+    expect(out.lines.join('\n')).toContain('already-on-public/main=1')
+    expect(out.lines.join('\n')).toContain(`rm '${path}'`)
+    expect(readFileSync(path, 'utf8')).toContain(f.host)
   })
+})
 
-  it('runs the real public pre-push hook with exclusive authorization, then rejects a missing authorization', () => {
-    const f = publicFixture()
-    const auth = authPathOf(f.dir)
-    writeFileSync(auth, JSON.stringify({ commits: git(f.dir, 'rev-list', `public/main..${f.host}`).split('\n') }))
-    const push = spawnSync('git', ['push', 'public', `${f.host}:refs/heads/card/ci-${f.host.slice(0, 12)}`], { cwd: f.dir, env, encoding: 'utf8' })
-    expect(push.status, push.stderr).toBe(0)
-    expect(push.stderr + push.stdout).toMatch(/wt-push-scope-check: .*— OK/)
-    rmSync(auth, { force: true })
-    const refused = spawnSync('git', ['push', 'public', `${f.docs}:refs/heads/card/ci-${f.docs.slice(0, 12)}`], { cwd: f.dir, env, encoding: 'utf8' })
-    expect(refused.status).not.toBe(0)
-    expect(refused.stderr).toContain('single-use authorization missing')
+describe('cross-OS dispatch pre-push hook file', () => {
+  it.each(['missing', 'not executable', 'not the scope guard'])('refuses before any push when the hook is %s', async (kind) => {
+    const f = publicFixture(); const out = output(); const hook = join(f.dir, '.git/hooks/pre-push')
+    if (kind === 'missing') rmSync(hook)
+    if (kind === 'not executable') withoutExecuteBit.add(hook)
+    if (kind === 'not the scope guard') installHook(f.dir, '#!/bin/sh\nexit 0\n')
+    expect(await dispatch(runArgs(f), { io: fakeGh(f).io, print: out.print })).toBe(2)
+    expect(out.lines).toContain(`ERROR: pre-push scope guard missing or not executable at ${hook}`)
+    expect(out.lines.at(-1)).toBe('RESULT: error')
+    expect(f.world.pushes).toEqual([])
+    expect(existsSync(join(f.dir, AUTH))).toBe(false)
   })
+})
 
-  it('pushes with the real hook, pins the dispatch repository, collects a red job full log and deletes the branch', async () => {
-    const f = publicFixture(); const { io, calls } = fakeGh(f, 'failure'); const out = output()
-    const code = await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })
-    expect(code, out.lines.join('\n')).toBe(1)
-    expect(out.lines).toContain('FAILED TEST [gating step: Test (macOS shard 2/2)] packages/build/test/sdk-pilot-lifecycle-server.test.ts > runner-hosted SDK pilot lifecycle > the shipped launcher keeps ordinary descendants in the terminated lane group [requires POSIX process groups and modes]')
-    expect(out.lines.join('\n')).toContain('BLOCKER: host-layer merge')
-    expect(out.lines.at(-1)).toBe('RESULT: red')
-    expect(calls.some((args) => args.includes('--job') && args.includes('--log'))).toBe(true)
-    expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).toBe('')
-    expect(readFileSync(join(f.dir, '.git/wt-crossos', `${f.host}.card.md`), 'utf8')).toContain('matrix (macos-latest)')
-    expect(() => readFileSync(authPathOf(f.dir))).toThrow()
+describe('cross-OS dispatch host adapter', () => {
+  it('reads the execute bit of a file, or its presence on Windows, where files have no such bit', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'crossos-unit-')); temporary.push(dir)
+    const file = join(dir, 'pre-push'); writeFileSync(file, '#!/bin/sh\n')
+    chmodSync(file, 0o644)
+    expect(commandIO.executable(file)).toBe(process.platform === 'win32')
+    chmodSync(file, 0o755)
+    expect(commandIO.executable(file)).toBe(true)
+    expect(commandIO.executable(join(dir, 'missing'))).toBe(false)
   })
+})
 
+describe('cross-OS dispatch early reports', () => {
   it('reports each job and each OS as it concludes, before the slowest Windows shard, and keeps the final result', async () => {
     const f = publicFixture()
     const { out, fetches } = await reportsProgressScenario(f)
@@ -866,7 +619,7 @@ describe('cross-OS dispatch', () => {
   it('keeps the verdict and deletes the branch when an early report fails', async () => {
     const f = publicFixture(); const out = output()
     const io = failingEarlyReportIo(fakeGh(f, 'failure'))
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print }), out.lines.join('\n')).toBe(1)
+    expect(await dispatch(runArgs(f), { io, print: out.print }), out.lines.join('\n')).toBe(1)
     expect(out.lines.filter((line) => line.startsWith('EARLY REPORT UNAVAILABLE: '))).toHaveLength(1)
     expect(out.lines).toContain('EARLY REPORT UNAVAILABLE ubuntu: disk full')
     // One OS that cannot be reported never stops the others.
@@ -875,152 +628,128 @@ describe('cross-OS dispatch', () => {
     expect(existsSync(join(f.dir, '.git/wt-crossos', `${f.host}.macos.card.md`))).toBe(true)
     expect(out.lines.join('\n')).toContain('BLOCKER: host-layer merge')
     expect(out.lines.at(-1)).toBe('RESULT: red')
-    expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).toBe('')
+    expect(remoteBranch(f)).toBe('')
   })
+})
 
-  it('refuses an existing authorization with its metadata and does not remove it', async () => {
-    const f = publicFixture(); const { io } = fakeGh(f); const out = output()
-    const path = authPathOf(f.dir)
-    writeFileSync(path, JSON.stringify({ commits: [f.base, f.host] }))
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(2)
-    expect(out.lines.join('\n')).toContain('already-on-public/main=1')
-    expect(out.lines.join('\n')).toContain(`rm '${path}'`)
-    expect(readFileSync(path, 'utf8')).toContain(f.host)
-  })
-
+const writeRecord = (store: string) => (sha: string, runId: number, conclusion: string) =>
+  writeFileSync(join(store, `${sha}.json`), JSON.stringify({ sha, runId, workflow: 'cross-os.yml', status: 'completed', conclusion }))
+describe('cross-OS dispatch release verdicts', () => {
   it('marks an unfinished newest recorded host commit pending, and a later success supersedes a red', async () => {
     const f = publicFixture(); const out = output()
-    const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-    writeFileSync(join(store, `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, workflow: 'cross-os.yml', status: 'in_progress' }))
+    recordRun(f, { workflow: 'cross-os.yml', status: 'in_progress' })
     const fake = fakeGh(f, 'failure', 'completed')
-    const args = ['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', f.docs]
-    expect(await dispatch(args, { io: fake.io, print: out.print })).toBe(1)
+    expect(await dispatch(releaseArgs(f), { io: fake.io, print: out.print })).toBe(1)
     expect(out.lines.at(-1)).toBe('RESULT: red run=23')
     out.lines.length = 0
-    expect(await dispatch(args, { io: fakeGh(f, '', 'in_progress').io, print: out.print })).toBe(5)
+    expect(await dispatch(releaseArgs(f), { io: fakeGh(f, '', 'in_progress').io, print: out.print })).toBe(5)
     expect(out.lines.at(-1)).toBe('RESULT: pending run=23')
     out.lines.length = 0
-    rmSync(join(store, `${f.host}.json`))
-    expect(await dispatch(args, { io: fake.io, print: out.print })).toBe(0)
+    rmSync(join(storeOf(f), `${f.host}.json`))
+    expect(await dispatch(releaseArgs(f), { io: fake.io, print: out.print })).toBe(0)
     expect(out.lines).toContain(`UNCHECKED ${f.host} host change`)
     expect(out.lines.at(-1)).toContain('RESULT: unchecked')
   })
 
   it('uses the newest host-layer run as the release verdict, regardless of an older green or red', async () => {
-    const f = publicFixture(); const out = output(); const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-    writeFileSync(join(f.dir, 'plugin/bin/host.mjs'), 'second host change')
-    git(f.dir, 'commit', '-qam', 'second host change')
-    const latest = git(f.dir, 'rev-parse', 'HEAD')
-    const args = ['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', latest]
-    const record = (sha: string, runId: number, conclusion: string) => writeFileSync(join(store, `${sha}.json`), JSON.stringify({ sha, runId, workflow: 'cross-os.yml', status: 'completed', conclusion }))
+    const f = publicFixture(); const out = output(); const record = writeRecord(storeOf(f))
+    const latest = f.world.commit(f.docs, { ...f.world.filesOf(f.docs), 'plugin/bin/host.mjs': 'second host change' }, 'second host change')
     record(f.host, 10, 'success'); record(latest, 11, 'failure')
-    expect(await dispatch(args, { io: fakeGh(f, 'failure').io, print: out.print })).toBe(1)
+    expect(await dispatch(releaseArgs(f, latest), { io: fakeGh(f, 'failure').io, print: out.print })).toBe(1)
     expect(out.lines.at(-1)).toBe('RESULT: red run=11')
     out.lines.length = 0
     record(f.host, 10, 'failure'); record(latest, 11, 'success')
-    expect(await dispatch(args, { io: fakeGh(f).io, print: out.print })).toBe(0)
+    expect(await dispatch(releaseArgs(f, latest), { io: fakeGh(f).io, print: out.print })).toBe(0)
     expect(out.lines.at(-1)).toBe('RESULT: green run=11')
   })
 
-  it('keeps push triggers confined to main and release tags, with ref-scoped non-cancelling concurrency', () => {
-    const workflow = readFileSync(join(root, '.github/workflows/cross-os.yml'), 'utf8')
-    expect(workflow).toContain('branches: [main]')
-    expect(workflow).toContain("tags: ['workflow-toolbox--v*']")
-    expect(workflow).toContain('group: cross-os-${{ github.ref }}')
-    expect(workflow).toContain('cancel-in-progress: false')
-    expect(workflow).toContain('names beginning "Diagnose " are diagnostic and never gate the job')
-    expect(workflow).toContain('- name: Diagnose artifact-server fork (Windows)')
-  })
-
-  it('refuses a non-public remote before pushing even when it points to the public repository', async () => {
-    const f = publicFixture(); git(f.dir, 'remote', 'add', 'other', git(f.dir, 'remote', 'get-url', 'public'))
+  it('ignores a verdict recorded for another workflow', async () => {
+    const f = publicFixture()
+    recordRun(f, { workflow: 'other.yml' })
     const out = output()
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo', '--remote', 'other'], { io: fakeGh(f).io, print: out.print })).toBe(2)
-    expect(git(f.dir, 'ls-remote', '--heads', 'other', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).toBe('')
+    expect(await dispatch(releaseArgs(f), { io: fakeGh(f).io, print: out.print })).toBe(0)
+    expect(out.lines.at(-1)).toContain('RESULT: unchecked')
+  })
+})
+
+describe('cross-OS dispatch remotes and dry-runs', () => {
+  it('refuses a non-public remote before pushing even when it points to the public repository', async () => {
+    const f = publicFixture(); const out = output()
+    expect(await dispatch(runArgs(f, '--remote', 'other'), { io: fakeGh(f).io, print: out.print })).toBe(2)
+    expect(f.world.pushes).toEqual([])
+    expect(f.world.calls).toEqual([])
     expect(out.lines.join('\n')).toContain('only public')
   })
 
   it('refuses collection through a non-public remote without deleting a branch', async () => {
-    const f = publicFixture(); git(f.dir, 'remote', 'add', 'other', git(f.dir, 'remote', 'get-url', 'public'))
-    const out = output()
-    expect(await dispatch(['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo', '--remote', 'other'], { io: fakeGh(f).io, print: out.print })).toBe(2)
+    const f = publicFixture(); const out = output()
+    expect(await dispatch(collectArgs(f, '--remote', 'other'), { io: fakeGh(f).io, print: out.print })).toBe(2)
+    expect(f.world.pushes).toEqual([])
     expect(out.lines.join('\n')).toContain('only public')
   })
 
   it('never creates a record for a dry-run when none exists', async () => {
     const f = publicFixture(); const out = output()
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo', '--dry-run'], { io: fakeGh(f).io, print: out.print })).toBe(0)
+    expect(await dispatch(runArgs(f, '--dry-run'), { io: fakeGh(f).io, print: out.print })).toBe(0)
     expect(existsSync(join(f.dir, '.git/wt-crossos', `${f.host}.json`))).toBe(false)
   })
 
-  it('always refreshes cached success and reports failure, pending, or a gh error', async () => {
-    const f = publicFixture(); const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-    writeFileSync(join(store, `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, workflow: 'cross-os.yml', status: 'completed', conclusion: 'success' }))
-    const args = ['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', f.docs]
-    expect(await dispatch(args, { io: fakeGh(f, 'failure').io, print: output().print })).toBe(1)
-    expect(await dispatch(args, { io: fakeGh(f, '', 'in_progress').io, print: output().print })).toBe(5)
-    expect(await dispatch(args, { io: unavailableViewIo(fakeGh(f)), print: output().print })).toBe(2)
-  })
-
-  it.each([
-    ['empty jobs', []],
-    ['missing windows', [{ name: 'ubuntu', conclusion: 'success' }, { name: 'macos', conclusion: 'success' }]],
-    ['skipped job', [{ name: 'ubuntu', conclusion: 'success' }, { name: 'macos', conclusion: 'success' }, { name: 'windows', conclusion: 'skipped' }]],
-  ])('rejects a successful conclusion with %s in release-check and collect', async (_reason, jobs) => {
-    const f = publicFixture(); const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-    writeFileSync(join(store, `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, workflow: 'cross-os.yml', branch: `card/ci-${f.host.slice(0, 12)}`, url: 'https://github.com/owner/repo/actions/runs/23' }))
-    const out = output()
-    const io = completedRunWithJobsIo(fakeGh(f), f, jobs)
-    expect(await dispatch(['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', f.docs], { io, print: out.print })).toBe(1)
-    expect(out.lines.join('\n')).toContain('MATRIX INCOMPLETE:')
-    const auth = authPathOf(f.dir)
-    writeFileSync(auth, JSON.stringify({ commits: git(f.dir, 'rev-list', `public/main..${f.host}`).split('\n') }))
-    git(f.dir, 'push', 'public', `${f.host}:refs/heads/card/ci-${f.host.slice(0, 12)}`); rmSync(auth, { force: true })
-    expect(await dispatch(['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: output().print })).toBe(1)
-  })
-
-  it('a complete matrix with one failed job is COMPLETE, not incomplete, in release-check and collect', async () => {
-    const f = publicFixture(); const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-    writeFileSync(join(store, `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, workflow: 'cross-os.yml', branch: `card/ci-${f.host.slice(0, 12)}`, url: 'https://github.com/owner/repo/actions/runs/23' }))
-    const jobs = [
-      { name: 'matrix (ubuntu-latest)', conclusion: 'success' },
-      { name: 'matrix (windows-latest)', conclusion: 'failure' },
-      { name: 'matrix (macos-latest)', conclusion: 'success' },
-    ]
-    const fake = fakeGh(f); const out = output()
-    const io = { ...fake.io, run(program: string, argv: string[], opts: { cwd: string }) {
-      if (program === 'gh' && argv[1] === 'view' && !argv.includes('--job')) return { status: 0, stdout: JSON.stringify({ event: 'workflow_dispatch', headBranch: `card/ci-${f.host.slice(0, 12)}`, headSha: f.host, status: 'completed', conclusion: 'failure', jobs }), stderr: '' }
-      return fake.io.run(program, argv, opts)
-    } }
-    expect(await dispatch(['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', f.docs], { io, print: out.print })).toBe(1)
-    expect(out.lines.join('\n')).toContain('MATRIX COMPLETE: 1 of 3 jobs failed (matrix (windows-latest))')
-    expect(out.lines.join('\n')).not.toContain('MATRIX INCOMPLETE')
-    const auth = authPathOf(f.dir)
-    writeFileSync(auth, JSON.stringify({ commits: git(f.dir, 'rev-list', `public/main..${f.host}`).split('\n') }))
-    git(f.dir, 'push', 'public', `${f.host}:refs/heads/card/ci-${f.host.slice(0, 12)}`); rmSync(auth, { force: true })
-    const out2 = output()
-    expect(await dispatch(['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out2.print })).toBe(1)
-    expect(out2.lines.join('\n')).toContain('MATRIX COMPLETE: 1 of 3 jobs failed (matrix (windows-latest))')
-    expect(out2.lines.join('\n')).not.toContain('MATRIX INCOMPLETE')
-  })
-
-  it('ignores a verdict recorded for another workflow', async () => {
-    const f = publicFixture(); const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-    writeFileSync(join(store, `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, workflow: 'other.yml' }))
-    const out = output()
-    expect(await dispatch(['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', f.docs], { io: fakeGh(f).io, print: out.print })).toBe(0)
-    expect(out.lines.at(-1)).toContain('RESULT: unchecked')
-  })
-
   it('does not overwrite run evidence on skip or dry-run', async () => {
-    const f = publicFixture(); const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
+    const f = publicFixture(); const store = storeOf(f)
     for (const [sha, flags] of [[f.docs, []], [f.host, ['--dry-run']]] as const) {
       const path = join(store, `${sha}.json`); writeFileSync(path, JSON.stringify({ sha, runId: 23 }))
       expect(await dispatch(['run', '--merge', sha, '--repo', f.dir, '--repo-slug', 'owner/repo', ...flags], { io: fakeGh(f).io, print: output().print })).toBe(0)
       expect(JSON.parse(readFileSync(path, 'utf8')).runId).toBe(23)
     }
   })
+})
 
+const incompleteJobs: Array<[string, unknown[]]> = [
+  ['empty jobs', []],
+  ['missing windows', [{ name: 'ubuntu', conclusion: 'success' }, { name: 'macos', conclusion: 'success' }]],
+  ['skipped job', [{ name: 'ubuntu', conclusion: 'success' }, { name: 'macos', conclusion: 'success' }, { name: 'windows', conclusion: 'skipped' }]],
+]
+const oneFailedJob = [
+  { name: 'matrix (ubuntu-latest)', conclusion: 'success' },
+  { name: 'matrix (windows-latest)', conclusion: 'failure' },
+  { name: 'matrix (macos-latest)', conclusion: 'success' },
+]
+describe('cross-OS dispatch matrix completeness', () => {
+  it('always refreshes cached success and reports failure, pending, or a gh error', async () => {
+    const f = publicFixture()
+    recordRun(f, { workflow: 'cross-os.yml', status: 'completed', conclusion: 'success' })
+    expect(await dispatch(releaseArgs(f), { io: fakeGh(f, 'failure').io, print: output().print })).toBe(1)
+    expect(await dispatch(releaseArgs(f), { io: fakeGh(f, '', 'in_progress').io, print: output().print })).toBe(5)
+    expect(await dispatch(releaseArgs(f), { io: unavailableViewIo(fakeGh(f)), print: output().print })).toBe(2)
+  })
+
+  it.each(incompleteJobs)('rejects a successful conclusion with %s in release-check and collect', async (_reason, jobs) => {
+    const f = publicFixture()
+    recordRun(f, { ...collectableRecord, branch: `card/ci-${f.host.slice(0, 12)}` })
+    const out = output()
+    const io = completedRunWithJobsIo(fakeGh(f), f, jobs)
+    expect(await dispatch(releaseArgs(f), { io, print: out.print })).toBe(1)
+    expect(out.lines.join('\n')).toContain('MATRIX INCOMPLETE:')
+    publishBranch(f)
+    expect(await dispatch(collectArgs(f), { io, print: output().print })).toBe(1)
+  })
+
+  it('a complete matrix with one failed job is COMPLETE, not incomplete, in release-check and collect', async () => {
+    const f = publicFixture()
+    recordRun(f, { ...collectableRecord, branch: `card/ci-${f.host.slice(0, 12)}` })
+    const io = completedRunWithJobsIo(fakeGh(f), f, oneFailedJob, 'failure'); const out = output()
+    expect(await dispatch(releaseArgs(f), { io, print: out.print })).toBe(1)
+    expect(out.lines.join('\n')).toContain('MATRIX COMPLETE: 1 of 3 jobs failed (matrix (windows-latest))')
+    expect(out.lines.join('\n')).not.toContain('MATRIX INCOMPLETE')
+    publishBranch(f)
+    const out2 = output()
+    expect(await dispatch(collectArgs(f), { io, print: out2.print })).toBe(1)
+    expect(out2.lines.join('\n')).toContain('MATRIX COMPLETE: 1 of 3 jobs failed (matrix (windows-latest))')
+    expect(out2.lines.join('\n')).not.toContain('MATRIX INCOMPLETE')
+  })
+})
+
+describe('cross-OS dispatch storage failures', () => {
   it('deletes a completed branch even when evidence persistence fails', async () => {
     const f = publicFixture(); const fake = fakeGh(f); const out = output()
     const io = { ...fake.io, writeText(path: string, text: string, exclusive?: boolean) {
@@ -1028,82 +757,73 @@ describe('cross-OS dispatch', () => {
       return commandIO.writeText(path, text, exclusive)
     } }
     // Start from a recorded run and a remotely existing branch.
-    const auth = authPathOf(f.dir); writeFileSync(auth, JSON.stringify({ commits: git(f.dir, 'rev-list', `public/main..${f.host}`).split('\n') }))
-    git(f.dir, 'push', 'public', `${f.host}:refs/heads/card/ci-${f.host.slice(0, 12)}`); rmSync(auth, { force: true })
-    const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-    writeFileSync(join(store, `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, branch: `card/ci-${f.host.slice(0, 12)}`, url: 'https://github.com/owner/repo/actions/runs/23' }))
-    expect(await dispatch(['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(2)
+    publishBranch(f)
+    recordRun(f, { branch: `card/ci-${f.host.slice(0, 12)}`, url: 'https://github.com/owner/repo/actions/runs/23' })
+    expect(await dispatch(collectArgs(f), { io, print: out.print })).toBe(2)
     expect(out.lines.join('\n')).toContain('evidence write failed')
-    expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).toBe('')
+    expect(remoteBranch(f)).toBe('')
   })
 
   it('cleans up an authorization created by a failed exclusive write', async () => {
-    const f = publicFixture(); const auth = authPathOf(f.dir)
+    const f = publicFixture(); const auth = join(f.dir, AUTH)
     const fake = fakeGh(f)
     const io = { ...fake.io, writeText(path: string, text: string, exclusive?: boolean) {
       commandIO.writeText(path, text, exclusive)
       if (path === auth && exclusive) throw new Error('write failed after create')
     } }
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: output().print })).toBe(2)
+    expect(await dispatch(runArgs(f), { io, print: output().print })).toBe(2)
     expect(existsSync(auth)).toBe(false)
   })
 })
 
 describe('cross-OS historical collection', () => {
   it.each(['advanced', 'absent'])('collects a timed-out run with develop %s and deletion-only authorization', async (develop) => {
-    const f = publicFixture(); const out = output(); const auth = authPathOf(f.dir)
-    const { io, authAtDelete, state } = timedOutBranchIo(fakeGh(f), auth)
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo', '--timeout-min', '0.000001'], { io, print: out.print })).toBe(4)
+    const f = publicFixture(); const out = output()
+    const { io, authAtDelete, state } = timedOutBranchIo(fakeGh(f), f)
+    expect(await dispatch(runArgs(f, '--timeout-min', '0.000001'), { io, print: out.print })).toBe(4)
     if (develop === 'advanced') {
       const tip = advanceDevelop(f, f.docs)
-      expect(spawnSync('git', ['merge-base', '--is-ancestor', tip, f.host], { cwd: f.dir, env }).status).toBe(1)
-    } else git(f.dir, 'branch', '-D', 'develop')
+      expect(f.world.ancestors(f.host).has(tip)).toBe(false)
+    } else f.world.heads.delete('develop')
     state.pending = false; out.lines.length = 0
-    expect(await dispatch(['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print }), out.lines.join('\n')).toBe(0)
+    expect(await dispatch(collectArgs(f), { io, print: out.print }), out.lines.join('\n')).toBe(0)
     expect(out.lines.join('\n')).not.toMatch(/does not contain current local develop|cannot resolve local develop/)
     expect(out.lines.at(-1)).toBe('RESULT: green run=23')
     expect(authAtDelete).toEqual([{ maxCount: 0 }])
-    expect(existsSync(auth)).toBe(false)
-    expect(git(f.dir, 'ls-remote', '--heads', 'public', `refs/heads/card/ci-${f.host.slice(0, 12)}`)).toBe('')
+    expect(existsSync(join(f.dir, AUTH))).toBe(false)
+    expect(remoteBranch(f)).toBe('')
   })
 })
 
 describe('cross-OS historical release verdict', () => {
   it.each(['advanced', 'absent'])('uses the newest host-layer run with develop %s regardless of an older green or red', async (develop) => {
-    const f = publicFixture(); const out = output(); const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-    writeFileSync(join(f.dir, 'plugin/bin/host.mjs'), 'second host change')
-    git(f.dir, 'commit', '-qam', 'second host change')
-    const latest = git(f.dir, 'rev-parse', 'HEAD')
+    const f = publicFixture(); const out = output(); const record = writeRecord(storeOf(f))
+    const latest = f.world.commit(f.docs, { ...f.world.filesOf(f.docs), 'plugin/bin/host.mjs': 'second host change' }, 'second host change')
     if (develop === 'advanced') {
       const tip = advanceDevelop(f, latest)
-      expect(spawnSync('git', ['merge-base', '--is-ancestor', tip, latest], { cwd: f.dir, env }).status).toBe(1)
-    } else git(f.dir, 'branch', '-D', 'develop')
-    const args = ['release-check', '--repo', f.dir, '--repo-slug', 'owner/repo', '--base', f.base, '--ref', latest]
-    const record = (sha: string, runId: number, conclusion: string) => writeFileSync(join(store, `${sha}.json`), JSON.stringify({ sha, runId, workflow: 'cross-os.yml', status: 'completed', conclusion }))
+      expect(f.world.ancestors(latest).has(tip)).toBe(false)
+    } else f.world.heads.delete('develop')
     record(f.host, 10, 'success'); record(latest, 11, 'failure')
-    expect(await dispatch(args, { io: fakeGh(f, 'failure').io, print: out.print }), out.lines.join('\n')).toBe(1)
+    expect(await dispatch(releaseArgs(f, latest), { io: fakeGh(f, 'failure').io, print: out.print }), out.lines.join('\n')).toBe(1)
     expect(out.lines.join('\n')).not.toMatch(/does not contain current local develop|cannot resolve local develop/)
     expect(out.lines.at(-1)).toBe('RESULT: red run=11')
     out.lines.length = 0
     record(f.host, 10, 'failure'); record(latest, 11, 'success')
-    expect(await dispatch(args, { io: fakeGh(f).io, print: out.print }), out.lines.join('\n')).toBe(0)
+    expect(await dispatch(releaseArgs(f, latest), { io: fakeGh(f).io, print: out.print }), out.lines.join('\n')).toBe(0)
     expect(out.lines.join('\n')).not.toMatch(/does not contain current local develop|cannot resolve local develop/)
     expect(out.lines.at(-1)).toBe('RESULT: green run=11')
   })
 })
 
-// Stored and listed run IDs, and the authorized commit list: kept apart from the cross-OS describe, whose function
-// length is already at its quality ratchet.
+// Stored and listed run IDs, and the authorized commit list.
 describe('cross-OS dispatch: stored and listed IDs', () => {
   it.each(['--help', '--help=true'])('a stored run id %s is never passed to gh and reads as a missing record', async (runId) => {
-    const f = publicFixture(); const store = join(f.dir, '.git/wt-crossos')
-    const args = ['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo']
+    const f = publicFixture()
     const missing = output()
-    const missingCode = await dispatch(args, { io: fakeGh(f).io, print: missing.print })
-    mkdirSync(store)
-    writeFileSync(join(store, `${f.host}.json`), JSON.stringify({ sha: f.host, runId, workflow: 'cross-os.yml', branch: `card/ci-${f.host.slice(0, 12)}`, url: 'https://github.com/owner/repo/actions/runs/23' }))
+    const missingCode = await dispatch(collectArgs(f), { io: fakeGh(f).io, print: missing.print })
+    recordRun(f, { runId, ...collectableRecord, branch: `card/ci-${f.host.slice(0, 12)}` })
     const fake = fakeGh(f); const out = output()
-    expect(await dispatch(args, { io: fake.io, print: out.print })).toBe(missingCode)
+    expect(await dispatch(collectArgs(f), { io: fake.io, print: out.print })).toBe(missingCode)
     expect(out.lines).toEqual(missing.lines)
     expect(fake.calls.some((argv) => argv.some((arg) => arg.startsWith('--help')))).toBe(false)
   })
@@ -1111,20 +831,20 @@ describe('cross-OS dispatch: stored and listed IDs', () => {
   it('rejects a gh run list row whose id is not a positive integer, and never views it', async () => {
     const f = publicFixture(); const out = output()
     const { io, calls } = runListIdIO(f, '-x')
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(2)
+    expect(await dispatch(runArgs(f), { io, print: out.print })).toBe(2)
     expect(calls.some((argv) => argv[1] === 'view' && argv.includes('-x'))).toBe(false)
     expect(out.lines.join('\n')).toContain('invalid gh run list identity')
   })
 
   it('never passes a non-commit entry of the authorization file to git, and refuses it as stale', async () => {
-    const f = publicFixture(); const out = output(); const path = authPathOf(f.dir)
+    const f = publicFixture(); const out = output(); const path = join(f.dir, AUTH)
     writeFileSync(path, JSON.stringify({ commits: ['--help'] }))
     const fake = fakeGh(f); const gitCalls: string[][] = []
     const io = { ...fake.io, run(program: string, args: string[], opts: { cwd: string }) {
       if (program === 'git') gitCalls.push(args)
       return fake.io.run(program, args, opts)
     } }
-    expect(await dispatch(['run', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'], { io, print: out.print })).toBe(2)
+    expect(await dispatch(runArgs(f), { io, print: out.print })).toBe(2)
     expect(gitCalls.some((argv) => argv.includes('--help'))).toBe(false)
     expect(out.lines.join('\n')).toContain('authorization exists')
     expect(readFileSync(path, 'utf8')).toContain('--help')
@@ -1221,10 +941,9 @@ function pagedWorkflowScenario(defect: string) {
     }
   }
   const f = fixture(JSON.stringify(source))
-  const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
-  writeFileSync(join(store, `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, workflow: 'cross-os.yml' }))
+  writeFileSync(join(storeOf(f), `${f.host}.json`), JSON.stringify({ sha: f.host, runId: 23, workflow: 'cross-os.yml' }))
   // Working-tree edits must not supply the roster of an already dispatched SHA.
-  writeFileSync(join(f.dir, '.github/workflows/cross-os.yml'), 'jobs: {}')
+  mkdirSync(join(f.dir, '.github/workflows'), { recursive: true }); writeFileSync(join(f.dir, '.github/workflows/cross-os.yml'), 'jobs: {}')
   const selected = names.filter((name) => defect === 'all Ubuntu' ? !name.startsWith('matrix (ubuntu') : name !== defect)
   const jobs = selected.map((name, index) => ({ id: index + 1, name, conclusion: 'success' }))
   const fake = fakeGh(f)
@@ -1240,13 +959,13 @@ function pagedWorkflowScenario(defect: string) {
 }
 
 function recordedCollection() {
-  const f = publicFixture(); const store = join(f.dir, '.git/wt-crossos'); mkdirSync(store)
+  const f = publicFixture(); const store = storeOf(f)
   const path = join(store, `${f.host}.json`)
   const record = { sha: f.host, runId: 23, workflow: 'cross-os.yml', branch: ciBranchFor(f.host), url: 'https://github.com/owner/repo/actions/runs/23', status: 'timed_out' }
   writeFileSync(path, JSON.stringify(record))
   const deletes: string[][] = []
   const io = { ...fakeGh(f).io, push(args: string[]) { deletes.push(args); return { status: 0, stdout: '', stderr: '' } } }
-  return { f, store, path, record, io, deletes, args: ['collect', '--merge', f.host, '--repo', f.dir, '--repo-slug', 'owner/repo'] }
+  return { f, store, path, record, io, deletes, args: collectArgs(f) }
 }
 
 describe('cross-OS collection identity', () => {
@@ -1292,46 +1011,6 @@ describe('cross-OS stored record identity', () => {
     expect(c.deletes).toEqual([])
     expect(readFileSync(c.path, 'utf8')).toBe(text)
     expect(readdirSync(c.store)).toEqual([`${c.f.host}.json`])
-  })
-})
-
-function recoveryArgv(text: string, cwd: string) {
-  const command = text.split('\n').find((line) => line.startsWith('node '))
-    ?? text.split('collect with ')[1]?.split('\n')[0]
-  expect(command, 'timeout must print an executable recovery command').toBeTruthy()
-  const capture = `node() { command node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "$@"; }; ${command}`
-  const result = spawnSync('bash', ['-c', capture], { cwd, env, encoding: 'utf8' })
-  expect(result.status, result.stdout + result.stderr).toBe(0)
-  return JSON.parse(result.stdout) as string[]
-}
-
-describe('cross-OS timeout recovery', () => {
-  it.each(['absolute', 'relative'])('executes recovery from outside the selected worktree with a %s repo path', async (mode) => {
-    const c = recordedCollection(); const out = output(); const outside = scratchDir()
-    const selected = join(scratchDir(), "selected ' $repo; &")
-    git(c.f.dir, 'worktree', 'add', '--detach', selected, c.f.host)
-    const previous = process.cwd(); let clock = 0
-    process.chdir(outside)
-    try {
-      const repo = mode === 'absolute' ? selected : relative(outside, selected)
-      const io = { ...c.io, ...fakeGh(c.f, '', 'in_progress').io, now: () => clock += 1000 }
-      expect(await dispatch(['collect', '--merge', c.f.host, '--repo', repo, '--repo-slug', 'owner/repo', '--workflow', 'cross-os.yml', '--timeout-min', '0.000001'], { io, print: out.print })).toBe(4)
-      const argv = recoveryArgv(out.lines.join('\n'), outside)
-      expect(isAbsolute(argv[0]!), 'recovery dispatcher path must be absolute').toBe(true)
-      expect(existsSync(argv[0]!)).toBe(true)
-      expect(argv[0]).toBe(join(root, 'plugin/bin/wt-crossos-dispatch.mjs'))
-      const recoveredRepo = argv[argv.indexOf('--repo') + 1]!
-      expect(isAbsolute(recoveredRepo), 'recovery repository path must be absolute').toBe(true)
-      expect(git(recoveredRepo, 'rev-parse', '--absolute-git-dir'), 'recovery must pin the selected repository').toBe(git(selected, 'rev-parse', '--absolute-git-dir'))
-      expect(argv[argv.indexOf('--repo-slug') + 1]).toBe('owner/repo')
-      expect(argv[argv.indexOf('--workflow') + 1]).toBe('cross-os.yml')
-      expect(out.lines.join('\n')).toContain('POSIX shell; Git Bash on Windows')
-      const recovered = output()
-      expect(await dispatch(argv.slice(1), { io: c.io, print: recovered.print }), recovered.lines.join('\n')).toBe(0)
-      expect(recovered.lines.at(-1)).toBe('RESULT: green run=23')
-      expect(JSON.parse(readFileSync(c.path, 'utf8')).branchDeleted).toBe(true)
-      expect(existsSync(join(outside, '.git'))).toBe(false)
-    } finally { process.chdir(previous) }
   })
 })
 

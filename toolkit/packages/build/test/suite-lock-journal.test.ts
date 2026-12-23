@@ -1,13 +1,15 @@
 import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import nativePath, { join, sep, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const roots: string[] = []
+// Captured once from a static acquisition: the static family's holder lives under its own lane directory.
+const STATIC_LOCK_DIR = ['static-lane', 'lock.d']
 const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'wt-journal-')); roots.push(root); return root }
 const moduleUrl = new URL('../../../../plugin/bin/lib/suite-lock-journal.mjs', import.meta.url).href
 const appendUrl = new URL('../../../../plugin/bin/lib/host/suite-lock-journal-append.mjs', import.meta.url).href
@@ -25,7 +27,18 @@ function readSuiteLockJournal(root: string, options = {}) {
   })(root, options)
 }
 
-function runtime(root: string) {
+// A module loaded with Windows path rules builds backslash paths; the files stay in the case's real directory.
+const hostSpelling = (file: string) => file.replaceAll('\\', sep)
+const TWO_PATH_CALLS = new Set(['renameSync', 'linkSync', 'copyFileSync'])
+const windowsSpelledFs = Object.fromEntries(Object.entries(fs).map(([name, member]) => {
+  if (typeof member !== 'function' || !name.endsWith('Sync')) return [name, member]
+  const paths = TWO_PATH_CALLS.has(name) ? 2 : 1
+  return [name, (...args: unknown[]) => Reflect.apply(member, fs,
+    args.map((arg, index) => index < paths && typeof arg === 'string' ? hostSpelling(arg) : arg))]
+}))
+const PATH_RULES = [{ host: 'this host', paths: nativePath, files: fs }, { host: 'Windows', paths: win32, files: windowsSpelledFs }]
+
+function runtime(root: string, { paths, files }: { paths: typeof nativePath; files: object } = PATH_RULES[0]!) {
   const process = { pid: 4242, platform: 'linux', argv: ['node', 'fixture'], env: {},
     cwd: () => root, stderr: Object.assign(new EventEmitter(), { write: () => true }) }
   const identity = { currentPidNamespace: () => 'fixture-namespace', processStartTime: () => 1,
@@ -33,7 +46,7 @@ function runtime(root: string) {
   const hostAdapter = { readProcessLiveness: (pid: number) => ({ status: pid === 4242 ? 'alive' : 'gone' }) }
   const platform = { hostPlatform: 'linux', readHostPlatform: () => 'linux',
     suiteLockBootClock: () => ({ uptimeMs: 1000, bootId: 'fixture-boot' }) }
-  const sandbox = moduleSandbox({ 'node:fs': fs,
+  const sandbox = moduleSandbox({ 'node:fs': files, 'node:path': paths,
     'node:os': { homedir: () => root, userInfo: () => ({ homedir: root }), tmpdir: () => root },
     './pid-namespace.mjs': identity, './host/pid-namespace.mjs': identity,
     './adapter.mjs': { hostAdapter }, './host/adapter.mjs': { hostAdapter },
@@ -116,13 +129,15 @@ it('journals a timeout without inventing a grant or a completed hold', async () 
   expect(result.grantsWithoutRequest).toBe(0)
 })
 
-it('censors dead exclusive and static holders and reclaims their claims', async () => {
+it.each(PATH_RULES)('censors dead exclusive and static holders and reclaims their claims with the path rules of $host', async (rules) => {
   for (const staticRun of [false, true]) {
     const root = scratch()
-    const { acquireSuiteLock, releaseSuiteLock } = runtime(root)
+    const { acquireSuiteLock, releaseSuiteLock } = runtime(root, rules)
     const options = { root, static: staticRun, env: { WT_SUITE_LOCK_STATIC_LANE: '1' } }
     const abandoned = await acquireSuiteLock(options)
-    const file = join(abandoned.lockDir, 'holder.json')
+    const lockDir = rules.paths.relative(root, abandoned.lockDir)
+    expect(lockDir).toBe(staticRun ? rules.paths.join(...STATIC_LOCK_DIR) : 'lock.d')
+    const file = join(root, hostSpelling(lockDir), 'holder.json')
     const holder = JSON.parse(readFileSync(file, 'utf8'))
     writeFileSync(file, JSON.stringify({ ...holder, pid: 9999 }))
     const result = readSuiteLockJournal(root)
