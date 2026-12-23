@@ -110,7 +110,7 @@ describe('SDK role rules manifest', () => {
     const rules = loadRules({ shippedRoot: PLUGIN_ROOT })
     const schema = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'rules-manifest.schema.json'), 'utf8'))
     // Split Implement and verify / E2E sections each retain both delivery entries.
-    expect(rules).toHaveLength(26)
+    expect(rules).toHaveLength(27)
     expect(schema.properties.entries.items.properties.recipients.items.enum).toEqual(RULE_RECIPIENTS)
     expect(schema.properties.entries.items.properties.triggers.items.enum).toEqual(RULE_TRIGGERS)
     const punctuated = rules.find((entry: { heading: string }) => entry.heading.includes('ground'))!
@@ -143,8 +143,8 @@ describe('SDK role rules manifest', () => {
     mkdirSync(join(root, '.claude'))
     writeFileSync(join(root, '.claude', 'wt-rules-manifest.json'), JSON.stringify({ version: 1, entries: [{ source: 'rule.md', heading: '## Project rule', recipients: ['pilot'], triggers: ['standing'] }] }))
     const rules = loadRules({ projectRoot: root, shippedRoot: PLUGIN_ROOT })
-    // Project additions never displace any of the 25 shipped entries.
-    expect(rules.filter((entry: { level: string }) => entry.level === 'shipped')).toHaveLength(26)
+    // Project additions never displace any shipped entries.
+    expect(rules.filter((entry: { level: string }) => entry.level === 'shipped')).toHaveLength(27)
     expect(rules.at(-1)).toMatchObject({ level: 'project', section: '## Project rule\r\nproject bytes\r\n' })
   })
 
@@ -300,11 +300,11 @@ describe('SDK role rules manifest', () => {
     const rules = loadRules({ shippedRoot: PLUGIN_ROOT })
     for (const [role, fixture] of Object.entries(PRE_SPLIT_ROLE_FIXTURE)) {
       const paragraphs = rules
-        // The decision rule is an additive directive, locked at both new phase triggers above.
-        .filter((entry: { recipients: string[], source: string }) => entry.recipients.includes(role) && entry.source !== 'rules/wt-proactive-decision-making.md')
+        // Additive rules have their own routing and directive locks.
+        .filter((entry: { recipients: string[], source: string }) => entry.recipients.includes(role) && !['rules/wt-proactive-decision-making.md', 'rules/wt-existing-tools-first.md'].includes(entry.source))
         .flatMap((entry: { section: string }) => entry.section.trim().split(/\n\s*\n/))
       // New static twin reminder augments the pre-split paragraph multiset in the TDD recipient.
-      const historical = paragraphs.filter((paragraph: string) => !paragraph.startsWith('For ANYTHING distributed'))
+      const historical = paragraphs.filter((paragraph: string) => !paragraph.startsWith('For ANYTHING distributed') && !paragraph.startsWith('Include an `## Existing tools`'))
       expect(historical, `${role} paragraph count`).toHaveLength(fixture.count)
       expect(digest(historical.map(digest).sort().join('\n')), `${role} paragraph multiset`).toBe(fixture.union)
     }
