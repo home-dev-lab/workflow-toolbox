@@ -26,6 +26,9 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   not lose a silence kept back. A watch that starts judges again its session's silences of the last
   three hours of activity; the line of an agent that has not finished can appear once more after a
   restart, and an older silence is not reported.
+  After a restart, an agent whose declaration is missing is still followed when its transcript shows a
+  command still open, and a silent transcript that becomes visible late is treated as part of the start.
+  The two hours limit how long a line is held back, not when it is delivered.
 - A `WAITING-ON-SPAWNER` line refused by the limit of 20 lines per poll, or by a service outage, is
   sent at a later poll instead of being lost.
 - A silence line refused by the watch's own limit of 20 lines per poll is sent at a later poll
