@@ -118,6 +118,7 @@ export const TARGET_NEEDLE = 'fallback'
 const TYPE_KEY = Buffer.from('"type"')
 // Keyed by the first letter of the value, so most values are ruled out by one byte.
 const READ_TYPES = new Map(['"assistant"', '"system"'].map((value) => [value.charCodeAt(1), Buffer.from(value)]))
+// The backslash of a JSON escape, the same on every host: not a path separator.
 const ESCAPE = Buffer.from('\\u')
 const COLON = 58
 const isSpace = (byte) => byte === 32 || byte === 9 || byte === 13

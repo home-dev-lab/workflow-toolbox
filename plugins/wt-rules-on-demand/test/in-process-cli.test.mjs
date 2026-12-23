@@ -30,8 +30,8 @@ test('script exceptions become status one and stderr', async () => {
 });
 
 test('only module preloads are inherited', () => {
-  assert.deepEqual(inheritedPreloads(['--import', 'a.mjs', '--require=b.cjs', '--stack-trace-limit=10', '--import=c.mjs', '--require']),
-    ['--import=a.mjs', '--require=b.cjs', '--import=c.mjs']);
+  assert.deepEqual(inheritedPreloads(['--import', 'file:///a.mjs', '--require=b.cjs', '--stack-trace-limit=10', '--import=file:///c.mjs', '--require']),
+    ['--import=file:///a.mjs', '--require=b.cjs', '--import=file:///c.mjs']);
   assert.deepEqual(inheritedPreloads(['--imports=x']), []);
 });
 

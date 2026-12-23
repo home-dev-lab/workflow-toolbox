@@ -46,12 +46,13 @@
 // exited (monitors only (re)arm at session start or plugin reload).
 
 import { lstat, readdir } from 'node:fs/promises'
-import { writeSync, readFileSync, statSync } from 'node:fs'
+import { writeSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { defaultLivenessDir, sanitizeLivenessKey, readLivenessRecord, worktreeRecentlyActive } from './lib/liveness.mjs'
 import { isServiceDegraded } from './lib/service-flag.mjs'
 import { readMetaWithMtime } from './lib/host/transcript-meta.mjs'
+import { fileVersion, isPresent } from './lib/host/arc-watch-files.mjs'
 import { hasRecordedStop, lastStopTimestamps, lastRealRecordTimestampMs, finishedPerMeta } from './lib/stop-correlation.mjs'
 import { handleHelpFlag } from './lib/cli-help.mjs'
 import { relaySkipLine } from './lib/session-role.mjs'
@@ -354,7 +355,7 @@ const howItEnded = (record) => ({ cleanly: record !== null && isCleanEndTurn(rec
 function transcriptEnd(sessionName, transcriptFile) {
   const file = path.join(sessionsRoot, sessionName, 'subagents', transcriptFile)
   try {
-    const { mtimeMs, size } = statSync(file)
+    const { mtimeMs, size } = fileVersion(file)
     const known = transcriptEnds.get(file)
     if (known?.mtimeMs === mtimeMs && known.size === size) return known
     const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
@@ -567,16 +568,6 @@ function heardAt(name) {
   if (notes) return lastHeardAt(notes)
   const { sessionName, transcriptFile } = splitTranscriptName(name)
   return lastRecordTimestampMs(sessionName, transcriptFile) ?? -Infinity
-}
-
-// False only when the entry is known to be missing: any other failure leaves it possibly there.
-async function isPresent(file) {
-  try {
-    await lstat(file)
-    return true
-  } catch (error) {
-    return error?.code !== 'ENOENT'
-  }
 }
 
 // True when the agent wrote a declaration that cannot be read now: that is not the absence of one.

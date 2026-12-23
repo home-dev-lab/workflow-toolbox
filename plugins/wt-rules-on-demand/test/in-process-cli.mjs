@@ -1,6 +1,6 @@
 // Isolated script globals and explicit environment, without starting another process.
 import { Worker } from 'node:worker_threads';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const collect = (stream) => new Promise((resolve) => {
   let text = '';
@@ -20,13 +20,13 @@ export function inheritedPreloads(execArgv = process.execArgv) {
   return kept;
 }
 
-const FAKE_DATE = new URL('./fixtures/worker-fake-date.mjs', import.meta.url).href;
+const FAKE_DATE = fileURLToPath(new URL('./fixtures/worker-fake-date.mjs', import.meta.url));
 
 export async function runScript(script, args, { env, preload, clockMs = 1790848800000 } = {}) {
   if (!env || typeof env !== 'object') throw new TypeError('runScript needs an explicit env object');
-  const imports = [...(preload ? [pathToFileURL(preload).href] : []), FAKE_DATE];
+  const preloads = [...(preload ? [preload] : []), FAKE_DATE];
   const worker = new Worker(script, { argv: args, env,
-    execArgv: [...inheritedPreloads(), ...imports.map((href) => `--import=${href}`)],
+    execArgv: [...inheritedPreloads(), ...preloads.map((file) => `--import=${pathToFileURL(file).href}`)],
     workerData: { fakeDateMs: clockMs }, stdout: true, stderr: true });
   const output = Promise.all([collect(worker.stdout), collect(worker.stderr)]);
   let failure = '';

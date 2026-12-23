@@ -253,7 +253,7 @@ describe('an agent that was just told something, or whose lane is at work', () =
 
 describe('poll after poll', () => {
   // The watch's own loop shape, on a clock that is a plain number.
-  async function poll(from: number, to: number, { refusals = 0, setup = asleepPilot as Setup } = {}) {
+  async function watchMinutes(from: number, to: number, { refusals = 0, setup = asleepPilot as Setup } = {}) {
     const { judge, at } = world(setup)
     const sent: string[] = []
     const journaled: string[] = []
@@ -269,11 +269,11 @@ describe('poll after poll', () => {
   }
   const orphanLine = expect.stringContaining('STALE: child1 (its parent agent-pilot1 is not proven at work: ') as string
   it('journals the hold once, sends the line once, then forgets the hold', async () => {
-    expect(await poll(10, MAX_MIN + 60)).toEqual({ sent: [orphanLine], journaled: ['parent-at-work'], held: undefined })
+    expect(await watchMinutes(10, MAX_MIN + 60)).toEqual({ sent: [orphanLine], journaled: ['parent-at-work'], held: undefined })
   })
   it('keeps what the channel to main refused, and tries again', async () => {
-    expect(await poll(10, MAX_MIN + 2, { refusals: 2 })).toEqual({ sent: [orphanLine], journaled: ['parent-at-work'], held: undefined })
-    expect(await poll(10, MAX_MIN + 1, { refusals: 2 })).toMatchObject({ sent: [], held: { reason: 'not-delivered', since: T0 } })
+    expect(await watchMinutes(10, MAX_MIN + 2, { refusals: 2 })).toEqual({ sent: [orphanLine], journaled: ['parent-at-work'], held: undefined })
+    expect(await watchMinutes(10, MAX_MIN + 1, { refusals: 2 })).toMatchObject({ sent: [], held: { reason: 'not-delivered', since: T0 } })
   })
 })
 
