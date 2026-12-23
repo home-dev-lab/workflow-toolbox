@@ -18,7 +18,7 @@ type Read = (fd: number, buffer: Buffer, offset: number, length: number, positio
 type Io = { open: (file: string) => number; read: Read }
 type Stats = { hit: boolean; start: number; end: number; committedEnd: number; complete: boolean; written: boolean; timedOut?: boolean; readError?: boolean }
 type Result = { runs: object[]; fallbacks: { requestId: string }[]; unknown: boolean }
-type Files = { writeAtomic: (file: string, text: string) => void }
+type Files = { writeAtomic: (file: string, text: string) => void; read: (file: string, limit: number) => string; remove: (file: string) => void }
 type Options = { stateDir: string; env?: object; io?: Io; files?: Files; expired?: () => boolean; now?: () => number; onStats?: (stats: Stats) => void }
 type Cache = { cachedTargets: (file: string, options: Options) => Result }
 type Core = { analyseTranscript: (file: string, options?: object) => Result; createModelTracker: () => { observe: (record: unknown) => void; result: () => Result } }
@@ -178,9 +178,32 @@ describe('a parent that takes longer than one call', () => {
     let raced = false
     const files = { ...cacheFiles, read(file: string, limit: number) {
       if (!raced) { raced = true; unlimited(parent, state) }
-      return (cacheFiles as unknown as { read: (file: string, limit: number) => string }).read(file, limit)
+      return cacheFiles.read(file, limit)
     } }
     expect(timed(parent, state, Infinity, { files }).stats).toMatchObject({ hit: true, start: statSync(parent).size })
+  })
+})
+
+describe('positions that change while they are looked for', () => {
+  // A call that was killed before it cleaned up left a lower position. Each time the reader is about to open the
+  // newest one, another call saves further on and removes it, but has not removed the lower one yet.
+  it.each([[1, 'newest'], [2, 'newest'], [3, 'lower']])('with a lower position left behind and %i replaced while they are looked for, starts at the %s', (races, expected) => {
+    const { parent, state } = sandbox()
+    writeFileSync(parent, toolResult(4200))
+    const lower = unlimited(parent, state).stats.committedEnd
+    const [left] = readdirSync(state)
+    const busy = { ...cacheFiles, remove: (file: string) => { if (!file.endsWith(left!)) cacheFiles.remove(file) } }
+    const advanceOther = () => { appendFileSync(parent, toolResult(4200)); timed(parent, state, Infinity, { files: busy }) }
+    advanceOther()
+    expect(readdirSync(state)).toHaveLength(2)
+    let raced = 0
+    const files = { ...busy, read(file: string, limit: number) {
+      if (raced < races) { raced++; advanceOther() }
+      return cacheFiles.read(file, limit)
+    } }
+    const { stats } = timed(parent, state, Infinity, { files })
+    expect(raced).toBe(races)
+    expect(stats).toMatchObject({ hit: true, start: expected === 'newest' ? statSync(parent).size : lower })
   })
 })
 

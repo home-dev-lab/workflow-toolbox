@@ -201,6 +201,23 @@ describe('every line and every change counts', () => {
   })
 })
 
+describe('a parent that does not only grow', () => {
+  it('a parent that was cut and has grown again is read from the cut, not from the position saved before it', () => {
+    const box = sandbox()
+    const pad = '{}\n'.repeat(1400)
+    const stop = agent(box, 'a1', served('m1', older, 2))
+    // Rewritten in place, so the file keeps its identity; both validation windows only ever hold padding.
+    const starts = [pad + structured(opus, sonnet, 1) + pad, pad, pad + structured(opus, older, 1) + pad].map((text) => {
+      writeFileSync(box.parent, text)
+      const { stdout, stats } = runHook(box, stop)
+      expect(stdout).toBe(answerNow(box, stop))
+      return stats!.start
+    })
+    expect(starts).toEqual([0, 0, pad.length])
+    expect(answerNow(box, stop).match(/fallback target/g)).toHaveLength(1)
+  })
+})
+
 const journalLines = (box: Box) => existsSync(box.journal)
   ? readdirSync(box.journal).flatMap((name) => readFileSync(join(box.journal, name), 'utf8').trim().split('\n').map((text) => JSON.parse(text) as Record<string, unknown>)) : []
 

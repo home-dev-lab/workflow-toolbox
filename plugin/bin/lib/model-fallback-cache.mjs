@@ -14,6 +14,8 @@
 // Several calls can run at once. An entry file is named by its file identity and its offset, is never
 // changed, and the reader takes the valid one with the highest offset. So a call that saves an older
 // position late adds a file nobody chooses: it cannot replace a newer one, and no lock is needed.
+// A file shorter than a saved offset was cut: that entry is removed, or it could be chosen again once the
+// file has grown past it with other content.
 //
 // Residual, by design: an in-place rewrite that keeps the inode and the size (or grows the file) and
 // changes only bytes strictly between the two hash windows is not detected: the cache assumes a transcript
@@ -108,23 +110,28 @@ function tryEntry(name, file, fd, stat, context) {
   } catch (error) { return { prior: null, gone: error?.code === 'ENOENT' } }
 }
 
+function removeEntry(name, { files, dir }) {
+  try { files.remove(join(dir, name)) } catch { /* the next lookup tries again */ }
+}
+
 // The size is measured after the entries are listed: an append-only file has then reached every listed offset.
-function lookUp(file, fd, context) {
+// An entry that disappears was replaced by a newer one, so nothing lower is accepted before the entries are
+// listed again; only the last lookup takes the best that is left.
+function lookUp(file, fd, context, isLast) {
   const names = entryNames(context, entryPrefix(file, context.io.fstat(fd), context.version))
   const stat = context.io.fstat(fd)
-  let gone = false
+  for (const [name, offset] of names) if (offset > stat.size) removeEntry(name, context)
   for (const [name, offset] of names) if (offset <= stat.size) {
-    const tried = tryEntry(name, file, fd, stat, context)
-    if (tried.prior) return { stat, prior: tried.prior }
-    gone ||= Boolean(tried.gone)
+    const { prior, gone } = tryEntry(name, file, fd, stat, context)
+    if (prior || (gone && !isLast)) return { stat, prior, gone }
   }
-  return { stat, prior: null, gone }
+  return { stat, prior: null, gone: false }
 }
 
 function newestEntry(file, fd, context) {
   try {
     for (let lookup = 1; lookup <= LOOKUPS; lookup++) {
-      const found = lookUp(file, fd, context)
+      const found = lookUp(file, fd, context, lookup === LOOKUPS)
       if (found.prior) return found
       if (!found.gone) break
     }
