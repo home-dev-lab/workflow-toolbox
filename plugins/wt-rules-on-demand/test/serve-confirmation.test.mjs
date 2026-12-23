@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile, link, utimes, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,15 @@ import { checkRollbackScope } from '../scripts/daily-provisional.mjs';
 import { measureInputs } from '../scripts/quality-check.mjs';
 import { scanTranscripts } from '../scripts/transcript-verdicts.mjs';
 import { normal } from '../paths.js';
+import { cleanEnv } from './clean-env.mjs';
+
+const NOW = Date.parse('2026-09-20T12:00:00Z');
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const env = process.env;
+  process.env = cleanEnv();
+  t.after(() => { process.env = env; });
+});
 
 const spec = { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'none', reason: 'Delivery-only fixture' } };
 const body = 'Keep this instruction available.\n';
@@ -64,7 +73,7 @@ test('first activity write in a new engine process bypasses the stored throttle'
 });
 
 test('cached loaded identities refresh on a non-loading hook after the throttle window', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(newer) });
+  t.mock.timers.setTime(Date.parse(newer));
   const f = engine(), identity = 'user:/config/rules-on-demand:sample.md';
   await f.call('Read');
   t.mock.timers.tick(600_001);
@@ -73,7 +82,7 @@ test('cached loaded identities refresh on a non-loading hook after the throttle 
 });
 
 test('failed activity writes back off and later retain both the original serve and refreshed load', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(newer) });
+  t.mock.timers.setTime(Date.parse(newer));
   const f = engine(), identity = 'user:/config/rules-on-demand:sample.md';
   const set = f.$.store.set;
   let attempts = 0;
@@ -725,7 +734,7 @@ test('fix2 cached writer profile survives a fresh hook context object', async ()
 });
 
 test('fix2 registration cannot restamp another run pending serve', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(newer) });
+  t.mock.timers.setTime(Date.parse(newer));
   const f = engine(), identity = 'project:/project/.claude/rules-on-demand:sample.md';
   f.$.env.get = async (name) => name === 'CLAUDE_CONFIG_DIR' ? '/profile-a' : undefined;
   f.$.fs.list = async (path) => path === '/project/.claude/rules-on-demand' ? [{ kind: 'file', name: 'sample.md' }] : [];
@@ -943,8 +952,15 @@ test('fix2 absent store keeps legacy failure in a mixed provisional scope', asyn
 
 for (const mode of ['timeout', 'overflow']) test(`fix2 child ${mode} is bounded and named failed`, () => {
   const buckets = outcomeBuckets();
-  const source = mode === 'timeout' ? 'setTimeout(() => process.stdout.write("[]"), 500)' : 'process.stdout.write("x".repeat(20000))';
-  const code = checkRollbackScope(buckets, { scope: 'user', root: '/profile' }, ['-e', source], { timeout: mode === 'timeout' ? 200 : 5000, maxBuffer: 1024 });
+  const timeout = mode === 'timeout' ? 200 : 5000;
+  const error = new Error(mode === 'timeout' ? 'ETIMEDOUT' : 'ENOBUFS');
+  const runner = (file, args, options) => {
+    assert.equal(file, process.execPath);
+    assert.deepEqual(args, ['fixture-rollback']);
+    assert.deepEqual(options, { encoding: 'utf8', timeout, maxBuffer: 1024 });
+    return { status: null, error, stdout: '', stderr: '' };
+  };
+  const code = checkRollbackScope(buckets, { scope: 'user', root: '/profile' }, ['fixture-rollback'], { timeout, maxBuffer: 1024, runner });
   assert.notEqual(code, 0, 'child timeout or output overflow must fail the daily scope');
   assert.match(buckets.failed[0].error, mode === 'timeout' ? /ETIMEDOUT|timeout/i : /ENOBUFS|maxBuffer|buffer/i, 'child resource failure must keep its named cause');
 });

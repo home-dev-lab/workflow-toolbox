@@ -1,17 +1,32 @@
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
-import { instructionContent, limitsFor, measureStaticPrefix, staticPrefix } from '../scripts/prefix-size.mjs';
-import { dailyRollback } from '../scripts/daily-rollback.mjs';
+import { instructionContent, limitsFor, measureStaticPrefix as measurePrefix, staticPrefix as prefix } from '../scripts/prefix-size.mjs';
+import { dailyRollback as rollback } from '../scripts/daily-rollback.mjs';
 import { qualityDataDir } from '../scripts/rule-lifecycle-lib.mjs';
 import { cleanEnv } from './clean-env.mjs';
+import { runScript } from './script-run.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/prefix-size.mjs', import.meta.url));
-const hook = fileURLToPath(new URL('../hooks/session-start.mjs', import.meta.url));
+const NOW = Date.parse('2026-09-20T12:00:00Z');
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const env = process.env;
+  process.env = cleanEnv();
+  t.after(() => { process.env = env; });
+});
+const staticPrefix = (options) => prefix({ managedDir: join(options.configDir, 'managed-fixture'), ...options });
+const measureStaticPrefix = (options) => measurePrefix({ managedDir: join(options.home, 'managed-fixture'), now: NOW, ...options });
+const dailyRollback = (options) => rollback({ runner: () => ({ status: 0, stdout: '[]', stderr: '' }), ...options,
+  ...(options.prefix ? { prefix: { managedDir: join(options.prefix.home, 'managed-fixture'), now: NOW, ...options.prefix } } : {}) });
+
+async function prefixCli(home, args) {
+  return runScript(new URL('../scripts/prefix-size.mjs', import.meta.url), args,
+    { cwd: home, env: cleanEnv({ HOME: home }), now: () => new Date(NOW),
+      host: { prefixOptions: () => ({ managedDir: join(home, 'managed-fixture') }) } });
+}
+
 
 async function put(path, text) {
   await mkdir(join(path, '..'), { recursive: true });
@@ -156,7 +171,7 @@ test('measureStaticPrefix checks each profile at home and at every known project
   await put(stale, `${JSON.stringify({ cwd: join(home, 'vanished') })}\n`);
   const old = join(work, 'projects', 'slug-old', 'old.jsonl');
   await put(old, `${JSON.stringify({ cwd: project })}\n`);
-  const month = new Date(Date.now() - 30 * 86400000);
+   const month = new Date(NOW - 30 * 86400000);
   await utimes(old, month, month);
   const report = await measureStaticPrefix({ configDirs: [config, work], home, top: home, days: 7, totalLimit: 60 });
   const key = (check) => `${check.configDir === config ? 'claude' : 'work'}:${check.root === home ? 'home' : check.root.slice(home.length + 1).replaceAll('\\', '/')}`;
@@ -173,8 +188,8 @@ test('measureStaticPrefix checks each profile at home and at every known project
 test('measureStaticPrefix reports a transcript root in the spelling the transcript recorded', async (t) => {
   if (process.platform === 'win32') return t.skip('directory symlinks need a privilege the runner may lack; the short-name spelling covers Windows');
   const real = await mkdtemp(join(tmpdir(), 'rod-prefix-real-'));
-  const link = `${real}-link`;
-  t.after(() => Promise.all([rm(real, { recursive: true, force: true }), rm(link, { force: true })]));
+  const link = join(real, 'alias');
+  t.after(() => rm(real, { recursive: true, force: true }));
   await symlink(real, link, 'dir');
   const config = join(link, '.claude');
   const other = join(link, 'work', 'other');
@@ -186,10 +201,10 @@ test('measureStaticPrefix reports a transcript root in the spelling the transcri
 
 test('the CLI prints one line per check and exits 4 when a check is over the limit', async (t) => {
   const { home, config, project } = await machine(t);
-  const run = spawnSync(process.execPath, [cli, '--config-dir', config, '--project', project, '--home', home, '--top', home, '--limit', '51'], { encoding: 'utf8' });
+  const run = await prefixCli(home, ['--config-dir', config, '--project', project, '--home', home, '--top', home, '--limit', '51']);
   assert.equal(run.status, 4, run.stderr);
   assert.match(run.stdout, /over: 53 chars in 8 files, limit 51/);
-  const ok = spawnSync(process.execPath, [cli, '--config-dir', config, '--project', project, '--home', home, '--top', home, '--limit', '1000'], { encoding: 'utf8' });
+  const ok = await prefixCli(home, ['--config-dir', config, '--project', project, '--home', home, '--top', home, '--limit', '1000']);
   assert.equal(ok.status, 0, ok.stderr);
 });
 
@@ -199,10 +214,16 @@ const prefixFile = (config) => join(qualityDataDir(config, {}), 'static-prefix-l
 
 test('daily rollback measures the prefix, records it per profile, notifies once and exits 4 when it is over the limit', async (t) => {
   const { home, config, project } = await machine(t);
-  const output = join(home, 'received.jsonl');
+  const sent = [];
   const options = { configDirs: [config], projectsDirs: [], project, dataDir: join(home, 'quality'), checkQuality: cleanQuality,
     prefix: { home, top: home, totalLimit: 51 },
-    notifyCommand: [process.execPath, '-e', 'require("node:fs").appendFileSync(process.argv[1],require("node:fs").readFileSync(0))', output] };
+    notifyCommand: ['fixture-notify'], runner: (command, args, io) => {
+      assert.equal(command, 'fixture-notify');
+      assert.deepEqual(args, []);
+      assert.equal(io.shell, false);
+      sent.push(JSON.parse(io.input));
+      return { status: 0, stderr: '' };
+    } };
   const { result, code } = await dailyRollback(options);
   assert.equal(code, 4);
   assert.equal(result.staticPrefix.status, 'over');
@@ -212,7 +233,6 @@ test('daily rollback measures the prefix, records it per profile, notifies once 
   const recorded = JSON.parse(await readFile(prefixFile(config), 'utf8'));
   assert.equal(recorded.status, 'over');
   assert.ok(Date.parse(recorded.finishedAt) > 0);
-  const sent = (await readFile(output, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(sent.length, 1);
   assert.equal(sent[0].event, 'static prefix over limit');
   assert.equal(sent[0].checks[0].totalChars, 53);
@@ -222,22 +242,22 @@ test('daily rollback measures the prefix, records it per profile, notifies once 
 test('a failed prefix notification never lands in the revert notifications', async (t) => {
   const { home, config, project } = await machine(t);
   const { result } = await dailyRollback({ configDirs: [config], projectsDirs: [], project, dataDir: join(home, 'quality'), checkQuality: cleanQuality,
-    prefix: { home, top: home, totalLimit: 51 }, notifyCommand: [process.execPath, '-e', 'process.exit(1)'] });
+    prefix: { home, top: home, totalLimit: 51 }, notifyCommand: ['fixture-notify'], runner: () => ({ status: 1, stderr: 'notification failed' }) });
   assert.equal(result.prefixNotifyFailed.length, 1);
   await assert.rejects(readFile(join(home, 'quality', 'revert-notifications.jsonl'), 'utf8'), { code: 'ENOENT' });
 });
 
 test('a session-launched run measures the prefix but leaves the alert to the nightly', async (t) => {
   const { home, config, project } = await machine(t);
-  const output = join(home, 'received.jsonl');
+  const sent = [];
   const previous = process.env.WT_ROD_DAILY;
   process.env.WT_ROD_DAILY = '1';
   t.after(() => { if (previous === undefined) delete process.env.WT_ROD_DAILY; else process.env.WT_ROD_DAILY = previous; });
   const { result } = await dailyRollback({ configDirs: [config], projectsDirs: [], project, dataDir: join(home, 'quality'), checkQuality: cleanQuality,
     prefix: { home, top: home, totalLimit: 51 },
-    notifyCommand: [process.execPath, '-e', 'require("node:fs").appendFileSync(process.argv[1],require("node:fs").readFileSync(0))', output] });
+    notifyCommand: ['fixture-notify'], runner: (...args) => { sent.push(args); return { status: 0 }; } });
   assert.equal(result.staticPrefix.status, 'over');
-  await assert.rejects(readFile(output, 'utf8'), { code: 'ENOENT' });
+  assert.deepEqual(sent, []);
 });
 
 test('daily rollback still measures the prefix when the quality evidence is incomplete, and an error keeps exit 1', async (t) => {
@@ -269,17 +289,19 @@ test('the library does not measure the real home unless asked: existing callers 
 
 test('the nightly CLI measures the prefix by default, from the home it runs under', async (t) => {
   const { home, config } = await machine(t);
-  const script = fileURLToPath(new URL('../scripts/daily-rollback.mjs', import.meta.url));
-  const run = spawnSync(process.execPath, [script, '--config-dir', config, '--data-dir', join(home, 'quality'), '--prefix-limit', '20', '--json'],
-    { encoding: 'utf8', cwd: home, env: cleanEnv({ HOME: home, USERPROFILE: home }) });
+  const run = await runScript(new URL('../scripts/daily-rollback.mjs', import.meta.url), ['--config-dir', config, '--data-dir', join(home, 'quality'), '--prefix-limit', '20', '--json'],
+    { cwd: home, env: cleanEnv({ HOME: home, USERPROFILE: home }), now: () => new Date(NOW),
+      host: { prefixOptions: () => ({ home, top: home, managedDir: join(home, 'managed-fixture'), now: NOW }),
+        spawnSync: () => ({ status: 0, stdout: '[]', stderr: '' }) } });
   const result = JSON.parse(run.stdout.trim().split('\n').at(-1));
   assert.equal(result.staticPrefix.status, 'over', run.stderr);
   assert.equal(result.staticPrefix.limit, 20);
 });
 
 async function hookRun(config, project, extra = {}) {
-  return spawnSync(process.execPath, [hook], { encoding: 'utf8', input: JSON.stringify({ source: 'startup', cwd: project }),
-    env: cleanEnv({ CLAUDE_CONFIG_DIR: config, WT_ROD_QUALITY_SPAWN: '0', CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1', ...extra }) });
+  return runScript(new URL('../hooks/session-start.mjs', import.meta.url), [], { cwd: project, now: () => new Date(NOW),
+    host: { stdin: () => [JSON.stringify({ source: 'startup', cwd: project })], spawn: () => { throw new Error('unexpected child launch'); } },
+    env: cleanEnv({ HOME: join(config, '..'), CLAUDE_CONFIG_DIR: config, WT_ROD_QUALITY_SPAWN: '0', CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1', ...extra }) });
 }
 
 test('SessionStart surfaces a prefix over the limit from the last nightly run, engine on or off, with no on-demand rule', async (t) => {
@@ -344,8 +366,10 @@ test('a limit that is not a positive number, or a missing config dir, never read
   for (const totalLimit of [Number.NaN, 0, -1, Number.POSITIVE_INFINITY])
     await assert.rejects(staticPrefix({ configDir: config, cwd: project, top: home, totalLimit }), /limit/);
   await assert.rejects(staticPrefix({ configDir: config, cwd: project, top: home, contextTokens: Number.NaN }), /context/);
-  const cli = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/daily-rollback.mjs', import.meta.url)), '--config-dir', config, '--project', project, '--prefix-limit', 'abc'],
-    { encoding: 'utf8', env: { ...cleanEnv(), HOME: home } });
+  const cli = await runScript(new URL('../scripts/daily-rollback.mjs', import.meta.url), ['--config-dir', config, '--project', project, '--prefix-limit', 'abc'],
+    { cwd: home, env: cleanEnv({ HOME: home }), now: () => new Date(NOW), host: {
+      prefixOptions: () => ({ home, top: home, managedDir: join(home, 'managed-fixture'), now: NOW }),
+      spawnSync: () => ({ status: 0, stdout: '[]', stderr: '' }) } });
   assert.notEqual(cli.status, 0);
   const typo = await staticPrefix({ configDir: join(home, '.claudee'), cwd: project, top: home });
   assert.equal(typo.status, 'unknown');
@@ -392,8 +416,7 @@ test('the elsewhere line and the CLI give the loaded figure when a file over the
   await put(prefixFile(config), JSON.stringify({ ...measured, finishedAt: new Date().toISOString() }));
   const run = await hookRun(config, project);
   assert.match(run.stdout, new RegExp(`over the limit elsewhere: .*${worst.loadedChars} chars loaded`));
-  const cliRun = spawnSync(process.execPath, [cli, '--config-dir', config, '--home', home, '--top', home, '--project', join(home, 'work', 'other'), '--limit', '150', '--per-file-limit', '100'],
-    { encoding: 'utf8', env: cleanEnv({ HOME: home }) });
+  const cliRun = await prefixCli(home, ['--config-dir', config, '--home', home, '--top', home, '--project', join(home, 'work', 'other'), '--limit', '150', '--per-file-limit', '100']);
   assert.match(cliRun.stdout, /over: .*chars loaded/);
 });
 

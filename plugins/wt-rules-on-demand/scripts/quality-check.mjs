@@ -1,18 +1,23 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawnSync as processSpawn } from 'node:child_process';
 import { mkdir, readdir, realpath, writeFile, rm, rename, stat } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 import { ruleDirectories, configDirectory } from '../paths.js';
 import { fileURLToPath } from 'node:url';
 import { assertSafeDataDir, qualityDataDir } from './rule-lifecycle-lib.mjs';
 import { readFile } from 'node:fs/promises';
-import { scanTranscripts, summarise } from './transcript-verdicts.mjs';
+import { scanTranscripts as scan, summarise } from './transcript-verdicts.mjs';
 import { measureRules, ruleId } from './quality-measures.mjs';
 import { createHash } from 'node:crypto';
 import { rollbackArchiveDirectory } from './rollback-input-paths.mjs';
 import { readStoreArchives, reportUnreadable, withArchivedSessions } from './store-archives.mjs';
 import { serveWindowHours } from './serve-confirmation.mjs';
 import { rollbackWindowArgs } from './daily-provisional.mjs';
+import { scriptHost } from './script-host.mjs';
+
+const host = scriptHost(import.meta.url);
+const spawnSync = (...args) => (host.spawnSync ?? processSpawn)(...args);
+const scanTranscripts = (options) => scan({ ...options, ...host.scanOptions?.() });
 
 export async function measureInputs(configDirs, scopes, target) {
   const steps = measureInputSteps(configDirs, scopes, target);
@@ -270,33 +275,33 @@ export async function atomicLatest(path, report) {
   finally { await rm(temp, { force: true }); }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-   const options = { configDirs: [], projectsDirs: [], project: process.cwd(), days: 7 };
+if (host.argv()[1] && resolve(host.argv()[1]) === fileURLToPath(import.meta.url)) {
+   const options = { configDirs: [], projectsDirs: [], project: host.cwd(), days: 7, now: () => host.now().getTime() };
   try {
-    for (let i = 2; i < process.argv.length; i++) {
-      const arg = process.argv[i];
-      if (arg === '--config-dir') options.configDirs.push(resolve(process.argv[++i]));
-      else if (arg === '--projects-dir') options.projectsDirs.push(resolve(process.argv[++i]));
-      else if (arg === '--project') options.project = resolve(process.argv[++i]);
-       else if (arg === '--data-dir') options.dataDir = resolve(process.argv[++i]);
-       else if (arg === '--serve-window-hours') options.serveWindowHours = serveWindowHours(process.argv[++i] ?? NaN);
-       else if (arg === '--days') options.days = Number(process.argv[++i]);
-        else if (arg === '--since') options.since = process.argv[++i];
-       else if (arg === '--volume') options.volume = Number(process.argv[++i]);
+    for (let i = 2; i < host.argv().length; i++) {
+      const arg = host.argv()[i];
+      if (arg === '--config-dir') options.configDirs.push(resolve(host.argv()[++i]));
+      else if (arg === '--projects-dir') options.projectsDirs.push(resolve(host.argv()[++i]));
+      else if (arg === '--project') options.project = resolve(host.argv()[++i]);
+       else if (arg === '--data-dir') options.dataDir = resolve(host.argv()[++i]);
+       else if (arg === '--serve-window-hours') options.serveWindowHours = serveWindowHours(host.argv()[++i] ?? NaN);
+       else if (arg === '--days') options.days = Number(host.argv()[++i]);
+        else if (arg === '--since') options.since = host.argv()[++i];
+       else if (arg === '--volume') options.volume = Number(host.argv()[++i]);
        else if (arg === '--strict-measures') options.strictMeasures = true;
       else throw new Error(`unknown option: ${arg}`);
     }
-     if (!options.configDirs.length) options.configDirs = (process.env.WT_ROD_CONFIG_DIRS?.split(delimiter).filter(Boolean) ?? [configDirectory(process.env)]).map((dir) => {
+     if (!options.configDirs.length) options.configDirs = (host.env().WT_ROD_CONFIG_DIRS?.split(delimiter).filter(Boolean) ?? [configDirectory(host.env())]).map((dir) => {
        if (!dir) throw new Error('HOME or USERPROFILE required to locate config directory');
        return resolve(dir);
      });
      if (!options.projectsDirs.length) options.projectsDirs = options.configDirs.map((dir) => join(dir, 'projects'));
      const report = await qualityCheck(options);
-     console.log(JSON.stringify(report));
+     host.log(JSON.stringify(report));
      if (options.strictMeasures) {
        const values = Object.values(report.measures.rules);
-       if (values.some((item) => item.verdict === 'problem') || report.measures.health.status === 'problem') process.exitCode = 4;
-       else if (values.some((item) => item.verdict !== 'OK') || report.measures.health.status !== 'OK' || !report.complete) process.exitCode = 3;
+       if (values.some((item) => item.verdict === 'problem') || report.measures.health.status === 'problem') host.setExitCode(4);
+       else if (values.some((item) => item.verdict !== 'OK') || report.measures.health.status !== 'OK' || !report.complete) host.setExitCode(3);
      }
-  } catch (error) { console.error(`quality-check: ${error.message}`); process.exitCode = error.code === 'UNSAFE_DATA_DIR' ? 2 : 1; }
+  } catch (error) { host.error(`quality-check: ${error.message}`); host.setExitCode(error.code === 'UNSAFE_DATA_DIR' ? 2 : 1); }
 }
