@@ -1,5 +1,10 @@
 [
   {
+    "user": "existing-tools-before-designing.md",
+    "shipped": "wt-existing-tools-first.md",
+    "partial": false
+  },
+  {
     "user": "step-back-architectural.md",
     "shipped": "wt-step-back-architectural.md",
     "partial": false
