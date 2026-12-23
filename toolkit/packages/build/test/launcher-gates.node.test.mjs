@@ -12,6 +12,7 @@ import { acquireJournalWriter, releaseJournalWriter } from '../../../../plugin/b
 import { createLaneExitNotices } from '../../../../plugin/bin/lib/lane-exit-notices.mjs'
 import { currentPidNamespace, processStartTime } from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
 import { launcherGateUnit } from './helpers/launcher-gate-unit.mjs'
+import { assertSuiteImportIdentity } from './launcher-gates.node.test-import.mjs'
 
 test('run-gate publishes the final mismatch exit after writing both exit artifacts', () => {
   const result = launcherGateUnit(['--name', 'probe', '--out-dir', '/fixture/out', '--fail-pattern', 'CHILD_ID', '--', 'fixture-command', 'argument'])
@@ -207,13 +208,8 @@ function runSuiteEntrypoint(f, body, before = '') {
   })
 }
 
-test('suite-lock import preserves the caller launcher identity', (t) => {
-  const f = gateFixture(t)
-  const result = runSuiteEntrypoint(f, `
-    const assert=await import('node:assert/strict');
-    assert.equal(process.env.WT_LAUNCHER_AGENT,${JSON.stringify(f.id)},'import must preserve the caller launcher identity');`)
-  assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(events(f), [])
+test('suite-lock import preserves the caller launcher identity', () => {
+  assertSuiteImportIdentity()
 })
 
 test('suite-lock repeated entrypoint calls publish distinct completion keys', (t) => {
