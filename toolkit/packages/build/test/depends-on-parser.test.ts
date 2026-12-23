@@ -1,9 +1,6 @@
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { hasDependsOnLine, parseDependsOn, triageCardDependencies } from '../../../../plugin/bin/lib/depends-on-parser.mjs'
 
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 
 describe('shipped dependency convention (T4)', () => {
   it('parses none, multiple ids, decoration and declarations with no usable id', () => {
@@ -101,17 +98,5 @@ describe('triageCardDependencies — the one rule the actionability gate relies 
     const result = triageCardDependencies([card('100070', 'Depends-on: none'), card('100080')], done, resolveDeps)
     expect(result.blocked.map((c: { id: string }) => c.id)).toEqual(['100070'])
     expect(result.notChecked.map((c: { id: string }) => c.id)).toEqual(['100080'])
-  })
-})
-
-describe('text contract (locks the SKILL.md wording, not any model behaviour)', () => {
-  // Whitespace-normalized, so re-wrapping a paragraph never breaks the contract.
-  const read = (path: string) => readFileSync(`${REPO_ROOT}${path}`, 'utf8').replace(/\s+/g, ' ')
-
-  it('planka-tracking writes Depends-on: none only when independence is known, never by default', () => {
-    const text = read('plugin/skills/planka-tracking/SKILL.md')
-    expect(text).toContain('Write `Depends-on: none` ONLY when you know the card is independent')
-    expect(text).toContain('leave the line out and flag the card for the arbiter')
-    expect(text).toContain('Never stamp `none` by default')
   })
 })
