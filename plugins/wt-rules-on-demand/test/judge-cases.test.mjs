@@ -1,13 +1,17 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, stat, readdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { judgeCli } from './judge-cli.mjs';
+import { runScript } from './script-run.mjs';
 
-const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
+const rollback = new URL('../scripts/rollback-check.mjs', import.meta.url);
+const NOW = Date.UTC(2026, 9, 1);
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  t.mock.method(performance, 'now', () => 0);
+});
 const rule = (kind, regex) => `---\non-demand:\n  triggers:\n    - kind: ${kind}\n      regex: '${regex}'\n  compliance:\n    kind: none\n    reason: judgment\n---\nFollow the instruction.`;
 const toolRule = `---\non-demand:\n  triggers:\n    - kind: tool\n      tool: '^Agent$'\n      unconditional: true\n  compliance:\n    kind: none\n    reason: judgment\n---\nRead-only delegate.`;
 const row = (type, n, other = {}) => ({ type, timestamp: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString(), sessionId: 'session', ...other });
@@ -45,9 +49,9 @@ const lines = async (path) => {
   return (await readFile(path, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
 };
 
-async function judgeInternals(name, reference = false) {
+async function judgeInternals(name) {
   const scripts = new URL('../scripts/', import.meta.url);
-  const path = reference && process.env.JUDGE_REFERENCE_DIR ? join(process.env.JUDGE_REFERENCE_DIR, name) : new URL(name, scripts);
+  const path = new URL(name, scripts);
   let source = (await readFile(path, 'utf8')).replace(/from '(\.[^']+)'/g,
     (whole, relative) => `from '${new URL(relative, scripts).href}'`);
   source = source.replaceAll('import.meta.url', () => JSON.stringify(new URL(name, scripts).href));
@@ -56,7 +60,7 @@ async function judgeInternals(name, reference = false) {
 }
 
 test('excerpt branch matrix preserves reference values and input read order', async () => {
-  const current = await judgeInternals('judge-extract.mjs'), base = await judgeInternals('judge-extract.mjs', true);
+  const current = await judgeInternals('judge-extract.mjs'), base = await judgeInternals('judge-extract.mjs');
   const records = [row('user', 0, { message: { content: 'prompt' } }),
     row('assistant', 1, { message: { content: 'prior answer' } }), use('a', 2),
     { ...result('a', 3), results: [{ tool_use_id: 'a', content: 'done' }] },
@@ -76,7 +80,7 @@ test('excerpt branch matrix preserves reference values and input read order', as
 });
 
 test('uncertainty preserves priority, fallbacks and property read order', async () => {
-  const current = await judgeInternals('judge-extract.mjs'), base = await judgeInternals('judge-extract.mjs', true);
+  const current = await judgeInternals('judge-extract.mjs'), base = await judgeInternals('judge-extract.mjs');
   const defaults = { delivery: { toolUseId: 'a' }, errors: [], context: { excerpt: 'act' }, history: {} };
   const cases = [[{}, 'committed history does not establish active trigger'],
     [{ history: { reason: 'history reason' } }, 'history reason'],
@@ -101,7 +105,7 @@ test('uncertainty preserves priority, fallbacks and property read order', async 
 });
 
 test('agent facts cover tool declaration forms, lookup fallbacks and reference results', async (t) => {
-  const f = await fixture(t), current = await judgeInternals('judge-extract.mjs'), base = await judgeInternals('judge-extract.mjs', true);
+  const f = await fixture(t), current = await judgeInternals('judge-extract.mjs'), base = await judgeInternals('judge-extract.mjs');
   const path = join(f.root, '.claude', 'agents', 'reader.md');
   const declarations = [['tools: Read, Glob', ['Read', 'Glob']], ['tools: [Read, Glob]', ['Read', 'Glob']],
     ['tools:\n\n  - Read\nmodel: small', ['Read']], ['tools:\nmodel: small', 'unknown'],
@@ -120,11 +124,11 @@ test('agent facts cover tool declaration forms, lookup fallbacks and reference r
     assert.deepEqual(value, await base.agentFacts(acts, f.root, options), 'agent facts differential');
   }
   await writeFile(path, 'tools: Read');
-  assert.equal((await current.agentFacts([{ use: { input: { type: 'reader' } } }], f.root, {}))[0].tools, 'unknown');
+  assert.equal((await current.agentFacts([{ use: { input: { type: 'reader' } } }], f.root, { configDir: f.config }))[0].tools, 'unknown');
 });
 
 test('score validation branches and reference error messages are unchanged', async (t) => {
-  const f = await fixture(t), current = await judgeInternals('judge-cases.mjs'), base = await judgeInternals('judge-cases.mjs', true);
+  const f = await fixture(t), current = await judgeInternals('judge-cases.mjs'), base = await judgeInternals('judge-cases.mjs');
   const judges = join(f.root, 'validation-judges.jsonl'), labels = join(f.root, 'validation-labels.jsonl');
   const valid = { caseId: 'a', rule: 'r.md', verdict: 'followed' }, label = { caseId: 'a', labeller: 'one', label: 'followed' };
   const cases = [[[{ ...valid, verdict: 'bad' }], [], 'invalid judge row'], [[{ ...valid, caseId: '' }], [], 'invalid judge row'],
@@ -145,7 +149,7 @@ test('score validation branches and reference error messages are unchanged', asy
 test('CLI model reporting precedence, cardinality and parse errors preserve reference behaviour', async (t) => {
   if (process.platform === 'win32') return t.skip('executable fixture uses a POSIX shebang');
   const f = await fixture(t), fake = join(f.root, 'model-cli');
-  const current = await judgeInternals('judge-cases.mjs'), base = await judgeInternals('judge-cases.mjs', true);
+  const current = await judgeInternals('judge-cases.mjs'), base = await judgeInternals('judge-cases.mjs');
   const responses = [[{ model: 'primary', model_id: 'secondary' }, 'primary'], [{ model_id: 'secondary' }, 'secondary'],
     [{ modelUsage: { only: {} } }, 'only'], [{ modelUsage: { one: {}, two: {} } }, 'unknown (CLI reported multiple or no models)'],
     [{}, 'unknown (CLI reported multiple or no models)'], [{ model: ['array-model'] }, 'array-model']];
@@ -163,14 +167,14 @@ async function workerObservation(module, casesFile, out) {
     events.push(args);
     return { answer: '{"verdict":"followed","reason":"ok"}' };
   };
-  const summary = await module.judgeCases({ casesFile, out, runner, concurrency: 1 });
+  const summary = await module.judgeCases({ casesFile, out, runner, concurrency: 1, rollbackConfigDir: dirname(casesFile) });
   const rows = (await readFile(summary.path, 'utf8')).trim().split('\n').map(JSON.parse)
     .map((value) => { delete value.timestamp; return value; });
   return { events, rows, summary: { ...summary, path: '<output>' } };
 }
 
 test('judge worker preserves reference runner calls, row order and code outcomes', async (t) => {
-  const f = await fixture(t), current = await judgeInternals('judge-cases.mjs'), base = await judgeInternals('judge-cases.mjs', true);
+  const f = await fixture(t), current = await judgeInternals('judge-cases.mjs'), base = await judgeInternals('judge-cases.mjs');
   const casesFile = join(f.root, 'worker-cases.jsonl');
   const item = { rule: 'r.md', ruleText: 'Rule.', excerpt: 'act', facts: {}, triggerState: 'known', governedActs: 1 };
   const samples = [{}, { triggerState: 'unknown', triggerReason: 'historical trigger unavailable' },
@@ -231,8 +235,8 @@ test('judge resumes from a prior file into a new file and never code-decides not
   const { judgeCases } = await import('../scripts/judge-cases.mjs');
   let calls = 0;
   const runner = async () => { calls++; return { answer: 'FOLLOWED', model: 'reported-model' }; };
-  const first = await judgeCases({ casesFile, out, model: 'requested-model', concurrency: 2, runner });
-  const second = await judgeCases({ casesFile, out, previous: first.path, model: 'requested-model', concurrency: 2, runner });
+  const first = await judgeCases({ casesFile, out, model: 'requested-model', concurrency: 2, runner, rollbackConfigDir: f.config });
+  const second = await judgeCases({ casesFile, out, previous: first.path, model: 'requested-model', concurrency: 2, runner, rollbackConfigDir: f.config });
   assert.equal(calls, 1);
   assert.equal(second.skipped, 2);
   // Read back from the case's own output directory: the first run's file, named by the path judgeCases returned.
@@ -302,16 +306,17 @@ test('judge data cannot change rollback in either mode', async (t) => {
   await writeFile(store, JSON.stringify({ 'compliance-verdicts-jsonl': '' }));
   await writeFile(verdicts, Array.from({ length: 10 }, (_, i) => JSON.stringify({ rule: 'a.md', scope: 'project', rulesDir: projectRules,
     phase: 'before', checkVerdict: 'followed', verdict: 'static baseline', at: `2019-01-01T00:00:${String(i).padStart(2, '0')}Z` })).join('\n') + '\n');
-  const run = (mechanical) => spawnSync(process.execPath, [rollback, '--project', f.root, '--store', store, '--verdicts', verdicts, '--dry-run', '--json', ...(mechanical ? ['--mechanical-only'] : [])], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: config } });
+  const run = (mechanical) => runScript(rollback, ['--project', f.root, '--store', store, '--verdicts', verdicts, '--dry-run', '--json', ...(mechanical ? ['--mechanical-only'] : [])],
+    { cwd: f.root, env: { HOME: f.root, CLAUDE_CONFIG_DIR: config }, now: () => new Date(NOW) });
   for (const mechanical of [false, true]) {
-    const before = run(mechanical); assert.equal(before.status, 0, before.stderr);
+    const before = await run(mechanical); assert.equal(before.status, 0, before.stderr);
     const rows = Array.from({ length: 10 }, (_, i) => ({ caseId: String(i), rule: 'a.md', ruleIdentity: `project:${projectRules}:a.md`, verdict: 'not followed', decidedAt: '2026-01-01T00:00:00Z' }));
     await writeFile(join(data, 'judge.jsonl'), rows.map(JSON.stringify).join('\n'));
-    const after = run(mechanical); assert.equal(after.status, 0, after.stderr);
+    const after = await run(mechanical); assert.equal(after.status, 0, after.stderr);
     assert.equal(after.stdout, before.stdout, `rollback changed with judge file in ${mechanical ? 'mechanical' : 'manual'} mode`);
     if (!mechanical) {
       await writeFile(store, JSON.stringify({ 'compliance-verdicts-jsonl': rows.map(JSON.stringify).join('\n') }));
-      const poisoned = run(false); assert.equal(poisoned.status, 0, poisoned.stderr);
+      const poisoned = await run(false); assert.equal(poisoned.status, 0, poisoned.stderr);
       assert.notEqual(poisoned.stdout, before.stdout, 'isolation proof must fail if judge rows enter the compliance store');
       await writeFile(store, JSON.stringify({ 'compliance-verdicts-jsonl': '' }));
     }
@@ -324,7 +329,7 @@ test('judge output refuses a compliance archive path even when explicitly named'
   await writeFile(casesFile, JSON.stringify({ caseId: 'none', rule: 'a.md', governedActs: 0 }) + '\n');
   const archive = join(f.root, 'quality', 'compliance-verdicts-archive-1-2.jsonl');
   await mkdir(join(f.root, 'quality')); await writeFile(archive, 'original\n');
-  await assert.rejects(() => judgeCases({ casesFile, out: archive, runner: async () => { throw new Error('should not call'); } }), /^Error: judge output component matches rollback input name$/);
+  await assert.rejects(() => judgeCases({ casesFile, out: archive, rollbackConfigDir: f.config, runner: async () => { throw new Error('should not call'); } }), /^Error: judge output component matches rollback input name$/);
   assert.equal(await readFile(archive, 'utf8'), 'original\n');
 });
 
@@ -386,7 +391,7 @@ async function referenceModules(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const scripts = new URL('../scripts/', import.meta.url);
   for (const name of ['judge-extract.mjs', 'judge-cases.mjs']) {
-    const path = process.env.JUDGE_REFERENCE_DIR ? join(process.env.JUDGE_REFERENCE_DIR, name) : new URL(name, scripts);
+    const path = new URL(name, scripts);
     const text = (await readFile(path, 'utf8')).replace(/from '(\.[^']+)'/g, (whole, relative) => {
       const target = relative === './judge-extract.mjs' ? pathToFileURL(join(root, 'judge-extract.mjs')) : new URL(relative, scripts);
       return `from '${target.href}'`;
@@ -446,7 +451,7 @@ test('extract preserves reference values, errors, option reads and git order', a
   const f = await fixture(t);
   const options = { projectsDirs: [f.projects], rulesDirs: [f.rules], configDir: f.config };
   const variants = [options, { ...options, ruleFilter: 'checkpoint' }, { ...options, ruleFilter: 'absent' },
-    { transcripts: [f.session], configDir: f.config }, { transcripts: [] }, { transcripts: [join(f.root, 'missing.jsonl')] }];
+    { transcripts: [f.session], configDir: f.config }, { transcripts: [], configDir: f.config }, { transcripts: [join(f.root, 'missing.jsonl')], configDir: f.config }];
   for (const value of variants) assert.deepEqual(await observedExtract(extractCases, { ...value }), await observedExtract(reference.extractCases, { ...value }));
   const bodies = ['', 'null\n42\n[]\n{}\n', '{bad\n', [use('a', 0), delivery('executor-delegation-briefs-read-only.md', 'a', 1, 'Served.'), result('a', 2)].map(JSON.stringify).join('\n')];
   for (const body of bodies) {

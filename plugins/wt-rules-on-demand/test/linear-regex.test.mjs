@@ -138,7 +138,7 @@ function compareSeededCase(compile, expected, [source, flags, subject], counts) 
 }
 
 test('seeded short-subject lookaround and repetition differential, both matcher contracts', async (t) => {
-  const compile = process.env.ROD_ARCHIVED_MATCHER ? (await import(process.env.ROD_ARCHIVED_MATCHER)).linearRegex : (source, flags, options) => safeRegex('seeded', source, flags, options);
+  const compile = (source, flags, options) => safeRegex('seeded', source, flags, options);
   const patterns = seededPatterns();
   for (const source of ['(?:x??){2}', '(?:[^a]*?)*', '(?:^)+', '(?:\\B[ab]{0,2}|x)?', '(?:\\s*?)*'])
     assert.throws(() => compile(source, '', { capture: true }), /nullable quantified body/, `capture refusal /${source}/`);

@@ -1,16 +1,15 @@
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { normalize, resolveContext, judge, scanTranscripts } from '../scripts/transcript-verdicts.mjs';
 import { correlateTurn } from '../hooks/declarative-checks.js';
 import { safeRegex } from '../hooks/evidence.js';
 import { dailyRollback } from '../scripts/daily-rollback.mjs';
 import { migrateRule, revertRule } from '../scripts/rule-lifecycle-lib.mjs';
-import { cleanEnv } from './clean-env.mjs';
+import { runScript } from './script-run.mjs';
 import { runRulesCli } from '../test-support/rules-run.mjs';
 
 const scripts = (name) => fileURLToPath(new URL(`../scripts/${name}.mjs`, import.meta.url));
@@ -20,6 +19,10 @@ const ruleText = `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: 
 const refusal = 'wt-rules-on-demand: read the rule below before this action';
 // A synthetic judging instant; every event and cutoff below is placed relative to it.
 const NOW = Date.parse('2026-03-14T10:00:00.000Z');
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  t.mock.method(performance, 'now', () => 0);
+});
 function judged(resultText, delivered = true) {
   const now = NOW, at = new Date(now - 1000).toISOString();
   const rule = { name: 'sample.md', triggers: [], compliance: { kind: 'tool-input', tool: /^Agent$/, required: [/approved/], any: [], forbidden: null }, migrated: at, cutoff: now - 2000, lastChange: 0 };
@@ -116,12 +119,18 @@ test('rollback cutoff compares instants and refuses unknown migration', async (t
   const store = join(root, 'store.json'), verdicts = join(root, 'verdicts.jsonl'); await writeFile(store, '{}');
   const rows = Array.from({ length: 5 }, () => JSON.stringify({ rule: 'sample.md', scope: 'project', rulesDir: join(root, '.claude/rules-on-demand'), at: '2026-09-26T11:00:00+02:00', verdict: 'trigger miss', triggerMatched: false }));
   await writeFile(verdicts, rows.join('\n') + '\n');
-  const run = () => JSON.parse(spawnSync(process.execPath, [scripts('rollback-check'), '--project', root, '--store', store, '--verdicts', verdicts, '--mechanical-only', '--dry-run', '--json'], { encoding: 'utf8', env: cleanEnv() }).stdout)[0];
-  assert.equal(run().action, 'none');
-  await writeFile(ledger, ''); assert.equal(run().action, 'attention');
+  const run = async () => {
+    const result = await runScript(new URL('../scripts/rollback-check.mjs', import.meta.url),
+      ['--project', root, '--store', store, '--verdicts', verdicts, '--mechanical-only', '--dry-run', '--json'],
+      { cwd: root, env: { HOME: root, CLAUDE_CONFIG_DIR: join(root, 'config') }, now: () => new Date(NOW) });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout)[0];
+  };
+  assert.equal((await run()).action, 'none');
+  await writeFile(ledger, ''); assert.equal((await run()).action, 'attention');
 });
-// The journal row is stamped after the run starts; the run start is the production clock, so the row uses a later instant.
-const AFTER_RUN_START = '2999-01-01T00:00:00.000Z';
+// The journal row is one second after the same fixed clock used by the daily run.
+const AFTER_RUN_START = new Date(NOW + 1000).toISOString();
 test('failed notification falls back durably and retries on the next daily run', async (t) => {
   const root = await sandbox(t), dataDir = join(root, 'quality');
   const calls = [];
@@ -153,7 +162,7 @@ test('pending journal survives crash after revert and is reconciled from lifecyc
   await mkdir(join(root, '.claude/rules'), { recursive: true }); await mkdir(dataDir);
   await writeFile(join(root, '.claude/rules/sample.md'), 'Body');
   await migrateRule(root, 'sample.md', { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'none', reason: 'fixture' } }, {}, { configDir: join(root, 'config') });
-  // Earlier than the revert below, whose ledger time is the production clock.
+  // Earlier than the revert below, whose ledger time is the mocked clock.
   const at = '2026-03-14T09:59:59.000Z';
   await writeFile(join(dataDir, 'rollback-journal.jsonl'), JSON.stringify({ action: 'reverted', state: 'pending', at, scope: 'project', root, rule: 'sample.md', reason: 'test' }) + '\n');
   await revertRule(root, 'sample.md', 'test');

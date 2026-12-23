@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, readdir, writeFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,10 @@ import { extractCases, ITEM_CHARS } from '../scripts/judge-extract.mjs';
 import { judgeCases } from '../scripts/judge-cases.mjs';
 import { gitDouble } from './git-double.mjs';
 
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  t.mock.method(performance, 'now', () => 0);
+});
 const rule = "---\non-demand:\n  triggers:\n    - kind: tool\n      tool: '^Agent$'\n      unconditional: true\n---\nDo it.";
 const serve = (id) => ({ type: 'attachment', timestamp: '2026-01-01T00:00:00Z', attachment: { type: 'hook_additional_context', toolUseID: `${id}-context`, content: '<rule name="r.md">Do it.</rule>' } });
 const call = (id, prompt) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Agent', input: { prompt } }] } });
@@ -62,7 +66,7 @@ test('the judge model defaults to sonnet, the tier measured fit to decide', asyn
   const casesFile = join(root, 'cases.jsonl');
   await writeFile(casesFile, JSON.stringify({ caseId: 'c', rule: 'r.md', ruleText: 'Do it.', excerpt: 'act', facts: {}, governedActs: 1, triggerState: 'known' }) + '\n');
   const asked = [];
-  const run = await judgeCases({ casesFile, out: join(root, 'out'), runner: async (prompt, model) => { asked.push(model); return { answer: '{"verdict":"followed","reason":"ok"}', model }; } });
+  const run = await judgeCases({ casesFile, out: join(root, 'out'), rollbackConfigDir: root, runner: async (prompt, model) => { asked.push(model); return { answer: '{"verdict":"followed","reason":"ok"}', model }; } });
   assert.deepEqual(asked, ['sonnet']);
   // The judgments are read back from inside the case's own directory: one run directory, one judgments file.
   const [runDir] = await readdir(join(root, 'out'));
