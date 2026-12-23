@@ -46,7 +46,7 @@
 // exited (monitors only (re)arm at session start or plugin reload).
 
 import { lstat, readdir } from 'node:fs/promises'
-import { writeSync, readFileSync } from 'node:fs'
+import { writeSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { defaultLivenessDir, sanitizeLivenessKey, readLivenessRecord, worktreeRecentlyActive } from './lib/liveness.mjs'
@@ -57,6 +57,10 @@ import { handleHelpFlag } from './lib/cli-help.mjs'
 import { relaySkipLine } from './lib/session-role.mjs'
 import { pluginName, resolvePluginDataDir } from './lib/plugin-data-dir.mjs'
 import { transcriptLocality, isProvenForeign } from './lib/arc-watch-ownership.mjs'
+import { judgeSilence } from './lib/arc-watch-silence.mjs'
+import { announceSilence, recentSilences } from './lib/arc-watch-holds.mjs'
+import { lastActedAt, lastHeardAt, noteOf, silentSince } from './lib/arc-watch-notes.mjs'
+import { readNewMain as readNewRecords } from './lib/host/delegate-wake-files.mjs'
 import { skipJournalPath, recordSkippedWake } from './lib/watch-skip-journal.mjs'
 import { announceable, classifyRelays, dueRelays, eventBudget, readAgents, readNewMain, readThrottle, routeDelegateWake, writeThrottle, writeResumed } from './lib/delegate-wake.mjs'
 import { restartEvidence } from './lib/host/delegate-wake-restart.mjs'
@@ -339,12 +343,27 @@ async function readLivenessForTranscript(name) {
 // below (the near-zero cluster, no cluster between -0.4s and -6s) is what it was ALWAYS measuring
 // once that pollution is removed — the BACKWARD_TOLERANCE_MS constant did not need to change.
 function lastRecordTimestampMs(sessionName, transcriptFile) {
+  return transcriptEnd(sessionName, transcriptFile)?.lastRecordMs ?? null
+}
+
+// A silence kept back is judged again at every poll, so what the end of a transcript says is computed
+// once per version of the file. The version is read before the content: a write in between makes the
+// next call read again. A transcript that cannot be read is not remembered: null.
+const transcriptEnds = new Map()
+const howItEnded = (record) => ({ cleanly: record !== null && isCleanEndTurn(record), confirmable: isConfirmableFinalRecord(record) })
+function transcriptEnd(sessionName, transcriptFile) {
+  const file = path.join(sessionsRoot, sessionName, 'subagents', transcriptFile)
   try {
-    const raw = readFileSync(path.join(sessionsRoot, sessionName, 'subagents', transcriptFile), 'utf8')
-    const records = raw.split('\n').filter(Boolean).map((line) => {
+    const { mtimeMs, size } = statSync(file)
+    const known = transcriptEnds.get(file)
+    if (known?.mtimeMs === mtimeMs && known.size === size) return known
+    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
+    const records = lines.map((line) => {
       try { return JSON.parse(line) } catch { return null }
     })
-    return lastRealRecordTimestampMs(records)
+    const end = { mtimeMs, size, lastRecordMs: lastRealRecordTimestampMs(records), ...howItEnded(lastConversationalRecord(lines)) }
+    transcriptEnds.set(file, end)
+    return end
   } catch {
     return null
   }
@@ -404,7 +423,7 @@ function metaSaysFinished(name) {
     if (read?.meta?.finished !== true) return false
     const anchorMs = lastRecordTimestampMs(sessionName, transcriptFile)
     if (!finishedPerMeta(read.meta, read.mtimeMs, anchorMs)) return false
-    return isConfirmableFinalRecord(lastConversationalRecord(readTranscriptLines(sessionName, transcriptFile)))
+    return transcriptEnd(sessionName, transcriptFile)?.confirmable === true
   } catch {
     return false
   }
@@ -417,20 +436,9 @@ function splitTranscriptName(name) {
   return { sessionName: name.slice(0, slash), transcriptFile: name.slice(slash + 1) }
 }
 
-function readTranscriptLines(sessionName, transcriptFile) {
-  return readFileSync(path.join(sessionsRoot, sessionName, 'subagents', transcriptFile), 'utf8')
-    .split('\n').filter(Boolean)
-}
-
 function transcriptEndedCleanly(name) {
   const parts = splitTranscriptName(name)
-  if (!parts) return false
-  try {
-    const record = lastConversationalRecord(readTranscriptLines(parts.sessionName, parts.transcriptFile))
-    return record !== null && isCleanEndTurn(record)
-  } catch {
-    return false
-  }
+  return parts !== null && transcriptEnd(parts.sessionName, parts.transcriptFile)?.cleanly === true
 }
 
 // Transcript filenames are `agent-<rawId>.jsonl` — the SAME raw id the outbound-guard journal
@@ -442,17 +450,20 @@ const TRANSCRIPT_RAW_ID_RE = /^agent-(.+)\.jsonl$/
 // `name` here is the `${sessionId}/${transcriptFile}` key used throughout this watcher's maps.
 // `modifiedAt` (file mtime) is the FALLBACK anchor only — the transcript's own last-record
 // timestamp is preferred (see the note above on why mtime is the wrong instrument for this).
-function isAccountedForByStop(name, modifiedAt) {
-  const slash = name.indexOf('/')
-  if (slash < 0) return false
-  const sessionName = name.slice(0, slash)
-  const transcriptFile = name.slice(slash + 1)
+const isAccountedForByStop = (name, modifiedAt) => hasStop(name, modifiedAt, (parts) => readTranscriptMeta(parts.sessionName, parts.transcriptFile))
+// By raw id alone. A silence kept back is asked about at every poll: agents of one type share the type as
+// a key, so sooner or later the stop of another one would settle it.
+const hasOwnStop = (name, modifiedAt) => hasStop(name, modifiedAt, () => null)
+
+function hasStop(name, modifiedAt, metaFor) {
+  const parts = splitTranscriptName(name)
+  if (!parts) return false
+  const { sessionName, transcriptFile } = parts
   const stops = loadLastStopTimestamps(sessionName)
   if (!stops) return false // journal unreadable — never suppress on an unreadable source
-  const meta = readTranscriptMeta(sessionName, transcriptFile)
   const anchorMs = lastRecordTimestampMs(sessionName, transcriptFile) ?? modifiedAt
   const rawId = TRANSCRIPT_RAW_ID_RE.exec(transcriptFile)?.[1]
-  return hasRecordedStop(stops, meta, anchorMs, rawId)
+  return hasRecordedStop(stops, metaFor(parts), anchorMs, rawId)
 }
 
 // ⚠ EXPENSIVE — call this ONLY when the transcript baseline is replaced, never once per poll.
@@ -488,16 +499,168 @@ function projectScopeLabel(record, transcriptIds) {
 // made — fail toward coverage (arm immediately) rather than toward silence.
 const currentSessionId = process.env.CLAUDE_CODE_SESSION_ID || ''
 const skipPath = skipJournalPath({ env: process.env, sessionId: currentSessionId, watcher: 'arc' })
-function skipWake(reason, line) {
-  return recordSkippedWake({ watcher: 'arc', reason, line, path: skipPath })
+function skipWake(reason, line, extra) {
+  return recordSkippedWake({ watcher: 'arc', reason, line, path: skipPath, extra })
 }
 
-function emitTranscriptSilence(name, line, budget) {
+// Silences kept back, by transcript name: see lib/arc-watch-holds.mjs.
+const heldSilences = new Map()
+
+function metaOf(name) {
   const parts = splitTranscriptName(name)
-  const meta = parts && readTranscriptMeta(parts.sessionName, parts.transcriptFile)
-  if (meta?.isObserver === true && skipWake('observer-transcript', line)) return
-  budget.emit(line)
+  return parts && readTranscriptMeta(parts.sessionName, parts.transcriptFile)
 }
+
+// Read forward from where the last poll stopped, because an agent at work is read at every poll. Null
+// when a line is malformed or unfinished, or the file cannot be read: a partial view proves nothing.
+const noteCursors = new Map()
+function notesOf(name) {
+  const parts = splitTranscriptName(name)
+  if (!parts) return null
+  if (!noteCursors.has(name)) noteCursors.set(name, { offset: 0, tailBytes: Buffer.alloc(0), records: [] })
+  const cursor = noteCursors.get(name)
+  try {
+    const notes = readNewRecords(path.join(sessionsRoot, parts.sessionName, 'subagents', parts.transcriptFile), cursor, noteOf)
+    return cursor.tailBytes.length > 0 ? null : notes
+  } catch {
+    return null
+  }
+}
+
+async function declarationOf(name) {
+  const liveness = await readLivenessForTranscript(name)
+  if (!liveness) return null
+  return liveness.complete === true ? 'complete' : 'open'
+}
+
+// Whose silence it is: see lib/arc-watch-silence.mjs.
+const silencePorts = { sessionStartedAt: wakeRestart.sessionStartedAt, staleMs: staleMinutes * 60_000,
+  isOwnSession: (name) => currentSessionId !== '' && splitTranscriptName(name)?.sessionName === currentSessionId,
+  siblingOf: (name, agentId) => `${splitTranscriptName(name)?.sessionName}/agent-${agentId}.jsonl`,
+  readMeta: metaOf, readNotes: notesOf, declaration: declarationOf }
+
+function forgetTranscript(name) {
+  noteCursors.delete(name)
+  announcedAfter.delete(name)
+  const parts = splitTranscriptName(name)
+  if (parts) transcriptEnds.delete(path.join(sessionsRoot, parts.sessionName, 'subagents', parts.transcriptFile))
+}
+
+const isLaneWorking = async (liveness, now) => liveness?.waitingOn === 'lane' && Boolean(liveness.worktree)
+  && (await worktreeRecentlyActive(liveness.worktree, now - staleMs)) === true
+
+const looksFinished = (name) => transcriptEndedCleanly(name) || metaSaysFinished(name)
+
+// The agent's own "not complete" outranks a clean end_turn: an agent that ended its turn waiting on a
+// background task that never wakes it ends cleanly too.
+const silenceLine = (name, midMission) => midMission
+  ? `IDLE-MID-MISSION: ${safeName(name)} — declared not complete, no write for ${staleMinutes}+ min`
+  : `STALE: ${safeName(name)} — no write for ${staleMinutes}+ min`
+const goneLine = (name) => `GONE: ${safeName(name)} — the transcript no longer exists`
+
+// The date of the file only when its transcript does not say: bookkeeping writes move it.
+const sinceOf = (name, modifiedAt, now) => silentSince(notesOf(name) ?? [], now) ?? modifiedAt
+
+// A malformed line makes the notes unusable for ever; the last dated record still tells two silences apart.
+function heardAt(name) {
+  const notes = notesOf(name)
+  if (notes) return lastHeardAt(notes)
+  const { sessionName, transcriptFile } = splitTranscriptName(name)
+  return lastRecordTimestampMs(sessionName, transcriptFile) ?? -Infinity
+}
+
+// False only when the entry is known to be missing: any other failure leaves it possibly there.
+async function isPresent(file) {
+  try {
+    await lstat(file)
+    return true
+  } catch (error) {
+    return error?.code !== 'ENOENT'
+  }
+}
+
+// True when the agent wrote a declaration that cannot be read now: that is not the absence of one.
+async function isDeclarationUnreadable(name) {
+  const rawId = TRANSCRIPT_RAW_ID_RE.exec(splitTranscriptName(name)?.transcriptFile ?? '')?.[1]
+  for (const id of [rawId, metaOf(name)?.name].filter(Boolean)) {
+    const key = sanitizeLivenessKey(id)
+    if (key && await isPresent(path.join(LIVENESS_DIR, `${key}.json`)) && !(await readLivenessRecord(LIVENESS_DIR, key))) return true
+  }
+  return false
+}
+
+// A silence seen for the first time, or null when it is already explained.
+async function newSilence(name, modifiedAt, now) {
+  // Corroborate against SubagentStop before alerting; it fails toward emitting.
+  if (isAccountedForByStop(name, modifiedAt)) return null
+  const liveness = await readLivenessForTranscript(name)
+  // Declared complete: silence, same as an accounted-for stop.
+  if (liveness?.complete === true) return null
+  // Legitimate executor-lane wait, worktree shows real activity: silence.
+  if (await isLaneWorking(liveness, now)) return null
+  // A terminal end_turn, or the harness's own finished meta flag, with no declaration is a clean
+  // finish; anything else stays loud.
+  if (!liveness && looksFinished(name)) return null
+  const midMission = Boolean(liveness)
+  return { line: silenceLine(name, midMission), midMission, pending: false, since: sinceOf(name, modifiedAt, now) }
+}
+
+// A silence already kept back. Null once the agent is known to have finished: it says so itself, or, when
+// it never declared a mission, its own stop record or its transcript does. A liveness record that cannot be
+// read counts as an open mission, and the stop record of an agent with an open mission is no news.
+async function heldSilence(name, hold, modifiedAt, now) {
+  const liveness = await readLivenessForTranscript(name)
+  if (liveness?.complete === true) return null
+  const midMission = hold.midMission || Boolean(liveness) || await isDeclarationUnreadable(name)
+  if (!midMission && (hasOwnStop(name, modifiedAt) || looksFinished(name))) return null
+  const justHeard = now - heardAt(name) < staleMs
+  return { line: silenceLine(name, midMission), midMission, since: hold.since,
+    pending: justHeard || await isLaneWorking(liveness, now) }
+}
+
+// The last thing an agent did or received when its silence was announced. The host writes bookkeeping
+// records into silent transcripts: a newer file date alone does not make a second silence.
+const announcedAfter = new Map()
+
+async function sayOrKeep(name, silence, context, emit) {
+  const ports = { judge: (silent, given) => judgeSilence(silencePorts, silent, given), holds: heldSilences, journal: skipWake, emit }
+  if (await announceSilence(ports, name, silence, context)) announcedAfter.set(name, context.heard)
+}
+
+// Judges a transcript that has just fallen silent. Its line is dropped during a service outage, like every
+// other line of this watch; only a silence that is kept back outlives the outage.
+async function reportSilence(name, modifiedAt, budget, context) {
+  // Read before judging: what the agent does meanwhile belongs to its next silence.
+  const heard = heardAt(name)
+  if (Number.isFinite(heard) && announcedAfter.get(name) === heard) return
+  const silence = await newSilence(name, modifiedAt, context.now)
+  if (!silence || (metaOf(name)?.isObserver === true && skipWake('observer-transcript', silence.line))) return
+  await sayOrKeep(name, silence, { ...context, heard }, (line) => suppressEmission || budget.emit(line))
+}
+
+// Judges again a silence kept back, whatever the date of its file.
+async function reviewHeldSilence(name, deliver, context, scanComplete) {
+  const hold = heldSilences.get(name)
+  if (!context.transcripts.has(name)) {
+    if (!scanComplete || !deliver(goneLine(name))) return
+    announcedGone.add(name)
+    heldSilences.delete(name)
+    return
+  }
+  const heard = heardAt(name)
+  if (lastActedAt(notesOf(name) ?? [], context.now) > hold.since) {
+    // It worked again: its next silence is a new one.
+    heldSilences.delete(name)
+    announcedStale.delete(name)
+    return
+  }
+  // Taken back at a start or not, this silence is not judged a second time by the ordinary gate.
+  announcedStale.add(name)
+  const silence = await heldSilence(name, hold, context.transcripts.get(name), context.now)
+  if (!silence) heldSilences.delete(name)
+  else await sayOrKeep(name, silence, { ...context, heard }, deliver)
+}
+
 const GATE_POLL_MS = Math.min(pollSeconds * 1000, 30_000)
 
 async function ownSessionHasDelegated() {
@@ -585,11 +748,13 @@ async function reportFiles() {
 let previousTranscripts
 let previousComplete = true
 let previousTranscriptIds
+let startIncomplete = false
 try {
   const initial = await transcripts()
   previousTranscripts = initial.found
   previousTranscriptIds = ownTranscriptIds(previousTranscripts)
   previousComplete = initial.complete
+  startIncomplete = !initial.complete
 } catch (error) {
   fail(`sessions directory unreadable: ${redact(sessionsRoot)} (${redact(error?.message ?? error)})`, 1)
 }
@@ -666,8 +831,8 @@ function handleWaitingOnSpawner(budget, transcriptIds, scanComplete, key, record
     }
   }
   if (announcedWaitingOnSpawner.get(key) === marker) return
-  budget.emit(line)
-  announcedWaitingOnSpawner.set(key, marker)
+  // Remembered only once printed: the lines a restart repeats can use up the limit of this poll.
+  if (!suppressEmission && budget.emit(line)) announcedWaitingOnSpawner.set(key, marker)
 }
 
 function forgetKeysNotIn(map, keep) {
@@ -737,14 +902,28 @@ async function sweepUncorrelatable(budget, transcriptIds) {
 // directory-full. Reporting those as GONE is technically true and practically
 // misleading: it looks like agents dying, and it buries the one death that matters.
 // A transcript that was alive at arming and then vanishes is still reported.
+//
+// This session's own recent silences are the exception: an earlier watch may have kept one back and
+// never announced it. They are kept back again and judged from the first poll on, so the line of an
+// agent that did not finish can appear once more after a restart, and is never lost by one.
+function takeBackSilences(transcriptDates, now) {
+  const silent = transcriptDates.filter(([name]) => silencePorts.isOwnSession(name) && metaOf(name)?.isObserver !== true)
+    // A bookkeeping write makes the file of a silent agent look fresh: then its own acts decide.
+    .map(([name, modifiedAt]) => [name, now - modifiedAt >= staleMs ? modifiedAt : sinceOf(name, modifiedAt, now)])
+    .filter(([, date]) => now - date >= staleMs)
+  for (const [name, date] of recentSilences(silent)) {
+    heldSilences.set(name, { since: sinceOf(name, date, now), midMission: false, reason: 'restart' })
+  }
+}
+
 const preexistingSilent = new Set()
 {
   const armedAt = Date.now()
-  for (const [name, modifiedAt] of previousTranscripts) {
-    if (modifiedAt <= armedAt && armedAt - modifiedAt >= staleMs) {
-      announcedStale.add(name)
-      preexistingSilent.add(name)
-    }
+  const silent = [...previousTranscripts].filter(([, modifiedAt]) => modifiedAt <= armedAt && armedAt - modifiedAt >= staleMs)
+  takeBackSilences([...previousTranscripts], armedAt)
+  for (const [name] of silent) {
+    announcedStale.add(name)
+    preexistingSilent.add(name)
   }
 }
 
@@ -836,7 +1015,7 @@ function claimWakeDecision(item, budget) {
 
 write(`ARC WATCH ARMED: stale=${staleMinutes}min poll=${pollSeconds}s tracking=${previousTranscripts.size} transcript(s)`)
 if (announcedStale.size > 0) {
-  write(`ARC WATCH BASELINE: ${announcedStale.size} transcript(s) were already silent at arming and are not tracked`)
+  write(`ARC WATCH BASELINE: ${announcedStale.size} transcript(s) were already silent at arming; ${heldSilences.size} recent one(s) of this session are judged again, the others are not tracked`)
 }
 if (!previousComplete) {
   write('ARC WATCH DEGRADED: the initial scan was incomplete — disappearance reporting starts from a partial baseline')
@@ -892,11 +1071,12 @@ while (true) {
       for (const name of previousTranscripts.keys()) {
         if (currentTranscripts.has(name)) continue
         // Already silent before this watch began: its deletion is cleanup, not death.
-        if (!announcedGone.has(name) && !preexistingSilent.has(name)) {
-          budget.emit(`GONE: ${safeName(name)} — the transcript no longer exists`)
+        if (!announcedGone.has(name) && !preexistingSilent.has(name) && !heldSilences.has(name)) {
+          budget.emit(goneLine(name))
           announcedGone.add(name)
         }
         announcedStale.delete(name)
+        forgetTranscript(name)
         announcedFuture.delete(name)
         preexistingSilent.delete(name)
       }
@@ -906,6 +1086,14 @@ while (true) {
     }
 
     const now = Date.now()
+    const context = { transcripts: currentTranscripts, now }
+    // The start is over with the first complete scan: what a partial one hid is taken back like the rest.
+    if (startIncomplete) takeBackSilences([...currentTranscripts].filter(([name]) => !previousTranscripts.has(name)), now)
+    startIncomplete &&= !currentComplete
+    // After the disappearances: a silence kept back can wait for the next poll, a disappearance cannot.
+    const deliver = (line) => !suppressEmission && budget.emit(line)
+    for (const name of [...heldSilences.keys()]) await reviewHeldSilence(name, deliver, context, currentComplete)
+
     for (const [name, modifiedAt] of currentTranscripts) {
       announcedGone.delete(name)
       const previous = previousTranscripts.get(name)
@@ -932,35 +1120,22 @@ while (true) {
       // runs on an agent already judged stale by THIS gate — moving the discriminator ahead of, or
       // independent of, this condition would let a live agent's old stop satisfy it and misreport
       // a working agent as accounted-for-and-silenced instead of correctly never being asked about.
-      if (now - modifiedAt >= staleMs && !announcedStale.has(name)) {
-        // Corroborate against SubagentStop before alerting; it fails toward emitting.
-        // `announcedStale` is marked either way, so only a fresh write re-arms this agent.
-        if (!isAccountedForByStop(name, modifiedAt)) {
-          const liveness = await readLivenessForTranscript(name)
-          if (liveness?.complete === true) {
-            // declared complete — silence, same as an accounted-for stop.
-          } else if (liveness?.waitingOn === 'lane' && liveness.worktree
-              && (await worktreeRecentlyActive(liveness.worktree, now - staleMs)) === true) {
-            // legitimate executor-lane wait, worktree shows real activity — silence.
-          } else if (liveness) {
-            // The agent's own "not complete" outranks a clean end_turn: an agent that ended its
-            // turn waiting on a background task that never wakes it ends cleanly too.
-            emitTranscriptSilence(name, `IDLE-MID-MISSION: ${safeName(name)} — declared not complete, no write for ${staleMinutes}+ min`, budget)
-          } else if (!transcriptEndedCleanly(name) && !metaSaysFinished(name)) {
-            // A terminal end_turn, or the harness's own finished meta flag, with no declaration is a
-            // clean finish; anything else stays loud.
-            emitTranscriptSilence(name, `STALE: ${safeName(name)} — no write for ${staleMinutes}+ min`, budget)
-          }
-        }
+      if (now - modifiedAt >= staleMs && !announcedStale.has(name) && !heldSilences.has(name)) {
+        // Marked whether announced, explained or held: only a fresh write re-arms it, and a held silence
+        // is judged by reviewHeldSilence from the next poll on.
+        await reportSilence(name, modifiedAt, budget, context)
         announcedStale.add(name)
       }
     }
 
     // Only a COMPLETE scan may become the new baseline; adopting a partial one
     // would make the missing entries look like they had never existed.
+    // What a partial one did show is remembered, or the same write would look new at every poll.
     if (currentComplete) {
       previousTranscripts = currentTranscripts
       previousTranscriptIds = ownTranscriptIds(previousTranscripts)
+    } else {
+      for (const [name, modifiedAt] of currentTranscripts) previousTranscripts.set(name, modifiedAt)
     }
   }
 
