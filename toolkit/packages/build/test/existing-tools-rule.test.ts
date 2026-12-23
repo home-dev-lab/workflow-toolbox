@@ -27,7 +27,7 @@ const directives = [
 ]
 
 describe('existing tools rule delivery', () => {
-  it.each([['pilot', 'phase:plan'], ['critic', 'lane:critic']])('reaches %s at %s', (recipient, trigger) => {
+  it.each([['pilot', 'phase:plan'], ['critic', 'lane:critic'], ['tdd', 'lane:tdd']])('reaches %s at %s', (recipient, trigger) => {
     const rules = loadRules({ shippedRoot: fileURLToPath(plugin) })
     const prompt = composeRules(rules, { recipient, trigger })
     expect(prompt).toContain(heading)
@@ -39,12 +39,18 @@ describe('existing tools rule delivery', () => {
     expect(composeRules(rules, { recipient: 'review', trigger: 'lane:review' })).not.toContain(heading)
   })
 
-  it('requires a truthful critic checklist answer with existing anchor rules', () => {
-    const critic = brief('critic')
-    expect(critic).toContain('- `## Existing tools`')
-    for (const phrase of ['what was searched', 'decision for each tool', 'none found', '[blocking][missing]', 'N/A: <reason>', 'false `N/A`', '[anchor: none]']) {
-      expect(critic).toContain(phrase)
+  it('leaves a missing section non-blocking and blocks only an unsearched new mechanism or a false statement', () => {
+    const line = brief('critic').split('\n').find((text: string) => text.startsWith('- `## Existing tools`'))
+    for (const phrase of ['what was searched', 'decision for each tool', 'none found', 'N/A: <reason>', 'A missing section alone is `[non-blocking]`',
+      '`[blocking][unverifiable]` only when the plan designs a new mechanism and shows no search, or states something false', '[anchor: none]']) {
+      expect(line).toContain(phrase)
     }
+    expect(line).not.toContain('[missing]')
+  })
+
+  it('lets a reader who cannot address the user report elsewhere and go on', () => {
+    const text = rule().replace(/\s+/g, ' ')
+    expect(text).toContain('Whoever cannot address the user tells the session that spawned it, or records it at the top of the plan, and goes on without waiting.')
   })
 
   it.each(['review', 'refutation'])('keeps the plan checklist out of %s briefs', (phase) => {

@@ -5,8 +5,8 @@
     {
       "source": "rules/wt-existing-tools-first.md",
       "heading": "# Existing tools before designing",
-      "recipients": ["pilot", "critic"],
-      "triggers": ["phase:plan", "lane:critic"]
+      "recipients": ["pilot", "critic", "tdd"],
+      "triggers": ["phase:plan", "lane:critic", "lane:tdd"]
     },
     {
       "source": "rules/wt-proactive-decision-making.md",

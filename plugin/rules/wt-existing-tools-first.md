@@ -10,7 +10,8 @@ Reuse the existing configuration and lessons.
 
 Tell the user before the design proceeds which tools fit, what each covers,
 what is left to build and your recommendation. Report "none found" too,
-with what was searched.
+with what was searched. Whoever cannot address the user tells the session that
+spawned it, or records it at the top of the plan, and goes on without waiting.
 
 Use or extend an existing tool first. Build from scratch only the uncovered
 part, or when a fixed project constraint rules a tool out; name that constraint

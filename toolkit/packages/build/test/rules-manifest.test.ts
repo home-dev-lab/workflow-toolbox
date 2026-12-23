@@ -358,3 +358,16 @@ function lifecycleWithRules(rules: unknown[], route = 'FULL', options: Record<st
   const text = async (result: Promise<{ content: Array<{ text: string }> }>) => (await result).content[0]!.text
   return { root, transition: (args: Record<string, unknown>) => text(tools.transition.handler(args)), artifact: (args: Record<string, unknown>) => text(tools.write_artifact.handler(args)), run: (args: Record<string, unknown>) => text(tools.run.handler(args)) }
 }
+
+describe('a rule named by a delivered rule', () => {
+  it('is delivered to the same recipient at the same trigger', () => {
+    const rules = loadRules({ shippedRoot: PLUGIN_ROOT })
+    const references = rules.flatMap((entry: { section: string, recipients: string[], triggers: string[] }) =>
+      (entry.section.match(/wt-[a-z-]+\.md/g) ?? []).flatMap((name) =>
+        entry.recipients.flatMap((recipient) => entry.triggers.map((trigger) => ({ name, recipient, trigger })))))
+    expect(references).not.toHaveLength(0)
+    for (const { name, recipient, trigger } of references) {
+      expect(composeRules(rules, { recipient, trigger }), `${name} for ${recipient} at ${trigger}`).toContain(`shipped:rules/${name} ::`)
+    }
+  })
+})

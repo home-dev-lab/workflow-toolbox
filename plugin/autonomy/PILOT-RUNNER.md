@@ -209,7 +209,8 @@ form and Node path APIs for resolution and real-path containment on each host.
 
 Every plan also carries `## Existing tools`: what was searched and a decision for each
 tool found, or "none found" with the search; a plan designing no new mechanism gives
-`N/A: <reason>`. Its presence and truth are checked by the critic, not by the mechanical shape gate.
+`N/A: <reason>`. Its presence and truth are checked by the critic, not by the mechanical shape gate: absence alone is a
+non-blocking concern.
 See `rules/wt-existing-tools-first.md` for tool evidence and reuse decisions.
 
 | Edge | Required evidence |
