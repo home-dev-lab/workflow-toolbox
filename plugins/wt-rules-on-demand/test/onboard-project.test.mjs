@@ -345,6 +345,61 @@ test('revert reports a genuinely broken entry as failed when both copies are gon
   assert.deepEqual(await json(join(f.out, 'applied.json')), applied);
 });
 
+// Two whole rules, proven and ready to apply; the manifest order is alpha, then beta.
+async function twoProvenRules(t) {
+  const f = await fixture(t);
+  await writeFile(join(f.project, '.claude', 'rules', 'nested', 'beta.md'), 'Do the other thing.\n');
+  expectOk(await f.run('propose'));
+  await f.proposal();
+  for (const name of ['decision.json', 'spec.json']) {
+    await writeFile(join(f.out, 'items', 'nested__beta', name), await readFile(join(f.item, name)));
+  }
+  expectOk(await f.run('prove', ['--transcripts', f.transcripts]));
+  return f;
+}
+
+test('apply goes on after a failed row and then records no verdict', async (t) => {
+  const f = await twoProvenRules(t);
+  const verdicts = '.claude/rules-on-demand-verdicts.json';
+  const before = await snapshot(f.project);
+  const migrated = [];
+  const child = async (...args) => {
+    if (args[0] === 'migrate') migrated.push(args[1]);
+    return args[0] === 'migrate' && args[1] === 'nested/alpha.md'
+      ? { status: 1, stdout: '', stderr: 'alpha refused\n' }
+      : engine(args, f);
+  };
+  const result = await f.run('apply', ['--confirm'], { child });
+  assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual(migrated, ['nested/alpha.md', 'nested/beta.md']);
+  assert.deepEqual((await json(join(f.out, 'applied.json'))).map((entry) => entry.rule), ['nested/beta.md']);
+  const after = await snapshot(f.project);
+  assert.equal(after['.claude/rules/nested/alpha.md'], before['.claude/rules/nested/alpha.md']);
+  assert.equal(after[verdicts], before[verdicts]);
+  assert.match(await readFile(join(f.out, 'onboard-report.md'), 'utf8'), /static: apply failed: alpha refused/);
+});
+
+test('revert goes in reverse order and keeps an entry whose child failed', async (t) => {
+  const f = await twoProvenRules(t);
+  const rules = join(f.project, '.claude', 'rules');
+  const before = await snapshot(rules);
+  expectOk(await f.run('apply', ['--confirm']));
+  const applied = await snapshot(rules);
+  const calls = [];
+  const child = async (...args) => {
+    calls.push(args[1]);
+    return args[1] === 'nested/beta.md' ? { status: 1, stdout: '', stderr: 'beta refused\n' } : engine(args, f);
+  };
+  const result = await f.run('revert', [], { child });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /beta refused/);
+  assert.deepEqual(calls, ['nested/beta.md', 'nested/alpha.md']);
+  assert.deepEqual((await json(join(f.out, 'applied.json'))).map((entry) => entry.rule), ['nested/beta.md']);
+  const after = await snapshot(rules);
+  assert.equal(after['nested/alpha.md'], before['nested/alpha.md']);
+  assert.equal(after['nested/beta.md'], applied['nested/beta.md']);
+});
+
 test('--concurrency actually pools prove() children, not sequential', async (t) => {
   return concurrencyCase(t, fixture, expectOk);
 });
