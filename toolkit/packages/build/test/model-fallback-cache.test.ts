@@ -2,7 +2,7 @@ import { privateRuntime, runPrivateCli as spawnSync } from './helpers/private-fs
 // Namespace import: each private root is visibly an mkdtemp directory under os.tmpdir(), registered with the private runtime.
 import * as privateFs from './helpers/private-fs-cli.js'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,7 +19,7 @@ import type * as Files from '../../../../plugin/bin/lib/host/model-fallback-cach
 const home = privateFs.mkdtempSync(join(tmpdir(), 'wt-cache-runtime-'))
 const runtime = privateRuntime(home)
 const load = (name: string) => runtime.load(fileURLToPath(new URL(`../../../../plugin/bin/lib/${name}.mjs`, import.meta.url)))
-const { LOGIC_MODULES, cacheDirectory, cachedTargets, entryPathFor, entryVersion, versionOf } = load('model-fallback-cache') as typeof Cache
+const { LOGIC_MODULES, cacheDirectory, cachedTargets, entryVersion, versionOf } = load('model-fallback-cache') as typeof Cache
 const { analyseTranscript, createModelTracker } = load('model-fallback-core') as typeof Core
 const { scanFile, scanRange } = load('model-fallback-scan') as typeof Scan
 const { entryFs, transcriptIo } = load('host/model-fallback-cache-files') as typeof Files
@@ -42,11 +42,11 @@ function sandbox() {
   const state = join(root, 'cache')
   return { root, state, file: join(root, 'parent.jsonl') }
 }
-// The cache entry lives in the test-owned state directory: resolve it from there, and fail when production puts it elsewhere.
-function entryIn(state: string, file: string) {
-  const name = relative(state, entryPathFor(state, file))
-  if (!name || name.startsWith('..') || isAbsolute(name)) throw new Error(`cache entry outside the state directory: ${name}`)
-  return join(state, name)
+// The one cache entry of a state directory that holds a single parent's.
+function entryIn(state: string) {
+  const names = readdirSync(state)
+  if (names.length !== 1 || !names[0]!.endsWith('.json')) throw new Error(`expected one cache entry, found ${names.join(', ')}`)
+  return join(state, names[0]!)
 }
 // A logic module is a committed repository file: resolve it from the repository root, and fail when it is not one.
 const repository = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -249,7 +249,7 @@ describe('cache validation: each check alone rejects a stale entry', () => {
 
   it('version: an entry written by other logic is a miss, and a malformed snapshot is a miss', () => {
     const box = primed()
-    const entryPath = entryIn(box.state, box.file)
+    const entryPath = entryIn(box.state)
     const entry = JSON.parse(readFileSync(entryPath, 'utf8'))
     writeFileSync(entryPath, JSON.stringify({ ...entry, version: 'other-logic', snapshot: { ...entry.snapshot, fallbacks: [] } }))
     expect(answer(box).fallbacks).toHaveLength(3)
@@ -264,7 +264,7 @@ describe('cache failures fall back to a correct answer', () => {
     const { state, file } = sandbox()
     largeParent(file)
     cachedTargets(file, { stateDir: state })
-    const entryPath = entryIn(state, file)
+    const entryPath = entryIn(state)
     const before = readFileSync(entryPath, 'utf8')
     const size = readFileSync(file).length
     appendFileSync(file, Array.from({ length: 40 }, (_, i) => JSON.stringify(structured(500 + i))).join('\n') + '\n')
@@ -276,18 +276,18 @@ describe('cache failures fall back to a correct answer', () => {
     expect(normal(cachedTargets(file, { stateDir: state }))).toEqual(reference(file))
   })
 
-  it('an unusable cache directory, entry store or restored state still gives the full-scan answer', () => {
+  it('an unusable cache directory, entry store or malformed record still gives the full-scan answer', () => {
     const { root, file } = sandbox()
     largeParent(file)
     writeFileSync(join(root, 'not-a-dir'), '')
     expect(normal(cachedTargets(file, { stateDir: join(root, 'not-a-dir') }))).toEqual(reference(file))
-    const broken = { read() { throw new Error('read') }, writeAtomic() { throw new Error('write') }, remove() { throw new Error('remove') }, prune() { throw new Error('prune') } }
+    const broken = { names() { throw new Error('names') }, read() { throw new Error('read') }, writeAtomic() { throw new Error('write') }, remove() { throw new Error('remove') }, prune() { throw new Error('prune') } }
     expect(normal(cachedTargets(file, { stateDir: root, files: broken }))).toEqual(reference(file))
     cachedTargets(file, { stateDir: join(root, 'ok') })
     appendFileSync(file, '{"type":"assistant","message":{"model":"claude-opus-4-8","content":[null,{"type":"fallback"}]}}\n')
     const stats: Stats[] = []
     expect(normal(cachedTargets(file, { stateDir: join(root, 'ok'), onStats: (s: Stats) => stats.push(s) }))).toEqual(reference(file))
-    expect(stats[0]).toMatchObject({ fallback: true })
+    expect(stats[0]).toMatchObject({ hit: true, written: true })
   })
 
   it('resolves the cache directory from the override, else under the state home', () => {
@@ -323,7 +323,7 @@ describe('hook with the cache', () => {
 })
 
 // Fix round 1. Each case primes an entry, damages it or the read path, and requires the plain full-scan answer.
-const primedEntry = () => { const box = sandbox(); largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { root: box.root, state: box.state, file: box.file, entryPath: entryIn(box.state, box.file) } }
+const primedEntry = () => { const box = sandbox(); largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { root: box.root, state: box.state, file: box.file, entryPath: entryIn(box.state) } }
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 type EntryEdit = (entry: Record<string, unknown>) => void
 const editEntry = (entryPath: string, edit: EntryEdit) => { const entry = JSON.parse(readFileSync(entryPath, 'utf8')); edit(entry); writeFileSync(entryPath, JSON.stringify(entry)) }
@@ -431,7 +431,7 @@ describe('fix round 2: snapshot integrity and bounded entry read', () => {
     const box = sandbox()
     writeFileSync(box.file, `${JSON.stringify(structured(1))}\n`)
     cachedTargets(box.file, { stateDir: box.state })
-    const entryPath = entryIn(box.state, box.file)
+    const entryPath = entryIn(box.state)
     editEntry(entryPath, (entry) => { for (const event of (entry.snapshot as { fallbacks: Record<string, unknown>[] }).fallbacks) delete event.source })
     appendFileSync(box.file, `${JSON.stringify(structured(2))}\n`)
     expect(fullScan(box.file).fallbacks).toHaveLength(2)
@@ -442,7 +442,7 @@ describe('fix round 2: snapshot integrity and bounded entry read', () => {
     expect(normal(cachedTargets(emptied.file, { stateDir: emptied.state }))).toEqual(fullScan(emptied.file))
   })
 
-  it('G2 an entry larger than its measured size is refused after bound + 1 bytes from one descriptor, never parsed', () => {
+  it('G2 an entry larger than its measured size is refused after bound + 1 bytes, never parsed', () => {
     const box = primedEntry()
     const bound = 4 * 1024 * 1024
     writeFileSync(box.entryPath, `${readFileSync(box.entryPath, 'utf8')}${' '.repeat(bound)}`)
@@ -454,8 +454,8 @@ describe('fix round 2: snapshot integrity and bounded entry read', () => {
     try {
       const answer = normal(cachedTargets(box.file, { stateDir: box.state, onStats: (s: Stats) => stats.push(s) }))
       expect(parse.mock.calls.some(([text]) => typeof text === 'string' && text.length > bound)).toBe(false)
-      expect(bytesRead(read)).toBe(bound + 1)
       expect(open).toHaveBeenCalledTimes(1)
+      expect(bytesRead(read)).toBe(bound + 1)
       expect(answer).toEqual(fullScan(box.file))
     } finally { size.mockRestore(); open.mockRestore(); read.mockRestore(); parse.mockRestore() }
     expect(stats[0]).toMatchObject({ hit: false })

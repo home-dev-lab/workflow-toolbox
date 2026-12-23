@@ -1,6 +1,6 @@
 import { hooksSelftest } from './helpers/hooks-selftest-unit.js'
 import * as fs from 'node:fs'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, win32 } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -894,10 +894,7 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
   it('removes every control character from Text children in the captured reproducing snapshot', async () => {
-    const captured = join(REPO_ROOT, '.lane', 'snapshot-with-control-chars.json')
-    const snapshot = existsSync(captured)
-      ? JSON.parse(readFileSync(captured, 'utf8'))
-      : {
+    const snapshot = {
           discovery: 'available',
           rows: [],
           sessions: [{

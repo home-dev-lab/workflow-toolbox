@@ -17,6 +17,49 @@ Each watcher exits immediately after help handling and prints this exact line:
 
 Reading an environment variable is portable across the supported platforms.
 
+## Whose silence is it
+
+`delegated-arc-watch` sends `STALE` and `IDLE-MID-MISSION` to the main session only when nobody
+closer is going to act. The parent comes from the `parentAgentId` in the agent's `.meta.json`.
+
+| The silent agent | What happens |
+|---|---|
+| started by main, no background command of its own still open | main is woken |
+| declared not complete, asleep on its own background command | journaled as `own-command-running`, eligible after two hours from the command's start |
+| started by an agent that took part in a turn within `--stale` minutes, or is asleep in that same way | journaled as `parent-at-work`, eligible after two hours of silence |
+| started by an agent not proven at work, waiting inside an `Agent` call, or missing | main is woken, and the line says so when the parent can be identified |
+| just told something, or its executor lane is at work, while its silence is kept back | journaled as `answer-awaited`, eligible after two hours of silence, however many messages arrive |
+
+Every silence kept back is judged again at each poll. A command counts as open until its notice or a
+stop call appears in the agent's own transcript, and only in the current session process: a command
+started before a restart proves nothing. The oldest open command decides. Its `timeout` is not used,
+since the harness lets a background command run past it. Once eligible, the line names the
+agent, the command and its age. Two hours bounds the hold decision, not delivery: service suppression,
+the per-poll budget, unreadable evidence and suspended polling can delay or prevent a notification.
+
+The parent's activity is read from the dates of its turns, not from the date of its file: the host
+also writes bookkeeping records into the transcript of an agent that does nothing.
+
+A silence is no longer kept back when its line was sent, when the agent works again, when the agent
+declares itself complete, or, for an agent that never declared a mission, when it is recorded as
+stopped or finished. A transcript that disappears is reported as `GONE`. Bookkeeping writes, a service
+outage or an unreadable declaration do not cancel an established open mission. Only silences of the watch's own
+session are kept back; those of other sessions, or without a session id, are sent at once. During a service outage nothing is
+printed: a silence already kept back, or kept back during the outage, is reported afterwards; one that
+would have been sent at once is not. A `WAITING` line is sent once the outage is over.
+
+The list of silences kept back is in memory only. A watch that starts takes back the silences of its own
+session that are within three hours of the newest one, and judges them from its first poll. The three
+hours are counted from the newest silence, not from now, so a session closed for a night is covered. The
+cost is one repeated line for each agent that is silent, not finished and already announced before the
+restart. Older silences are not reported: one that was kept back is lost when the watch was down for
+hours while the session went on. A missing declaration at restart is recoverable when the transcript
+still proves an open background command; without that evidence a clean end_turn can be mistaken for
+a finished mission. This is bounded recovery, not a guarantee that every unfinished agent survives a restart.
+
+An agent waiting on its spawner still gets its `WAITING` line; while its own background command runs
+or its parent is at work, the `IDLE-MID-MISSION` line only follows at the end of that proof.
+
 ## Delegated completion relay
 
 `delegated-arc-watch` observes only its own main session transcript. `WAKE` names a raw

@@ -1,4 +1,3 @@
-import { spawnSync as spawnIntegration } from '../../../test-support/bounded-hook-spawn.mjs'
 import * as fs from 'node:fs'
 // @ts-expect-error isolated JavaScript entry loader
 import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
@@ -7,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error production JavaScript module has no declaration file
 import { pilotCardIds, respawnOf } from '../../../../plugin/bin/lib/pilot-card-ids.mjs'
 // @ts-expect-error production JavaScript module has no declaration file
@@ -45,15 +44,7 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-// A synchronous read of a FIFO never returns, and a test timeout cannot interrupt a synchronous
-// child wait, so the special-file tests bound the hook themselves. A healthy hook returns in well
-// under a second; the bound only turns a hang into a failure.
-const HANG_BOUND_MS = 30_000
 function spawnSync(command: string, args: string[], options: Record<string, unknown> = {}): { status: number | null; stdout: string; stderr: string; error?: Error } {
-  if (command === 'mkfifo' || readdirSync(join(root, 'registry')).some(name => fs.lstatSync(join(root, 'registry', name)).isFIFO())) {
-    // Every consumer supplies utf8; mkfifo has no output on success.
-    return spawnIntegration(command, args, options) as unknown as { status: number | null; stdout: string; stderr: string; error?: Error }
-  }
   expect(command).toBe(process.execPath)
   expect(args[0]).toMatch(/\/wt-(duplicate-pilot-guard-hook|outbound-guard-hook|spawn-registry-scan)\.mjs$/)
   const result = executeEntry(args[0]!, args.slice(1), String(options.input ?? ''))
@@ -123,6 +114,50 @@ function parse(prompt: string, fn = 'pilotCardIds') {
   return fn === 'respawnOf' ? respawnOf(prompt) : pilotCardIds(prompt)
 }
 
+function refusedFiles(paths: string[], regular: boolean) {
+  const opened: string[] = []
+  const blocked = new Set(paths)
+  const record = (file: unknown) => {
+    opened.push(String(file))
+    if (blocked.has(String(file))) throw new Error('forbidden fixture read')
+  }
+  const double = { ...fs,
+    statSync: (file: fs.PathLike) => blocked.has(String(file))
+      ? { isFile: () => regular, mtimeMs: Date.parse(regular ? OLD : NOW) } : fs.statSync(file),
+    readFileSync: new Proxy(fs.readFileSync, { apply(target, receiver, args) {
+      record(args[0]); return Reflect.apply(target, receiver, args)
+    } }),
+    openSync: new Proxy(fs.openSync, { apply(target, receiver, args) {
+      record(args[0]); return Reflect.apply(target, receiver, args)
+    } }),
+  }
+  return { opened, double }
+}
+
+function noticeWithoutOpening(paths: string[], regular: boolean) {
+  const { opened, double } = refusedFiles(paths, regular)
+  const result = runPlugin(HOOK, { input: JSON.stringify(pre()), env, fs: double,
+    realFilesystem: true, cwd: root, now: 1_791_028_800_000 })
+  expect(result.status).toBe(0)
+  expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain(OWNER)
+  for (const path of paths) expect(opened, 'unsafe paths must never be opened').not.toContain(path)
+}
+
+function registryParseCount(size: number) {
+  const records: unknown[] = [spawn()]
+  for (let i = 0; i < size; i++) {
+    const child = `a${i.toString(16).padStart(16, '0')}`
+    records.push(spawn(child, OTHER), { t: 'out', agentId: child, at: NOW })
+    if (i % 4 === 0) records.push({ t: 'ack', name: `unused-${i}`, at: NOW })
+  }
+  registry(records)
+  const parse = vi.spyOn(Date, 'parse')
+  try {
+    expect(notice().additionalContext).toContain(OWNER)
+    return parse.mock.calls.length
+  } finally { parse.mockRestore() }
+}
+
 describe('duplicate pilot spawn guard', () => {
   it('replays the real writer then warns and denies the sequential retry after review', () => {
     const prompt = `You are the pilot for ONE Planka card: ${CARD} — implement the brief.`
@@ -149,6 +184,9 @@ describe('duplicate pilot spawn guard', () => {
     live()
     expect(notice().additionalContext).toContain(`${OWNER}.json`)
   })
+})
+
+describe('duplicate pilot spawn guard: overrides', () => {
   it('ignores mission scopes mentioning a card', () => {
     live({ scope: `mission: coordinate card:${CARD}` })
     silent()
@@ -169,6 +207,9 @@ describe('duplicate pilot spawn guard', () => {
     registry([spawn()])
     expect(notice(pre(`PILOT-CARD: ${CARD}\n\`\`\`text\nRESPAWN-OF: ${OWNER}\n\`\`\``)).additionalContext).toContain(OWNER)
   })
+})
+
+describe('duplicate pilot spawn guard: cards and acknowledgements', () => {
   it('allows a different card', () => { registry([spawn()]); silent(pre(`PILOT-CARD: ${OTHER}`)) })
   it('matches every owned card in a multi-card assignment', () => {
     registry([spawn(OWNER, OTHER)])
@@ -188,6 +229,9 @@ describe('duplicate pilot spawn guard', () => {
   it('applies completed liveness across both sources', () => {
     registry([spawn()]); live({ complete: true }); silent()
   })
+})
+
+describe('duplicate pilot spawn guard: stale ownership', () => {
   it('ignores registry and liveness activity older than the horizon despite fresh mtime', () => {
     registry([spawn(OWNER, CARD, { at: OLD })]); live({ updatedAt: OLD }); silent()
   })
@@ -196,15 +240,12 @@ describe('duplicate pilot spawn guard', () => {
     utimesSync(join(root, 'registry', 'session-demo.jsonl'), new Date(OLD), new Date(OLD))
     silent()
   })
-  it.skipIf(process.platform === 'win32')('never opens registry files older than the horizon', () => {
-    // A FIFO blocks any reader forever: the hook finishes only if it skips the stale file before reading it.
+  it('never opens registry files older than the horizon', () => {
     registry([spawn()])
     const stale = join(root, 'registry', 'stale-session.jsonl')
-    expect(spawnSync('mkfifo', [stale]).status).toBe(0)
-    utimesSync(stale, new Date(OLD), new Date(OLD))
-    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(pre()), encoding: 'utf8', env, timeout: HANG_BOUND_MS })
-    expect(r.error, 'the hook must not block on a stale registry file').toBeUndefined()
-    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain(OWNER)
+    writeFileSync(stale, '')
+    // Report a regular file so readRegular cannot mask a missing age check.
+    noticeWithoutOpening([stale], true)
   })
   it('never reads a registry file last written before the horizon', () => {
     registry([spawn()], 'stale-session')
@@ -214,20 +255,15 @@ describe('duplicate pilot spawn guard', () => {
       `m.pilotOwnershipSnapshot(${JSON.stringify(join(root, 'live'))}, ${JSON.stringify(join(root, 'registry'))}, Date.parse(${JSON.stringify(NOW)}) - 12 * 3600_000).registries.map(r => r.file)`)
     expect(files).toEqual([join(root, 'registry', 'session-demo.jsonl')])
   })
+})
+
+describe('duplicate pilot spawn guard: scan work and callers', () => {
   it('scans a large live registry in linear time', () => {
-    // 40k ELIGIBLE pilot spawns (another card) + 40k activity records: a per-spawn rescan of the
-    // file costs ~3e9 steps (measured 10 s on a loaded machine); one indexing pass stays well under a second.
-    const records: unknown[] = [spawn()]
-    for (let i = 0; i < 40_000; i++) {
-      const child = `a${i.toString(16).padStart(16, '0')}`
-      records.push(spawn(child, OTHER), { t: 'out', agentId: child, at: NOW })
-    }
-    registry(records)
-    const started = Date.now()
-    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(pre()), encoding: 'utf8', env, timeout: 30_000 })
-    expect(r.error, 'the hook must finish').toBeUndefined()
-    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain(OWNER)
-    expect(Date.now() - started, 'registry scan must not rescan the file per spawn').toBeLessThan(5_000)
+    const small = registryParseCount(200)
+    const large = registryParseCount(400)
+    expect(small).toBeGreaterThan(0)
+    expect(large).toBeGreaterThan(0)
+    expect(large, 'registry scan must not rescan the file per spawn').toBeLessThanOrEqual(2.1 * small)
   })
   it('does not exclude an owning pilot caller', () => {
     live(); expect(notice(pre(undefined, { agent_id: OWNER })).additionalContext).toContain(OWNER)
@@ -235,6 +271,9 @@ describe('duplicate pilot spawn guard', () => {
   it('prints warnings for a subagent spawner', () => {
     registry([spawn()]); expect(notice(pre(undefined, { agent_id: 'orchestrator-demo' })).additionalContext).toContain(OWNER)
   })
+})
+
+describe('duplicate pilot spawn guard: spawn classification', () => {
   it.each(['pilot', 'workflow-toolbox:pilot', 'workflow-toolbox:pilot-lean'])('guards Task and pilot type %s', subagent_type => {
     registry([spawn()])
     expect(notice(pre(undefined, { tool_name: 'Task', tool_input: { subagent_type, prompt: `PILOT-CARD: ${CARD}` } })).additionalContext).toContain(OWNER)
@@ -254,6 +293,9 @@ describe('duplicate pilot spawn guard', () => {
     const text = notice().additionalContext
     expect(text).toContain(OWNER); expect(text).toContain(SECOND)
   })
+})
+
+describe('duplicate pilot spawn guard: failure and probation', () => {
   it('passes garbage stdin and internal failures with empty stdout', () => {
     expect(run(HOOK, '{garbage')).toMatchObject({ code: 0, stdout: '' })
     registry([spawn()])
@@ -279,6 +321,9 @@ describe('duplicate pilot spawn guard', () => {
     expect(warning.additionalContext).toContain('probation halted')
     expect(warning.permissionDecision, 'a false review must keep the guard warn-only').toBeUndefined()
   })
+})
+
+describe('duplicate pilot spawn guard: incomplete evidence and special files', () => {
   it('never promotes when part of the probation journal cannot be read', () => {
     registry([spawn()]); seedReviews(20, 'real', 1)
     // The false-reviewed firing (index 20) moves to its own week file and is truncated there, so
@@ -295,15 +340,15 @@ describe('duplicate pilot spawn guard', () => {
     registry([spawn()]); seedReviews(20)
     silent(pre(undefined, { tool_input: { subagent_type: 'pilot', prompt: `PILOT-CARD: ${CARD}`, resume: OWNER } }))
   })
-  it.skipIf(process.platform === 'win32')('never blocks on a fresh FIFO in the registry, liveness or journal', () => {
+  it('never blocks on a fresh FIFO in the registry, liveness or journal', () => {
     registry([spawn()])
-    for (const file of ['registry/stuck.jsonl', 'live/stuck.json', 'journal/2026-W41.ndjson']) {
-      expect(spawnSync('mkfifo', [join(root, file)]).status).toBe(0)
-    }
-    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(pre()), encoding: 'utf8', env, timeout: HANG_BOUND_MS })
-    expect(r.error, 'the hook must not block on a special file').toBeUndefined()
-    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain(OWNER)
+    const paths = ['registry/stuck.jsonl', 'live/stuck.json', 'journal/2026-W41.ndjson'].map(file => join(root, file))
+    for (const path of paths) writeFileSync(path, '')
+    noticeWithoutOpening(paths, false)
   })
+})
+
+describe('duplicate pilot spawn guard: named acknowledgements and review origins', () => {
   it('applies a same-session NAMED ack to the liveness of the acked raw id too', () => {
     registry([spawn(OWNER, CARD, { childName: 'pilot-demo', at: '2026-10-03T11:00:00Z' }), { t: 'ack', name: 'pilot-demo', at: NOW }])
     live(); silent()
@@ -328,6 +373,9 @@ describe('duplicate pilot spawn guard', () => {
     rmSync(join(root, 'journal', 'wt-duplicate-pilot-guard-reviews.ndjson'))
     expect(notice().additionalContext).toContain('0/20 reviewed true')
   })
+})
+
+describe('duplicate pilot spawn guard: review persistence', () => {
   it('reports a failed review append instead of acknowledging an unpersisted verdict', () => {
     const events = seedReviews(1)
     const reviews = join(root, 'journal', 'wt-duplicate-pilot-guard-reviews.ndjson')
@@ -355,6 +403,9 @@ describe('duplicate pilot spawn guard', () => {
     expect(listed.code).toBe(0)
     expect(listed.stdout.split('\n').map(l => JSON.parse(l)).filter(event => event.fid === fid)).toHaveLength(1)
   })
+})
+
+describe('duplicate pilot spawn guard: review eligibility and acknowledgement scope', () => {
   it('never counts pending, unrelated, or override events and rejects unknown review ids', () => {
     registry([spawn()])
     const events = seedReviews(20)
@@ -377,6 +428,9 @@ describe('duplicate pilot spawn guard', () => {
     registry([spawn(OWNER, CARD, { at: OLD }), { t: 'stop', agentId: OWNER, at: NOW }])
     expect(notice().additionalContext).toContain(OWNER)
   })
+})
+
+describe('duplicate pilot spawn guard: horizon and evidence', () => {
   it.each(['NaN', '0', '-1', 'Infinity', '1e308'])('defaults an invalid horizon %s to twelve hours', horizon => {
     env.WT_DUPLICATE_PILOT_HORIZON_H = horizon
     live({ updatedAt: '2026-10-03T11:00:00Z' })
@@ -397,6 +451,9 @@ describe('duplicate pilot spawn guard', () => {
     expect(event.evidence.owner).not.toBe(OWNER)
     expect(event.cwd).toBe(root)
   })
+})
+
+describe('duplicate pilot spawn guard: ownership sources', () => {
   it('requires both unresolved name and raw-id owners and retains both source references', () => {
     registry([spawn()]); live({ agentId: 'named-pilot', agentIdSource: 'name' }, 'named-pilot')
     const text = notice(pre(`PILOT-CARD: ${CARD}\nRESPAWN-OF: ${OWNER}`)).additionalContext

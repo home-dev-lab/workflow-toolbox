@@ -7,6 +7,32 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The model-fallback hook no longer rereads the whole session transcript at every agent stop. The
+  stored progress of a long session outgrew its size limit and was dropped each time, so a session
+  of several gigabytes cost minutes of processor time per stop and the hook was cut off before it
+  could warn. One call now reads for at most 12 seconds, saves how far it got, and the next one
+  continues from there; once caught up, a call reads only the new lines. A very long line is no
+  longer copied once per chunk. While a very large session is still being read for the first time,
+  agents that start or stop are not checked: nothing is shown, and each one adds a `time-limit`
+  line to the guard journal.
+- The model-fallback hook no longer loses its stored progress to one malformed transcript record.
+- The delegated-arc watch no longer wakes the main session for a silence that somebody closer will
+  handle. An agent declared not complete and asleep on its own background command, and a sub-agent
+  whose parent recently took part in a turn or is asleep in that way, go to the skip journal
+  (`own-command-running`, `parent-at-work`) and are judged again at every poll. Neither is kept back
+  for more than two hours; the line sent for a command without news of its end names the agent, the
+  command and its age. Without a proof the line is sent at once, and says which parent is not proven at
+  work when there is one. A service outage or a liveness record that cannot be read for a moment does
+  not lose a silence kept back. A watch that starts judges again its session's silences of the last
+  three hours of activity; the line of an agent that has not finished can appear once more after a
+  restart, and an older silence is not reported.
+  After a restart, an agent whose declaration is missing is still followed when its transcript shows a
+  command still open, and a silent transcript that becomes visible late is treated as part of the start.
+  The two hours limit how long a line is held back, not when it is delivered.
+- A `WAITING-ON-SPAWNER` line refused by the limit of 20 lines per poll, or by a service outage, is
+  sent at a later poll instead of being lost.
+- A silence line refused by the watch's own limit of 20 lines per poll is sent at a later poll
+  instead of being lost.
 - The process-listing guard always detects BSD environment output and rejects full-command
   formats when another selector widens a one-PID query. Combined `-fp` queries for one literal
   PID and default-format `ps -p $$` queries stay silent; bare process-word mentions are
@@ -21,6 +47,9 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   and the failure prints the usual "not inside a git work tree" remedy.
 
 ### Added
+
+- Ship an existing-tools-first rule for planning and plan critics, an `## Existing tools`
+  plan section, and a critic truth check without adding a mechanical plan-shape refusal.
 
 - Lane suite-lock brokers support an optional external light admitter with a
   versioned stdin/stdout protocol, bounded resource holds and per-broker journals;

@@ -13,8 +13,9 @@ function metadataReply(argv) {
   return { status: 0, stdout: responses.get(key), stderr: '' }
 }
 
-export function launcherGateUnit(args, { env = { WT_LAUNCHER_AGENT: 'fixture', CLAUDE_CODE_SESSION_ID: 'session' }, status = 0, source, repository = false } = {}) {
+export function launcherGateUnit(args, { env = { WT_LAUNCHER_AGENT: 'fixture', CLAUDE_CODE_SESSION_ID: 'session' }, status = 0, source, repository = false, routing, prepareFiles = () => {} } = {}) {
   const files = memoryFiles(), completed = [], calls = []
+  prepareFiles(files)
   const runtimeEnv = { ...env }
   const result = inProcessCli(new URL('../../../../../plugin/bin/wt-run-gate.mjs', import.meta.url), {
     args, source, env: runtimeEnv, modules: {
@@ -33,7 +34,7 @@ export function launcherGateUnit(args, { env = { WT_LAUNCHER_AGENT: 'fixture', C
         return { status, stdout: 'STATE=fixture\nCHILD_ID=none\n', stderr: '' }
       } },
       './lib/cli-help.mjs': { handleHelpFlag() {} },
-      './lib/launcher-routing.mjs': { publishLauncherCompletion(completion, captured) { completed.push({ completion, env: captured }) } },
+      './lib/launcher-routing.mjs': routing ?? { publishLauncherCompletion(completion, captured) { completed.push({ completion, env: captured }) } },
       './lib/gate-evidence.mjs': {},
     }, globals: { Date: class extends Date { static now() { return 1000 } } },
   })

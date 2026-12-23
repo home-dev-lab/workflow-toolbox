@@ -30,7 +30,7 @@ function evict({ storePath, quality, name, sessionId, key }) {
   const session = store.sessions[sessionId];
   const context = session.contexts[key];
   delete session.contexts[key];
-  writeFileSync(join(quality, name), JSON.stringify({ format: 2, key: 'sessions', archivedAt: new Date().toISOString(),
+  writeFileSync(join(quality, name), JSON.stringify({ format: 2, key: 'sessions', archivedAt: '2026-10-01T10:01:00.000Z',
     value: [{ sessionId, first: session.first, last: session.last, key, context }] }));
   writeFileSync(storePath, JSON.stringify(store));
 }

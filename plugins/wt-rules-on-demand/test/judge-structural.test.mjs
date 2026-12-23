@@ -1,16 +1,28 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, symlink, readdir, rm, rename, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { runScript } from './script-run.mjs';
 import { extractCases } from '../scripts/judge-extract.mjs';
-import { judgeCases, scoreCases } from '../scripts/judge-cases.mjs';
+import { judgeCases as runJudgeCases, scoreCases } from '../scripts/judge-cases.mjs';
 import { RULE_CAP } from '../hooks/evidence.js';
 import { openNewJudgeFile } from '../scripts/judge-output.mjs';
 import { gitDouble, committedRule } from './git-double.mjs';
 import { judgeCli } from './judge-cli.mjs';
+
+beforeEach((t) => {
+  // The hook also runs for subtests, which already have their parent's clock.
+  if (t.fullName !== t.name) return;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 9, 1) });
+  t.mock.method(performance, 'now', () => 0);
+});
+const judgeCases = (options) => runJudgeCases({ rollbackConfigDir: dirname(options.casesFile), ...options });
+const rollback = new URL('../scripts/rollback-check.mjs', import.meta.url);
+const runRollback = (root, args) => runScript(rollback, args, {
+  cwd: root, env: { HOME: root, CLAUDE_CONFIG_DIR: join(root, 'config') },
+  now: () => new Date(Date.UTC(2026, 9, 1)),
+});
 
 const source = (kind = 'tool', name = 'Agent') => {
   const head = kind === 'tool' ? `tool: '^${name}$'\n      unconditional: true` : "regex: 'checkpoint'";
@@ -94,9 +106,8 @@ test('judge and extract create exclusive output files, preserving rollback input
   await writeFile(f.casesFile, JSON.stringify({ caseId: 'a', rule: 'r.md', ruleText: 'Do it.', excerpt: '', facts: {}, governedActs: 0 }) + '\n');
   const projectRules = join(f.root, '.claude', 'rules-on-demand'); await mkdir(projectRules, { recursive: true });
   await writeFile(join(projectRules, 'r.md'), source());
-  const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
-  const decide = (mechanical) => spawnSync(process.execPath, [rollback, '--project', f.root, '--store', store, '--verdicts', archive, '--dry-run', '--json', ...(mechanical ? ['--mechanical-only'] : [])], { encoding: 'utf8' });
-  const before = [decide(false), decide(true)].map((r) => { assert.equal(r.status, 0, r.stderr); return r.stdout; });
+  const decide = (mechanical) => runRollback(f.root, ['--project', f.root, '--store', store, '--verdicts', archive, '--dry-run', '--json', ...(mechanical ? ['--mechanical-only'] : [])]);
+  const before = [await decide(false), await decide(true)].map((r) => { assert.equal(r.status, 0, r.stderr); return r.stdout; });
   await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out: store }), /directory|output|judge/i);
   await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out: archive }), /directory|output|judge/i);
   await symlink(store, f.out);
@@ -107,7 +118,9 @@ test('judge and extract create exclusive output files, preserving rollback input
   assert.equal((await readRows(run.path)).length, 1);
   assert.equal(await readFile(store, 'utf8'), '{"caseId":"old","promptHash":"old","compliance-verdicts-jsonl":""}');
   assert.equal(await readFile(archive, 'utf8'), '{"rule":"r.md"}\n');
-  assert.deepEqual([decide(false).stdout, decide(true).stdout], before);
+  const after = [await decide(false), await decide(true)];
+  for (const run of after) assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(after.map((run) => run.stdout), before);
   const second = await judgeCases({ casesFile: f.casesFile, out: f.out, previous: run.path });
   assert.equal(second.skipped, 1);
   assert.notEqual(second.path, run.path);
@@ -278,15 +291,14 @@ test('judge and extract refuse every rollback store and archive output namespace
   const archiveBytes = '{"rule":"r.md","verdict":"followed"}\n';
   await writeFile(existingArchive, archiveBytes);
   await writeFile(f.casesFile, JSON.stringify({ caseId: 'a', rule: 'r.md', governedActs: 0 }) + '\n');
-  const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
-  const check = () => spawnSync(process.execPath, [rollback, '--config-dir', f.root, '--user', '--project', f.root, '--dry-run', '--json'], { encoding: 'utf8' });
+  const check = () => runRollback(f.root, ['--config-dir', f.root, '--user', '--project', f.root, '--dry-run', '--json']);
   const userRules = join(f.root, 'rules-on-demand'); await mkdir(userRules); await writeFile(join(userRules, 'r.md'), source());
-  const before = check(); assert.equal(before.status, 0, before.stderr);
+  const before = await check(); assert.equal(before.status, 0, before.stderr);
   for (const out of [storeDir, join(storeDir, 'wt-rules-on-demand_new.json'), join(storeDir, 'nested', 'other'), archiveDir, archive, existingArchive, join(archiveDir, 'nested', 'other')]) {
     await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: f.root }), /rollback input/i, out);
     await assert.rejects(() => judgeCli(t, ['extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--config-dir', f.root, '--out', out]), /rollback input/i, out);
     if (out !== storeDir && out !== archiveDir && out !== existingArchive) await assert.rejects(() => stat(out), { code: 'ENOENT' });
-    const after = check(); assert.equal(after.status, 0, after.stderr);
+    const after = await check(); assert.equal(after.status, 0, after.stderr);
     assert.equal(after.stdout, before.stdout);
     assert.equal(await readFile(store, 'utf8'), bytes);
     assert.equal(await readFile(existingArchive, 'utf8'), archiveBytes);
@@ -308,14 +320,13 @@ test('another config rollback store and archive cannot be judge or extract outpu
   await writeFile(store, storeBytes); await writeFile(archive, archiveBytes);
   const userRules = join(other, 'rules-on-demand'); await mkdir(userRules); await writeFile(join(userRules, 'r.md'), source());
   await writeFile(f.casesFile, JSON.stringify({ caseId: 'a', rule: 'r.md', governedActs: 0 }) + '\n');
-  const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
-  const check = () => spawnSync(process.execPath, [rollback, '--config-dir', other, '--user', '--project', f.root, '--dry-run', '--json'], { encoding: 'utf8' });
-  const before = check(); assert.equal(before.status, 0, before.stderr);
+  const check = () => runRollback(f.root, ['--config-dir', other, '--user', '--project', f.root, '--dry-run', '--json']);
+  const before = await check(); assert.equal(before.status, 0, before.stderr);
   for (const out of [join(storeDir, 'plain'), join(storeDir, 'wt-rules-on-demand_new.json'), join(archiveDir, 'plain'), join(archiveDir, 'compliance-verdicts-archive-3-4.jsonl')]) {
     await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: selected }), /rollback input/i, out);
     await assert.rejects(() => judgeCli(t, ['extract', '--transcript', f.transcript, '--rules-dir', f.rules, '--config-dir', selected, '--out', out]), /rollback input/i, out);
     await assert.rejects(() => stat(out), { code: 'ENOENT' });
-    const after = check(); assert.equal(after.status, 0, after.stderr);
+    const after = await check(); assert.equal(after.status, 0, after.stderr);
     assert.equal(after.stdout, before.stdout);
     assert.equal(await readFile(store, 'utf8'), storeBytes);
     assert.equal(await readFile(archive, 'utf8'), archiveBytes);

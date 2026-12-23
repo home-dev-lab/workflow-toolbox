@@ -19,6 +19,7 @@ Severity policy:
 - Check the repository's mandatory gates and the plan's proof for each one.
 
 Plan-stage checklist (mandatory sections; judge whether each answer is true):
+- \`## Existing tools\`: judge what was searched and the decision for each tool found ("none found" with what was searched is valid; a plan designing no new mechanism supplies a reasoned \`N/A: <reason>\`). A missing section alone is \`[non-blocking]\`. It is \`[blocking][unverifiable]\` only when the plan designs a new mechanism and shows no search, or states something false (a false \`N/A\` included), under the anchor rules above, using \`[anchor: none]\` when no criterion or task fits.
 - \`## ${PLAN_SHAPE.qualityHeading}\` / \`${PLAN_SHAPE.qualityLabels[0]}:\`: check each changed artefact against each applicable repository quality rule.
 - \`## ${PLAN_SHAPE.qualityHeading}\` / \`${PLAN_SHAPE.qualityLabels[1]}:\`: check approved seams and the census/ratchet checks.
 - \`## ${PLAN_SHAPE.gatesHeading}\`: check every repository-required validation with exit-code acceptance.

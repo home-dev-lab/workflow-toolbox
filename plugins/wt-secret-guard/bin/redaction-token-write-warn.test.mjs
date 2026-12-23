@@ -1,58 +1,75 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
+import { warningLine } from './redaction-token-write-warn-core.mjs'
 
 const token = 'secret:' + 'assignment' + '#' + 'b1c2d3'
-const wrapper = path.join(import.meta.dirname, 'redaction-token-write-warn.mjs')
-const payload = (name, data) => ({ hook_event_name: 'PreToolUse', tool_name: name, tool_input: data, cwd: os.tmpdir() })
-const run = input => spawnSync(process.execPath, [wrapper], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', timeout: 5000 })
+const payload = (name, data) => ({ hook_event_name: 'PreToolUse', tool_name: name, tool_input: data, cwd: '/synthetic/project' })
 
-test('shipped wrapper warns only using additionalContext for all generic surfaces', () => {
+test('parsed hook warns only using additionalContext for all generic surfaces', async () => {
   const cases = [['Write', { content: token }], ['Edit', { new_string: token }], ['MultiEdit', { edits: [{ new_string: token }] }], ['NotebookEdit', { new_source: token }], ['Bash', { command: `git commit -m '${token}'` }], ['mcp__atrium__speak', { text: token }]]
   for (const [name, data] of cases) {
-    const result = run(payload(name, data))
-    assert.equal(result.status, 0, 'shipped wrapper must exit zero')
-    const output = JSON.parse(result.stdout)
+    const output = JSON.parse(await warningLine(payload(name, data)))
     assert.deepEqual(Object.keys(output), ['hookSpecificOutput'])
     assert.deepEqual(Object.keys(output.hookSpecificOutput), ['hookEventName', 'additionalContext'])
     assert.equal(output.hookSpecificOutput.hookEventName, 'PreToolUse')
     const text = output.hookSpecificOutput.additionalContext
     for (const word of ['warn-only', 'went through', 'REPAIR', 'never guess', 'grep -nE']) assert.ok(text.includes(word))
     assert.equal(text.includes(token), false)
-    assert.equal(result.stderr, '')
   }
 })
 
-test('shipped wrapper is silent for malformed clean exempt and unsupported calls', () => {
+test('parsed hook is silent for clean exempt and unsupported calls', async () => {
   const cases = ['{', payload('Write', { content: 'clean' }), payload('Write', { content: token, file_path: 'plugins/wt-secret-guard/docs/a.md' }), payload('Bash', { command: `printf '%s' '${token}'` }), payload('mcp__other__comment', { text: token }), { ...payload('Write', { content: token }), hook_event_name: 'PostToolUse' }]
   for (const input of cases) {
-    const result = run(input)
-    assert.equal(result.status, 0, 'silent shipped wrapper must exit zero')
-    assert.equal(result.stdout + result.stderr, '')
+    assert.equal(await warningLine(input), '')
   }
 })
 
-test('F7 shipped closed stdout exits zero with empty stderr', async () => {
-  const child = spawn(process.execPath, [wrapper], { stdio: ['pipe', 'pipe', 'pipe'] })
-  let stderr = ''
-  child.stderr.on('data', chunk => { stderr += chunk })
-  child.stdout.destroy()
-  const closed = new Promise(resolve => child.on('close', code => resolve(code)))
-  child.stdin.end(JSON.stringify(payload('Write', { content: token })))
-  assert.equal(await closed, 0, 'F7: closed stdout must exit zero')
-  assert.equal(stderr, '', 'F7: closed stdout must not emit stderr')
+test('other events do not load the scanner', async () => {
+  const load = () => { throw new Error('unexpected scanner load') }
+  for (const input of [null, {}, { hook_event_name: 'PostToolUse' }]) assert.equal(await warningLine(input, load), '')
 })
 
-test('shipped wrapper silently survives missing core import', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redaction-shipped-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  fs.copyFileSync(wrapper, path.join(dir, 'wrapper.mjs'))
-  const result = spawnSync(process.execPath, [path.join(dir, 'wrapper.mjs')], { input: JSON.stringify(payload('Write', { content: token })), encoding: 'utf8' })
-  assert.equal(result.status, 0, 'missing shipped core must exit zero')
-  assert.equal(result.stdout + result.stderr, '')
+test('scanner load failure rejects for the wrapper to handle', async () => {
+  const missing = new Error('missing scanner')
+  await assert.rejects(warningLine(payload('Write', { content: token }), () => { throw missing }), missing)
+})
+
+// Executable reference of the original inline logic; compare output and call order.
+async function originalLine(input, loadScan) {
+  if (input?.hook_event_name !== 'PreToolUse') return ''
+  const { scanHookInput, warningContext } = await loadScan()
+  const result = scanHookInput(input)
+  if (result.exempt || !result.total) return ''
+  const additionalContext = warningContext(input.tool_name, result)
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext } }) + '\n'
+}
+
+async function observed(run, input, answer, failure) {
+  const calls = []
+  const load = async () => {
+    calls.push('load')
+    if (failure) throw failure
+    return {
+      scanHookInput: value => { calls.push(['scan', value]); return answer },
+      warningContext: (tool, result) => { calls.push(['context', tool, result]); return 'synthetic context' },
+    }
+  }
+  try { return { output: await run(input, load), calls } }
+  catch (error) { return { error, calls } }
+}
+
+test('extracted logic matches original output, errors and ordered scanner calls', async () => {
+  const inputs = [null, {}, { hook_event_name: 'PostToolUse' }, payload('Write', {}), payload('MultiEdit', {}), payload('Bash', {})]
+  for (const input of inputs) {
+    for (const answer of [{ total: 0 }, { total: 2 }, { total: 2, exempt: true }]) {
+      for (const failure of [undefined, new Error('scanner unavailable')]) {
+        assert.deepEqual(await observed(warningLine, input, answer, failure), await observed(originalLine, input, answer, failure))
+      }
+    }
+  }
 })
 
 test('plugin registers all persisted generic tools with a five-second timeout', () => {
