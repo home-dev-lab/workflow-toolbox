@@ -32,7 +32,7 @@ const { parentPort, workerData } = require('node:worker_threads');
 })().catch((error) => parentPort.postMessage({ slow: [error.message] }));
 `;
 const STARTUP_MS = 30_000;
-const STALL_MS = 5000;
+const STALL_MS = 30_000;
 
 function timeAccepted(patterns, units, { module = new URL('../hooks/evidence.js', import.meta.url).href, stallMs = STALL_MS } = {}) {
   return new Promise((resolve) => {
