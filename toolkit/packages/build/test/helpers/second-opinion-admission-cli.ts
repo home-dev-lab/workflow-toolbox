@@ -6,7 +6,7 @@ import { moduleSandbox } from './module-sandbox.js'
 
 export type CliOptions = Record<string, unknown> & { repo: string; request: string; out: string; snapshot?: { signal: AbortSignal; writable: string } }
 type Settings = {
-  args?: string[]; env?: Record<string, string>; platform?: string; filesystem?: object
+  args?: string[]; env?: Record<string, string>; platform?: string; filesystem?: object | undefined
   admission?: (options: CliOptions, env: Record<string, string>, config: unknown) => Promise<string | null>
   snapshot?: (options: CliOptions, run: (options: CliOptions) => Promise<number>) => Promise<number>
 }
