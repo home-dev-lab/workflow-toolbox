@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { effectiveModel } from './pilot-model-config.mjs'
-import { readText, readLines, entries } from './host/model-fallback-files.mjs'
+import { readText, entries } from './host/model-fallback-files.mjs'
 import { scanFile } from './model-fallback-scan.mjs'
 import { trackerState, snapshotTrackerState } from './model-fallback-state.mjs'
 
@@ -41,7 +41,7 @@ function recordNotice(state, record, time, position) {
 }
 
 // Both descriptions of a fallback: the structured system record and the assistant content item.
-const fallbackItem = (message) => message?.content?.find?.((entry) => entry.type === 'fallback')
+const fallbackItem = (message) => Array.isArray(message?.content) ? message.content.find((entry) => entry?.type === 'fallback') : undefined
 const itemEnds = (item) => [item.from?.model, item.to?.model]
 
 function transition(record, message) {
@@ -104,8 +104,7 @@ export function createModelTracker(requested = null, env = process.env, snapshot
   return {
     observe,
     result: () => trackerResult(state, requested, env, unreadable),
-    snapshot: () => snapshotTrackerState(state),
-    restored: Boolean(snapshot),
+    snapshot: (limits) => snapshotTrackerState(state, limits),
     markUnknown() { unreadable = true },
   }
 }
@@ -113,16 +112,42 @@ export function createModelTracker(requested = null, env = process.env, snapshot
 // The one matching rule for targets-only reads: a line can describe a fallback only if it contains this.
 export const TARGET_NEEDLE = 'fallback'
 
-const observeLine = (tracker) => (line) => {
+// The two record types observeRecord() reads. Any other line changes nothing in the tracker, so it is
+// refused on its raw bytes: decoding and parsing are what a large transcript costs. JSON can also spell a
+// letter of the key or the value as \u and four digits, so a line that holds any such escape is parsed.
+const TYPE_KEY = Buffer.from('"type"')
+// Keyed by the first letter of the value, so most values are ruled out by one byte.
+const READ_TYPES = new Map(['"assistant"', '"system"'].map((value) => [value.charCodeAt(1), Buffer.from(value)]))
+const ESCAPE = Buffer.from('\\u')
+const COLON = 58
+const isSpace = (byte) => byte === 32 || byte === 9 || byte === 13
+const afterSpaces = (bytes, at) => { while (isSpace(bytes[at])) at++; return at }
+
+function namesReadType(bytes, afterKey) {
+  const colon = afterSpaces(bytes, afterKey)
+  if (bytes[colon] !== COLON) return false
+  const value = afterSpaces(bytes, colon + 1)
+  const type = READ_TYPES.get(bytes[value + 1])
+  return type !== undefined && bytes.subarray(value, value + type.length).equals(type)
+}
+
+export function mayHoldReadRecord(bytes) {
+  if (bytes.indexOf(ESCAPE) >= 0) return true
+  for (let at = bytes.indexOf(TYPE_KEY); at >= 0; at = bytes.indexOf(TYPE_KEY, at + TYPE_KEY.length)) if (namesReadType(bytes, at + TYPE_KEY.length)) return true
+  return false
+}
+
+export const observeLine = (tracker) => (line) => {
   try { tracker.observe(JSON.parse(line)) } catch { /* corrupt lines do not mask good observations */ }
 }
 
-export function analyseTranscript(file, { requested = null, env = process.env, targetsOnly = false, chunkSize, io } = {}) {
+// expired() is asked before each chunk. onEnd receives true when the transcript was read to its end, false
+// when expired() stopped it; it is not called when a read fails.
+export function analyseTranscript(file, { requested = null, env = process.env, targetsOnly = false, chunkSize, io, expired, onEnd } = {}) {
   const tracker = createModelTracker(requested, env)
-  const onLine = observeLine(tracker)
   try {
-    if (targetsOnly) scanFile(file, TARGET_NEEDLE, { io, chunkSize, onLine })
-    else for (const line of readLines(file, chunkSize)) if (line.trim()) onLine(line)
+    const complete = scanFile(file, targetsOnly ? TARGET_NEEDLE : null, { io, chunkSize, expired, accept: mayHoldReadRecord, onLine: observeLine(tracker) })
+    onEnd?.(complete)
   } catch { tracker.markUnknown() }
   return tracker.result()
 }
@@ -135,33 +160,61 @@ export function requestedFromMeta(transcript) {
   } catch { return null }
 }
 
+const UNKNOWN_TIME = 'unknown time'
+const notLater = (event, run) => run.time === UNKNOWN_TIME || event.time === UNKNOWN_TIME || run.time >= event.time
+
+// Whether a fallback from this model can explain the request: none was made, or an alias of its family that no setting remaps.
+function explains(event, requested, env) {
+  if (!requested) return true
+  return aliases.has(requested) && family(event.from) === requested && !effectiveModel(requested, { env }).remappedBy
+}
+
+// The warning for a run served by a model the session had fallen back to, or null.
+function targetWarning(result, run, fallbacks) {
+  const requested = request(result.requested)
+  const target = fallbacks.find((event) => !result.fallbacks.includes(event) && normalize(event.to) === run.model && notLater(event, run) && explains(event, requested, result.env))
+  if (!target) return null
+  return requested ? `requested ${requested} served ${run.model} is session fallback target from ${target.from}` : `no model requested; served ${run.model}, the session's fallback target after ${target.time} — verify it was not pinned deliberately`
+}
+
+const warningLine = (name, time, text) => `WARN model-fallback: ${name} ${text} at ${time}`
+
+// Each part below gives [time, text] pairs, in the order they are said.
+function initialChange({ initialModel, runs, fallbacks }) {
+  const first = runs[0]
+  return initialModel && first && initialModel !== first.model && !fallbacks.length ? [[first.time, `model changed ${initialModel} -> ${first.model}`]] : []
+}
+
+const describesChange = (event, before, after) => event.from === before.model && event.to === after.model && (event.position ?? 0) >= (before.position ?? 0)
+
+// The changes of model between two runs that no fallback record describes.
+function unexplainedChanges({ runs, fallbacks, refusals }) {
+  const used = new Set()
+  const cause = refusals.length ? 'classifier-associated ' : ''
+  return runs.slice(1).flatMap((run, i) => {
+    const match = fallbacks.find((event) => !used.has(event) && describesChange(event, runs[i], run))
+    if (match) used.add(match)
+    return match ? [] : [[run.time, `${cause}model changed ${runs[i].model} -> ${run.model}`]]
+  })
+}
+
+function runNotices(result, run, fallbacks) {
+  const requested = request(result.requested)
+  const other = requested && !same(requested, run.model, result.env) ? [[run.time, `requested ${requested} served ${run.model}`]] : []
+  const target = targetWarning(result, run, fallbacks)
+  return target ? [...other, [run.time, target]] : other
+}
+
+const fallbackNotice = ({ time, from, to, category }) => [time, `fallback model changed ${from} -> ${to}${category ? ` category=${category}` : ''}`]
+const refusalNotice = (stop) => [stop.time, `${stop.notice ? 'classifier notice' : 'refusal'} model=${stop.model ?? 'unknown'}`]
+
 export function modelWarnings(result, { name = 'session', fallbacks = result.fallbacks } = {}) {
   if (result.unknown) return []
-  const warnings = []
-  const usedFallbacks = new Set()
-  const add = (time, text) => warnings.push(`WARN model-fallback: ${name} ${text} at ${time}`)
-  if (result.initialModel && result.runs[0] && result.initialModel !== result.runs[0].model && !result.fallbacks.length)
-    add(result.runs[0].time, `model changed ${result.initialModel} -> ${result.runs[0].model}`)
-  for (let i = 1; i < result.runs.length; i++) {
-    const match = result.fallbacks.find((event) => event.from === result.runs[i - 1].model && event.to === result.runs[i].model && !usedFallbacks.has(event) && (event.position ?? 0) >= (result.runs[i - 1].position ?? 0))
-    if (match) usedFallbacks.add(match)
-    else
-      add(result.runs[i].time, `${result.refusals.length ? 'classifier-associated ' : ''}model changed ${result.runs[i - 1].model} -> ${result.runs[i].model}`)
-  }
-  for (const run of result.runs) {
-    const requested = request(result.requested)
-    if (requested && !same(requested, run.model, result.env)) add(run.time, `requested ${requested} served ${run.model}`)
-    const remapped = requested ? effectiveModel(requested, { env: result.env }) : null
-    const target = fallbacks.find((event) => !result.fallbacks.includes(event) && normalize(event.to) === run.model && (run.time === 'unknown time' || event.time === 'unknown time' || run.time >= event.time) && (!requested || aliases.has(requested) && family(event.from) === requested && !remapped.remappedBy)
-      && !(requested && !aliases.has(requested) && normalize(requested) === run.model))
-    if (target) add(run.time, requested ? `requested ${requested} served ${run.model} is session fallback target from ${target.from}` : `no model requested; served ${run.model}, the session's fallback target after ${target.time} — verify it was not pinned deliberately`)
-  }
-  for (const event of result.fallbacks) {
-    const category = event.category ? ` category=${event.category}` : ''
-    add(event.time, `fallback model changed ${event.from} -> ${event.to}${category}`)
-  }
-  for (const stop of result.refusals) add(stop.time, `${stop.notice ? 'classifier notice' : 'refusal'} model=${stop.model ?? 'unknown'}`)
-  return warnings
+  const said = [
+    ...initialChange(result), ...unexplainedChanges(result), ...result.runs.flatMap((run) => runNotices(result, run, fallbacks)),
+    ...result.fallbacks.map(fallbackNotice), ...result.refusals.map(refusalNotice),
+  ]
+  return said.map(([time, text]) => warningLine(name, time, text))
 }
 
 export function analyseSession(file, { env = process.env } = {}) {
