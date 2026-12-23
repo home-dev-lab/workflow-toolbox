@@ -34,6 +34,13 @@ function callsOf(record) {
 const answersOf = (record) => record.type === 'user'
   ? partsOf(record).filter((part) => part?.type === 'tool_result').map((part) => part.tool_use_id) : []
 
+const endsTurnOf = (record) => record.type === 'assistant' && record.message?.stop_reason === 'end_turn'
+
+function launchedBy(record) {
+  const task = record.toolUseResult?.backgroundTaskId
+  return typeof task === 'string' ? task : null
+}
+
 /** The note of one record, or null for a record that is neither a turn nor a delivery: heartbeats and
  * other bookkeeping, which the host also writes into the transcript of an agent that does nothing. */
 export function noteOf(record) {
@@ -42,10 +49,8 @@ export function noteOf(record) {
   if (!turn && !text) return null
   const { calls, stopped, agentCalls } = callsOf(record)
   const answered = answersOf(record)
-  const task = record.toolUseResult?.backgroundTaskId
   return { at: Date.parse(record.timestamp), turn, acted: record.type === 'assistant' || answered.length > 0, calls, agentCalls,
-    endsTurn: record.type === 'assistant' && record.message?.stop_reason === 'end_turn',
-    answered, ended: [...noticedTasks(text), ...stopped], launched: typeof task === 'string' ? task : null }
+    endsTurn: endsTurnOf(record), answered, ended: [...noticedTasks(text), ...stopped], launched: launchedBy(record) }
 }
 
 /** The agent's background commands with no known end, oldest first. A command started before the

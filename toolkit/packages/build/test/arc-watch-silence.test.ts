@@ -63,6 +63,9 @@ describe('openCommands', () => {
   ])('is closed by %s', (_label, ending) => {
     expect(open([...launch(0, 'bwait1'), ending as Rec])).toEqual([])
   })
+})
+
+describe('openCommands: what closes nothing and what proves nothing', () => {
   it('is not closed by the notice of another command, nor by a tool result quoting its notice', () => {
     const records = [...launch(0, 'bwait1'), told(5, notice('bother')), result(6, 'toolu_read', notice('bwait1'))]
     expect(open(records)).toHaveLength(1)

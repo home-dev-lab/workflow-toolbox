@@ -72,6 +72,9 @@ describe('what must not cancel a silence kept back', () => {
     expect(linesAt(polls, PILOT, 5)).toEqual([120])
     expect(linesAt(polls, CHILD, 5)).toEqual([121])
   })
+})
+
+describe('what must not cancel a silence kept back: a stop record or a missing folder', () => {
   it('a stop record, for an agent that declared itself not complete, also once its declaration cannot be read', async () => {
     sleepingPair()
     const polls = await timeline(5, 40, { 15: () => { declare(CHILD) }, 20: () => { stopChild(); fs.rmSync(inFolder('liveness', `${CHILD}.json`)) }, 25: () => { wakePilotAt(25) } })
@@ -102,6 +105,9 @@ describe('what must not cancel a silence kept back', () => {
     stopped({ agentId: 'aother00001', name: 'pilot' })
     expect(about(await timeline(30, 45, { 32: () => { wakePilotAt(32) } }), CHILD).flat()).toEqual([ORPHAN])
   })
+})
+
+describe('what must not cancel a silence kept back: a restart that begins on doubtful files', () => {
   it('a restart one minute after a bookkeeping write, which makes the file look fresh', async () => {
     pilotAlone()
     await timeline(5, 20)
@@ -133,6 +139,9 @@ describe('what must not cancel a silence kept back', () => {
     const polls = await timeline(105, 125, every(1, 105, 125, busy))
     expect(linesAt(polls, CHILD, 105)).toEqual([120])
   })
+})
+
+describe('what must not cancel a silence kept back: an outage, a night or a lost journal', () => {
   it('a restart of the watch during a service outage', async () => {
     sleepingPair()
     await timeline(5, 20)
@@ -278,6 +287,9 @@ describe('one line per silence, also across failures', () => {
     const polls = await timeline(5, 185, { 62: again })
     expect(linesAt(polls, PILOT, 5)).toEqual([181])
   })
+})
+
+describe('no second line for the same silence', () => {
   it('counts the two hours again for a child that worked in between, under a parent at work', async () => {
     const busy = (minute: number) => { agent(PILOT, Array.from({ length: minute }, (_, i) => endTurn(i + 1))) }
     busy(5)
