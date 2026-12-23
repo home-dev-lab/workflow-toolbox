@@ -31,15 +31,27 @@ function stdinOf(text) {
   let offset = 0;
   return (buffer) => { const count = bytes.copy(buffer, 0, offset); offset += count; return count; };
 }
-function run(s, event = {}, clock = now, raw) {
+function invoke(s, event = {}, clock = now, raw) {
   const input = { session_id: 'fixture-session', transcript_path: s.transcript,
     hook_event_name: 'UserPromptSubmit', ...event };
   const written = [];
+  let failure = null;
   try {
     unloadWatchMain({ fs: s.fs ?? fs, env: { CLAUDE_CONFIG_DIR: s.config, WT_ROD_NOW: clock }, pid: 424242,
       readInput: stdinOf(raw ?? JSON.stringify(input)), writeOutput: s.writeOutput ?? ((text) => written.push(text)) });
-  } catch { /* The command entry swallows detection failures. */ }
-  return written.join('');
+  } catch (error) { failure = { error }; }
+  return { output: written.join(''), failure };
+}
+function run(...args) {
+  const { output, failure } = invoke(...args);
+  if (failure) throw failure.error;
+  return output;
+}
+// The command entry swallows detection failures: a case that provokes one names it, any other error is red.
+function runSwallowing(expected, ...args) {
+  const { output, failure } = invoke(...args);
+  assert.throws(() => { if (failure) throw failure.error; }, expected);
+  return output;
 }
 const stateOf = async (s) => JSON.parse(await readFile(s.state, 'utf8'));
 function pure(text, state = null, event = {}, clock = now) {
@@ -99,7 +111,9 @@ for (const kind of ['corrupt', 'oversized', 'unreadable']) {
     await mkdir(s.dir, { recursive: true });
     if (kind === 'unreadable') await mkdir(s.state);
     else await writeFile(s.state, kind === 'corrupt' ? '{bad json' : 'x'.repeat(16 * 1024 + 1));
-    assert.notEqual(run(s), '', 'broken watcher state must not suppress the scan');
+    // A directory in the state file's place also makes the final rename fail, after the warning is out.
+    const output = kind === 'unreadable' ? runSwallowing({ syscall: 'rename' }, s) : run(s);
+    assert.notEqual(output, '', 'broken watcher state must not suppress the scan');
   });
 }
 
@@ -115,7 +129,7 @@ test('stdout failure cannot commit warnedAt or consume a warning', async (t) => 
   run(s);
   await appendFile(s.transcript, unload);
   s.writeOutput = () => { throw new Error('injected stdout failure'); };
-  assert.equal(run(s), '');
+  assert.equal(runSwallowing(/injected stdout failure/, s), '');
   assert.equal((await stateOf(s)).warnedAt, null, 'warnedAt must commit only after stdout succeeds');
   delete s.writeOutput;
   assert.notEqual(run(s), '', 'failed stdout must leave a warning due');
@@ -164,9 +178,9 @@ test('inflight prune cursor advances when the watcher state directory is unwrita
   await writeFile(old, '{}');
   await utimes(old, new Date('2020-01-01'), new Date('2020-01-01'));
   inject(s, 'writeFileSync', (path) => String(path).startsWith(s.dir + '/'));
-  run(s);
+  runSwallowing(/injected writeFileSync failure/, s);
   assert.ok((await readdir(dir)).includes('z-old.json'), 'the first run must retain the 200-file inspection bound');
-  run(s);
+  runSwallowing(/injected writeFileSync failure/, s);
   assert.ok(!(await readdir(dir)).includes('z-old.json'), 'an unwritable watcher state directory must not pin the inflight sweep');
   assert.ok((await readdir(dir)).includes('.inflight-prune'), 'the sweep cursor must live in inflight');
 });
@@ -199,7 +213,7 @@ test('watcher save failure still prunes expired recorder files', async (t) => {
   await writeFile(old, '{}');
   await utimes(old, new Date('2020-01-01'), new Date('2020-01-01'));
   inject(s, 'renameSync', (_from, to) => to === s.state);
-  run(s);
+  runSwallowing(/injected renameSync failure/, s);
   assert.deepEqual(await readdir(dir), ['.inflight-prune'], 'state persistence failure must not skip retention');
 });
 
@@ -287,10 +301,19 @@ test('malformed, non-system and unrelated rows cannot supply unload or alive evi
 
 test('garbage stdin, missing transcript and invalid input exit successfully without output', async (t) => {
   const s = await scope(t);
-  for (const raw of ['garbage', 'null', '{}', JSON.stringify({ session_id: 'fixture-session' })]) {
-    assert.equal(run(s, {}, now, raw), '');
+  const incomplete = { name: 'Error', message: 'Incomplete hook input' };
+  for (const [raw, expected] of [['garbage', { name: 'SyntaxError' }], ['null', incomplete], ['{}', incomplete],
+    [JSON.stringify({ session_id: 'fixture-session' }), incomplete]]) {
+    assert.equal(runSwallowing(expected, s, {}, now, raw), '');
   }
-  assert.equal(run(s, { transcript_path: join(s.config, 'missing.jsonl') }), '');
+  assert.equal(runSwallowing({ code: 'ENOENT', syscall: 'open' }, s, { transcript_path: join(s.config, 'missing.jsonl') }), '');
+});
+
+test('an unexpected programming error reaches the test instead of being swallowed', async (t) => {
+  const s = await scope(t);
+  s.fs = { ...fs, fstatSync: undefined };
+  assert.throws(() => run(s), TypeError);
+  assert.throws(() => runSwallowing({ code: 'ENOENT' }, s));
 });
 
 test('state names hash session IDs and cleanup removes only old files above the threshold', async (t) => {
