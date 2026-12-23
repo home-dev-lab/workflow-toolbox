@@ -38,3 +38,40 @@ test('real hook announces on stdout with default clock and silences malformed st
   const garbage = hook('garbage');
   assert.deepEqual([garbage.status, garbage.stdout, garbage.stderr], [0, '', '']);
 });
+
+test('importing the unload library preserves the importer exit code', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rod-unload-import-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const url = new URL('../scripts/unload-watch-hook.mjs', import.meta.url).href;
+  const code = `process.exitCode=7; await import(${JSON.stringify(url)});`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env: {}, encoding: 'utf8' });
+  assert.equal(result.status, 7, 'library import must preserve exit code 7');
+  assert.equal(result.stderr, '');
+});
+
+for (const input of ['{}', 'garbage']) {
+  test(`unload command resets an inherited exit code after input ${input}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'rod-unload-exit-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const url = new URL('../hooks/unload-watch.mjs', import.meta.url).href;
+    const code = `process.exitCode=7; await import(${JSON.stringify(url)});`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: root, env: { CLAUDE_CONFIG_DIR: join(root, 'config') }, input, encoding: 'utf8',
+    });
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', '']);
+  });
+}
+
+test('unload command resets an inherited exit code after successful detection', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rod-unload-success-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const transcript = join(root, 'transcript.jsonl');
+  await writeFile(transcript, '');
+  const url = new URL('../hooks/unload-watch.mjs', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `process.exitCode=7; await import(${JSON.stringify(url)});`], {
+    cwd: root, env: { CLAUDE_CONFIG_DIR: join(root, 'config'), WT_ROD_NOW: '2026-01-02T00:00:00.000Z' },
+    input: JSON.stringify({ session_id: 'fixture', transcript_path: transcript, hook_event_name: 'UserPromptSubmit' }), encoding: 'utf8',
+  });
+  assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', '']);
+});

@@ -341,7 +341,7 @@ for (const name of names) {
 if (rateSummary.length && !options.dryRun) {
   const report = { generatedAt: host.now().toISOString(), dryRun: options.dryRun, defaults: { threshold: 0.8, minimumSamples: 5 }, reverted: rateSummary };
     const suffix = scope === 'user' ? 'user' : `project-${createHash('sha256').update(await realOr(project)).digest('hex').slice(0, 12)}`;
-    const path = join(qualityDataDir(configDir), `rollback-${suffix}-latest.json`);
+    const path = join(qualityDataDir(configDir, host.env()), `rollback-${suffix}-latest.json`);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${JSON.stringify(report, null, 2)}\n`);
   log(`summary ${path}`);
@@ -350,7 +350,7 @@ if (rateSummary.length && !options.dryRun) {
 const pending = hasRecord ? await pendingRules(project) : [];
 for (const row of pending) {
   const priorState = row.priorState ? `changed since ${row.priorState}` : 'new';
-   host.error(`rollback-check: pending ${row.rule}: ${priorState}`);
+  host.error(`rollback-check: pending ${row.rule}: ${priorState}`);
 }
 if (options.json) host.log(JSON.stringify(results.map((result) => ({ ...result, unreadableArchives }))));
 

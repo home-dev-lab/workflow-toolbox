@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, mkdtemp, mkdir, writeFile, rm, stat } from 'node:fs/promises';
+import { closeSync, constants, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { register, resetForSelftest } from '../hooks/hooks.js';
@@ -9,6 +10,7 @@ import { normalize } from '../scripts/transcript-verdicts.mjs';
 import { ledger, migrateRule, qualityDataDir } from '../scripts/rule-lifecycle-lib.mjs';
 import { launchQuality } from '../scripts/launch-quality.mjs';
 import { runScript } from './script-run.mjs';
+import { assertOwned, guardOwnedWrites } from './round-six-owned-paths.mjs';
 
 const NOW = '2026-01-01T00:00:00.000Z';
 const fixedNow = () => new Date(NOW);
@@ -23,20 +25,15 @@ const migrationIo = (root, io = {}) => ({ configDir: join(root, 'private-config'
 const fixture = `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Agent$'\n      input-regex: '"run_in_background":false'\n      before-first-act: 'true'\n  compliance:\n    kind: 'model'\n    model: 'haiku'\n    prompt: 'Inspect arguments'\n    window: '1'\n    on-close: 'not applicable'\n---\nDifferent rule.\n`;
 const spec = { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'none', reason: 'fixture' } };
 
-test('same basename only suppresses equal bodies; runtime and startup agree', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'rod-duplicate-'));
+async function ownedRoot(t, prefix) {
+  const root = await mkdtemp(join(tmpdir(), prefix));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const project = join(root, 'project');
-  const config = join(root, 'config');
-  const staticPath = join(project, '.claude/rules/sample.md');
-  const demandPath = join(config, 'rules-on-demand/sample.md');
-  await mkdir(join(project, '.claude/rules'), { recursive: true });
-  await mkdir(join(config, 'rules-on-demand'), { recursive: true });
-  await writeFile(demandPath, fixture);
-  const startup = () => runScript(new URL('../hooks/session-start.mjs', import.meta.url), [], {
-    cwd: project, now: fixedNow, env: { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' },
-    host: { stdin: () => [JSON.stringify({ cwd: project, source: 'startup' })] } });
-  const run = async () => {
+  guardOwnedWrites(t, root);
+  return root;
+}
+
+function duplicateRuntime(project, config) {
+  return async () => {
     resetForSelftest();
     const handlers = new Map(), messages = [];
     register((name, fn) => handlers.set(name, fn), { enabled: true });
@@ -47,6 +44,24 @@ test('same basename only suppresses equal bodies; runtime and startup agree', as
     const result = await handlers.get('tool.call')($, { tool: 'Agent', cwd: project, run_in_background: false }, async () => ({}));
     return { result, messages };
   };
+}
+
+async function duplicateFixture(t) {
+  const root = await ownedRoot(t, 'rod-duplicate-');
+  const project = join(root, 'project'), config = join(root, 'config');
+  const staticPath = join(project, '.claude/rules/sample.md');
+  const demandPath = join(config, 'rules-on-demand/sample.md');
+  await mkdir(join(project, '.claude/rules'), { recursive: true });
+  await mkdir(join(config, 'rules-on-demand'), { recursive: true });
+  await writeFile(demandPath, fixture);
+  const startup = () => runScript(new URL('../hooks/session-start.mjs', import.meta.url), [], {
+    cwd: project, now: fixedNow, env: { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' },
+    host: { stdin: () => [JSON.stringify({ cwd: project, source: 'startup' })] } });
+  return { staticPath, startup, run: duplicateRuntime(project, config) };
+}
+
+test('same basename only suppresses equal bodies; runtime and startup agree', async (t) => {
+  const { staticPath, startup, run } = await duplicateFixture(t);
   await writeFile(staticPath, 'Another rule.\n');
   assert.match((await startup()).stdout, /same name, different rule:/);
   assert.match((await run()).result.deny, /Different rule/);
@@ -77,8 +92,7 @@ test('JSON evidence keeps primitive and nested types and reaches model classific
 });
 
 test('live old owner cannot be reclaimed; dead same-host owner can', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'rod-lock-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await ownedRoot(t, 'rod-lock-');
   await mkdir(join(root, '.claude/rules'), { recursive: true });
   await writeFile(join(root, '.claude/rules/sample.md'), 'Body\n');
   const lock = join(root, '.claude/rules-on-demand.lock');
@@ -90,8 +104,7 @@ test('live old owner cannot be reclaimed; dead same-host owner can', async (t) =
 });
 
 test('second local migration waits behind a held lock after dead-owner reclaim', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'rod-reclaimers-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await ownedRoot(t, 'rod-reclaimers-');
   await mkdir(join(root, '.claude/rules'), { recursive: true });
   for (const name of ['first', 'second']) await writeFile(join(root, `.claude/rules/${name}.md`), 'Body\n');
   await writeFile(join(root, '.claude/rules-on-demand.lock'), JSON.stringify({ pid: 99999999, hostname: 'fixture-host', startedAt: Date.parse(NOW) - 360000 }));
@@ -113,8 +126,7 @@ test('second local migration waits behind a held lock after dead-owner reclaim',
 });
 
 test('partial destination write leaves no destination and keeps source', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'rod-partial-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await ownedRoot(t, 'rod-partial-');
   await mkdir(join(root, '.claude/rules'), { recursive: true });
   await writeFile(join(root, '.claude/rules/sample.md'), 'Body\n');
   await assert.rejects(() => migrateRule(root, 'sample.md', spec, {}, migrationIo(root, { writeDestination: async (path) => { await writeFile(path, 'partial', { flag: 'wx' }); throw new Error('disk full'); } })), /disk full/);
@@ -135,8 +147,7 @@ test('synchronous watchdog spawn failure kills worker and publishes failure', as
 });
 
 test('watchdog reaps group when leader exits on POSIX', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'rod-watchdog-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await ownedRoot(t, 'rod-watchdog-');
   const latest = join(root, 'latest.json');
   await writeFile(latest, JSON.stringify({ ok: true, finishedAt: '2026-01-01T00:00:01.000Z' }));
   const scriptUrl = new URL('../scripts/quality-watchdog.mjs', import.meta.url).href;
@@ -153,4 +164,18 @@ test('plugin data requires matching real plugin root, not a name prefix', () => 
   const fallback = resolve('/fixture-config', 'plugins', 'data', 'wt-rules-on-demand', 'quality');
   assert.equal(qualityDataDir('/fixture-config', { CLAUDE_PLUGIN_DATA: '/foreign/wt-rules-on-demand-helper' }), fallback);
   assert.equal(qualityDataDir('/fixture-config', { CLAUDE_PLUGIN_DATA: '/foreign/wt-rules-on-demand-helper', CLAUDE_PLUGIN_ROOT: '/foreign/plugin' }), fallback);
+});
+
+test('write containment rejects a sibling with a shared prefix', () => {
+  assert.throws(() => assertOwned('/owned/case', '/owned/case-other/file'), /write must stay below/);
+  assert.equal(assertOwned('/owned/case', '/owned/case/nested/file'), '/owned/case/nested/file');
+});
+
+test('write containment lets module sources be read and refuses an outside write by URL', async (t) => {
+  await ownedRoot(t, 'rod-containment-');
+  const outside = new URL(import.meta.url);
+  closeSync(openSync(outside, 'r'));
+  closeSync(openSync(outside, constants.O_RDONLY));
+  assert.throws(() => openSync(outside, 'a'), /write must stay below/);
+  assert.throws(() => openSync(outside, constants.O_RDWR), /write must stay below/);
 });

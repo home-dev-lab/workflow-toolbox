@@ -35,7 +35,12 @@ function scripted(t, script, options = {}) {
 }
 
 async function settledOnce(s, promise) {
-  const value = await promise;
+  let settled = false, value, failure;
+  void promise.then((result) => { settled = true; value = result; },
+    (error) => { settled = true; failure = error; });
+  await Promise.resolve();
+  assert.equal(settled, true, 'timing session must settle after the scripted events');
+  if (failure) throw failure;
   const call = ['Worker', workerURL, { workerData: { mode: 'scripted', boundMs: 1, corpus: ['sample'], resultPort: s.port2 }, transferList: [s.port2] }];
   assert.deepEqual(s.calls, [call, 'port.close', 'terminate'], 'one worker, closed and terminated once');
   return value;

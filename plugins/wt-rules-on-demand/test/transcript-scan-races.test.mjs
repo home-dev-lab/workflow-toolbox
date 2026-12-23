@@ -8,12 +8,14 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { scanTranscripts } from '../scripts/transcript-verdicts.mjs';
 import { qualityCheck } from '../scripts/quality-check.mjs';
+import { assertOwned, guardOwnedWrites } from './round-six-owned-paths.mjs';
 
 const SCAN_NOW = Date.parse('2026-01-02T03:04:05.000Z');
 const RECORD_AT = '2026-01-02T03:00:00.000Z';
 
 async function fixture(t) {
   const root = await promises.mkdtemp(join(tmpdir(), 'scan-'));
+  guardOwnedWrites(t, root);
   t.after(() => promises.rm(root, { recursive: true, force: true }));
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const projects = join(root, 'projects'), rulesDir = join(root, 'rules');
@@ -34,7 +36,7 @@ on-demand:
 Follow.
 `);
   const put = async (name) => {
-    const path = join(projects, name);
+    const path = assertOwned(root, join(projects, name));
     await promises.mkdir(join(path, '..'), { recursive: true });
     await promises.writeFile(path, JSON.stringify({ type: 'assistant', cwd: root, timestamp: RECORD_AT,
       message: { content: [{ type: 'tool_use', id: name, name: 'Agent', input: { prompt: 'yes' } }] } }) + '\n');

@@ -497,6 +497,10 @@ async function reclaimScopeLock(path, recorded, age) {
 }
 
 const lockGuidance = 'run lifecycle commands single-writer per scope and retry when the other operation finishes (best-effort guard, not cross-process or cross-host exclusivity)';
+function heldScopeLockError(owner, path, cause) {
+  return new Error(`lifecycle lock held by ${owner?.hostname ?? 'unknown'}:${owner?.pid ?? 'unknown'} at ${path}; ${lockGuidance}`, { cause });
+}
+
 async function acquireScopeLock(path, ownerText, host) {
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
@@ -505,7 +509,7 @@ async function acquireScopeLock(path, ownerText, host) {
       if (error.code !== 'EEXIST') throw error;
       const { recorded, owner, age, stale } = await scopeOwner(path, host);
       if (stale && await reclaimScopeLock(path, recorded, age)) continue;
-      if (attempt === 99) throw new Error(`lifecycle lock held by ${owner?.hostname ?? 'unknown'}:${owner?.pid ?? 'unknown'} at ${path}; ${lockGuidance}`, { cause: error });
+      if (attempt === 99) throw heldScopeLockError(owner, path, error);
       await host.wait();
     }
   }

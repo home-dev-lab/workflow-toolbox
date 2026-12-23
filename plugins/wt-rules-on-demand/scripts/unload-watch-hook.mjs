@@ -105,9 +105,15 @@ function saveState({ fs, pid }, path, state) {
   }
 }
 
-// Omitted fields preserve the command's real filesystem, stdin, stdout, environment and clock.
-export function unloadWatchMain({ fs = nodeFs, env = process.env, pid = process.pid,
+// Resolve defaults before the runner, preserving property-read order and omitted-field semantics.
+function unloadHost({ fs = nodeFs, env = process.env, pid = process.pid,
   readInput = (buffer) => nodeFs.readSync(0, buffer), writeOutput = (text) => nodeFs.writeSync(1, text) } = {}) {
+  return { fs, env, pid, readInput, writeOutput };
+}
+
+// Omitted fields preserve the command's real filesystem, stdin, stdout, environment and clock.
+export function unloadWatchMain(host) {
+  const { fs, env, pid, readInput, writeOutput } = unloadHost(host);
   const io = { fs, pid };
   const input = hookInput(readInput);
   const config = configDirectory(env);
@@ -128,5 +134,3 @@ export function unloadWatchMain({ fs = nodeFs, env = process.env, pid = process.
     try { pruneState(fs, dir, now); } catch { /* Retention cannot consume a warning. */ }
   }
 }
-
-process.exitCode = 0;

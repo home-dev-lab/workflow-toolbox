@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -26,6 +26,7 @@ test('every host capability in the hook import tree is directly called', async (
   await visit(new URL('../hooks/hooks.js', import.meta.url));
   assert.ok(seen.size >= 4);
 });
+
 
 test('plugin data accepts a symlink resolving to its own root', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rod-own-root-'));
@@ -66,8 +67,71 @@ test('default lifecycle owner records the real process and clock', async (t) => 
     appendLedger: async () => { owner = JSON.parse(await readFile(join(root, '.claude/rules-on-demand.lock'), 'utf8')); },
   } });
   assert.equal(owner.pid, process.pid);
-  assert.ok(typeof owner.hostname === 'string' && owner.hostname.length > 0);
+  assert.equal(owner.hostname, hostname());
   assert.ok(owner.startedAt > Date.parse('2026-01-01T00:00:00.000Z'));
+});
+
+// Each child checks one real process default without mutating the test runner's globals.
+function defaultHostChild(root, body) {
+  const url = new URL('../scripts/script-host.mjs', import.meta.url).href;
+  return spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import assert from 'node:assert/strict'; const {scriptHost}=await import(${JSON.stringify(url)}); const host=scriptHost('unregistered'); ${body}`],
+  { cwd: root, env: { FIXTURE: 'private' }, encoding: 'utf8' });
+}
+
+for (const [name, body, stdout] of [
+  ['exit', `host.exit(7); throw new Error('exit returned');`, ''],
+  ['setExitCode', `host.setExitCode(7); assert.equal(process.exitCode,7);`, ''],
+  ['write', `host.write('fixture-output');`, 'fixture-output'],
+  ['kill', `const calls=[]; process.kill=(...args)=>calls.push(args); host.kill(123,'SIGTERM'); assert.deepEqual(calls,[[123,'SIGTERM']]);`, ''],
+  ['spawn', `const child=host.spawn(process.execPath,['-e',"process.stdout.write('spawn-output')"],{stdio:['ignore','pipe','pipe']}); let text=''; for await(const part of child.stdout)text+=part; assert.equal(text,'spawn-output');`, ''],
+]) {
+  test(`script host default ${name} forwards to the process`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'rod-host-default-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const result = defaultHostChild(root, body);
+    assert.deepEqual([result.status, result.stdout, result.stderr], [name === 'exit' || name === 'setExitCode' ? 7 : 0, stdout, '']);
+  });
+}
+
+test('default lifecycle pid probe keeps the live process owner', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rod-probe-default-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, '.claude/rules'), { recursive: true });
+  await writeFile(join(root, '.claude/rules/sample.md'), 'Body\n');
+  const path = join(root, '.claude/rules-on-demand.lock');
+  await writeFile(path, JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: 0 }));
+  let waits = 0;
+  const spec = { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'none', reason: 'fixture' } };
+  await assert.rejects(migrateRule(root, 'sample.md', spec, {}, { configDir: join(root, 'config'),
+    io: { lock: { wait: async () => { waits++; } } } }), /lifecycle lock held/);
+  assert.equal(waits, 99, 'live default probe must retry without reclaiming');
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).pid, process.pid);
+});
+
+test('default lifecycle pause schedules exactly twenty milliseconds', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rod-pause-default-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, '.claude/rules'), { recursive: true });
+  await writeFile(join(root, '.claude/rules-on-demand.lock'), '{}');
+  const url = new URL('../scripts/rule-lifecycle-lib.mjs', import.meta.url).href;
+  const code = `import assert from 'node:assert/strict'; const {migrateRule}=await import(${JSON.stringify(url)});
+    const delays=[]; globalThis.setTimeout=(_done,ms)=>{delays.push(ms);throw new Error('bounded pause');};
+    await assert.rejects(migrateRule(${JSON.stringify(root)},'sample.md',{}, {},{configDir:${JSON.stringify(join(root, 'config'))}}),/bounded pause/);
+    assert.deepEqual(delays,[20]);`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env: {}, encoding: 'utf8' });
+  assert.deepEqual([result.status, result.stderr], [0, '']);
+});
+
+test('session-start command defaults read stdin and write the inactive notice', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rod-start-default-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL('../hooks/session-start.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script], {
+    cwd: root, env: { CLAUDE_CONFIG_DIR: join(root, 'config') }, input: '{}', encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /inactive: Function Hooks require/);
 });
 
 test('launch failure without clock uses the real timestamp default', async () => {
@@ -99,9 +163,9 @@ test('watchdog command defaults wire argv and POSIX group cleanup', async (t) =>
   const url = new URL('../scripts/quality-watchdog.mjs', import.meta.url).href;
   // The real entry receives argv; doubles remove waiting and signals, preserving command exit/output wiring.
   const code = `const calls=[]; process.argv=['node','watchdog','123',${JSON.stringify(latest)},'0'];
-    globalThis.setTimeout=(done)=>{done();};
+    let ticks=0; globalThis.setTimeout=(done)=>{if(++ticks>4)throw new Error('watchdog did not settle after four sleeps');done();};
     process.kill=(pid,signal)=>{calls.push([pid,signal]);if(signal===0)throw new Error('gone');};
-    process.exit=()=>{throw new Error('STOP');};
+    process.exit=(code)=>{if(code!==0)throw new Error('watchdog exit must be zero');throw new Error('STOP');};
     try {await import(${JSON.stringify(url)});}catch(error){if(error.message!=='STOP')throw error;console.log(JSON.stringify(calls));}`;
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
     encoding: 'utf8', cwd: root, env: { CLAUDE_CONFIG_DIR: join(root, 'config') },
