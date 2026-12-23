@@ -54,11 +54,13 @@ export function agent(id: string, records: Rec[], meta: Rec = {}, modified?: num
 export const declare = (id: string, fields: Rec = {}) => write(join(root, 'liveness', `${id}.json`), JSON.stringify({ agentId: id,
   agentIdSource: 'brief', scope: 'card:1', complete: false, waitingOn: 'none', worktree: null, updatedAt: at(0).toISOString(), ...fields }))
 
-type Run = { from: number; polls: number; every?: number; before?: (poll: number) => void; session?: string }
+type Run = { from: number; polls: number; every?: number; before?: (poll: number) => void; session?: string;
+  program?: string; readFile?: typeof fsp.readFile }
 const environment = (session: string) => ({ CLAUDE_CONFIG_DIR: join(root, 'config'), CLAUDE_CODE_SESSION_ID: session, WT_LIVENESS_DIR: join(root, 'liveness'),
   WT_OUTBOUND_GUARD_DIR: join(root, 'guard'), WT_WATCH_SKIP_JOURNAL_DIR: join(root, 'skips'), WT_DELEGATE_WAKE_DIR: join(root, 'wake') })
 
-function sandbox(session: string, now: () => number, setTimer: (callback: () => void, ms?: number) => unknown, print: (text: string) => void) {
+function sandbox(session: string, now: () => number, setTimer: (callback: () => void, ms?: number) => unknown, print: (text: string) => void,
+  program = WATCH, readFile = fsp.readFile) {
   const args = ['--project', join(root, 'project'), '--stale', '10', '--poll', '5', '--boot-at', at(-20).toISOString(), '--session-started-at', at(-10).toISOString()]
   const process = { argv: ['node', WATCH, ...args], env: environment(session), pid: 1, platform: 'linux', cwd: () => root,
     stdout: { on: () => {}, write: print }, stderr: { write: print }, exit: (code: number) => { throw new Error(`the watch exited with ${code}`) } }
@@ -68,17 +70,17 @@ function sandbox(session: string, now: () => number, setTimer: (callback: () => 
   }
   const globals = { process, Date: FixedDate, setTimeout: setTimer, clearTimeout: () => {}, Buffer, URL }
   const refuse = { execFileSync: () => { throw new Error('the watch reached a child process') } }
-  const modules = { 'node:fs': { ...fs, writeSync: (_fd: number, text: string) => { print(text) } }, 'node:fs/promises': fsp,
+  const modules = { 'node:fs': { ...fs, writeSync: (_fd: number, text: string) => { print(text) } }, 'node:fs/promises': { ...fsp, readFile },
     'node:os': { homedir: () => root }, 'node:child_process': refuse }
   const libs = moduleSandbox(modules, globals)
   const fixed: Rec = { ...modules, 'node:path': nodePath, 'node:crypto': crypto, 'node:url': url }
-  const imports = new Proxy(fixed, { has: () => true, get: (target, name: string) => name in target ? target[name] : libs.load(join(REPO_ROOT, 'plugin/bin', name)) })
+  const imports = new Proxy(fixed, { has: () => true, get: (target, name: string) => name in target ? target[name] : libs.load(join(nodePath.dirname(program), name)) })
   return { imports, globals }
 }
 
 /** Runs the watch for `polls` polls, `every` minutes apart, and returns what each poll printed. Only
  * the poll wait moves the clock; any other timer is a time limit that must never be reached. */
-export async function watch({ from, polls, every = 1, before = () => {}, session = SESSION }: Run) {
+export async function watch({ from, polls, every = 1, before = () => {}, session = SESSION, program = WATCH, readFile }: Run) {
   let clock = at(from).getTime()
   const printed = ['']
   const print = (text: string) => { printed[printed.length - 1] += text }
@@ -92,8 +94,8 @@ export async function watch({ from, polls, every = 1, before = () => {}, session
       setImmediate(callback)
       return {}
     }
-    const { imports, globals } = sandbox(session, () => clock, setTimer, print)
-    isolatedModule(url.pathToFileURL(WATCH), imports, globals).then(() => fail(new Error('the watch ended')), fail)
+    const { imports, globals } = sandbox(session, () => clock, setTimer, print, program, readFile)
+    isolatedModule(url.pathToFileURL(program), imports, globals).then(() => fail(new Error('the watch ended')), fail)
   })
   return printed.map((text) => text.split('\n').filter(Boolean))
 }

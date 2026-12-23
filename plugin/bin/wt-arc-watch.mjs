@@ -59,7 +59,7 @@ import { pluginName, resolvePluginDataDir } from './lib/plugin-data-dir.mjs'
 import { transcriptLocality, isProvenForeign } from './lib/arc-watch-ownership.mjs'
 import { judgeSilence } from './lib/arc-watch-silence.mjs'
 import { announceSilence, recentSilences } from './lib/arc-watch-holds.mjs'
-import { lastActedAt, lastHeardAt, noteOf, silentSince } from './lib/arc-watch-notes.mjs'
+import { lastActedAt, lastHeardAt, noteOf, openCommands, silentSince } from './lib/arc-watch-notes.mjs'
 import { readNewMain as readNewRecords } from './lib/host/delegate-wake-files.mjs'
 import { skipJournalPath, recordSkippedWake } from './lib/watch-skip-journal.mjs'
 import { announceable, classifyRelays, dueRelays, eventBudget, readAgents, readNewMain, readThrottle, routeDelegateWake, writeThrottle, writeResumed } from './lib/delegate-wake.mjs'
@@ -605,13 +605,17 @@ async function newSilence(name, modifiedAt, now) {
   return { line: silenceLine(name, midMission), midMission, pending: false, since: sinceOf(name, modifiedAt, now) }
 }
 
+// Whether a silence taken back at a restart still has a command of its own open in this session.
+const hasRestartedCommand = (name, hold, now) => hold.reason === 'restart'
+  && openCommands(notesOf(name) ?? [], wakeRestart.sessionStartedAt, now).length > 0
+
 // A silence already kept back. Null once the agent is known to have finished: it says so itself, or, when
 // it never declared a mission, its own stop record or its transcript does. A liveness record that cannot be
 // read counts as an open mission, and the stop record of an agent with an open mission is no news.
 async function heldSilence(name, hold, modifiedAt, now) {
   const liveness = await readLivenessForTranscript(name)
   if (liveness?.complete === true) return null
-  const midMission = hold.midMission || Boolean(liveness) || await isDeclarationUnreadable(name)
+  const midMission = hold.midMission || Boolean(liveness) || hasRestartedCommand(name, hold, now) || await isDeclarationUnreadable(name)
   if (!midMission && (hasOwnStop(name, modifiedAt) || looksFinished(name))) return null
   const justHeard = now - heardAt(name) < staleMs
   return { line: silenceLine(name, midMission), midMission, since: hold.since,
@@ -905,7 +909,8 @@ async function sweepUncorrelatable(budget, transcriptIds) {
 //
 // This session's own recent silences are the exception: an earlier watch may have kept one back and
 // never announced it. They are kept back again and judged from the first poll on, so the line of an
-// agent that did not finish can appear once more after a restart, and is never lost by one.
+// agent that did not finish can appear once more after a restart. Recovery is bounded by readable
+// evidence and the recent-silence window; an absent declaration with no open command can still be lost.
 function takeBackSilences(transcriptDates, now) {
   const silent = transcriptDates.filter(([name]) => silencePorts.isOwnSession(name) && metaOf(name)?.isObserver !== true)
     // A bookkeeping write makes the file of a silent agent look fresh: then its own acts decide.
@@ -917,8 +922,8 @@ function takeBackSilences(transcriptDates, now) {
 }
 
 const preexistingSilent = new Set()
+const armedAt = Date.now()
 {
-  const armedAt = Date.now()
   const silent = [...previousTranscripts].filter(([, modifiedAt]) => modifiedAt <= armedAt && armedAt - modifiedAt >= staleMs)
   takeBackSilences([...previousTranscripts], armedAt)
   for (const [name] of silent) {
@@ -1087,8 +1092,10 @@ while (true) {
 
     const now = Date.now()
     const context = { transcripts: currentTranscripts, now }
-    // The start is over with the first complete scan: what a partial one hid is taken back like the rest.
-    if (startIncomplete) takeBackSilences([...currentTranscripts].filter(([name]) => !previousTranscripts.has(name)), now)
+    // A file hidden at startup can return after the first complete scan. Its old date still makes it
+    // startup evidence, not a new silence whose line may be discarded during an outage.
+    takeBackSilences([...currentTranscripts].filter(([name, date]) => !previousTranscripts.has(name)
+      && (startIncomplete || date <= armedAt)), now)
     startIncomplete &&= !currentComplete
     // After the disappearances: a silence kept back can wait for the next poll, a disappearance cannot.
     const deliver = (line) => !suppressEmission && budget.emit(line)
