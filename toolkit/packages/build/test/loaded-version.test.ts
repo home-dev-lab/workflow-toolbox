@@ -1,12 +1,23 @@
-import fs, { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync } from 'node:fs'
+import { isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error runtime module
 import { cleanup, fixtureRoot, loadedVersionModule, procTree, profileDir, serverScript } from '../../../test-support/loaded-version-fixture.mjs'
 
-const sandbox = moduleSandbox({ 'node:fs': fs }, { process: { platform: 'linux', pid: 900, getuid: () => 1000, env: {} } })
+// Metadata probes outside the owned fixture represent missing paths; never consult the host.
+function ownedMetadata<T>(reader: (path: string) => T) {
+  return (path: string) => {
+    const local = relative(fixtureDirectory, path)
+    if (!fixtureDirectory || local.startsWith('..') || isAbsolute(local)) {
+      throw Object.assign(new Error('outside fixture'), { code: 'ENOENT' })
+    }
+    return reader(path)
+  }
+}
+const sandbox = moduleSandbox({ 'node:fs': { ...fs, statSync: ownedMetadata(statSync), realpathSync: ownedMetadata(realpathSync) } },
+  { process: { platform: 'linux', pid: 900, getuid: () => 1000, env: {} } })
 const load = (relative: string) => sandbox.load(fileURLToPath(loadedVersionModule(`bin/lib/host/${relative}.mjs`))) as Record<string, (...args: never[]) => unknown>
 // @ts-expect-error runtime module
 const scan = load('loaded-version/scan') as typeof import('../../../../plugin/bin/lib/host/loaded-version/scan.mjs')
@@ -53,17 +64,17 @@ function rootedRow(row: Row, root: string): Row {
     ...(row.argv ? { argv: (row.argv as string[]).map(rooted) } : {}) }
 }
 
-function recordingProcfs(proc: string) {
+function recordingProcfs(tree: { proc: string, locked: string[] }) {
   const reads: string[] = []
   const log = <T extends (...args: never[]) => unknown>(reader: T) => ((path: string, ...rest: unknown[]) => {
     reads.push(path); return (reader as unknown as (...a: unknown[]) => unknown)(path, ...rest)
   })
   const readable = <T extends (...args: never[]) => unknown>(reader: T) => ((path: string, ...rest: unknown[]) => {
-    if ((statSync(path).mode & 0o444) === 0) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    if (tree.locked.includes(path)) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
     return (reader as unknown as (...a: unknown[]) => unknown)(path, ...rest)
   })
   const procfs = procfsModule.createProcfs({
-    root: proc, platform: 'linux', readFile: log(readable(readFileSync)), readdir: log(readable(readdirSync)),
+    root: tree.proc, platform: 'linux', readFile: log(readable(readFileSync)), readdir: log(readable(readdirSync)),
     readlink: log(readlinkSync), realpath: log(realpathSync), stat: log(statSync), exists: log(existsSync),
   })
   return { procfs, reads }
@@ -72,7 +83,7 @@ function recordingProcfs(proc: string) {
 function run(w: ReturnType<typeof world>, processes: Row[], options: Record<string, unknown> = {}) {
   const tree = procTree(w.root, { selfPid: SELF, processes: processes.map(row => rootedRow(row, w.root)), ...(options.tree as object ?? {}) })
   trees.push(tree)
-  const { procfs, reads } = recordingProcfs(tree.proc)
+  const { procfs, reads } = recordingProcfs(tree)
   const lookups: Array<[string, string]> = []
   const files = {
     isDirectory: (path: string) => { lookups.push(['isDirectory', path]); return hostFiles.isDirectory(path) },
@@ -290,12 +301,13 @@ lit('a process that vanishes between listing and reading is skipped, not unreada
   const w = world()
   const tree = procTree(w.root, { selfPid: SELF, processes: [session(100, w.home, SID_A), server(101, 100, serverScript(w.home, '1.0.1'))].map(row => ({ uid: 1000, ...row })) })
   trees.push(tree)
-  const { procfs } = recordingProcfs(tree.proc)
+  const { procfs } = recordingProcfs(tree)
   const racing = { ...procfs, listProcesses: () => [...procfs.listProcesses(), '555'] }
   const result = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', procfs: racing, platform: 'linux', selfPid: SELF, uid: 1000, env: {} })
   expect(result.exitCode).toBe(0)
-  rmSync(join(tree.proc, '101'), { recursive: true, force: true })
-  const after = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', procfs, platform: 'linux', selfPid: SELF, uid: 1000, env: {} })
+  const vanished = procTree(fixtureRoot(), { selfPid: SELF, processes: [session(100, w.home, SID_A)].map(row => ({ uid: 1000, ...row })) })
+  trees.push(vanished)
+  const after = scan!.checkLoadedVersions({ plugin: 'demo', expect: '1.0.1', procfs: recordingProcfs(vanished).procfs, platform: 'linux', selfPid: SELF, uid: 1000, env: {} })
   expect(after.sessions[0].status).toBe('absent')
 })
 
@@ -344,8 +356,8 @@ lit('a server started with a bare file name is recognised by its working directo
 lit('a version directory linked to a checkout outside the cache keeps the version it was given', () => {
   const w = world()
   const linked = join(w.home, 'plugins', 'cache', 'market', 'demo', '2.0.0')
-  mkdirSync(join(w.root, 'checkout'))
-  symlinkSync(join(w.root, 'checkout'), linked)
+  const checkout = mkdtempSync(join(w.root, 'checkout-'))
+  symlinkSync(checkout, linked)
   const { result } = run(w, [session(100, w.home, SID_A), server(101, 100, join(linked, 'start.mjs'))])
   expect(result.sessions[0]).toMatchObject({ status: 'stale', versions: ['2.0.0'] })
 })
@@ -387,7 +399,7 @@ lit('a command line that vanishes while its process is still present is unknown,
   const w = world()
   const tree = procTree(w.root, { selfPid: SELF, processes: [session(100, w.home, SID_A), server(101, 100, serverScript(w.home, '1.0.1'))].map(row => ({ uid: 1000, ...row })) })
   trees.push(tree)
-  const { procfs } = recordingProcfs(tree.proc)
+  const { procfs } = recordingProcfs(tree)
   const flaky = { ...procfs, readCommandLine: (pid: string, ...rest: unknown[]) => {
     if (pid === '101') throw Object.assign(new Error('gone'), { code: 'ENOENT' })
     return procfs.readCommandLine(pid, ...rest)
@@ -403,7 +415,7 @@ lit('an empty command line of a live process is unknown; of a zombie, gone', () 
   expect(live.result.sessions[0].status).toBe('unknown')
   const tree = procTree(fixtureRoot(), { selfPid: SELF, processes: [session(100, w.home, SID_A), { pid: 101, ppid: 100, comm: 'node', argv: [], cwd: '/' }].map(row => ({ uid: 1000, ...row })) })
   trees.push(tree)
-  const { procfs } = recordingProcfs(tree.proc)
+  const { procfs } = recordingProcfs(tree)
   let statReads = 0
   const exiting = { ...procfs, readProcessStat: (pid: string, ...rest: unknown[]) => {
     const text = procfs.readProcessStat(pid, ...rest) as string

@@ -85,7 +85,7 @@ function fixtureHost(entry, args, options) {
   const env = { ...process.env, ...options.env }
   const root = env.XDG_STATE_HOME || path.dirname(args.find((arg) => arg.endsWith('.json')) || args[args.indexOf('--dir') + 1] || entry)
   if (!env.XDG_STATE_HOME && env.HOME === '/fixture/home') env.HOME = root
-  const host = unitHost({ fs, env, clock: { value: instant } })
+  const host = unitHost({ nativeFs: confinedFiles(root), env, clock: { value: instant } })
   host.path = realFilesPath()
   host.pending = []; host.process.argv = [process.execPath, entry, ...args]
   host.process.cwd = () => root
@@ -95,6 +95,23 @@ function fixtureHost(entry, args, options) {
   dependencies(host, env, root)
   host.spawn = transport(host, root)
   return host
+}
+
+// Only application IO uses this adapter. unitHost loads committed source separately.
+function confinedFiles(root) {
+  const inside = (file) => {
+    const relative = path.relative(root, String(file))
+    if (relative.startsWith('..') || path.isAbsolute(relative)) throw Error('application IO outside fixture root')
+  }
+  const files = { ...fs }
+  for (const name of ['readFileSync', 'writeFileSync', 'appendFileSync', 'mkdirSync', 'mkdtempSync',
+    'existsSync', 'readdirSync', 'statSync', 'lstatSync', 'realpathSync', 'openSync', 'rmSync', 'unlinkSync']) {
+    files[name] = (file, ...args) => {
+      if (typeof file !== 'number') inside(file)
+      return fs[name](file, ...args)
+    }
+  }
+  return files
 }
 
 export function spawnSync(binary, argv, options) {
