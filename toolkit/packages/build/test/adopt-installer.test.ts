@@ -7,6 +7,7 @@
 // ran once and evaporated — verified-once, NOT drift-gated. This test moves those
 // assertions INTO the suite (the real entry run in-process against throwaway dirs) so the contract is locked against future drift.
 
+import './helpers/lot-memory-host.js'
 import { createHash } from 'node:crypto'
 import * as nodeFs from 'node:fs'
 import {

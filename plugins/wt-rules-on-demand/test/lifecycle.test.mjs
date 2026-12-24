@@ -1,3 +1,4 @@
+import './memory-host.mjs';
 import { test, childProcessTest, migrateRule, rollback as runRollback, rules } from './lifecycle.test-helpers.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, cp, symlink, readlink, stat, utimes, realpath } from 'node:fs/promises';
@@ -5,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { runCommand } from './sync-script.mjs';
 import { readSpec, revertRule, retireRule, triggersHash } from '../scripts/rule-lifecycle-lib.mjs';
 import { externalTest } from './external-test.mjs';
 
@@ -320,7 +321,7 @@ childProcessTest('manual rollback publishes its report under owned plugin data',
   const row = (phase, verdict, at, line) => JSON.stringify({ rule: 'sample.md', scope: 'project', rulesDir, phase, verdict, checkVerdict: verdict === 'static baseline' ? 'followed' : undefined, at, line });
   await writeFile(verdictFile, [...Array.from({ length: 5 }, (_, i) => row('before', 'static baseline', new Date(Date.now() - 259200000).toISOString(), i + 1)),
     ...Array.from({ length: 5 }, (_, i) => row('after', 'not followed', new Date(Date.now() + 1000).toISOString(), i + 10))].join('\n') + '\n');
-   const result = spawnSync(process.execPath, [rollback, '--project', project, '--store', store, '--verdicts', verdictFile, '--json'], { encoding: 'utf8', env: cleanEnv({ CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: data, CLAUDE_PLUGIN_ROOT: fileURLToPath(new URL('..', import.meta.url)) }) });
+   const result = await runCommand(process.execPath, [rollback, '--project', project, '--store', store, '--verdicts', verdictFile, '--json'], { encoding: 'utf8', env: cleanEnv({ CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: data, CLAUDE_PLUGIN_ROOT: fileURLToPath(new URL('..', import.meta.url)) }) });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout)[0].action, 'reverted', result.stdout);
    const digest = createHash('sha256').update(await realpath(project)).digest('hex').slice(0, 12);
@@ -347,7 +348,7 @@ ruleTest('daily quality check is dry-run and leaves entire project rule tree and
   await migrateRule(root, `wt/${name}`, spec, { unproven: true });
   const before = await readFile(join(root, '.claude/rules-on-demand', name));
   const ledger = await readFile(join(root, '.claude/rules-on-demand-ledger.jsonl'));
-   const run = spawnSync(process.execPath, [quality, '--project', root, '--config-dir', config, '--data-dir', data], { encoding: 'utf8', env: cleanEnv() });
+   const run = await runCommand(process.execPath, [quality, '--project', root, '--config-dir', config, '--data-dir', data], { encoding: 'utf8', env: cleanEnv() });
   assert.notEqual(run.status, 0); // no transcripts: a failed scan, not a clean result
   assert.equal((await readFile(join(data, 'latest.json'), 'utf8')).includes('"ok": false'), true);
   assert.deepEqual(await readFile(join(root, '.claude/rules-on-demand', name)), before);
@@ -417,7 +418,7 @@ childProcessTest('quality report identifies explicitly unproven migrations witho
   await writeFile(join(project, '.claude/rules-on-demand-ledger.jsonl'), Buffer.concat([ledgerBefore, Buffer.from('not-json\n')]));
   await writeFile(join(projects, 'sample.jsonl'), JSON.stringify({ type: 'assistant', cwd: project, timestamp: new Date().toISOString(), message: { content: [{ type: 'tool_use', id: 'fixture-agent', name: 'Agent', input: { model: 'sonnet' } }] } }) + '\n');
   const data = join(config, 'plugins/data/wt-rules-on-demand/quality');
-   const run = spawnSync(process.execPath, [quality, '--project', project, '--config-dir', config, '--data-dir', data], { encoding: 'utf8', timeout: 60_000, env });
+   const run = await runCommand(process.execPath, [quality, '--project', project, '--config-dir', config, '--data-dir', data], { encoding: 'utf8', timeout: 60_000, env });
   assert.equal(run.status, 0, run.stderr);
   const report = JSON.parse(await readFile(join(data, 'latest.json'), 'utf8'));
   assert.equal(report.ok, true);
@@ -459,7 +460,7 @@ childProcessTest('automatic quality pipeline reports would-revert but leaves ent
   const exposureMtime = new Date(Date.now() + 1000);
   await utimes(join(exposureDir, 'sample.jsonl'), exposureMtime, exposureMtime);
   const data = join(config, 'plugins/data/wt-rules-on-demand/quality');
-   const run = spawnSync(process.execPath, [quality, '--project', project, '--config-dir', config, '--data-dir', data], { encoding: 'utf8', timeout: 60_000, env });
+   const run = await runCommand(process.execPath, [quality, '--project', project, '--config-dir', config, '--data-dir', data], { encoding: 'utf8', timeout: 60_000, env });
   assert.equal(run.status, 0, run.stderr);
   const report = JSON.parse(await readFile(join(data, 'latest.json'), 'utf8'));
   assert.deepEqual(report.rollbackNotes, [], 'quality must not read the ambient legacy store');

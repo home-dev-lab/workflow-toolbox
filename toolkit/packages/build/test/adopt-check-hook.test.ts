@@ -5,6 +5,7 @@
 // itself to seed each fixture — the same technique adopt-installer.test.ts uses
 // (install, then a targeted string edit) rather than hand-rolling a second classifier.
 
+import './helpers/lot-memory-host.js'
 import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, rmSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

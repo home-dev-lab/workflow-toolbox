@@ -1,3 +1,5 @@
+import './memory-host.mjs';
+import { spawnSync } from './sync-script.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile, link, utimes, rename } from 'node:fs/promises';
@@ -9,14 +11,16 @@ import { STORE_BUDGETS, archiveTexts, shrink } from '../hooks/store-budget.js';
 import * as delivery from '../scripts/delivery-join.mjs';
 import * as archives from '../scripts/store-archives.mjs';
 import * as lifecycle from '../scripts/rule-lifecycle-lib.mjs';
-import { dailyRollback } from '../scripts/daily-rollback.mjs';
-import { checkRollbackScope } from '../scripts/daily-provisional.mjs';
+import { dailyRollback as realDailyRollback } from '../scripts/daily-rollback.mjs';
+import { checkRollbackScope as realCheckRollbackScope } from '../scripts/daily-provisional.mjs';
 import { measureInputs } from '../scripts/quality-check.mjs';
 import { scanTranscripts } from '../scripts/transcript-verdicts.mjs';
 import { normal } from '../paths.js';
 import { cleanEnv } from './clean-env.mjs';
 
 const NOW = Date.parse('2026-09-20T12:00:00Z');
+const dailyRollback = (options) => realDailyRollback({ runner: spawnSync, ...options });
+const checkRollbackScope = (result, scope, args, options = {}) => realCheckRollbackScope(result, scope, args, { runner: spawnSync, ...options });
 beforeEach((t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const env = process.env;
