@@ -1,3 +1,4 @@
+import { memoryFs } from './memory-host.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, readdir, writeFile, realpath, rm } from 'node:fs/promises';
@@ -6,6 +7,13 @@ import { join } from 'node:path';
 import { extractCases, ITEM_CHARS } from '../scripts/judge-extract.mjs';
 import { judgeCases } from '../scripts/judge-cases.mjs';
 import { gitDouble } from './git-double.mjs';
+
+test('fixture data takes precedence over the checkout source reader', async () => {
+  const file = new URL(import.meta.url);
+  memoryFs.mkdirSync(new URL('.', file), { recursive: true });
+  memoryFs.writeFileSync(file, 'virtual source fixture');
+  assert.equal(await readFile(file, 'utf8'), 'virtual source fixture', 'fixture reads must stay in memory');
+});
 
 beforeEach((t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });

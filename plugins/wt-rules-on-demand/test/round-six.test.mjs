@@ -1,4 +1,5 @@
-import { test } from 'node:test';
+import { memoryFs } from './memory-host.mjs';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, mkdtemp, mkdir, writeFile, rm, stat } from 'node:fs/promises';
 import { closeSync, constants, openSync } from 'node:fs';
@@ -13,6 +14,10 @@ import { runScript } from './script-run.mjs';
 import { assertOwned, guardOwnedWrites } from './round-six-owned-paths.mjs';
 
 const NOW = '2026-01-01T00:00:00.000Z';
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(NOW) });
+  t.mock.method(performance, 'now', () => 0);
+});
 const fixedNow = () => new Date(NOW);
 const stampedLedger = (root, entry, scope) => ledger(root, entry, scope, fixedNow);
 function lockHost(wait = async () => {}) {
@@ -174,6 +179,8 @@ test('write containment rejects a sibling with a shared prefix', () => {
 test('write containment lets module sources be read and refuses an outside write by URL', async (t) => {
   await ownedRoot(t, 'rod-containment-');
   const outside = new URL(import.meta.url);
+  memoryFs.mkdirSync(new URL('.', outside), { recursive: true });
+  memoryFs.writeFileSync(outside, 'fixture module source');
   closeSync(openSync(outside, 'r'));
   closeSync(openSync(outside, constants.O_RDONLY));
   assert.throws(() => openSync(outside, 'a'), /write must stay below/);
