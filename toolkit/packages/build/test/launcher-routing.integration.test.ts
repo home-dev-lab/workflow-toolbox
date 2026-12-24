@@ -26,7 +26,7 @@ it('the deterministic launcher host enforces filesystem, clock and output contra
   expect(result.status, result.stdout + result.stderr).toBe(0)
 })
 
-it.each(['launcher-delivery', 'launcher-maildir', 'launcher-review', 'launcher-journal', 'launcher-journal-append'])('%s real crash and race integration locks', async (name) => {
+it.each(['launcher-delivery', 'launcher-gates', 'launcher-maildir', 'launcher-review', 'launcher-journal', 'launcher-journal-append'])('%s real crash and race integration locks', async (name) => {
   const file = fileURLToPath(new URL(`./${name}.integration.test.mjs`, import.meta.url))
   const result = await producerCompletion(process.execPath, ['--test', file])
   expect(result.error, result.stderr).toBeUndefined()
