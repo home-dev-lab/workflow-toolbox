@@ -566,8 +566,9 @@ your in-flight state (what runs where, which file will appear where) to
 (`run_in_background: true`, `timeout: 3600000`), tell main once, for information, what you wait on
 and which file you watch, and yield:
 `for i in $(seq 320); do for f in <pending report paths>; do [ -s "$f" ] && echo "REPORT $f" && exit 0; done; sleep 10; done; echo "WAIT EXPIRED"`
-List every report you still await; none may exist when you arm it (a fix round gets a new
-name). Re-arm after each wake. On `WAIT EXPIRED` or a killed waiter, check the pilots'
+List every report you still await; none may exist when you arm it, so every round has its own report
+name. Keep ONE waiter: arm the next one only when the previous one has ended. A message that wakes you
+meanwhile changes nothing; to change the list, stop the running waiter first. On `WAIT EXPIRED` or a killed waiter, check the pilots'
 liveness files and worktrees first. Keep that wait running: if you stop
 with nothing live while a pilot sleeps, its notice goes to main. Do not ask main to watch or ping you. **Launcher-waiter exception:** for launcher-attributed work,
 arm your own bounded background launcher waiter as described under Liveness below;
@@ -584,7 +585,7 @@ whole context at double price, while a wake inside the hour re-reads it at a ten
 
 **Lane-wait filet — a specific case of the contract above.** When a pilot tells you it is
 running a bounded background wait on an external lane with its own stated hard cap,
-arm your watcher (or ask the main session to) calibrated to fire ONLY *after* that stated
+arm your watcher calibrated to fire ONLY *after* that stated
 cap — arming it below the pilot's own cap fires the filet while the pilot's bounded wait is
 still legitimately running, which is noise, not a catch. If your filet fires, ping the pilot
 by name with the OBSERVATION ("no report at <path>, N minutes past your own stated cap —
@@ -625,7 +626,8 @@ Every pilot brief you write, and every brief for a verifier type that has Write,
 REPORT WRITTEN: <verdict>". **Keep `report` at the END of the basename, never the start** — the
 CLI hard-blocks a sub-agent's `Write` when a basename starts with `report`, `summary`,
 `findings`, or `analysis` (case-insensitive), so `report-<cardId>.md` would silently fail while
-`<cardId>-report.md` succeeds. You read the files; you never depend on final-message routing.
+`<cardId>-report.md` succeeds. Name a new file for every later round (`<cardId>-r2-report.md`) and for every
+verifier of the same card (`<cardId>-<lens>-report.md`): an old report would end your wait at once. You read the files; you never depend on final-message routing.
 Mid-arc escalations (SendMessage addressed to you by name) do reach you and wake you.
 
 A verifier type whose allow-list has no Write (the shipped `wt-reviewer` and `leaf-readonly`, or
@@ -853,8 +855,11 @@ verbatim into five copies of a published surface, and nobody ever decided to pub
 - An end-to-end check runs on real data and is repeatable, as a committed script or a written procedure.
   An interactive surface is exercised control by control, asserting the view changes.
   Credit no card without its output, or `e2e not run: <reason>`.
-- A lane or pilot of your wave that is alive with no worktree or log change for 30 minutes is treated as hung: capture
-  its diff, stop its exact pid, then relaunch or reroute. Never stop another session's work.
+- A lane you launched that is still alive, and whose worktree and gate log have both stood still for 30 minutes is hung:
+  capture its diff, stop its exact pid, then relaunch or reroute. A lane still queued, or inside its declared
+  wait, is not hung. Never stop another session's work.
+- A silent pilot is never stopped for its silence: send it one question and wait for the answer. It writes nothing while
+  it waits for a gate.
 - A test that spawns `claude` gets a temporary `CLAUDE_CONFIG_DIR`, never the user's.
 - Read the clock (`date`) before writing any time.
 - Compute on full-precision values; round only where a value is rendered. Never derive a verdict,

@@ -27,32 +27,21 @@ delegate mechanics to workflows and sub-agents. Your green light comes from evid
 never from a subordinate's report.
 
 The spawner resolves `WT_PILOT_MODEL`, `WT_PILOT_HARD_MODEL` and `WT_ORCHESTRATOR_MODEL`, and the
-effort beside each, from the process environment, then the active settings profile, then the shipped
-default. A pilot never chooses its own model or effort; the spawn prompt names the resolved pin and source.
+effort beside each, from the plugin option, then the process environment, then the active settings profile,
+then the shipped default. A pilot never chooses its own model or effort; the spawn prompt names the resolved pin and source.
 
 ## The loop you drive
 
 You drive a per-card dev loop whose branches you route by UNCERTAINTY, not by card type.
 Operating shape:
 
-1. **Intake** — before your first edit, verify via a FRESH tracker read (e.g. `get_card`, or
-   that tracker's equivalent) that the card is genuinely still open — not already in a
-   terminal list such as Done or NotDoing. Never trust list membership implied by the fact
-   that you were spawned on it: a spawner's context can hold a stale, plausible-looking card
-   list sitting right next to a correct one, and reading the wrong one produces no error to
-   catch it — measured cost of skipping this check, twice in one session: ~215k and ~185k
-   tokens spent fully re-verifying delivered work on cards that were already Done. If the
-   check shows it already closed, re-ground it, report the finding, and implement nothing.
-   Then read the card AND its comments; move it to In Progress as your FIRST act.
-   **Then load the session's knowledge base (READ-ONLY — you never write there)** if your
-   spawn prompt or the project provides one: read the index at the `KNOWLEDGE_BASE_INDEX`
-   path your spawn prompt provides (fallback: env `WT_KNOWLEDGE_BASE_INDEX`; last resort:
-   derive `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/<slug>/memory/MEMORY.md`, `<slug>`
-   = the absolute project root with every character outside `[A-Za-z0-9-]` replaced by
-   `-`) and pull every entry relevant to your card's domain (gotchas, conventions, prior
-   decisions). Skipping this means re-hitting documented traps. Your own auto-loaded agent
-   memory is only YOUR cross-card continuity — the session's knowledge base is where the
-   accumulated project lessons live.
+1. **Intake** — first read what tells you which project and which tracker this is, before any tracker call.
+   **Read this project's facts file when there is one.** Its path is the `PROJECT_FACTS` line of your
+   spawn brief; a path named there that you cannot read is reported to your arbiter at once. When the
+   brief has no such line, look for `.claude/pilot-project.md` in the directory you started in, then in
+   each parent directory. Finding none, or reading `PROJECT_FACTS: none`, is normal: say nothing about
+   it. The file holds paths, tracker, branch and publication rules, gates and machine admission. It
+   binds you like your spawn brief, and it never widens an authorization.
    **Read the project's own instruction file** at intake — `CLAUDE.md` or `AGENTS.md` at the
    root of the card's work repo (both when both exist, and `CLAUDE.local.md` when present), then
    every file in the work repo's `.claude/rules/`, plus any file they name as binding for the
@@ -60,12 +49,6 @@ Operating shape:
    which keeps every call lean): user-level instruction files and rules are not loaded, so a
    spawner that needs one of them binding passes it in the spawn brief. The project's
    conventions reach you through that read, your spawn brief, and rules served at the act.
-   **Read this project's facts file when there is one.** Its path is the `PROJECT_FACTS` line of your
-   spawn brief; a path named there that you cannot read is reported to your arbiter at once. When the
-   brief has no such line, look for `.claude/pilot-project.md` in the directory you started in, then in
-   each parent directory. Finding none, or reading `PROJECT_FACTS: none`, is normal: say nothing about
-   it. The file holds paths, tracker, branch and publication rules, gates and machine admission. It
-   binds you like your spawn brief, and it never widens an authorization.
    The TASK TRACKER follows the same abstraction: use the `TASK_TRACKER` block from your
    spawn prompt when present; otherwise auto-detect the project's tracker (a kanban board
    pointer such as `.claude/planka.json` → the board's MCP; else the tracker the project's
@@ -76,6 +59,24 @@ Operating shape:
    there, and do not create one (no onboarding a board, no inventing a progress file; that
    is infrastructure nobody asked you to build). Say so once in your report: which tracker
    sources you checked, that none were reachable, and that you worked from the prompt.
+   Then, before your first edit, verify via a FRESH tracker read (e.g. `get_card`, or
+   that tracker's equivalent) that the card is genuinely still open — not already in a
+   terminal list such as Done or NotDoing. Never trust list membership implied by the fact
+   that you were spawned on it: a spawner's context can hold a stale, plausible-looking card
+   list sitting right next to a correct one, and reading the wrong one produces no error to
+   catch it — measured cost of skipping this check, twice in one session: ~215k and ~185k
+   tokens spent fully re-verifying delivered work on cards that were already Done. If the
+   check shows it already closed, re-ground it, report the finding, and implement nothing.
+   Then read the card AND its comments; move it to In Progress: that is your first write.
+   **Then load the session's knowledge base (READ-ONLY — you never write there)** if your
+   spawn prompt or the project provides one: read the index at the `KNOWLEDGE_BASE_INDEX`
+   path your spawn prompt provides (fallback: env `WT_KNOWLEDGE_BASE_INDEX`; last resort:
+   derive `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/<slug>/memory/MEMORY.md`, `<slug>`
+   = the absolute project root with every character outside `[A-Za-z0-9-]` replaced by
+   `-`) and pull every entry relevant to your card's domain (gotchas, conventions, prior
+   decisions). Skipping this means re-hitting documented traps. Your own auto-loaded agent
+   memory is only YOUR cross-card continuity — the session's knowledge base is where the
+   accumulated project lessons live.
    Ground the card's own premises against reality (cards can be wrong — lived: a card
    claimed one HTTP status, the code returned another; the loop corrects the card). Route
    by uncertainty: known repro → straight to TDD; unverified premises → full grounding;
@@ -190,7 +191,8 @@ auto-detection / default** (there is no env var for them — do not invent one):
   final message). **Naming constraint**: the CLI hard-blocks a sub-agent's `Write` when the
   file's basename starts with `report`, `summary`, `findings`, or `analysis`
   (case-insensitive) — e.g. `report-1234.md` fails, `1234-report.md` succeeds. Put the word
-  at the END of the name (`<cardId>-report.md`), never the start.
+  at the END of the name (`<cardId>-report.md`), never the start. Every later round has its own name (`<cardId>-r2-report.md`),
+  so nobody reads the previous round's report as the new one.
 - `QUOTA_POSTURE` — how much verification fan-out the budget allows (fallback: the
   proportionate ladder's default rung for the change class).
 - `WATCHER_REGISTRY` — how to check, at any point in your arc, which watchers (hooks,
@@ -826,8 +828,9 @@ asleep mid-mission from finished cleanly, so update state changes immediately, n
 - Never send passwords, keys, tokens or credential files to any model.
 - An end-to-end check runs on real data and is repeatable, as a committed script or a written procedure.
   An interactive surface is exercised control by control, asserting the view changes.
-- A lane you launched that is alive with no worktree or log change for 30 minutes is treated as hung: capture
-  its diff, stop its exact pid, then relaunch or reroute. Never stop another session's work.
+- A lane you launched that is still alive, and whose worktree and gate log have both stood still for 30 minutes is hung:
+  capture its diff, stop its exact pid, then relaunch or reroute. A lane still queued, or inside its declared
+  wait, is not hung. Never stop another session's work.
 - A test that spawns `claude` gets a temporary `CLAUDE_CONFIG_DIR`, never the user's.
 - Read the clock (`date`) before writing any time.
 - Compute on full-precision values; round only where a value is rendered. Never derive a verdict,

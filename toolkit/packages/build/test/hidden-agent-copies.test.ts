@@ -13,7 +13,7 @@ const HELPER = pathToFileURL(join(REPO_ROOT, 'plugin/bin/lib/host/adopt-placemen
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-adopt-check-hook.mjs')
 const INSTALLER = join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')
 const { hiddenAgentCopies, hiddenAgentCopiesMessage } = (await import(HELPER)) as {
-  hiddenAgentCopies: (scope: { cwd: string, configDir: string }) => string[]
+  hiddenAgentCopies: (scope: { cwd: string, configDir: string, home?: string }) => string[]
   hiddenAgentCopiesMessage: (scope: { cwd: string, configDir: string }) => string | null
 }
 
@@ -73,15 +73,24 @@ describe('hiddenAgentCopies', () => {
     expect(hiddenAgentCopies(scope)).toEqual([])
   })
 
-  it('outside a repository looks only where the session starts', () => {
+  it('outside a repository looks in every parent folder below the home folder, and never in it', () => {
     const { root, scope } = fixture()
-    const plain = join(root, 'plain', 'inner')
+    const plain = join(root, 'home', 'plain', 'inner')
     mkdirSync(plain, { recursive: true })
     writeAgent(join(scope.configDir, 'agents'), 'pilot.md', '0.207.0')
-    writeAgent(agents(join(root, 'plain')), 'pilot.md', '0.181.0')
-    expect(hiddenAgentCopies({ ...scope, cwd: plain })).toEqual([])
-    writeAgent(agents(plain), 'pilot.md', '0.181.0')
-    expect(hiddenAgentCopies({ ...scope, cwd: plain })).toHaveLength(1)
+    writeAgent(agents(join(root, 'home')), 'pilot.md', '0.181.0')
+    const found = () => hiddenAgentCopies({ ...scope, cwd: plain, home: join(root, 'home') })
+    expect(found()).toEqual([])
+    const parent = writeAgent(agents(join(root, 'home', 'plain')), 'pilot.md', '0.181.0')
+    expect(found()).toEqual([expect.stringContaining(`${parent} (v0.181.0) hides`)])
+  })
+
+  it('follows a linked start folder to the repository it points into', () => {
+    const { root, repo, scope } = fixture()
+    const used = writeAgent(agents(repo), 'pilot.md', '0.181.0')
+    writeAgent(join(scope.configDir, 'agents'), 'pilot.md', '0.207.0')
+    symlinkSync(scope.cwd, join(root, 'short'))
+    expect(hiddenAgentCopies({ ...scope, cwd: join(root, 'short') })).toEqual([expect.stringContaining(used)])
   })
 
   it('says nothing without a profile copy, without a project copy, for equal text, and for a link to it', () => {
