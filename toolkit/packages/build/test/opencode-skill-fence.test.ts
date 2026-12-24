@@ -503,7 +503,7 @@ function registerEnvelopeOutputCases() {
 
 function checkEnvelopeSpawn(platform: string) {
   const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new EventEmitter(), stderr: new EventEmitter() })
-  const launch = vi.fn((..._args: unknown[]) => child), reap = vi.fn((_pid: number) => null)
+  const launch = vi.fn<(...args: unknown[]) => typeof child>(() => child), reap = vi.fn<(pid: number) => null>(() => null)
   const fsDouble = { writeFileSync: vi.fn(), appendFileSync: vi.fn() }
   const { runOnceAsync, reapGroup } = sourceFunctions(new URL('../../../../plugin/bin/wt-opencode-envelope.mjs', import.meta.url).href,
     ['taskRunArgs', 'taskCompletion', 'reapGroup', 'runOnceAsync'], {

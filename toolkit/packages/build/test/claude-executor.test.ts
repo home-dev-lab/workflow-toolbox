@@ -137,7 +137,7 @@ function workerRuntime(cli: string, env: NodeJS.ProcessEnv, argv: string[], outp
     repositoryInstructions: { collectRepositoryInstructions: (directory: string) => ({ available: true, directory }),
       formatRepositoryInstructions: ({ directory }: { directory: string }) => existsSync(guide(directory)) ? `BEGIN repository guide ${guide(directory)}\n${readFileSync(guide(directory), 'utf8')}` : '' },
     resolveAgentSdk: () => ({ entryPath: env.WT_AGENT_SDK_PATH, require: () => ({ query: ({ prompt, options }: { prompt: string; options: QueryOptions }) => sdkMessages(prompt, options, env) }) }),
-    resolvedAgentSdkCodePaths: () => [], spawn: vi.fn((_bin: string, _args: string[], _options: object) => ({ pid: 4242, unref: vi.fn() })),
+    resolvedAgentSdkCodePaths: () => [], spawn: vi.fn<(bin: string, args: string[], options: object) => { pid: number; unref: () => void }>(() => ({ pid: 4242, unref: vi.fn() })),
   }
   return { ...executorWorkerUnit(cli, dependencies, processDouble), listeners, processDouble, dependencies }
 }

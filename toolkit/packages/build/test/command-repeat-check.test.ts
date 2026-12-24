@@ -1,6 +1,7 @@
 import * as fs from 'node:fs'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import * as path from 'node:path'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { hookSandbox } from './helpers/hook-sandbox.js'
@@ -21,15 +22,30 @@ function mkRoot(tag: string) {
   return root
 }
 
-function runCli(args: string[]) {
+function runCli(args: string[], modules: Record<string, unknown> = {}) {
   // Execute the shipped CLI body with private process/clock doubles. All state and
   // stdout/stderr fixture paths supplied by these cases belong to mkRoot().
-  return hookSandbox().run('wt-command-repeat-check.mjs', {}, {}, args, { 'node:fs': fs })
+  return hookSandbox().run('wt-command-repeat-check.mjs', {}, {}, args, { 'node:fs': fs, ...modules })
 }
+
+// The sandbox cwd is a fixture path, so how it resolves is the host's choice: a test that states
+// the resulting key must supply that choice. `join` stays the real one, for the real state files.
+function hostPath(resolve: (cwd: string) => string) {
+  return { 'node:path': { ...path, resolve } }
+}
+
+it('keys the state file by the cwd as a drive-letter host resolves it', () => {
+  const root = mkRoot('drive')
+  const drive = hostPath((cwd) => `D:${path.posix.resolve(cwd).replaceAll('/', '\\')}`)
+  const result = runCli(['--session', 'drive', '--command', 'pnpm test', '--exit-code', '0', '--state-dir', root, '--json'], drive)
+  expect(result.status).toBe(0)
+  expect(JSON.parse(result.stdout).statePath).toBe(join(root, 'D--fixture--drive.json'))
+})
 
 it('uses the sandbox clock and cwd when the CLI flags are omitted', () => {
   const root = mkRoot('defaults')
-  const result = runCli(['--session', 'defaults', '--command', 'pnpm test', '--exit-code', '0', '--state-dir', root, '--json'])
+  const result = runCli(['--session', 'defaults', '--command', 'pnpm test', '--exit-code', '0', '--state-dir', root, '--json'],
+    hostPath(path.posix.resolve))
   expect(result.status).toBe(0)
   const report = JSON.parse(result.stdout)
   expect(report.normalizedCwd).toBe('/fixture')
