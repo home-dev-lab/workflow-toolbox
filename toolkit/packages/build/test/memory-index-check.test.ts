@@ -23,6 +23,14 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { vi } from 'vitest'
+
+vi.mock('node:fs', async () => {
+  const native = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
+  return lotFilesystem(native)
+})
+vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp' }))
 // @ts-expect-error — plain runtime .mjs helper, no .d.ts (matches the other
 // plugin/bin/lib/*.mjs modules this suite drives, e.g. stale-date-guard-core.mjs)
 import { checkStore } from '../../../../plugin/bin/lib/memory-index-check-core.mjs'

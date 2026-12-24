@@ -22,6 +22,13 @@ import * as fs from 'node:fs'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import type * as Backstop from '../../../test-support/guard-journal-isolation.global-setup'
 
+vi.mock('node:fs', async () => {
+  const native = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
+  return lotFilesystem(native)
+})
+vi.mock('node:os', () => ({ default: { tmpdir: () => '/fixture/tmp' }, tmpdir: () => '/fixture/tmp' }))
+
 const environment: NodeJS.ProcessEnv = {}
 // The sandboxed module sees no real working directory either: defaultRunRoots() reads the process working
 // directory, so the sandbox owns it as it owns the home directory; the public default() wrapper stays inside it.

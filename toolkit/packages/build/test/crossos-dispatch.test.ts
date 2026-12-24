@@ -14,6 +14,13 @@ import { workflowJobNames } from '../../../../plugin/bin/lib/crossos-evidence.mj
 import { ancestryFixture } from './helpers/crossos-ancestry-fixture.js'
 import { crossosGhDouble } from './helpers/crossos-gh-double.js'
 import { gitWorld, worldPush, worldRun, type GitWorld } from './helpers/crossos-git-world.js'
+
+vi.mock('node:fs', async () => {
+  const native = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
+  return lotFilesystem(native)
+})
+vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp' }))
 // The file-wide bound is kept as it was when these cases used real Git fixtures.
 vi.setConfig({ testTimeout: 120_000 })
 
