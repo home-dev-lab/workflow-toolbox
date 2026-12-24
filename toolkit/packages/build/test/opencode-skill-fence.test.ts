@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { lotMemoryFiles } from './helpers/lot-memory-files.js'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

@@ -1,4 +1,4 @@
-import { lotMemoryFiles } from './helpers/lot-memory-files.js'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

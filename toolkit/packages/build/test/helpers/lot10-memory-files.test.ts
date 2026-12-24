@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { lotMemoryFiles } from './lot-memory-files.js'
+import { lotMemoryFiles } from './lot10-memory-files.js'
 
 it('keeps independent fixture volumes and deterministic temporary names', () => {
   const first = lotMemoryFiles(), second = lotMemoryFiles()

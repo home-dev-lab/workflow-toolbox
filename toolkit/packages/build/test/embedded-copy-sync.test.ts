@@ -24,7 +24,7 @@
 // Never edit an embedded copy's wording independently of its canonical source.
 
 import { describe, it, expect } from 'vitest'
-import { lotMemoryFiles } from './helpers/lot-memory-files.js'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 

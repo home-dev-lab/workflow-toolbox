@@ -1,5 +1,5 @@
 // Unit: admission validation, worker events and request integrity use explicit dependencies and clocks.
-import { lotMemoryFiles } from './helpers/lot-memory-files.js'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
 import * as realPath from 'node:path'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'

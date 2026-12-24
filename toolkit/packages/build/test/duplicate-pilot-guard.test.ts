@@ -1,4 +1,4 @@
-import { lotMemoryFiles } from './helpers/lot-memory-files.js'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error isolated JavaScript entry loader
 import { runPlugin } from '../../../test-support/in-process-plugin.mjs'

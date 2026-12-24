@@ -1,6 +1,6 @@
 // Unit: gate decisions use explicit record, filesystem, environment and Git responses.
 import { readFileSync } from 'node:fs'
-import { lotMemoryFiles } from './helpers/lot-memory-files.js'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
