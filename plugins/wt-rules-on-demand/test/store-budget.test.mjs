@@ -1,13 +1,14 @@
+import './memory-host.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostStore, hookFixture, atLimitStore, HOST_STORE_LIMIT, archivedUnits, shrinkDeliveries, sandboxRoot } from './store-host-fake.mjs';
-import { readerTotals, readerEnv } from './store-budget-readers.mjs';
+import { hostStore, hookFixture, atLimitStore, HOST_STORE_LIMIT, archivedUnits, shrinkDeliveries, sandboxRoot } from './memory-store-host.mjs';
+import { readerTotals, readerEnv } from './memory-store-readers.mjs';
 import { withFakeDate, fakeDateForTests } from './fake-date.mjs';
-import { settleHostOps } from './store-host-fake.mjs';
-import { runScript } from './in-process-cli.mjs';
+import { settleHostOps } from './memory-store-host.mjs';
+import { runScript } from './memory-cli.mjs';
 import { STORE_LIMIT, STORE_BUDGETS, STORE_OVERHEAD, STORE_MARGIN, FOREIGN_KEYS_BUDGET, EVICT_TO, VERDICTS, ARCHIVE_RETENTION_BYTES,
   VERDICT_ARCHIVE, STORE_ARCHIVE, archiveTexts, retentionVictims, shrink, jsonLength } from '../hooks/store-budget.js';
 import { mergeSessions, sumSessions, sumServed, archivedSegments } from '../scripts/delivery-join.mjs';

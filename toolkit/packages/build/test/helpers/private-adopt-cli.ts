@@ -116,6 +116,8 @@ export function privateModuleCli(command: string, args: string[], options: Optio
   const cwd = options.cwd ?? path.dirname(env.HOME!)
   const stopped = new Error('fixture exit')
   const child = childProcess(command, entry, args, env, cwd, result, stopped)
+  const fixtureFs = options.modules?.['node:fs'] as { realpathSync?: (file: string) => string } | undefined
+  if (fixtureFs?.realpathSync) child.cwd = () => fixtureFs.realpathSync!(cwd)
   const realm = createContext({ process: child, Buffer, URL, Error, TextEncoder, TextDecoder, Date: Clock, __exit: stopped,
     console: { log: (text: string) => child.stdout.write(text + '\n') },
     Atomics: { wait: () => 'timed-out' }, SharedArrayBuffer, Int32Array }, { microtaskMode: 'afterEvaluate' })
