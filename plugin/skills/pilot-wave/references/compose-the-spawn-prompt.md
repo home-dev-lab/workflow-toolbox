@@ -10,7 +10,9 @@ node <plugin-root>/bin/wt-pilot-models.mjs
 
 It resolves `WT_PILOT_MODEL`, `WT_PILOT_HARD_MODEL`, and `WT_ORCHESTRATOR_MODEL` in that order
 from the process environment, the active `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`
-`env` block, or the shipped default `sonnet`. The CLI prints each resolved value and its source.
+`env` block, or the shipped default (`opus`). The CLI prints each resolved value and its source, then one effort
+line per role (`pilotEffort`, `pilotHardEffort`, `orchestratorEffort`) from `WT_PILOT_VARIANT`,
+`WT_PILOT_HARD_VARIANT` and `WT_ORCHESTRATOR_VARIANT`.
 Use `model=<value>` from that output on the corresponding spawn: `pilot` for an ordinary card,
 `pilotHard` when the card is classified hard by the stated criteria, and `orchestrator` for a
 wave. The prompt must name the same `model=<value> (source=<env|settings|default>[, effective=<model> via ANTHROPIC_DEFAULT_<ALIAS>_MODEL (<env|settings>)])` — a GPT pilot is the same alias under a profile that remaps it, never a separate runner; never let an
@@ -59,8 +61,9 @@ model already running this session. A PINNED `model:`, by contrast, could name a
 user's account cannot access, and that hard-fails the spawn. Omitting the pin is therefore what
 makes the definition portable; YOU, the spawner, still SHOULD elevate explicitly here — the
 Agent tool's `model` parameter overrides the frontmatter, so pin the strongest model you can
-reliably call, falling back down the tiers if the top one is not available. Effort is pinned in
-the definitions and is universal — leave it unless you have a reason.
+reliably call, falling back down the tiers if the top one is not available. **Pass the effort the
+resolver printed** (`effort=<value>`) on the same call: the definitions carry one only as the fallback
+of a spawn that names none.
 
 One pairing fact behind why adoption is required at all: current Claude Code versions do not
 honor the `observer:` frontmatter for plugin-REGISTERED agents — a pilot spawned that way
@@ -92,7 +95,10 @@ The spawn prompt must carry:
 2. Repo scope with ABSOLUTE paths — and, when it matters, **which repos/dirs are PUBLIC vs
    private** (a write that lands product artifacts on a public surface is outward-facing; the
    agents treat that as a boundary concern to flag, not a silent commit — see below).
-3. The resolved environment-brief blocks from Step 1.
+3. The resolved environment-brief blocks from Step 1, and `PROJECT_FACTS: <absolute path>` naming the
+   project's `.claude/pilot-project.md` (`PROJECT_FACTS: none` when the project has none, which is
+   normal). The agent cannot find that file by itself when the card's repository is not the project
+   that holds it.
 4. Invariants, non-goals, and known traps for the work.
 5. The file-report contract: "write your full report to a file under `REPORT_DIR`, named so
    its basename does NOT start with `report`/`summary`/`findings`/`analysis` (e.g.

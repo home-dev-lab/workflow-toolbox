@@ -73,7 +73,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { quoteRemedyWord } from '../../../bin/lib/remedy-quote.mjs'
-import { adoptRefreshHost, firstExistingPath, renameRetryingTransient, isOnDemandDir, onDemandEngineFiles, placementRoots as placementRootsFor, readRegularFileText, readRuleText, realDirOrParent, sshSignRetryDirectory } from '../../../bin/lib/host/adopt-placement.mjs'
+import { adoptRefreshHost, firstExistingPath, hiddenAgentCopiesMessage, renameRetryingTransient, isOnDemandDir, onDemandEngineFiles, placementRoots as placementRootsFor, readRegularFileText, readRuleText, realDirOrParent, sshSignRetryDirectory } from '../../../bin/lib/host/adopt-placement.mjs'
 import { renderScriptShim, resolveAdoptedScript } from '../../../bin/lib/host/adopted-script-shim.mjs'
 
 // A consumer that closes our stdout early (e.g. `| head`) must not crash us.
@@ -482,6 +482,12 @@ function describeRegisteredAgentShadowing(root, userAgentsDir, name) {
   } catch {
     return null
   }
+}
+
+function printAgentNotes(root, globalRoot) {
+  printRegisteredAgentsNote(root, path.join(globalRoot, 'agents'))
+  const hidden = hiddenAgentCopiesMessage({ cwd: process.cwd(), configDir: globalRoot })
+  if (hidden) process.stdout.write(`adopt: ${hidden}\n`)
 }
 
 /** Print the note distinguishing "already available, registered" from "adopted, managed
@@ -3267,7 +3273,7 @@ function runManagedCommand(args, context) {
   const untouchedLine = chosen.length === 1 ? untouchedSetLine(chosen[0], MANAGED_SET_NAMES) : null
   if (untouchedLine) process.stdout.write(untouchedLine)
 
-  if (chosen.includes('agents')) printRegisteredAgentsNote(root, path.join(globalRoot, 'agents'))
+  if (chosen.includes('agents')) printAgentNotes(root, globalRoot)
   renderCheckHints(args, state)
 }
 

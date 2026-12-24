@@ -84,7 +84,9 @@ node <plugin-root>/bin/wt-pilot-models.mjs
 
 It resolves `WT_PILOT_MODEL`, `WT_PILOT_HARD_MODEL`, and `WT_ORCHESTRATOR_MODEL` in that order
 from the process environment, the active `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`
-`env` block, or the shipped default `sonnet`. The CLI prints each resolved value and its source.
+`env` block, or the shipped default (`opus`). The CLI prints each resolved value and its source, then one effort
+line per role (`pilotEffort`, `pilotHardEffort`, `orchestratorEffort`) from `WT_PILOT_VARIANT`,
+`WT_PILOT_HARD_VARIANT` and `WT_ORCHESTRATOR_VARIANT`.
 Use `model=<value>` from that output on the corresponding spawn: `pilot` for an ordinary card,
 `pilotHard` when the card is classified hard by the stated criteria, and `orchestrator` for a
 wave. The prompt must name the same `model=<value> (source=<env|settings|default>[, effective=<model> via ANTHROPIC_DEFAULT_<ALIAS>_MODEL (<env|settings>)])` — a GPT pilot is the same alias under a profile that remaps it, never a separate runner; never let an
@@ -98,8 +100,9 @@ model already running this session. A PINNED `model:`, by contrast, could name a
 user's account cannot access, and that hard-fails the spawn. Omitting the pin is therefore what
 makes the definition portable; YOU, the spawner, still SHOULD elevate explicitly here — the
 Agent tool's `model` parameter overrides the frontmatter, so pin the strongest model you can
-reliably call, falling back down the tiers if the top one is not available. Effort is pinned in
-the definitions and is universal — leave it unless you have a reason.
+reliably call, falling back down the tiers if the top one is not available. **Pass the effort the
+resolver printed** (`effort=<value>`) on the same call: the definitions carry one only as the fallback
+of a spawn that names none.
 
 **Resolution rule for every spawn this skill composes: check the project's `.claude/agents/`
 first, then the user config dir's `agents/` (`${CLAUDE_CONFIG_DIR:-~/.claude}/agents/`) — if

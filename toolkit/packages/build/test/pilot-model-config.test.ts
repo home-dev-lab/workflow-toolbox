@@ -433,7 +433,7 @@ describe('pilot model configuration: alias remapping', () => {
 })
 
 describe('pilot model configuration: successful CLI output', () => {
-  it('prints only the three resolved lines and succeeds for a settings profile', () => {
+  it('prints the three model lines, then the three effort lines, and succeeds for a settings profile', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-pilot-models-cli-'))
     roots.push(root)
     const config = join(root, 'config')
@@ -442,6 +442,7 @@ describe('pilot model configuration: successful CLI output', () => {
       WT_PILOT_MODEL: 'haiku',
       WT_PILOT_HARD_MODEL: 'opus',
       WT_ORCHESTRATOR_MODEL: 'claude-3-5-sonnet-latest',
+      WT_PILOT_VARIANT: 'low',
     } }))
     const result = spawnSync(process.execPath, [CLI], {
       cwd: root,
@@ -453,11 +454,42 @@ describe('pilot model configuration: successful CLI output', () => {
       'pilot=haiku (source=settings)',
       'pilotHard=opus (source=settings)',
       'orchestrator=claude-3-5-sonnet-latest (source=settings)',
+      'pilotEffort=low (source=settings)',
+      'pilotHardEffort=high (source=default)',
+      'orchestratorEffort=high (source=default)',
       '',
     ].join('\n'))
     expect(result.stderr).toBe('')
   })
 
+})
+
+describe('pilot model configuration: effort output', () => {
+  const run = (name: string, settings: Record<string, string>, env: Record<string, string> = {}) => {
+    const root = mkdtempSync(join(tmpdir(), `wt-pilot-models-effort-${name}-`))
+    roots.push(root)
+    writeFileSync(join(root, 'settings.json'), JSON.stringify({ env: settings }))
+    return spawnSync(process.execPath, [CLI], { cwd: root, env: scrubbedEnv({ CLAUDE_CONFIG_DIR: root, ...env }), encoding: 'utf8' })
+  }
+
+  it('names where each effort comes from, the process environment first', () => {
+    const result = run('sources', { WT_PILOT_VARIANT: 'low', WT_ORCHESTRATOR_VARIANT: 'medium' }, { WT_PILOT_VARIANT: 'xhigh' })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('pilotEffort=xhigh (source=env)\n')
+    expect(result.stdout).toContain('pilotHardEffort=high (source=default)\n')
+    expect(result.stdout).toContain('orchestratorEffort=medium (source=settings)\n')
+  })
+
+  it.each(['none', 'hgih'])('refuses %s, which no agent can start with, and prints no line', (value) => {
+    const result = run('refused', { WT_PILOT_HARD_VARIANT: value })
+    expect(result.status).toBe(2)
+    expect(result.stderr).toContain(value)
+    expect(result.stdout).toBe('')
+  })
+
+  it('names the setting to correct when it refuses none', () => {
+    expect(run('named', { WT_PILOT_HARD_VARIANT: 'none' }).stderr).toContain('WT_PILOT_HARD_VARIANT=none (source=settings)')
+  })
 })
 
 describe('pilot model configuration: refused CLI output', () => {
