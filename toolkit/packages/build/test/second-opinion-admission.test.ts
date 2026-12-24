@@ -424,7 +424,7 @@ describe('second-opinion admission completion and identity', () => {
     await unitRefusal(f, { writeFileSync(file: string | number, text: string) {
       if (file === f.out) throw Object.assign(new Error('read-only output'), { code: 'EACCES' })
       writeFileSync(file, text)
-    } })
+    } }, process.platform === 'win32' ? 'win32' : 'linux') // The rename over a read-only file is the real host's.
   })
 
   registerWindowsPublicationTests()

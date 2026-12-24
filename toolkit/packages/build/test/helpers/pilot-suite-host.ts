@@ -44,7 +44,10 @@ export function pilotSuiteHost() {
 
 function fixtureProcess(root: string) {
   const home = join(root, 'home'); fs.mkdirSync(home)
-  return { env: { HOME: home, USERPROFILE: home } as Record<string, string>, pid: 42, platform: 'linux',
+  // The files are real ones, so the declared system is this machine's: win32 paths, modes and open flags on Windows,
+  // POSIX ones elsewhere. Declaring Linux over Windows files made protected reads and private directories refuse.
+  const platform = globalThis.process.platform === 'win32' ? 'win32' : 'linux'
+  return { env: { HOME: home, USERPROFILE: home } as Record<string, string>, pid: 42, platform,
     execPath: '/fixture/node', getuid: () => fs.statSync(root).uid, cwd: () => root,
     kill() { throw Object.assign(new Error('fixture process is gone'), { code: 'ESRCH' }) },
     stdout: { write() {} }, stderr: { on() {}, write() {} } }
