@@ -374,6 +374,7 @@ describe('suite broker launch authority', () => {
     const spawnFn = vi.fn((_command: string, args: string[]) => { fs.ensureFile(socketOf(args)!); return relay })
     const p = plan({ fs, spawnFn }) as SandboxPlan & { suiteBroker?: unknown }
     try {
+      expect(spawnFn.mock.calls[0]).toHaveLength(3)
       const [command, args, options] = spawnFn.mock.calls[0] as unknown as [string, string[], { stdio: string[] }]
       expect(typeof command).toBe('string')
       expect(Array.isArray(args)).toBe(true)
