@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, tmpdir, lotFiles } from '../../packages/build/test/helpers/lot-memory-files.js'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, tmpdir, lotFiles } from '../../packages/build/test/helpers/lot11-memory-files.js'
 import { moduleSandbox } from '../../packages/build/test/helpers/module-sandbox.js'
 import { resolve } from 'node:path'
 const scanner = moduleSandbox({ 'node:fs': lotFiles }, { process: { argv: [], env: {}, cwd: () => '/virtual' } })

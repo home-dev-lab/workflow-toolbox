@@ -1,5 +1,5 @@
 import type * as NativeFs from 'node:fs'
-import { lotFiles as fs, tmpdir } from './lot-memory-files.js'
+import { lotFiles as fs, tmpdir } from './lot11-memory-files.js'
 import { EventEmitter } from 'node:events'
 import path, { join } from 'node:path'
 import { moduleSandbox } from './module-sandbox.js'

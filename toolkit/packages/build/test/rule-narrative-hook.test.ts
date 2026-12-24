@@ -1,5 +1,5 @@
 import { runNarrativeHook } from './rule-narrative-hook.fixture.js'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, tmpdir, lotFiles } from './helpers/lot-memory-files.js'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, tmpdir, lotFiles } from './helpers/lot11-memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'

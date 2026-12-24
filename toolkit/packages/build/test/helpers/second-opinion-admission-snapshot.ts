@@ -1,4 +1,4 @@
-import { lotFiles as fs } from './lot-memory-files.js'
+import { lotFiles as fs } from './lot11-memory-files.js'
 const promises = Object.fromEntries(Object.entries(fs).filter(([name]) => name.endsWith('Sync')).map(([name, operation]) => [name.slice(0, -4), async (...args: unknown[]) => Reflect.apply(operation as (...args: unknown[]) => unknown, fs, args)]))
 promises.open = async (file: string, flags: string | number, mode?: number) => {
   const fd = fs.openSync(file, flags, mode)

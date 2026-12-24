@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { lotFiles as fs } from './lot-memory-files.js'
+import { lotFiles as fs } from './lot11-memory-files.js'
 import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './module-sandbox.js'

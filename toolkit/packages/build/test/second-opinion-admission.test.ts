@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, openSync as fsOpen, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, tmpdir } from './helpers/lot-memory-files.js'
+import { chmodSync, existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, openSync as fsOpen, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, tmpdir } from './helpers/lot11-memory-files.js'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { platformRefusal } from './helpers/admission-platform.js'

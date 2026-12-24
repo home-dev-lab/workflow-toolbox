@@ -4,7 +4,7 @@
 // against regression. Finding numbers reference the review's own ordering.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, tmpdir, lotFiles } from '../../build/test/helpers/lot-memory-files.js'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, tmpdir, lotFiles } from '../../build/test/helpers/lot11-memory-files.js'
 import { moduleSandbox } from '../../build/test/helpers/module-sandbox.js'
 import * as paths from '../src/paths.js'
 import * as ids from '../src/ids.js'

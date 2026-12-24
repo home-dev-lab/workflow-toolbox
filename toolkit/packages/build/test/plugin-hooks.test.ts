@@ -6,8 +6,8 @@
 // sends (verified on Claude Code 2.1.215: a SUBAGENT's PreToolUse stdin carries
 // top-level agent_type + agent_id; a main-session call carries neither).
 
-import { lotFiles as filesystem } from './helpers/lot-memory-files.js'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync, tmpdir } from './helpers/lot-memory-files.js'
+import { lotFiles as filesystem } from './helpers/lot11-memory-files.js'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync, tmpdir } from './helpers/lot11-memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, it, expect } from 'vitest'

@@ -6,12 +6,12 @@ import {
   rmSync,
   writeFileSync,
   mkdtempSync, tmpdir,
-} from './helpers/lot-memory-files.js'
+} from './helpers/lot11-memory-files.js'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { memoryRuntime } from './helpers/private-fs-cli.js'
-import { lotFiles } from './helpers/lot-memory-files.js'
+import { lotFiles } from './helpers/lot11-memory-files.js'
 
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { moduleSandbox } from './helpers/module-sandbox.js'
