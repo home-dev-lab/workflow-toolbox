@@ -234,13 +234,20 @@ async function runDetectorPlan($, plan) {
   return step.value;
 }
 
-// The calls of one context share this scan; a call that would wait too long for it runs its own.
+// The calls of one context share this scan; a call that would wait too long for it runs its own. A scan already done is
+// used whatever time is left.
 async function servedScan($, ctx, wait, { env, key }) {
-  const joined = ctx.lspServed?.key === key && await within($, wait, settled(ctx.lspServed.scan)) !== LATE;
-  if (!joined || ctx.lspServed?.key !== key) ctx.lspServed = { key, scan: runDetectorPlan($, servedExtensions(env)) };
-  const scan = ctx.lspServed.scan;
+  const joined = ctx.lspServed?.key === key && (ctx.lspServed.done || await within($, wait, settled(ctx.lspServed.scan)) !== LATE);
+  if (!joined || ctx.lspServed?.key !== key) ctx.lspServed = startServedScan($, key, env);
+  const { scan } = ctx.lspServed;
   try { return await scan; }
   catch (error) { if (ctx.lspServed?.scan === scan) { ctx.lspServed = null; } throw error; }
+}
+
+function startServedScan($, key, env) {
+  const started = { key, scan: runDetectorPlan($, servedExtensions(env)), done: false };
+  void settled(started.scan).then(() => { started.done = true; });
+  return started;
 }
 
 async function lspSymbolGrep($, event, ctx, wait) {
@@ -296,7 +303,7 @@ const context = async ($, loop, wait, verify = false) => {
     if (oldest) {
       const evicted = contexts.get(oldest);
       contexts.delete(oldest);
-      victim = { loop: oldest, taken: takeTurn(evicted), actSeq: ++sequence };
+      victim = { loop: oldest, taken: takeTurn($, evicted), actSeq: ++sequence };
     }
   }
   const created = { rules: null, served: new Map(), pending: [], nextWindows: new Set(), refusing: new Map(), prompting: new Map(), correlation: [], filling: null, held: null, unheld: false, unconfirmed: false, found: 0, expected: [], turns: 0, confirmedTurn: -1 };
@@ -367,13 +374,14 @@ async function hostCall($, pending, deadline = HOST_DEADLINE_MS) {
 const settled = (work) => work.then(() => {}, () => {});
 // Every wait on another call's work goes through here: its answer, or LATE once this call's allowance is spent
 // (call-waits.js). Late work is not cancelled. A host without a clock cannot bound a wait: `unbounded` says what then.
+// The host also ends the clock of a call the user interrupted: nobody reads that call's answer, so it waits no longer.
 async function within($, wait, work, { share = LOOKUP_SHARE_MS, unbounded = work } = {}) {
   const ms = waitLeft(wait, share), began = Date.now();
   if (!ms) { void settled(work); return LATE; }
   let late = false, stop, deadline;
   try {
     stop = new AbortController();
-    deadline = $.clock.sleep(ms, { signal: stop.signal }).then(() => { late = true; return LATE; }, () => unbounded);
+    deadline = $.clock.sleep(ms, { signal: stop.signal }).then(() => { late = true; return LATE; }, () => (wait.dropped ? LATE : unbounded));
   } catch { return unbounded; }
   try { return await Promise.race([work, deadline]); }
   finally { spend(wait, late ? ms : Date.now() - began); stop.abort(); }
@@ -963,12 +971,14 @@ function journalServed(served, names, now, channel) {
   }
 }
 
+// A turn end is written when its verdicts are in, possibly after the activity that followed it.
+const later = (last, now) => (last > now ? last : now);
 function journalSession(sessions, id, now, loop, main) {
   const session = sessions[id] ?? { first: now, contexts: {} };
-  session.last = now;
+  session.last = later(session.last, now);
   const ck = loop === MAIN ? String(main) : `agent:${loop}`;
   const ctx = session.contexts[ck] ?? { served: {}, suppressedCap: {}, governedActs: [], complianceInjected: [], seg: newSeg() };
-  ctx.last = now;
+  ctx.last = later(ctx.last, now);
   return { session, ck, ctx };
 }
 
@@ -1011,13 +1021,14 @@ function journalReset(ctx, closeMark) {
   ctx.resets = { ...ctx.resets, [closeMark.reason]: (ctx.resets?.[closeMark.reason] ?? 0) + 1 };
 }
 
+// The record belongs to the moment of the call or of the closed turn, however long its turn to write takes to come.
+const journalMoment = ($, { at = new Date().toISOString(), main = currentMain, session = sessionId($) } = {}) => ({ now: at, main, session });
 async function journal($, names, loop, suppressed = [], acts = [], injected = [], options = {}) {
   const { channel, triggerErrors, closeMark } = journalOptions(options);
   if (journalEmpty(names, suppressed, acts, injected, triggerErrors, closeMark)) return;
   noteIdentityActivity(names, 'servedAt');
-  // The record belongs to the moment of the call or of the closed turn, however long its turn to write takes to come.
-  const turn = writeTurn(), { at: now = new Date().toISOString(), main = currentMain } = closeMark ?? {};
-  const id = await sessionId($);
+  const turn = writeTurn(), { now, main, session } = journalMoment($, closeMark);
+  const id = await session;
   await turn.previous.catch(() => {});
   try { await writeJournal($, names, { suppressed, acts, injected }, { id, loop, main, triggerErrors, now, channel, closeMark }); }
   catch (error) { await notice($, `journal write failed: ${error.message}`).catch(() => {}); }
@@ -1039,11 +1050,11 @@ async function writeJournal($, names, rows, { id, loop, main, ...event }) {
 }
  async function verdict($, pending, loop, value, evidence, reason, act = {}) {
    const { rule } = pending;
-   const { seq: actSeq, discharged = [], noAct } = act;
+   const { seq: actSeq, discharged = [], noAct, session = sessionId($) } = act;
    const turn = writeTurn();
    try {
    const verdictId = `${token}-${++sequence}`;
-   const record = { rule: rule.name, ruleIdentity: rule.identity, trigger: pending.trigger, verdict: value, evidence: String(evidence).slice(0, 160), sessionId: await sessionId($), agentId: loop === MAIN ? null : loop, injectedAt: pending.injectedAt, decidedAt: new Date().toISOString(), verdictId, actSeq,
+   const record = { rule: rule.name, ruleIdentity: rule.identity, trigger: pending.trigger, verdict: value, evidence: String(evidence).slice(0, 160), sessionId: await session, agentId: loop === MAIN ? null : loop, injectedAt: pending.injectedAt, decidedAt: new Date().toISOString(), verdictId, actSeq,
       applicability: applicability(value, noAct), ...measurementFields(pending),
       ...(pending.deliveryId ? deliveryFields(pending) : {}), ...(discharged.length ? { discharged: discharged.map(deliveryFields) } : {}), ...(reason ? { reason } : {}) };
     await turn.previous.catch(() => {});
@@ -1119,11 +1130,15 @@ function evaluate($, { ctx, e, loop, wait }, measured, actSeq) {
   book(wait, keepActions($, actions, loop, actSeq));
   if (error) throw error;
 }
-async function keepActions($, actions, loop, actSeq) {
+// Side by side, in order for the store: a model that is slow on one window holds up no other verdict.
+async function keepActions($, actions, loop, seq) {
+  if (!actions.length) return;
+  const session = sessionId($), kept = [];
   for (const action of actions) {
-     if (action.type === 'verdict') await safeVerdict($, action.pending, loop, action.value, action.evidence, action.reason, { seq: actSeq, discharged: action.discharged });
-     else await close($, action.pending, loop, 'window closed', actSeq);
+    if (action.type === 'verdict') kept.push(safeVerdict($, action.pending, loop, action.value, action.evidence, action.reason, { seq, session, discharged: action.discharged }));
+    else kept.push(close($, action.pending, loop, 'window closed', { seq, session }));
   }
+  await Promise.all(kept);
 }
 // Claim every window at call start before any verdict I/O can interleave with another call.
 function decideNext(ctx, e) {
@@ -1160,44 +1175,43 @@ function detachNext(ctx) {
   for (const pending of closing) terminalNext(ctx, pending);
   return closing;
 }
-// Everything a turn leaves to record, taken from the context at once: what later calls add is theirs.
-function takeTurn(ctx) {
-  const taken = { main: currentMain, at: new Date().toISOString(), closing: [...ctx.pending.splice(0), ...detachNext(ctx)], events: [...ctx.correlation, { kind: 'turn' }],
+// Everything a turn leaves to record, taken from the context at once: what later calls add is theirs. So is the session:
+// a verdict may come after another conversation began.
+function takeTurn($, ctx, session = sessionId($)) {
+  const taken = { session, main: currentMain, at: new Date().toISOString(), closing: [...ctx.pending.splice(0), ...detachNext(ctx)], events: [...ctx.correlation, { kind: 'turn' }],
     judged: (ctx.rules ?? []).filter((rule) => rule.compliance?.kind === 'turn-correlation' && servedAs(ctx, rule)).map((rule) => ({ rule, state: servedAs(ctx, rule) })) };
   ctx.correlation = [];
   return taken;
 }
-async function keepTurn($, { main, at, closing, events, judged }, loop, reason, mark) {
-  for (const pending of closing) await close($, pending, loop, reason, mark.seq);
+// Each verdict is written as soon as it is judged: a session that ends meanwhile keeps every one it had.
+async function keepTurn($, { session, main, at, closing, events, judged }, loop, reason, mark) {
+  const act = { seq: mark.seq, session }, closed = [];
+  for (const pending of closing) closed.push(close($, pending, loop, reason, act));
+  await Promise.all(closed);
   const slice = { start: Date.now() };
   for (const { rule, state } of judged) {
     await breathe($, slice);
-    try { for (const item of correlateTurn(rule.compliance, events)) await safeVerdict($, correlationPending(rule, state), loop, item.verdict, item.id, item.detail, { seq: mark.seq }); }
+    try { for (const item of correlateTurn(rule.compliance, events)) await safeVerdict($, correlationPending(rule, state), loop, item.verdict, item.id, item.detail, act); }
     catch (error) { await notice($, `${rule.name}: correlation failed: ${error.message}`).catch(() => {}); }
   }
-  await journal($, [], loop, [], [], [], { close: { ...mark, main, at } });
+  await journal($, [], loop, [], [], [], { close: { session, ...mark, main, at } });
 }
- async function close($, pending, loop, reason = 'window closed', actSeq) {
+ async function close($, pending, loop, reason, act) {
   const c = pending.rule.compliance;
   if (emptyModelWindow(c, pending)) {
-    await safeVerdict($, pending, loop, c.onClose, 'no following calls', reason, { seq: actSeq, noAct: true });
+    await safeVerdict($, pending, loop, c.onClose, 'no following calls', reason, { ...act, noAct: true });
     return;
   }
   if (c.kind === 'model') {
-    const { value: v, error } = pending.judged ?? await modelVerdict($, pending);
-    if (error) await safeVerdict($, pending, loop, 'unknown', '', error.message, { seq: actSeq });
-    else await safeVerdict($, pending, loop, v || 'unknown', pending.calls.map((call) => call.summary).join(' | '), v === 'not applicable' ? c.onClose : undefined, { seq: actSeq });
-  } else await safeVerdict($, pending, loop, c.onClose, pending.calls.at(-1)?.summary ?? 'no governed act', reason, { seq: actSeq, noAct: true });
+    const { value: v, error } = await modelVerdict($, pending);
+    if (error) await safeVerdict($, pending, loop, 'unknown', '', error.message, act);
+    else await safeVerdict($, pending, loop, v || 'unknown', pending.calls.map((call) => call.summary).join(' | '), v === 'not applicable' ? c.onClose : undefined, act);
+  } else await safeVerdict($, pending, loop, c.onClose, pending.calls.at(-1)?.summary ?? 'no governed act', reason, { ...act, noAct: true });
 }
 async function modelVerdict($, { rule, calls }) {
   const { prompt, model } = rule.compliance;
   try { return { value: await $.model.classify([rule.content, prompt, ...calls.map((call) => call.detail)].join('\n'), ['followed', 'not followed', 'not applicable'], { model }) }; }
   catch (error) { return { error }; }
-}
-// The model calls of a turn end are its own work, which no other call holds up: waited for in full, so that a session that
-// ends right after the turn keeps its verdicts. Only their writing falls under the allowance.
-async function judgeWindows($, windows) {
-  for (const pending of windows) if (pending.rule.compliance.kind === 'model' && pending.calls.length) pending.judged = await modelVerdict($, pending);
 }
 const emptyModelWindow = (c, pending) => c.kind === 'model' && !pending.calls.length;
 // A served declarative rule judges every act it governs, like a named check does while served.
@@ -1483,10 +1497,11 @@ async function dispatchedReset($, ctx, loop, previous, wait) {
   requestRescan($, ctx, true);
 }
 // Close what the context measured and forget what it served: the next event loads its rules again and serves them as in a
-// fresh context. Shared by the dispatched compaction and the detected one; `reason` tells the journal which.
+// fresh context. Shared by the dispatched compaction and the detected one; `reason` tells the journal which. `ended`: the
+// session that measured it, when another one has begun; the reset itself counts in the new one.
 // After it, the next live-window reading is the new baseline.
-function resetServed($, ctx, loop, reason, wait) {
-  book(wait, keepTurn($, takeTurn(ctx), loop, reason, { seq: ++sequence, reason }));
+function resetServed($, ctx, loop, reason, wait, ended) {
+  book(wait, keepTurn($, takeTurn($, ctx, ended), loop, reason, { seq: ++sequence, reason, ...(ended && { session: sessionId($) }) }));
   ctx.rules = null;
   ctx.loading = null;
   if (ctx.filling) dropHeld(ctx);
@@ -1662,10 +1677,11 @@ async function sessionChanged($, ctx, job) {
     ctx.cursor.session = job.place.session;
     return null;
   }
+  const ended = ctx.cursor.session;
   ctx.cursor = cursorOf(job);
   ctx.expected = [];
   ctx.plan = null;
-  resetServed($, ctx, MAIN, 'session-changed');
+  resetServed($, ctx, MAIN, 'session-changed', undefined, ended);
   await progress($, 'wt-rules-on-demand: a new session started; rules are served again');
   // Not an empty reading: the sign that found the new session was the cleared conversation, and no boundary will follow.
   return null;
@@ -1851,9 +1867,8 @@ async function turnCompleteWork($, e, next, wait) {
      if (enabled) {
        const loop = agentLoop(e.agentId);
        const ctx = await context($, loop, wait, true);
-       const taken = takeTurn(ctx), seq = ++sequence;
+       const taken = takeTurn($, ctx), seq = ++sequence;
        if (loop !== MAIN && contexts.get(loop) === ctx) contexts.delete(loop);
-       await judgeWindows($, taken.closing);
        book(wait, keepTurn($, taken, loop, 'turn ended', { seq }));
      }
     return result;
@@ -1895,6 +1910,7 @@ function* refusalSteps($, ctx, before, { e, loop, admission, wait }) {
   for (const rule of before) ctx.refusing.set(rule.name, (ctx.refusing.get(rule.name) ?? 0) + 1);
   try {
     yield $.ui.log(`wt-rules-on-demand: before-act refusal serving ${before.map((r) => r.name).join(', ')}`);
+    if (wait.dropped) return undefined;
     // A refused call never runs: its retry, seen by evaluate(), is the classifier's evidence.
     const injected = inject(ctx, before, `tool.call:${e.tool}`, admission);
     book(wait, journal($, before, loop, [], [], injected));

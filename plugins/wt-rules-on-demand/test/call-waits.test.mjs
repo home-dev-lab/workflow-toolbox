@@ -34,7 +34,7 @@ function host(text = toolRule('Agent')) {
   const op = (name, answer) => async (...args) => (h.on[name] ? h.on[name](...args) : answer(...args));
   const sleep = (ms, { signal } = {}) => (ms === 0 ? Promise.resolve() : new Promise((resolve, reject) => {
     const wait = { ms, signaled: Boolean(signal), resolve };
-    h.sleeps.push(wait); h.asked.push(ms);
+    wait.reject = reject; h.sleeps.push(wait); h.asked.push(ms);
     signal?.addEventListener('abort', () => {
       const at = h.sleeps.indexOf(wait);
       if (at >= 0) h.sleeps.splice(at, 1);
@@ -52,7 +52,7 @@ function host(text = toolRule('Agent')) {
     process: { run: op('run', async () => ({ exitCode: 0, stdout: JSON.stringify(SCAN), stderr: '' })) },
     model: { classify: op('classify', async () => 'followed') },
     agent: { list: op('agents', async () => []) },
-    session: { id: async () => 'sample-session', root: async () => '/sample-project', repo: async () => null,
+    session: { id: op('id', async () => 'sample-session'), root: async () => '/sample-project', repo: async () => null,
       messages: op('messages', async () => [{ role: 'assistant', content: 'hello' }]), usage: op('usage', async () => ({ context: { tokens: 100 } })) },
   };
   h.raise = (event, e, { result = {}, signal, budget, act = async () => result } = {}) => {
@@ -61,6 +61,9 @@ function host(text = toolRule('Agent')) {
   };
   h.call = (agentId, options) => h.raise('tool.call', { tool: 'Agent', agentId }, options);
   h.expire = (ms) => { const due = h.sleeps.filter((wait) => wait.signaled && (ms === undefined || wait.ms === ms)); for (const wait of due) { h.sleeps.splice(h.sleeps.indexOf(wait), 1); wait.resolve(); } return due.map((wait) => wait.ms); };
+  // The host ends the waits of a call the user interrupted.
+  h.cutWaits = () => { for (const wait of h.sleeps.splice(0)) wait.reject(new Error('interrupted')); };
+  h.verdicts = () => String(h.stored.get('compliance-verdicts-jsonl') ?? '').split('\n').filter(Boolean).map((line) => JSON.parse(line));
   h.waits = () => h.sleeps.filter((wait) => wait.signaled).map((wait) => wait.ms);
   return h;
 }
@@ -334,18 +337,184 @@ test('a prompt the host dropped does not count its rule as served', async () => 
   assert.match(String(seen[0].context?.join('\n')), /Prompt rule text\./);
 });
 
-test('a turn end waits for its own model verdicts, however long the model takes', async () => {
+test('a turn end stops waiting for a slow model, and the verdict is written when it comes', async () => {
   const h = host(modelRule);
   await settledNow(h.call('a1'));
   const slow = gate();
   h.on.classify = async () => { await slow.passed; return 'followed'; };
   const ended = h.raise('turn.complete', { agentId: 'a1' });
   await turns();
+  assert.deepEqual(h.waits(), [WAIT]);
   h.expire();
-  assert.equal(await settledNow(ended), LATE, 'its own model call is not cut short');
-  slow.open();
   assert.notEqual(await settledNow(ended), LATE);
-  assert.match(JSON.stringify([...h.stored]), /"?verdict\\?":\\?"followed/);
+  slow.open();
+  await turns();
+  assert.deepEqual(h.verdicts().map((row) => row.verdict), ['followed']);
+});
+
+test('a turn end writes each verdict as soon as it is judged, whatever the others take', async () => {
+  for (const stuck of [1, 2]) {
+    const h = host(modelRule);
+    await settledNow(h.call('a1'));
+    await settledNow(h.call('a1'));
+    let asked = 0;
+    h.on.classify = () => (++asked === stuck ? never() : Promise.resolve('followed'));
+    void h.raise('turn.complete', { agentId: 'a1' });
+    await turns();
+    assert.equal(asked, 2);
+    assert.deepEqual(h.verdicts().map((row) => row.verdict), ['followed'], `model call ${stuck} never answers`);
+  }
+});
+
+// Eight calls sent together open eight windows of one call each: the next call closes them all.
+async function eightDue() {
+  const h = host(modelRule.replace(/window: '\d+'/, "window: '1'"));
+  const together = gate(), act = async () => { await together.passed; return {}; };
+  const calls = Array.from({ length: 8 }, () => h.call('a1', { act }));
+  await turns();
+  together.open();
+  await Promise.all(calls);
+  await turns();
+  h.asked.length = 0;
+  return h;
+}
+
+test('eight verdicts due in one call are waited for within one allowance', async () => {
+  const h = await eightDue();
+  let judged = 0, ran = false;
+  h.on.classify = () => { judged++; return never(); };
+  const call = h.raise('tool.call', { tool: 'Bash', command: 'ls', agentId: 'a1' }, { act: async () => { ran = true; return {}; } });
+  await turns();
+  assert.deepEqual([judged, ran], [8, true], 'the tool runs before any verdict');
+  h.expire();
+  assert.notEqual(await settledNow(call), LATE);
+  assert.deepEqual(h.asked.filter((ms) => ms === WAIT), [WAIT], 'one wait for all of them');
+});
+
+test('a slow model on one window due in a call holds up no other verdict', async () => {
+  const h = await eightDue();
+  let asked = 0;
+  h.on.classify = () => (++asked === 1 ? never() : Promise.resolve('followed'));
+  void h.raise('tool.call', { tool: 'Bash', command: 'ls', agentId: 'a1' });
+  await turns();
+  assert.equal(h.verdicts().length, 7);
+});
+
+test('a verdict is filed under the session it judges, when the session changes during the model call', async () => {
+  for (const agentId of [undefined, 'a1']) {
+    const h = host(modelRule);
+    await settledNow(h.call(agentId));
+    const slow = gate();
+    h.on.classify = async () => { await slow.passed; return 'followed'; };
+    void h.raise('turn.complete', { agentId });
+    await turns();
+    h.on.id = async () => 'next-session';
+    slow.open();
+    await turns();
+    assert.deepEqual(h.verdicts().map((row) => row.sessionId), ['sample-session']);
+    const sessions = h.stored.get('sessions');
+    assert.ok(sessions['sample-session'].contexts[agentId ? 'agent:a1' : '0'].lastClose);
+    assert.equal(sessions['next-session'], undefined);
+  }
+});
+
+test('a verdict due during a call is filed under the session of that call', async () => {
+  const h = host(modelRule.replace(/window: '\d+'/, "window: '1'"));
+  await settledNow(h.call('a1'));
+  const slow = gate();
+  h.on.classify = async () => { await slow.passed; return 'followed'; };
+  void h.raise('tool.call', { tool: 'Bash', command: 'ls', agentId: 'a1' });
+  await turns();
+  h.on.id = async () => 'next-session';
+  slow.open();
+  await turns();
+  assert.deepEqual(h.verdicts().map((row) => row.sessionId), ['sample-session']);
+});
+
+test('what a cleared conversation left to judge is filed under its own session', async () => {
+  const h = host(modelRule);
+  await settledNow(h.call());
+  h.on.id = async () => 'next-session';
+  h.on.run = async () => ({ exitCode: 0, stdout: JSON.stringify({ ...SCAN, path: '/next.jsonl', identity: '1:2' }), stderr: '' });
+  await settledNow(h.raise('turn.complete', {}));
+  assert.deepEqual(h.verdicts().map((row) => row.sessionId), ['sample-session']);
+  assert.deepEqual(h.stored.get('sessions')['next-session'].contexts['0'].resets, { 'session-changed': 1 });
+});
+
+test('a turn end written late never moves the last activity back', async () => {
+  const h = host(modelRule);
+  await settledNow(h.raise('tool.call', { tool: 'Agent' }));
+  const slow = gate();
+  h.on.classify = async () => { await slow.passed; return 'followed'; };
+  const ended = h.raise('turn.complete', {});
+  await turns();
+  h.expire();
+  await settledNow(ended);
+  mock.timers.tick(60_000);
+  const later = new Date().toISOString();
+  await settledNow(h.raise('tool.call', { tool: 'Agent' }));
+  slow.open();
+  await turns();
+  const session = h.stored.get('sessions')['sample-session'];
+  assert.ok(session.contexts['0'].lastClose);
+  assert.deepEqual([session.last, session.contexts['0'].last], [later, later]);
+});
+
+test('an interruption that cuts the wait of a refusal does not leave the rule refused at every call', async () => {
+  const h = host();
+  h.on.get = never;
+  const stop = new AbortController();
+  void h.call('a1', { signal: stop.signal });
+  await turns();
+  assert.deepEqual(h.waits(), [WAIT]);
+  stop.abort();
+  h.cutWaits();
+  await turns();
+  assert.ok(served(await settledNow(h.call('a1'))));
+  assert.equal(served(await settledNow(h.call('a1'))), false, 'the retry runs');
+});
+
+test('a refusal interrupted during its log line counts nothing', async () => {
+  const h = host(modelRule.replace("unconditional: 'true'", "unconditional: 'true'\n      before-first-act: 'true'"));
+  const line = gate(), stop = new AbortController();
+  h.on.log = async () => { await line.passed; };
+  void h.call('a1', { signal: stop.signal });
+  await turns();
+  stop.abort();
+  line.open();
+  await turns();
+  assert.equal(h.stored.get('served'), undefined);
+  await settledNow(h.raise('turn.complete', { agentId: 'a1' }));
+  assert.deepEqual(h.verdicts(), [], 'no window was opened');
+});
+
+test('a refusal interrupted during its bookkeeping leaves no window to judge', async () => {
+  const h = host(modelRule.replace("unconditional: 'true'", "unconditional: 'true'\n      before-first-act: 'true'"));
+  const slow = gate(), stop = new AbortController();
+  h.on.get = async (name) => { await slow.passed; return structuredClone(h.stored.get(name)); };
+  void h.call('a1', { signal: stop.signal });
+  await turns();
+  stop.abort();
+  slow.open();
+  await turns();
+  await settledNow(h.raise('turn.complete', { agentId: 'a1' }));
+  assert.deepEqual(h.verdicts(), []);
+});
+
+test('once late bookkeeping is done, the next calls wait for their own again', async () => {
+  const h = host();
+  const slow = gate();
+  h.on.get = async (name) => { await slow.passed; return structuredClone(h.stored.get(name)); };
+  const first = h.call('a1');
+  await turns();
+  h.expire();
+  await settledNow(first);
+  slow.open();
+  await turns();
+  h.on.get = never;
+  void h.call('a2');
+  await turns();
+  assert.deepEqual(h.waits(), [WAIT]);
 });
 
 test('a turn end written late is filed under its own conversation and time', async () => {

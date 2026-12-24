@@ -261,8 +261,10 @@ never more than the host says is left of the budget, less 2 seconds. When it is
 spent, the event goes on alone: it reads the rules itself, and serves them again
 when it cannot know whether a compaction erased them. Journal and
 verdict writes that are late are finished afterwards, one at a time, each filed
-under the moment and the conversation it belongs to. A turn end waits in full for
-its own model verdicts. The rules read by a call the host interrupted are never
+under the moment and the conversation it belongs to. The verdicts of
+one turn, and those due in one call, are judged side by side, each written as
+soon as it is judged; one that takes longer than the wait is written later, unless
+the session ends first. The rules read by a call the host interrupted are never
 kept for the agent: its next call reads them again. Without a host clock these
 waits have no end, except that no call waits for another agent's reading.
 

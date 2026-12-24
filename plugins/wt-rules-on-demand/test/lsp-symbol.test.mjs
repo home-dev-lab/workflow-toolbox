@@ -551,3 +551,19 @@ test('a symbol search does not wait past its allowance for the language-server s
   waits[0]();
   assert.match(String((await second).deny), /Use LSP/);
 });
+
+test('a language-server scan already finished is used even when no time is left to wait', async () => {
+  const f = fake();
+  let scans = 0;
+  const read = f.$.fs.read;
+  f.$.fs.read = async (path) => {
+    if (path.endsWith('plugins/installed_plugins.json')) scans++;
+    return read(path);
+  };
+  const callAt = (path, budget) => f.hooks.get('tool.call')(f.$, { tool: 'Grep', cwd: '/repo', input: { pattern: 'buildEnvelope', path } },
+    Object.assign(async () => ({}), { budget }));
+  assert.equal((await callAt('/repo/a.groovy')).deny, undefined);
+  assert.equal(scans, 1);
+  assert.match(String((await callAt('/repo/a.ts', { remainingMs: 0 })).deny), /Use LSP/);
+  assert.equal(scans, 1);
+});
