@@ -17,6 +17,7 @@ import { servedBlock as block } from './served-block.js';
 import { configureAgentTypes, resetAgentTypes, agentTypeOptOutConfigured, neverRefuseType, knownAgentType,
   pendingAgentType, beginAgentLookup, settleAgentLookup, finishAgentLookup, recordAgentType,
   agentSpawning, beginAgentSpawn, finishAgentSpawn } from './agent-types.js';
+import { keptRules, pendingReading, shareReading, resetSharedRules } from './shared-rules.js';
 import { prepareFlight, startFlight, entryFlight, finallyFlight, completeFlight, harvestFlight, markHarvested,
   mergeFlightHealth, noteFlightCall, resetFlightRecorder, disableFlightRecorder } from './flight-recorder.js';
 
@@ -331,6 +332,9 @@ async function conversationHeld($, loop) {
 // above a real read (a 3.6 MB conversation serialises in under 10 ms) and well inside a hook's 10 s budget, which a
 // clock wait spends. A host without a clock has no deadline.
 const HOST_DEADLINE_MS = 2_000;
+// Waiting on work another call started spends this hook's own budget (it stops only for the hook's own host calls), and
+// a hook past its budget lets the call through without its rules. One such wait per call, then the call loads for itself.
+const JOIN_DEADLINE_MS = 4_000;
 async function hostCall($, pending, deadline = HOST_DEADLINE_MS) {
   let stop, waiting;
   try {
@@ -363,27 +367,52 @@ const servedAs = (ctx, rule) => {
   const state = ctx.served.get(rule.name);
   return state && state.identity === rule.identity ? state : undefined;
 };
+const publishedFor = (ctx, root) => ctx.rules && ctx.rulesRoot === root;
+function rulesRoot(ctx, found, cwd) {
+  // A relative cwd ('.') names no place: keep what this context already resolved rather than reload.
+  const keepsRoot = found.fallback && !rawAbsolute(String(cwd)) && (ctx.loading || ctx.rules);
+  return keepsRoot ? ctx.loading?.root ?? ctx.rulesRoot : found.root;
+}
 async function rulesFor($, ctx, cwd) {
   const found = await sessionRoot($, cwd);
-  let root = found.root;
-  if (found.fallback) {
-    if (!ctx.fallbackNoticed) { ctx.fallbackNoticed = true; await notice($, 'session root unavailable; project rules resolved from event cwd'); }
-    // A relative cwd ('.') names no place: keep what this context already resolved rather than reload.
-    if (!rawAbsolute(String(cwd)) && (ctx.loading || ctx.rules)) root = ctx.loading?.root ?? ctx.rulesRoot;
-  }
-  if (ctx.rules && ctx.rulesRoot === root) {
+  if (found.fallback && !ctx.fallbackNoticed) { ctx.fallbackNoticed = true; await notice($, 'session root unavailable; project rules resolved from event cwd'); }
+  const root = rulesRoot(ctx, found, cwd);
+  if (publishedFor(ctx, root)) {
     // The published root is current again: a load still in flight for another root is retired, never published.
     if (ctx.loading && ctx.loading.root !== root) ctx.loading = null;
     return loadedRules($, ctx.rules);
   }
-  if (ctx.loading?.root !== root) ctx.loading = { root, promise: load($, root, found.fallback) };
-  const pending = ctx.loading;
+  if (ctx.loading?.root === root) return joinLoad($, ctx, ctx.loading, found.fallback);
+  const started = { root, promise: load($, root, found.fallback) };
+  ctx.loading = started;
+  return loadedBy($, ctx, started, started.promise);
+}
+// This context's own load is under way: one bounded wait for it, then the call loads for itself. Once one call has
+// found that load too slow (or its starter interrupted), the next ones do not wait for it.
+async function joinLoad($, ctx, joined, fallback) {
+  try { if (!joined.late) return await loadedBy($, ctx, joined, hostCall($, joined.promise, JOIN_DEADLINE_MS)); }
+  catch (error) { if (!error?.deadline) throw error; }
+  joined.late = true;
+  return loadAfterWait($, ctx, joined, fallback);
+}
+// The first complete set is the agent's set, and no slower load replaces it. A set with a rule missing serves its own
+// call only: the load that was too slow may still end well.
+async function loadAfterWait($, ctx, joined, fallback) {
+  const { root } = joined;
+  if (!publishedFor(ctx, root)) {
+    const { rules, complete } = await load($, root, fallback, true);
+    if (complete && ctx.loading === joined) { ctx.loading = null; publish(ctx, root, rules); }
+    if (!publishedFor(ctx, root)) return loadedRules($, rules);
+  }
+  return loadedRules($, ctx.rules);
+}
+async function loadedBy($, ctx, pending, promise) {
   let rules;
-  try { rules = await pending.promise; }
-  catch (error) { if (ctx.loading === pending) { ctx.loading = null; } throw error; }
+  try { ({ rules } = await promise); }
+  catch (error) { if (ctx.loading === pending && !error?.deadline) { ctx.loading = null; } throw error; }
   // Only the newest load publishes: one overtaken by a later root, or cleared by a compaction, keeps its result local.
-  if (ctx.loading === pending) { ctx.loading = null; publish(ctx, root, rules); }
-  return loadedRules($, rules);
+  if (ctx.loading === pending) { ctx.loading = null; publish(ctx, pending.root, rules); }
+  return loadedRules($, publishedFor(ctx, pending.root) ? ctx.rules : rules);
 }
 async function notice($, message) {
   if (/failed|skipped|unavailable|dangling|cannot|exhausted/i.test(message)) void recordHealth($, null, message).catch(() => {});
@@ -580,19 +609,25 @@ function recordHealth($, elapsed, error = null, work = '') {
 async function list($, dir) {
   try { return await $.fs.list(dir); } catch { return []; }
 }
-async function entryKind($, path, entry) {
-  if (!entry.isLink && entry.kind !== 'symlink') return entry.kind;
+// What a listed entry is: the entry itself, or the target of a link; nothing for a link that leads nowhere.
+async function entryInfo($, path, entry) {
+  if (!entry.isLink && entry.kind !== 'symlink') return entry;
   try {
-    return (await $.fs.stat(path)).kind;
-  } catch { await notice($, `dangling symlink ${path}`); return null; }
+    return await $.fs.stat(path, { resolve: true });
+  } catch { await notice($, `dangling symlink ${path}`); return {}; }
 }
+// What tells one version of a file from the next; null when the host gives no usable time or size.
+const stampOf = ({ mtimeMs, size, realPath = null }) =>
+  Number.isFinite(mtimeMs) && mtimeMs > 0 && Number.isFinite(size) ? [mtimeMs, size, realPath] : null;
+// Version-control stores hold no rules, and one inside a rules directory can hold thousands of directories.
+const VERSION_CONTROL = new Set(['.git', '.hg', '.svn', '.jj', '.bzr', '.sl']);
 // Iteration keeps input-sized arrays out of a function's argument list.
 function appendValues(target, values) {
   for (const value of values) target.push(value);
 }
 async function staticRules($, root, depth = 0, visited = new Set()) {
   if (depth > 32) return [];
-  const entries = await list($, root);
+  const entries = (await list($, root)).filter((entry) => !VERSION_CONTROL.has(entry.name));
   if (!entries.length) return [];
   const physical = await realPathOf($, root);
   if (visited.has(physical)) return [];
@@ -600,9 +635,9 @@ async function staticRules($, root, depth = 0, visited = new Set()) {
   const files = [];
   for (const entry of entries) {
     const path = `${root}/${entry.name}`;
-    const kind = await entryKind($, path, entry);
-    if (kind === 'file' && entry.name.endsWith('.md')) files.push({ name: entry.name, path });
-    else if (kind === 'dir') appendValues(files, await staticRules($, path, depth + 1, visited));
+    const info = await entryInfo($, path, entry);
+    if (info.kind === 'file' && entry.name.endsWith('.md')) files.push({ name: entry.name, path, stamp: stampOf(info) });
+    else if (info.kind === 'dir') appendValues(files, await staticRules($, path, depth + 1, visited));
   }
   return files;
 }
@@ -618,11 +653,16 @@ async function linkedWorktree($, root) {
   await notice($, `nested-worktree check unknown: ${tree.unknown}`);
   return {};
 }
-async function readCapped($, file) {
+// A rule refused for what the file holds: reading the same version again gives the same answer.
+class RuleContentError extends Error {}
+const overCap = () => new RuleContentError(`rule exceeds ${RULE_CAP} bytes`);
+async function readCapped($, { file, stamp }, reading) {
   const info = await $.fs.stat(file, { resolve: true });
-  if (info.size > RULE_CAP) throw new Error(`rule exceeds ${RULE_CAP} bytes`);
+  // Edited since the scan: this text belongs to another snapshot.
+  if (stamp && (info.mtimeMs !== stamp[0] || info.size !== stamp[1])) reading.complete = false;
+  if (info.size > RULE_CAP) throw overCap();
   const text = await $.fs.read(file);
-  if (new TextEncoder().encode(text).length > RULE_CAP) throw new Error(`rule exceeds ${RULE_CAP} bytes`);
+  if (new TextEncoder().encode(text).length > RULE_CAP) throw overCap();
   return text;
 }
 function loadRootCandidates(root, config, linked, fallback) {
@@ -640,45 +680,96 @@ function ruleFileName(entry, dir) {
   try { return String(entry?.name); } catch { throw new UnloadableRule(`a rule in ${dir} has a file name that cannot be read`); }
 }
 
-// Synchronous plans expose the existing awaited operations without adding a helper's async completion turn.
-function* loadRuleCopies($, locations, copies, staticFiles, physicalDirs, rules) {
+// Every copy of a name, user first, then project directories root first: the last one is the nearest, and wins.
+async function ruleCopies($, locations) {
+  const copies = new Map();
   for (const [scope, dir] of locations) {
-    for (const entry of yield list($, dir)) {
+    for (const entry of await list($, dir)) {
       const name = ruleFileName(entry, dir);
       const file = `${dir}/${name}`;
-      const kind = yield entryKind($, file, entry);
-      if (kind !== 'file' || !name.endsWith('.md')) continue;
+      const info = await entryInfo($, file, entry);
+      if (info.kind !== 'file' || !name.endsWith('.md')) continue;
       if (!copies.has(name)) copies.set(name, []);
-      copies.get(name).push({ scope, dir, file });
+      copies.get(name).push({ scope, dir, file, stamp: stampOf(info) });
     }
   }
-  for (const [name, found] of copies) yield* loadWinner($, name, found, staticFiles, physicalDirs, rules);
+  return copies;
+}
+// Everything a reading depends on; null when one file has no usable stamp, and such a set is never shared.
+function snapshotOf(names) {
+  const files = names.flatMap(({ found, twins, physicalDir }) => [...found.map(({ scope, file, stamp }) => [scope, file, physicalDir, stamp]),
+    ...twins.map(({ path, stamp }) => ['static', path, null, stamp])]);
+  return files.every((file) => file[3]) ? JSON.stringify(files) : null;
 }
 
-function* loadWinner($, name, found, staticFiles, physicalDirs, rules) {
+// Synchronous plans expose the existing awaited operations without adding a helper's async completion turn.
+function* loadWinner($, { name, found, twins, physicalDir }, reading) {
   const winner = found.at(-1);
   try {
-    const text = yield readCapped($, winner.file);
+    const text = yield readCapped($, winner, reading);
     for (const outer of found.slice(0, -1)) {
-      const other = yield readCapped($, outer.file).catch(() => null);
+      const other = yield readCapped($, outer, reading).catch((error) => { if (!(error instanceof RuleContentError)) reading.complete = false; return null; });
       if (other !== null && ruleBody(other, true) !== ruleBody(text, true)) yield notice($, `shadowed: ${outer.file} by ${winner.file}`);
     }
     let suppressed = false;
-    for (const item of staticFiles.filter((candidate) => candidate.name === name)) {
+    for (const item of twins) {
       const equal = sameRule(yield $.fs.read(item.path), text);
       if (equal) suppressed = true;
       yield notice($, equal ? `loaded twice: ${item.path} and ${winner.file}; the on-demand copy is not served` : `same name, different rule: ${item.path} and ${winner.file}`);
     }
-    if (suppressed) return;
-    if (!physicalDirs.has(winner.dir)) physicalDirs.set(winner.dir, yield realPathOf($, winner.dir));
-    rules.push({ ...parseRuntimeRule(name, text), generation: migrationGeneration(text), identity: `${winner.scope}:${physicalDirs.get(winner.dir)}:${name}` });
-  } catch (error) { yield notice($, `skipped ${winner.file}: ${error.message}`).catch(() => {}); }
+    if (!suppressed) reading.rules.push({ ...parsedRule(name, text), identity: `${winner.scope}:${physicalDir}:${name}` });
+  } catch (error) {
+    if (!(error instanceof RuleContentError)) reading.complete = false;
+    yield notice($, `skipped ${winner.file}: ${error.message}`).catch(() => {});
+  }
+}
+function parsedRule(name, text) {
+  try { return { ...parseRuntimeRule(name, text), generation: migrationGeneration(text) }; }
+  catch (error) { throw new RuleContentError(error.message); }
+}
+// The rule texts of one scan. Not complete when any file could not be read, or changed since the scan: such a set
+// serves the call that read it and no other.
+async function readRules($, names) {
+  const reading = { rules: [], complete: true };
+  for (const found of names) {
+    const plan = loadWinner($, found, reading);
+    let step = plan.next();
+    while (!step.done) {
+      let value;
+      try { value = await step.value; }
+      catch (error) { step = plan.throw(error); continue; }
+      step = plan.next(value);
+    }
+  }
+  return reading;
+}
+// Another agent's reading, or null when it is late or incomplete, or when no clock can bound the wait.
+async function joinReading($, pending) {
+  const stop = new AbortController();
+  const late = { rules: null, complete: false };
+  try {
+    const deadline = $.clock.sleep(JOIN_DEADLINE_MS, { signal: stop.signal }).then(() => late, () => late);
+    const { rules, complete } = await Promise.race([pending, deadline]);
+    return complete ? rules : null;
+  } catch { return null; } finally { stop.abort(); }
+}
+// One reading of the rule files per snapshot. `alone`: the call already spent its one wait on another call's work.
+async function sharedRules($, names, alone) {
+  const snapshot = snapshotOf(names);
+  if (snapshot === null) return readRules($, names);
+  const pending = alone ? undefined : pendingReading(snapshot);
+  const ready = keptRules(snapshot) ?? (pending && await joinReading($, pending));
+  if (ready) return { rules: ready, complete: true };
+  const reading = readRules($, names);
+  shareReading(snapshot, reading);
+  return reading;
 }
 
-async function load($, root, fallback = false) {
+// Every load scans the directories itself, so an edit is seen by the next context; only the reading is shared.
+async function load($, root, fallback, alone = false) {
   const env = { CLAUDE_CONFIG_DIR: await $.env.get('CLAUDE_CONFIG_DIR'), HOME: await $.env.get('HOME'), USERPROFILE: await $.env.get('USERPROFILE') };
   const config = rememberFlightConfig(configDirectory(env));
-  if (!config) { await notice($, 'HOME and USERPROFILE unavailable; cannot locate user rules'); return []; }
+  if (!config) { await notice($, 'HOME and USERPROFILE unavailable; cannot locate user rules'); return { rules: [], complete: true }; }
   const candidates = loadRootCandidates(root, config, await linkedWorktree($, root), fallback);
   const configReal = await realPathOf($, config);
   activityProfile = configReal;
@@ -693,20 +784,15 @@ async function load($, root, fallback = false) {
   const staticDirs = [...roots.map((item) => ruleDirectories(item, config).projectStatic), user.userStatic];
   const staticFiles = [];
   for (const dir of staticDirs) appendValues(staticFiles, await staticRules($, dir));
-  // Every copy of a name, user first, then project directories root first: the last one is the nearest, and wins.
-  const copies = new Map();
+  const copies = await ruleCopies($, [['user', user.user], ...roots.map((item) => ['project', ruleDirectories(item, config).project])]);
   const physicalDirs = new Map();
-  const rules = [];
-  const locations = [['user', user.user], ...roots.map((item) => ['project', ruleDirectories(item, config).project])];
-  const plan = loadRuleCopies($, locations, copies, staticFiles, physicalDirs, rules);
-  let step = plan.next();
-  while (!step.done) {
-    let value;
-    try { value = await step.value; }
-    catch (error) { step = plan.throw(error); continue; }
-    step = plan.next(value);
+  const names = [];
+  for (const [name, found] of copies) {
+    const { dir } = found.at(-1);
+    if (!physicalDirs.has(dir)) physicalDirs.set(dir, await realPathOf($, dir));
+    names.push({ name, found, twins: staticFiles.filter((item) => item.name === name), physicalDir: physicalDirs.get(dir) });
   }
-  return rules;
+  return sharedRules($, names, alone);
 }
 const textOf = (event) => {
   if (event.input !== undefined) return argumentEvidence(event.input);
@@ -1855,4 +1941,4 @@ async function toolCallWork($, e, next) {
   return step.value;
 }
 
-export function resetForSelftest(keepFlightConfig = false) { observeRescanPlansForSelftest = true; rescanPlansForSelftest.clear(); resetAgentTypes(); agentTypeSetting = UNREAD; resetFlightRecorder(); flightReady = false; flightPending = false; flightConfig = keepFlightConfig ? flightConfig : null; flightSession = keepFlightConfig ? flightSession : null; flightDisabled = false; usageMissing = false; usageStalled = false; scanUnavailable = false; scanStalled = false; activityWrites.clear(); pendingActivity.clear(); activityProfile = null; activityRetryAt = 0; unsaved.clear(); contexts = new Map(); queue = Promise.resolve(); currentMain = 0; sequence = 0; token = newToken(); logged.clear(); archiveSequence = 0; storeSwept = false; pendingHealth = emptyHealth(); lastHealthFlush = Date.now(); }
+export function resetForSelftest(keepFlightConfig = false) { observeRescanPlansForSelftest = true; rescanPlansForSelftest.clear(); resetAgentTypes(); resetSharedRules(); agentTypeSetting = UNREAD; resetFlightRecorder(); flightReady = false; flightPending = false; flightConfig = keepFlightConfig ? flightConfig : null; flightSession = keepFlightConfig ? flightSession : null; flightDisabled = false; usageMissing = false; usageStalled = false; scanUnavailable = false; scanStalled = false; activityWrites.clear(); pendingActivity.clear(); activityProfile = null; activityRetryAt = 0; unsaved.clear(); contexts = new Map(); queue = Promise.resolve(); currentMain = 0; sequence = 0; token = newToken(); logged.clear(); archiveSequence = 0; storeSwept = false; pendingHealth = emptyHealth(); lastHealthFlush = Date.now(); }

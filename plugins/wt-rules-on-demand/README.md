@@ -222,6 +222,15 @@ How the two agent-type variables combine for one agent type:
 
 ## Delivery and lifecycle
 
+Every session and every sub-agent lists the rule directories when it starts, and
+keeps the rules it loaded until it ends or is compacted: an edited, added or
+removed rule applies to the next sub-agent. The rule files themselves are read
+once per version and shared by all agents of the session, whose listings must
+agree on every path, size and modification time. An edit that keeps both the size
+and the time of a file is therefore not seen; `touch` the rule file to have it
+read again by the next sub-agent. Directories named `.git`, `.hg`,
+`.svn`, `.jj`, `.bzr` or `.sl` under a rules directory are not searched.
+
 A separate command hook announces when the host unloads the rules-on-demand
 engine because its hooks worker was terminated: no at-act rule is then served
 or refused. It announces on the next user prompt, session start, or Agent, Task
