@@ -28,7 +28,8 @@ const transport = vi.hoisted(() => ({
 }))
 
 vi.mock('node:os', async (original) => ({
-  ...await original<typeof import('node:os')>(), homedir: () => root, tmpdir: () => '/tmp',
+  ...await original<typeof import('node:os')>(), homedir: () => root,
+  tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir,
 }))
 
 vi.mock('node:http', () => ({

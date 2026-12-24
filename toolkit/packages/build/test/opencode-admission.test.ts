@@ -6,10 +6,11 @@ import { afterEach, expect, it } from 'vitest'
 import { admissionWorkerUnit } from './helpers/admission-worker-unit.mjs'
 import { opencodeAdmissionUnit } from './helpers/opencode-admission-unit.js'
 import { privateModule } from '../../../test-support/private-module.mjs'
+import { hostDirectory } from '../../../test-support/host-volume.mjs'
 
 const realFs = lotMemoryFiles()
 const { mkdtempSync, mkdirSync, readFileSync, rmSync } = realFs
-const tmpdir = () => '/fixture/tmp'
+const tmpdir = () => hostDirectory('/fixture/tmp')
 
 it.each([
   { verdict: null, expected: null },

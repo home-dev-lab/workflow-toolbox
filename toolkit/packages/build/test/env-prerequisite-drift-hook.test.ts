@@ -14,7 +14,7 @@ import * as filesystem from 'node:fs'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path, { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
 import { inProcessCli } from './helpers/in-process-cli.mjs'
 import { moduleSandbox } from './helpers/module-sandbox.js'
@@ -25,7 +25,10 @@ vi.mock('node:fs', async () => {
   const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
   return lotFilesystem(native)
 })
-vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp' }))
+vi.mock('node:os', async () => {
+  const { hostDirectory } = await import('../../../test-support/host-volume.mjs')
+  return { tmpdir: () => hostDirectory('/fixture/tmp') }
+})
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-env-prerequisite-drift-hook.mjs')
@@ -93,7 +96,7 @@ function runEntry(fx: Fixture, payload: unknown, env: Record<string, string> = {
   const nativeRead = filesystem.readFileSync
   const fs = { ...filesystem, readFileSync: (file: filesystem.PathOrFileDescriptor, encoding: BufferEncoding) =>
     file === 0 ? JSON.stringify(payload) : nativeRead(file, encoding) }
-  const result = inProcessCli(new URL(HOOK, import.meta.url), { cwd: fx.proj, env, modules: {
+  const result = inProcessCli(pathToFileURL(HOOK), { cwd: fx.proj, env, modules: {
     'node:fs': fs, 'node:os': { homedir: () => join(fx.cfg, '..') }, 'node:path': path,
     './lib/env-prerequisites.mjs': prerequisites,
   }, globals: { console: { log: (text: string) => { out += `${text}\n` } } } })

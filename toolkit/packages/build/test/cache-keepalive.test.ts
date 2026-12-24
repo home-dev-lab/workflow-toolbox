@@ -15,7 +15,10 @@ vi.mock('node:fs', async () => {
   const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
   return lotFilesystem(native)
 })
-vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp' }))
+vi.mock('node:os', async () => {
+  const { hostDirectory } = await import('../../../test-support/host-volume.mjs')
+  return { tmpdir: () => hostDirectory('/fixture/tmp') }
+})
 vi.mock('../../../../plugin/bin/lib/host/cache-keepalive-settings.mjs', async () => {
   const { moduleSandbox } = await import('./helpers/module-sandbox.js')
   const fs = await import('node:fs')

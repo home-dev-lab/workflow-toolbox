@@ -1,5 +1,11 @@
-import { posix } from 'node:path'
+import { isAbsolute, posix, sep } from 'node:path'
+import { fixtureKey } from './fixture-path.js'
 import { memoryFiles } from './memory-files.js'
+
+// The key the shared double stores a path under. `posix.resolve` alone reads a Windows path (`D:\x`, `\x`) as relative.
+const key = (file: string) => posix.resolve(fixtureKey(file))
+const linkTarget = (link: string, target: string) => isAbsolute(target) ? key(target)
+  : posix.resolve(posix.dirname(link), target.replaceAll(sep, '/'))
 
 // Add the native filesystem details needed by lifecycle evidence without changing the shared double.
 export function lotMemoryFiles() {
@@ -7,11 +13,11 @@ export function lotMemoryFiles() {
   const links = new Map<string, string>()
   let serial = 0
   const canonical = (file: string): string => {
-    let result = posix.resolve(file)
+    let result = key(file)
     for (let hop = 0; hop < 40; hop++) {
       const link = [...links].find(([name]) => result === name || result.startsWith(`${name}/`))
       if (!link) return result
-      result = posix.resolve(posix.dirname(link[0]), link[1]) + result.slice(link[0].length)
+      result = linkTarget(link[0], link[1]) + result.slice(link[0].length)
     }
     throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' })
   }
@@ -30,11 +36,11 @@ type Files = Memory['fs']
 function configureMetadata(memory: Memory, fs: Files, canonical: (file: string) => string, links: Map<string, string>) {
   const base = memory.fs
   const metadata = base.statSync
-  fs.lstatSync = (file: string) => links.has(posix.resolve(file))
-    ? { ...metadata(posix.dirname(file)), isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true }
+  fs.lstatSync = (file: string) => links.has(key(file))
+    ? { ...metadata(posix.dirname(key(file))), isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true }
     : metadata(canonical(file))
   fs.realpathSync = Object.assign((file: string) => { base.statSync(canonical(file)); return canonical(file) }, { native: (file: string) => fs.realpathSync(file) })
-  fs.symlinkSync = (target: string, file: string) => { links.set(posix.resolve(file), target) }
+  fs.symlinkSync = (target: string, file: string) => { links.set(key(file), target) }
 }
 
 function configurePublication(memory: Memory, fs: Files, canonical: (file: string) => string, links: Map<string, string>) {
@@ -57,12 +63,13 @@ function configurePublication(memory: Memory, fs: Files, canonical: (file: strin
     return base.openSync(target, flags, mode)
   }
   fs.renameSync = (from: string, to: string) => {
-    links.delete(posix.resolve(to))
-    const descendants = [...memory.entries].filter(([name]) => name === from || name.startsWith(from + '/'))
-    for (const [name, entry] of descendants) { memory.entries.set(to + name.slice(from.length), entry); memory.entries.delete(name) }
+    const source = key(from), destination = key(to)
+    links.delete(destination)
+    const descendants = [...memory.entries].filter(([name]) => name === source || name.startsWith(source + '/'))
+    for (const [name, entry] of descendants) { memory.entries.set(destination + name.slice(source.length), entry); memory.entries.delete(name) }
   }
   fs.rmSync = (file: string, options = {}) => {
-    if (links.delete(posix.resolve(file))) return
+    if (links.delete(key(file))) return
     base.rmSync(file, options)
   }
 }

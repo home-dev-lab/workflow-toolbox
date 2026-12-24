@@ -1,5 +1,5 @@
 import nativeFs from 'node:fs'
-import { join, resolve, dirname } from 'node:path'
+import { isAbsolute, join, resolve, dirname } from 'node:path'
 import { EventEmitter } from 'node:events'
 import * as crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -8,9 +8,11 @@ import { lotMemoryFiles } from './lot-memory-files.js'
 import { PilotSuiteGit } from './pilot-suite-git.js'
 import { pilotSuiteClock } from './pilot-suite-clock.js'
 import { pilotSuiteRequire } from './pilot-suite-sdk.js'
+import { fixtureKey } from './fixture-path.js'
+import { hostDirectory, hostSpelling, isUnder } from '../../../../test-support/host-volume.mjs'
 
 export function pilotMemoryHost() {
-  const memory = lotMemoryFiles(), clock = pilotSuiteClock(), root = '/fixture/pilot-unit'
+  const memory = lotMemoryFiles(), clock = pilotSuiteClock(), root = hostDirectory('/fixture/pilot-unit')
   memory.fs.mkdirSync(join(root, 'home'), { recursive: true })
   const process = { env: { HOME: join(root, 'home'), USERPROFILE: join(root, 'home') } as Record<string, string>,
     pid: 42, platform: 'linux', execPath: '/fixture/node', getuid: () => 1000, cwd: () => root,
@@ -40,7 +42,7 @@ export function pilotMemoryHost() {
 function memoryGit(memory: ReturnType<typeof lotMemoryFiles>, env: Record<string, string>) {
   const git = new PilotSuiteGit(memory, env)
   git.worktree = (root, repo, args) => {
-    const target = args.at(-1)!
+    const target = fixtureKey(args.at(-1)!)
     memory.fs.mkdirSync(target, { recursive: true })
     for (const [name, file] of repo.tree) {
       memory.fs.mkdirSync(dirname(join(target, name)), { recursive: true })
@@ -56,13 +58,14 @@ function memoryGit(memory: ReturnType<typeof lotMemoryFiles>, env: Record<string
 function pilotFiles(memory: ReturnType<typeof lotMemoryFiles>) {
   const root = resolve(import.meta.dirname, '../../../../..')
   const fs = memory.fs
+  const source = (file: string) => isAbsolute(file) && isUnder(root, file)
+  const memoryRealpath = (file: string) => hostSpelling(file, fs.realpathSync(file))
   const readFileSync = (file: string | number | URL, encoding?: unknown) => {
     if (file instanceof URL) file = fileURLToPath(file)
     if (file === '/proc/self/uid_map') return '         0          0 4294967295\n'
-    if (typeof file === 'string' && file.startsWith(root + '/')) return nativeFs.readFileSync(file, encoding as BufferEncoding)
+    if (typeof file === 'string' && source(file)) return nativeFs.readFileSync(file, encoding as BufferEncoding)
     return fs.readFileSync(file, encoding)
   }
-  const source = (file: string) => file.startsWith(root + '/')
   const cpSync = (from: string, to: string) => {
     const stat = source(from) ? nativeFs.statSync(from) : fs.statSync(from)
     if (stat.isDirectory()) {
@@ -73,7 +76,7 @@ function pilotFiles(memory: ReturnType<typeof lotMemoryFiles>) {
   }
   return { ...fs, readFileSync,
     cpSync,
-    realpathSync: Object.assign((file: string) => source(file) ? nativeFs.realpathSync(file) : fs.realpathSync(file), { native: (file: string) => source(file) ? nativeFs.realpathSync.native(file) : fs.realpathSync(file) }),
+    realpathSync: Object.assign((file: string) => source(file) ? nativeFs.realpathSync(file) : memoryRealpath(file), { native: (file: string) => source(file) ? nativeFs.realpathSync.native(file) : memoryRealpath(file) }),
     lstatSync: (file: string) => source(file) ? nativeFs.lstatSync(file) : fs.lstatSync(file),
     existsSync: (file: string) => source(file) ? nativeFs.existsSync(file) : fs.existsSync(file),
     statSync: (file: string) => source(file) ? nativeFs.statSync(file) : fs.statSync(file),

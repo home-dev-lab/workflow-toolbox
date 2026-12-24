@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { agentMemoryFs } from '../packages/build/test/helpers/agent-memory-fs.js'
+import { hostDirectory } from './host-volume.mjs'
 
 // Add directory entries, byte reads and synthetic mtimes to the shared filesystem.
 // No operation falls through to the host filesystem.
@@ -25,6 +26,6 @@ export function isolatedMemoryFs() {
     utimesSync: (file: string, _atime: number, mtime: number) => { mtimes.set(file, mtime * 1000) },
     // The shared filesystem removes a tree on its own: the node:fs options are accepted and ignored.
     rmSync: (...args: [file: string, options?: { recursive?: boolean; force?: boolean }]) => agentMemoryFs.rmSync(args[0]),
-    tmpdir: () => '/fixtures/temporary',
+    tmpdir: () => hostDirectory('/fixtures/temporary'),
   }
 }

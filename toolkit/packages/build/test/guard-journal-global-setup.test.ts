@@ -27,7 +27,11 @@ vi.mock('node:fs', async () => {
   const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
   return lotFilesystem(native)
 })
-vi.mock('node:os', () => ({ default: { tmpdir: () => '/fixture/tmp' }, tmpdir: () => '/fixture/tmp' }))
+vi.mock('node:os', async () => {
+  const { hostDirectory } = await import('../../../test-support/host-volume.mjs')
+  const tmpdir = () => hostDirectory('/fixture/tmp')
+  return { default: { tmpdir }, tmpdir }
+})
 
 const environment: NodeJS.ProcessEnv = {}
 // The sandboxed module sees no real working directory either: defaultRunRoots() reads the process working

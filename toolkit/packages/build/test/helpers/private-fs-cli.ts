@@ -16,15 +16,15 @@ const repository = fileURLToPath(new URL('../../../../../', import.meta.url)).re
 
 /** Register an existing caller-owned temporary directory for in-process CLI fixtures. */
 export function allowPrivateRoot(root: string) {
-  roots.add(root)
-  roots.add(fs.realpathSync(root))
+  roots.add(resolve(root))
+  roots.add(resolve(fs.realpathSync(root)))
 }
 
 export function mkdtempSync(prefix: string) {
   const root = fs.mkdtempSync(prefix)
-  roots.add(root)
+  roots.add(resolve(root))
   // The OS may hand back another spelling of the same directory (macOS: /var/folders -> /private/var/folders).
-  roots.add(fs.realpathSync(root))
+  roots.add(resolve(fs.realpathSync(root)))
   return root
 }
 
@@ -91,7 +91,7 @@ export function memoryRuntime(files: typeof fs, home: string, env: Environment =
   const sandbox = moduleSandbox({ 'node:fs': { ...files,
     readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) => file === 0 ? input : Reflect.apply(files.readFileSync, files, [file, ...rest]),
     writeSync: (fd: number, text: string) => { if (fd === 1) stdout += text; else stderr += text; return Buffer.byteLength(text) } },
-  'node:os': { homedir: () => env.HOME || home, tmpdir: () => '/virtual/tmp' },
+  'node:os': { homedir: () => env.HOME || home, tmpdir: () => resolve('/virtual/tmp') },
   'node:child_process': { spawnSync: (binary: string, argv: string[], options: Options) => {
     if (binary !== 'node' || !['wt-memory-index-check.mjs', 'wt-check-observer-pairing.mjs'].includes(basename(argv[0]!))) unavailable()
     return memoryRuntime(files, home, env, options.input, argv).execute(argv[0]!)

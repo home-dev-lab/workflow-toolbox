@@ -8,6 +8,7 @@ import { executorWorkerUnit } from './helpers/executor-worker-unit.js'
 import { sourceFunctions } from '../../../test-support/source-functions.mjs'
 import path from 'node:path'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { hostDirectory } from '../../../test-support/host-volume.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import type * as ExecutorCore from '../../../../plugin/bin/lib/claude-executor-core.mjs'
 
@@ -18,7 +19,7 @@ const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 12 + 5000
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const fs = lotMemoryFiles(ROOT)
 const { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } = fs
-const tmpdir = () => '/fixture/tmp'
+const tmpdir = () => hostDirectory('/fixture/tmp')
 const roots: string[] = []
 const laneHostDir = (worktree: string) => join(dirname(worktree), 'host-state')
 let executorCanUseTool: typeof ExecutorCore.executorCanUseTool

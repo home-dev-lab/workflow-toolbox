@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import * as fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './helpers/module-sandbox.js'
-vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: () => '/tmp', homedir: () => '/fixture/home' }))
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
 vi.mock('node:fs', async (original) => {
   const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
   return lotSevenFiles(await original<typeof import('node:fs')>())

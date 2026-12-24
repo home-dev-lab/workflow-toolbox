@@ -20,7 +20,10 @@ vi.mock('node:fs', async () => {
   const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
   return lotFilesystem(native)
 })
-vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp' }))
+vi.mock('node:os', async () => {
+  const { hostDirectory } = await import('../../../test-support/host-volume.mjs')
+  return { tmpdir: () => hostDirectory('/fixture/tmp') }
+})
 // The file-wide bound is kept as it was when these cases used real Git fixtures.
 vi.setConfig({ testTimeout: 120_000 })
 

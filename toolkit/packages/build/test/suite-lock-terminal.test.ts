@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
-vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: () => '/tmp', homedir: () => '/fixture/home' }))
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
 vi.mock('node:fs', async (original) => {
   const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
   return lotSevenFiles(await original<typeof import('node:fs')>(), 1_700_000_000_000)

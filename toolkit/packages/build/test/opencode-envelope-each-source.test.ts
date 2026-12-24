@@ -2,7 +2,7 @@ import { spawnSync, process, Date, realFilesPath } from './helpers/envelope-priv
 import { pathModels } from './helpers/windows-path-model.js'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from './helpers/lot-two-memory.js'
-import { basename, delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('node:fs', async () => (await import('./helpers/lot-two-memory.js')).files)
@@ -37,7 +37,9 @@ function makeRoot() {
 }
 
 it('allocates fixture state on the deterministic memory volume', () => {
-  expect(makeRoot()).toMatch(/^\/scratch\/wt-opencode-envelope-each-\d+$/)
+  const root = makeRoot()
+  expect(dirname(root)).toBe(resolve('/scratch'))
+  expect(basename(root)).toMatch(/^wt-opencode-envelope-each-\d+$/)
 })
 
 // The CLI runs over real files: its paths keep the host's spelling (Windows CI received `/Users/RUNNER~1/…` for

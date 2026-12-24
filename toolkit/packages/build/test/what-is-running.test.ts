@@ -9,7 +9,7 @@ import vm from 'node:vm'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { canonical } from './helpers/what-is-running-path.js'
 import { executeRenderJournal, laneHostDir, snapshotProcess, runSnapshotCli } from './helpers/snapshot-unit.js'
-vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: () => '/tmp', homedir: () => '/fixture/home' }))
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
 vi.mock('node:fs', async (original) => {
   const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
   return lotSevenFiles(await original<typeof import('node:fs')>())

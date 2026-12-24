@@ -2,10 +2,11 @@ import type * as Native from 'node:fs'
 import { createRequire } from 'node:module'
 import { createFsFromVolume, Volume } from 'memfs'
 import { fileURLToPath } from 'node:url'
+import { hostDirectory, onHostVolume } from '../../../../test-support/host-volume.mjs'
 
 const volume = new Volume()
 const native: typeof Native = createRequire(import.meta.url)('node:fs')
-const memory = createFsFromVolume(volume)
+const memory = onHostVolume(createFsFromVolume(volume))
 const sourceRoot = fileURLToPath(new URL('../../../../../', import.meta.url))
 let sequence = 0
 memory.mkdirSync('/scratch', { recursive: true })
@@ -27,4 +28,4 @@ export const files: typeof Native = {
   },
 } as unknown as typeof Native
 
-export const tmpdir = () => '/scratch'
+export const tmpdir = () => hostDirectory('/scratch')

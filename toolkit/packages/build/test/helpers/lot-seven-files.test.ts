@@ -1,4 +1,5 @@
 import * as native from 'node:fs'
+import { resolve } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { lotSevenFiles } from './lot-seven-files.js'
 
@@ -29,7 +30,7 @@ it('creates beneath aliases and removes a link without removing its target', () 
   files.mkdirSync('/tmp/target')
   files.symlinkSync('/tmp/target', '/tmp/alias', 'dir')
   const created = files.mkdtempSync('/tmp/alias/fixture-')
-  expect(files.realpathSync(created)).toBe('/tmp/target/fixture-1')
+  expect(files.realpathSync(created)).toBe(resolve('/tmp/target/fixture-1'))
   files.rmSync('/tmp/alias')
   expect(files.existsSync('/tmp/target/fixture-1')).toBe(true)
   expect(files.lstatSync('/tmp/alias', { throwIfNoEntry: false })).toBeUndefined()

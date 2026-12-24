@@ -5,7 +5,7 @@ import * as nativeCrypto from 'node:crypto'
 import { syncBuiltinESMExports as nativeSync } from 'node:module'
 import type * as NativeFs from 'node:fs'
 import { EventEmitter } from 'node:events'
-import { dirname, join, posix } from 'node:path'
+import nativePath, { posix } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
 import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
@@ -42,6 +42,9 @@ beforeEach(() => {
 })
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+// The unit host is a simulated Linux: its fixtures use POSIX paths on every runner. A checked-in file keeps the runner's spelling.
+const dirname = integration ? nativePath.dirname : posix.dirname
+const join = (first: string, ...rest: string[]) => (integration || first === ROOT ? nativePath : posix).join(first, ...rest)
 const LIB = join(ROOT, 'plugin/bin/lib')
 if (!integration) writeFileSyncFixture(join(ROOT, 'plugin/bin/wt-suite-lock-run.mjs'))
 

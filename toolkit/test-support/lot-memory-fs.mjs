@@ -1,18 +1,19 @@
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { dirname, resolve, sep } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { Volume, createFsFromVolume } from 'memfs';
+import { isUnder, onHostVolume, refuseRenameOverOpenFile } from './host-volume.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const fs = createRequire(import.meta.url)('node:fs');
 const native = { ...fs };
 const nativePromises = { ...fs.promises };
-const source = (file) => typeof file !== 'number' && resolve(String(file)).startsWith(root + sep);
+const source = (file) => typeof file !== 'number' && isUnder(root, String(file));
 
 /** Seed checked-in inputs before testing; every subsequent filesystem operation is in memory. */
 export function memoryFilesystem() {
-  const memory = createFsFromVolume(new Volume());
+  const memory = onHostVolume(createFsFromVolume(new Volume()));
   const copy = (file) => {
     const info = native.lstatSync(file);
     if (info.isSymbolicLink()) return;
@@ -31,8 +32,9 @@ export function memoryFilesystem() {
   memory.writeFileSync(process.execPath, 'fixture interpreter');
   memory.chmodSync(process.execPath, 0o755);
   const rename = memory.renameSync;
-  memory.renameSync = (from, to) => rename(resolve(memory.realpathSync(dirname(String(from))), String(from).split(sep).at(-1)),
-    resolve(memory.realpathSync(dirname(String(to))), String(to).split(sep).at(-1)));
+  memory.renameSync = (from, to) => rename(resolve(memory.realpathSync(dirname(String(from))), basename(String(from))),
+    resolve(memory.realpathSync(dirname(String(to))), basename(String(to))));
+  refuseRenameOverOpenFile(memory);
   const remove = memory.rmSync;
   memory.rmSync = (file, options) => {
     if (memory.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return memory.unlinkSync(file);

@@ -1,7 +1,7 @@
 import { Volume, createFsFromVolume } from 'memfs'
 import type * as Native from 'node:fs'
-import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isUnder, onHostVolume } from '../../../../test-support/host-volume.mjs'
 
 const checkout = fileURLToPath(new URL('../../../../../', import.meta.url))
 const missing = (file: unknown) => Object.assign(new Error(`ENOENT: ${String(file)}`), { code: 'ENOENT' })
@@ -9,12 +9,12 @@ const missing = (file: unknown) => Object.assign(new Error(`ENOENT: ${String(fil
 /** Runtime files are memory-only. Checked-in source and contract assets are read-only inputs. */
 export function lotFilesystem(native: typeof Native) {
   const volume = new Volume()
-  const memory = createFsFromVolume(volume)
+  const memory = onHostVolume(createFsFromVolume(volume))
   memory.mkdirSync('/fixture/tmp', { recursive: true })
   let sequence = 0
   const input = (file: unknown) => {
     const name = file instanceof URL ? fileURLToPath(file) : file
-    return typeof name === 'string' && resolve(name).startsWith(`${resolve(checkout)}${sep}`)
+    return typeof name === 'string' && isUnder(checkout, name)
   }
   const readFileSync = ((file: Native.PathOrFileDescriptor, ...args: unknown[]) => {
     if (input(file) && !memory.existsSync(file as string)) return Reflect.apply(native.readFileSync, native, [file, ...args])

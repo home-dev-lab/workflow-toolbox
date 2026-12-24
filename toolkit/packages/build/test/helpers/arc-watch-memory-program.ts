@@ -6,14 +6,15 @@ import { moduleSandbox } from './module-sandbox.js'
 import { isolatedModule } from './isolated-module.js'
 import type * as Program from './arc-watch-program.js'
 import { vi } from 'vitest'
+import { hostDirectory, onHostVolume } from '../../../../test-support/host-volume.mjs'
 
 const volume = new Volume()
-export const fs = createFsFromVolume(volume)
+export const fs = onHostVolume(createFsFromVolume(volume))
 export const fsp = fs.promises as unknown as typeof nativePromises
 const modules = {
   'node:fs': fs as unknown as typeof nativeFs,
   'node:fs/promises': fsp,
-  'node:os': { tmpdir: () => '/watch-fixtures' },
+  'node:os': { tmpdir: () => hostDirectory('/watch-fixtures') },
   './isolated-module.js': { isolatedModule },
   './module-sandbox.js': { moduleSandbox },
 }

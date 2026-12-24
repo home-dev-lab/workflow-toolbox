@@ -1,6 +1,7 @@
 import type * as Fs from 'node:fs'
 import { memoryFiles } from './memory-files.js'
 import { fixtureKey } from './fixture-path.js'
+import { hostDirectory } from '../../../../test-support/host-volume.mjs'
 
 function descriptorFiles(memory: ReturnType<typeof memoryFiles>, now: number) {
   const base = memory.fs
@@ -79,5 +80,5 @@ export function memoryHost(now = 1_800_000_000_000) {
         new Date(Number(modified) * (typeof modified === 'number' ? 1000 : 1))),
   }
   files.mkdirSync('/scratch', { recursive: true })
-  return { files: files as unknown as typeof Fs, memory, tmpdir: () => '/scratch' }
+  return { files: files as unknown as typeof Fs, memory, tmpdir: () => hostDirectory('/scratch') }
 }

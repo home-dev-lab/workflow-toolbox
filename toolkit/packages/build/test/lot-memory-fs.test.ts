@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { expect, it } from 'vitest'
 import { fixtureFilesystem } from './helpers/lot-memory-fs.js'
 
@@ -34,8 +35,8 @@ it('resolves parent traversal after symlinks and observes retargeting', () => {
   const fs = fixtureFilesystem()
   fs.mkdirSync('/tmp/work/nested/child', { recursive: true })
   fs.symlinkSync('/tmp/work/nested/child', '/tmp/alias')
-  expect(fs.realpathSync('/tmp/alias/..')).toBe('/tmp/work/nested')
+  expect(fs.realpathSync('/tmp/alias/..')).toBe(resolve('/tmp/work/nested'))
   fs.rmSync('/tmp/alias')
   fs.symlinkSync('/tmp/work', '/tmp/alias')
-  expect(fs.realpathSync('/tmp/alias')).toBe('/tmp/work')
+  expect(fs.realpathSync('/tmp/alias')).toBe(resolve('/tmp/work'))
 })

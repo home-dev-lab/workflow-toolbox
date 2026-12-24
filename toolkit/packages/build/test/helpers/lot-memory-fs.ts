@@ -6,6 +6,7 @@ import { repositoryReads } from './unit-host-files.mjs'
 // @ts-expect-error shared memory filesystem has no declarations
 import { memoryFiles } from './unit-memory-files.mjs'
 import { replaceSource } from './unit-host.mjs'
+import { hostTmpdir } from '../../../../test-support/host-volume.mjs'
 
 /** In-memory fixture filesystem; checkout reads are limited to committed inputs. */
 export function fixtureFilesystem(now = () => 1_700_000_000_000): typeof native {
@@ -13,8 +14,9 @@ export function fixtureFilesystem(now = () => 1_700_000_000_000): typeof native 
   base.mkdirSync('/tmp', { recursive: true })
   const links = new Map<string, string>()
   const canonical = (file: string): string => {
-    let cursor = path.parse(file).root
-    for (const part of file.slice(cursor.length).split(/[\\/]/).filter(Boolean)) {
+    const { root } = path.parse(file)
+    let cursor = path.resolve(root)
+    for (const part of file.slice(root.length).split(/[\\/]/).filter(Boolean)) {
       cursor = path.resolve(cursor, part)
       if (links.has(cursor)) cursor = canonical(links.get(cursor)!)
     }
@@ -26,11 +28,11 @@ export function fixtureFilesystem(now = () => 1_700_000_000_000): typeof native 
   for (const method of ['existsSync', 'readFileSync', 'writeFileSync', 'appendFileSync', 'mkdirSync', 'statSync', 'readdirSync', 'openSync']) {
     fs[method] = (file: string | number, ...args: unknown[]) => base[method](typeof file === 'string' ? canonical(file) : file, ...args)
   }
-  fs.symlinkSync = (target: string, file: string) => { base.symlinkSync(target, file); links.set(file, target) }
-  fs.rmSync = (file: string, options: object) => { links.delete(file); return base.rmSync(file, options) }
+  fs.symlinkSync = (target: string, file: string) => { base.symlinkSync(target, file); links.set(path.resolve(file), target) }
+  fs.rmSync = (file: string, options: object) => { links.delete(path.resolve(file)); return base.rmSync(file, options) }
   fs.realpathSync = Object.assign((file: string) => { const result = canonical(file); base.lstatSync(result); return result },
     { native: (file: string) => fs.realpathSync(file) })
-  fs.readlinkSync = (file: string) => { if (!links.has(file)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return links.get(file)! }
+  fs.readlinkSync = (file: string) => { const link = links.get(path.resolve(file)); if (link === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return link }
   fs.copyFileSync = (from: string, to: string) => fs.writeFileSync(to, fs.readFileSync(from))
   fs.accessSync = (file: string, mode = 0) => {
     const info = fs.statSync(file)
@@ -68,4 +70,4 @@ function copyCheckout(fs: typeof native, from: string, to: string) {
 }
 
 export const fixtureFs = fixtureFilesystem()
-export const fixtureTmpdir = () => '/tmp'
+export const fixtureTmpdir = hostTmpdir

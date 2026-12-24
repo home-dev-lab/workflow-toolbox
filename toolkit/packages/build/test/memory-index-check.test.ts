@@ -30,7 +30,10 @@ vi.mock('node:fs', async () => {
   const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
   return lotFilesystem(native)
 })
-vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp' }))
+vi.mock('node:os', async () => {
+  const { hostDirectory } = await import('../../../test-support/host-volume.mjs')
+  return { tmpdir: () => hostDirectory('/fixture/tmp') }
+})
 // @ts-expect-error — plain runtime .mjs helper, no .d.ts (matches the other
 // plugin/bin/lib/*.mjs modules this suite drives, e.g. stale-date-guard-core.mjs)
 import { checkStore } from '../../../../plugin/bin/lib/memory-index-check-core.mjs'

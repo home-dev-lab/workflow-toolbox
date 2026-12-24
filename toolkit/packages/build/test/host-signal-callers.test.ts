@@ -16,7 +16,10 @@ vi.mock('node:fs', async () => {
   const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
   return lotFilesystem(native)
 })
-vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp', homedir: () => '/fixture/home' }))
+vi.mock('node:os', async () => {
+  const { hostDirectory } = await import('../../../test-support/host-volume.mjs')
+  return { tmpdir: () => hostDirectory('/fixture/tmp'), homedir: () => '/fixture/home' }
+})
 
 vi.mock('../../../../plugin/bin/lib/host/lane-host-dir.mjs', () => ({
   laneHostDir: (worktree: string) => join(dirname(worktree), 'host-state'),

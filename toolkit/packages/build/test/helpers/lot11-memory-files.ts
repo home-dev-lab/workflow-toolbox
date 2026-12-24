@@ -71,4 +71,4 @@ function copyTree(files: typeof native, from: string, to: string): void {
 export const lotFiles = lotMemoryFiles()
 export const { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
   readdirSync, chmodSync, linkSync, lstatSync, openSync, statSync, symlinkSync, unlinkSync, utimesSync } = lotFiles
-export const tmpdir = () => '/virtual/tmp'
+export const tmpdir = () => resolve('/virtual/tmp')
