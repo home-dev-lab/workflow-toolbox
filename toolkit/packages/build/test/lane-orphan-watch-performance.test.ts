@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os'
 import { fixedDate } from '../../../test-support/in-process-plugin.mjs'
 const { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } = files
 const Date = fixedDate()
-import path, { posix, win32 } from 'node:path'
+import path, { win32 } from 'node:path'
 const { join } = path
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { hostProcessFields, runnerHost } from './helpers/host-model.mjs'
-import { virtualPath } from '../../../test-support/virtual-path.mjs'
+import { portablePath, virtualPath } from '../../../test-support/virtual-path.mjs'
 // @ts-expect-error runtime host module
 import type * as Records from '../../../../plugin/bin/lib/host/lane-watch-records.mjs'
 // @ts-expect-error runtime host module
@@ -180,6 +180,13 @@ it('refuses a state root inside a swept worktree or a marked lane worktree', () 
   expect(() => createWatcherRecordReader({ hostDir: f.hostDir, marker }).read([f.worktree]), 'marked worktree').toThrow('inside a lane worktree')
 })
 
+// The reader sees the fixture on its POSIX virtual volume; the runner reads the same file where it really is.
+function volumeIo({ root }: { root: string }) {
+  const real = (file: string) => root + portablePath(file).slice(portablePath(root).length)
+  return { stat: (file: string) => statSync(real(file)), readFile: (file: string, encoding: BufferEncoding) => readFileSync(real(file), encoding),
+    readdir: (dir: string, options?: undefined) => readdirSync(real(dir), options) }
+}
+
 async function windowsHostReader() {
   const path = virtualPath(() => '/virtual', '', win32)
   const reader = moduleSandbox({
@@ -192,18 +199,19 @@ async function windowsHostReader() {
 it('lists the exact virtual state root when the host path module is win32', async () => {
   const f = fixture(), calls: string[] = []
   const { createWatcherRecordReader: create, path } = await windowsHostReader()
-  const hostDir = (work: string) => path.join(path.resolve(f.stateRoot), posix.basename(f.hostDir(work)))
-  const reader = create({ hostDir, readdir: (dir: string, options: undefined) => {
-    calls.push(dir); return readdirSync(dir, options)
+  const hostDir = (work: string) => path.join(path.resolve(f.stateRoot), path.basename(f.hostDir(work)))
+  const io = volumeIo(f)
+  const reader = create({ ...io, hostDir, readdir: (dir: string, options: undefined) => {
+    calls.push(dir); return io.readdir(dir, options)
   } })
   reader.read([f.worktree])
-  expect(calls.filter(dir => dir === f.stateRoot), 'a Windows host must list the POSIX virtual root').toHaveLength(1)
+  expect(calls.filter(dir => dir === portablePath(f.stateRoot)), 'a Windows host must list the POSIX virtual root').toHaveLength(1)
 })
 
 it('recognizes virtual worktree markers when the host path module is win32', async () => {
   const f = fixture(), own = f.hostDir(f.worktree)
   const { createWatcherRecordReader: create } = await windowsHostReader()
-  const marker = (file: string) => file === join(own, 'worktree') ? f.root : null
-  expect(() => create({ hostDir: f.hostDir, marker }).read([f.worktree]), 'Windows host must preserve the virtual marker path')
+  const marker = (file: string) => file === portablePath(join(own, 'worktree')) ? portablePath(f.root) : null
+  expect(() => create({ ...volumeIo(f), hostDir: f.hostDir, marker }).read([f.worktree]), 'Windows host must preserve the virtual marker path')
     .toThrow('inside a lane worktree')
 })

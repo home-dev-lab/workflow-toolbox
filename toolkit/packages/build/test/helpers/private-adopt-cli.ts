@@ -8,7 +8,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import ts from 'typescript'
 
 type Options = { cwd?: string | undefined; env?: NodeJS.ProcessEnv; input?: string; encoding?: string; timeout?: number;
-  modules?: Record<string, unknown>; operator?: boolean }
+  modules?: Record<string, unknown>; operator?: boolean; platform?: string; now?: () => number;
+  crash?: boolean; pause?: () => void }
 type Result = { status: number; stdout: string; stderr: string; signal: null }
 const nativeRequire = createRequire(import.meta.url)
 const compiled = new Map<string, string>()
@@ -116,9 +117,11 @@ export function privateModuleCli(command: string, args: string[], options: Optio
   const cwd = options.cwd ?? path.dirname(env.HOME!)
   const stopped = new Error('fixture exit')
   const child = childProcess(command, entry, args, env, cwd, result, stopped)
-  const realm = createContext({ process: child, Buffer, URL, Error, TextEncoder, TextDecoder, Date: Clock, __exit: stopped,
+  child.platform = options.platform ?? child.platform
+  const { now } = options
+  const realm = createContext({ process: child, Buffer, URL, Error, TextEncoder, TextDecoder, Date: now ? class extends Clock { static override now() { return now() } } : Clock, __exit: stopped,
     console: { log: (text: string) => child.stdout.write(text + '\n') },
-    Atomics: { wait: () => 'timed-out' }, SharedArrayBuffer, Int32Array }, { microtaskMode: 'afterEvaluate' })
+    Atomics: { wait: () => { options.pause?.(); return 'timed-out' } }, SharedArrayBuffer, Int32Array }, { microtaskMode: 'afterEvaluate' })
   if (options.operator) Object.assign(realm, operatorGlobals(child))
   const modules = { ...hostModules(child, options), ...options.modules }
   if (options.operator) {
@@ -126,7 +129,12 @@ export function privateModuleCli(command: string, args: string[], options: Optio
     modules['node:fs'] = operatorFilesystem(child)
   }
   const load = moduleLoader(entry, modules, realm, stopped, options.operator)
-  load(entry)
+  try { load(entry) } catch (error) {
+    // `crash` mirrors an interpreter dying on an uncaught error: status 1, the stack on stderr.
+    if (!options.crash) throw error
+    result.status = 1
+    result.stderr += String((error as Error).stack)
+  }
   return result
 }
 
@@ -134,7 +142,7 @@ class Clock extends Date { constructor(value: string | number = NOW) { super(val
 
 function childProcess(command: string, entry: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, result: Result, stopped: Error) {
   const stream = (name: 'stdout' | 'stderr') => ({ write: (value: string) => { result[name] += value; return true }, on: () => {} })
-  return { env, platform: 'linux', pid: 4242, execPath: command, argv: [command, entry, ...args.slice(1)],
+  return { env, platform: 'linux', pid: 4242, execPath: command, execArgv: [] as string[], on: () => {}, removeListener: () => {}, argv: [command, entry, ...args.slice(1)],
     cwd: () => fs.realpathSync(cwd), stdout: stream('stdout'), stderr: stream('stderr'),
     get exitCode() { return result.status }, set exitCode(code: number) { result.status = code },
     exit: (code: number) => { result.status = code; throw stopped } }

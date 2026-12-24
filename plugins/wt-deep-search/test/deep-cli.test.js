@@ -62,8 +62,12 @@ async function runIn(f, args) {
   return { status: status ?? 0, ...output };
 }
 
+// Windows finds a command by its extension, as the npm shim is installed there; other hosts find the bare name.
+const COMMAND = process.platform === 'win32' ? 'opencode.cmd' : 'opencode';
+
 async function opencodeOnPath(f) {
-  const opencode = join(f.directory, 'opencode');
+  const opencode = join(f.directory, COMMAND);
+  f.env.PATHEXT = '.cmd';
   await writeFile(opencode, '#!/bin/sh\nexit 0\n');
   await chmod(opencode, 0o755);
   return opencode;

@@ -12,6 +12,9 @@ export function virtualPath(cwd = () => '/virtual', sourceRoot = '', hostPath = 
     api[name] = (...args) => repository(args[0])
       ? hostPath[name](...args) : path.posix[name](...args.map(portablePath))
   }
+  // The double answers with its own separator, as one host does: product code splits a relative path on `path.sep`.
+  const relative = api.relative
+  api.relative = (...args) => relative(...args).replaceAll(hostPath.sep, api.sep)
   api.resolve = (...args) => args.some(repository)
     ? hostPath.resolve(...args) : path.posix.resolve(portablePath(cwd()), ...args.map(portablePath))
   return api

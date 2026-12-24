@@ -84,7 +84,8 @@ const CORPUS_ROOTS = [
 
 function* walk(dir: string): Generator<string> {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === 'node_modules' || e.name === '.git') continue
+    // `dist` is build output: a stale one would satisfy a doc identifier that no source declares any more.
+    if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist') continue
     const p = join(dir, e.name)
     if (e.isDirectory()) yield* walk(p)
     else yield p

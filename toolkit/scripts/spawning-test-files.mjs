@@ -15,6 +15,10 @@ const CHILD_PROCESS_MODULES = new Set([
   './helpers/producer-completion.js',
   './helpers/journal-family-fixture.js',
   './helpers/launcher-fixtures.mjs',
+  // Published launch recipes execute shells through these shared lifecycle helpers.
+  '../../../scripts/second-opinion-launch-e2e.mjs',
+  '../../../scripts/second-opinion-launch-lifecycle.mjs',
+  './helpers/pilot-suite-integration.js',
   // Broker protocol integration tests spawn the configured admitter through this entry point.
   '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs',
 ])
@@ -35,12 +39,18 @@ const PROCESS_FUNCTIONS = new Set([
   'journalFamilyFixture',
   'held', 'fresh', 'integrationCases',
   'createSuiteLockBroker',
+  'documentedLaunch', 'runShell', 'windowsShortPath',
 ])
 
 // Audited subprocess targets include symlinks, copied scripts, preloads and generated launchers.
 // Pin their imports rather than claiming static target inference can follow those runtime paths.
 export const boundedHookTestFiles = [
+  'packages/build/test/adopt-check-hook.integration.test.ts',
+  'packages/build/test/adopt-installer-refactor-pins.integration.test.ts',
+  'packages/build/test/adopt-installer.integration.test.ts',
+  'packages/build/test/adopt-script-shims.integration.test.ts',
   'packages/build/test/adopt-ssh-sign-retry.test.ts',
+  'packages/build/test/adopted-wt-lane-consent-parity.integration.test.ts',
   'packages/build/test/duplicate-pilot-guard.integration.test.ts',
   'packages/build/test/helpers/suite-lock-currency-fixes.selftest.mjs',
   'packages/build/test/sdk-pilot-lifecycle-server.test.ts',

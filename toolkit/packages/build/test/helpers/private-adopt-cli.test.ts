@@ -43,7 +43,7 @@ it('passes real fs explicitly, keeps relative modules, and rejects a missing wri
 it('uses the supplied cwd and stdin without consulting the parent process', () => {
   const f = entry(`import fs from 'node:fs'; process.stdout.write(process.cwd() + ':' + fs.readFileSync(0, 'utf8'))`)
   const cwd = join(f.root, 'cwd'); mkdirSync(cwd)
-  expect(privateAdoptCli(process.execPath, [f.file], { cwd, input: 'payload' }).stdout).toBe(cwd + ':payload')
+  expect(privateAdoptCli(process.execPath, [f.file], { cwd, input: 'payload' }).stdout).toBe(realpathSync(cwd) + ':payload')
 })
 
 it('refuses an unexpected executable, entry, asynchronous child and unsettled entry', () => {

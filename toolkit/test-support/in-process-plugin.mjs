@@ -215,6 +215,20 @@ export function runPlugin(file, options = {}) {
   return { ...context.output, status: context.process.exitCode }
 }
 
+export function runNarrativePlugin(file, options = {}) {
+  file = file instanceof URL ? fileURLToPath(file) : file
+  const context = pluginContext({ ...options, entry: file })
+  context.realm.AbortController = AbortController
+  try {
+    const source = sourceFor(file)
+    settle(execute(source, file, context, true), context)
+  } catch (error) {
+    if (error.virtualExit === undefined) throw error
+    context.process.exitCode = error.virtualExit
+  }
+  return { ...context.output, status: context.process.exitCode }
+}
+
 function preloadPath(options) {
   if (options.preload) return options.preload
   const flags = options.env?.NODE_OPTIONS

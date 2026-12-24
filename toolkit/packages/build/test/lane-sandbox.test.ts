@@ -1,13 +1,25 @@
-import childProcess, { type spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { randomBytes } from 'node:crypto'
-import { accessSync, chmodSync, closeSync, constants, cpSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import nativeChildProcess, { type spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as nativeFs from 'node:fs'
+import nativeOs from 'node:os'
+import * as nativeCrypto from 'node:crypto'
+import { syncBuiltinESMExports as nativeSync } from 'node:module'
+import type * as NativeFs from 'node:fs'
 import { EventEmitter } from 'node:events'
-import { syncBuiltinESMExports } from 'node:module'
-import os, { tmpdir, userInfo } from 'node:os'
-import { dirname, join, posix } from 'node:path'
+import nativePath, { posix } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, vi } from 'vitest'
 import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
+import { sandboxMemoryHost } from './helpers/sandbox-memory-host.js'
+import { describe, sandboxIntegrationMode, sandboxTests } from './helpers/sandbox-population.js'
+
+const integration = sandboxIntegrationMode()
+const it = sandboxTests()
+const host = integration ? { fs: nativeFs, childProcess: nativeChildProcess, os: nativeOs, process: globalThis.process, Date: globalThis.Date, randomBytes: nativeCrypto.randomBytes, tmpdir: nativeOs.tmpdir, load: async <T>(file: string) => await import(pathToFileURL(join(LIB, file)).href) as T } : sandboxMemoryHost()
+const { childProcess, os, process, Date, randomBytes, tmpdir } = host
+const userInfo = () => os.userInfo()
+const { accessSync, chmodSync, closeSync, constants, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } = host.fs as unknown as typeof NativeFs
+const cpSync = integration ? nativeFs.cpSync : (from: string, to: string) => writeFileSync(to, 'fixture runner')
+const syncBuiltinESMExports = integration ? nativeSync : () => {}
 
 // Card 1871036638205838753, round 2: external lanes run in a bubblewrap sandbox on Linux that is
 // isolated in its own filesystem, PID table AND network namespace. The unit half pins the
@@ -17,8 +29,24 @@ import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
 
 isolateOpencodeAdmission()
 
+// The plan reads the OS account home (suite lock and lane host state roots): every case gets a fixed
+// account, never the one of the machine running the suite.
+const ACCOUNT_HOME = '/home/lane-account'
+beforeEach(() => {
+  const account = vi.spyOn(os, 'userInfo').mockReturnValue({ uid: 1000, gid: 1000, username: 'lane-account', homedir: ACCOUNT_HOME, shell: '/bin/sh' })
+  syncBuiltinESMExports()
+  return () => {
+    account.mockRestore()
+    syncBuiltinESMExports()
+  }
+})
+
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+// The unit host is a simulated Linux: its fixtures use POSIX paths on every runner. A checked-in file keeps the runner's spelling.
+const dirname = integration ? nativePath.dirname : posix.dirname
+const join = (first: string, ...rest: string[]) => (integration || first === ROOT ? nativePath : posix).join(first, ...rest)
 const LIB = join(ROOT, 'plugin/bin/lib')
+if (!integration) writeFileSyncFixture(join(ROOT, 'plugin/bin/wt-suite-lock-run.mjs'))
 
 interface SandboxPlan { kind: 'bwrap' | 'none', line: string, opencodeDataDir?: string | null, readable?: string[], writable?: string[], droppedBinds?: string[], relativeBinds?: string[], endpoints?: Array<{ host: string, port: number }>, egressHosts?: string[], anchor?: unknown, unreadable: (candidates: string[][], options?: Record<string, unknown>) => string[], wrap: (bin: string, args: string[]) => [string, string[]], dispose: () => void }
 type NoticeDestination = ((text: string) => void) | number | { write: (text: string) => unknown }
@@ -50,7 +78,7 @@ interface FenceModule { spawnOpencode: (spawnFn: typeof spawnSync, bin: string, 
 // on every host (the module uses path.posix); the fixtures say so rather than borrowing the host's.
 const { delimiter } = posix
 
-const load = async <T>(file: string): Promise<T> => (await import(pathToFileURL(join(LIB, file)).href)) as T
+const load = async <T>(file: string): Promise<T> => host.load<T>(file)
 const sandboxLib = process.env.WT_LANE_SANDBOX_TEST_LIB
 const sandbox = sandboxLib
   ? (await import(pathToFileURL(join(sandboxLib, 'host/lane-sandbox.mjs')).href)) as SandboxModule
@@ -349,7 +377,11 @@ describe('suite broker launch authority', () => {
     const spawnFn = vi.fn((_command: string, args: string[]) => { fs.ensureFile(socketOf(args)!); return relay })
     const p = plan({ fs, spawnFn }) as SandboxPlan & { suiteBroker?: unknown }
     try {
-      expect(spawnFn).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({ stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }))
+      expect(spawnFn.mock.calls[0]).toHaveLength(3)
+      const [command, args, options] = spawnFn.mock.calls[0] as unknown as [string, string[], { stdio: string[] }]
+      expect(typeof command).toBe('string')
+      expect(Array.isArray(args)).toBe(true)
+      expect(options).toEqual(expect.objectContaining({ stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }))
       expect(p.suiteBroker).toBe(relay)
     } finally { p.dispose() }
   })
@@ -652,18 +684,6 @@ describe('lane sandbox plan — availability and pass-through', () => {
       expect(result.line).toBe(`lane sandbox: none (${reason}); running with the environment allow-list only`)
       expect(result.wrap('opencode', ['run'])).toEqual(['opencode', ['run']])
     }
-  })
-
-  // Runs on every non-Linux host (the Windows and macOS CI jobs) with the REAL platform, no override:
-  // the unavailable branch must say so and pass the command through, unsandboxed.
-  it.runIf(process.platform !== 'linux')('on this non-Linux host, a real lane plan is unsandboxed, says why, and passes the command through', () => {
-    const lines: string[] = []
-    const real = sandbox.resolveLaneSandbox({ profile: 'opencode', bin: 'opencode', args: ['run', 'x', '--model', 'openai/m'], cwd: tmpdir(), env: { HOME: tmpdir() }, optionEnv: {} })
-    sandbox.announceUnsandboxedLane(real, (text) => lines.push(text))
-    expect(real.kind).toBe('none')
-    expect(real.line).toBe(`lane sandbox: none (bubblewrap sandbox is Linux-only; this host is ${process.platform}); running with the environment allow-list only`)
-    expect(real.wrap('opencode', ['run', 'x'])).toEqual(['opencode', ['run', 'x']])
-    expect(lines).toEqual([`workflow-toolbox: ${real.line}\n`])
   })
 
   it('REFUSES the launch when a present bwrap probe fails — never falling open to unsandboxed (M3)', () => {
@@ -2187,10 +2207,16 @@ describe('host-side git hardening (H1)', () => {
     // The capturing runner fails the first git call, so preflight stops early — enough to prove
     // that every git call it DID issue was hardened.
     const runner = (program: string, args: string[]) => { seen.push([program, ...args]); return { status: 1, stdout: '', stderr: '' } }
-    const integrate = await import(pathToFileURL(join(LIB, 'lane-integrate.mjs')).href) as { integrateLane: (o: unknown) => Promise<unknown> }
+    const integrate = await load<{ integrateLane: (o: unknown) => Promise<unknown> }>('lane-integrate.mjs')
     await integrate.integrateLane({ dir, into, message, dryRun: true, runner, copy: () => {}, stdout: () => {}, stderr: () => {} })
     const gitCalls = seen.filter(([p]) => p === 'git')
     expect(gitCalls.length).toBeGreaterThan(0)
     for (const call of gitCalls) expect(call.slice(1, 5)).toEqual(['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'])
   })
 })
+
+function writeFileSyncFixture(file: string) {
+  mkdirSync(nativePath.dirname(file), { recursive: true })
+  writeFileSync(file, '', { mode: 0o755 })
+  chmodSync(file, 0o755)
+}

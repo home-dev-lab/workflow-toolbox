@@ -1,6 +1,6 @@
 // Integration: a real FIFO verifies that the kernel's special-file type is refused by snapshot copying.
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -8,7 +8,8 @@ import { admissionSnapshotRun } from './helpers/admission-snapshot-runtime.js'
 
 it.skipIf(process.platform === 'win32').each(['second-opinion', 'opencode-envelope', 'opencode-verify'])(
   'refuses a native FIFO before launching %s', async kind => {
-  const root = mkdtempSync(join(tmpdir(), 'snapshot-fifo-'))
+  // The snapshot reads the canonical repository; macOS spells its temp directory through a link (/var -> /private/var).
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'snapshot-fifo-')))
   try {
     const repo = join(root, 'repo'), config = join(root, 'profile'), module = join(root, 'policy.mjs')
     for (const directory of [repo, config, join(root, 'temp')]) mkdirSync(directory)

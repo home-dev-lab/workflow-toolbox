@@ -49,7 +49,7 @@ const OWN_CONFIG_DIR = '/home/example/.claude'
 const FOREIGN_CONFIG_DIR = '/fake'
 
 it('resolves an omitted config directory through the isolated home default', () => {
-  expect(defaultQuotaCachePath()).toBe('/fixture/home/.claude/.quota-cache.json')
+  expect(defaultQuotaCachePath()).toBe(join('/fixture/home', '.claude/.quota-cache.json'))
 })
 
 it.each([[-1, false], [0, true], [299_999, true], [300_000, false], [300_001, false]] as const)('retains the complete cache envelope at age %s', async (age, fresh) => {

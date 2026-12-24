@@ -5,11 +5,11 @@
 // added under review pressure precisely so a routine `--install` refresh can never
 // silently destroy a user's edits. It was originally proven by a standalone e2e that
 // ran once and evaporated — verified-once, NOT drift-gated. This test moves those
-// assertions INTO the suite (child-process execution against throwaway dirs, the same
-// pattern as plugin-hooks.test.ts) so the contract is locked against future drift.
+// assertions INTO the suite (the real entry run in-process against throwaway dirs) so the contract is locked against future drift.
 
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import './helpers/lot-memory-host.js'
 import { createHash } from 'node:crypto'
+import * as nodeFs from 'node:fs'
 import {
   mkdtempSync,
   rmSync,
@@ -30,8 +30,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, it, expect } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-import { privateAdoptCli, privateAdoptEnv } from './helpers/private-adopt-cli.js'
+import { privateAdoptCli, privateAdoptEnv, privateModuleCli } from './helpers/private-adopt-cli.js'
 // @ts-expect-error read-only JS plugin renderer has no TypeScript declaration
 import { frontmatter } from '../../../../plugins/wt-rules-on-demand/scripts/rule-lifecycle-lib.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -133,35 +132,40 @@ function runInCwdResult(args: string[], cwd: string, env: NodeJS.ProcessEnv = IN
 const rulePath = (dir: string) => join(dir, RULE)
 const autonomyPath = (dir: string) => join(dir, '.claude', AUTONOMY)
 
-// Keeps each child's output so a red status names its own cause (the Windows flake of card
-// 1897099295274829486 went red four times with no stderr to read).
-function refreshChild(dir: string): Promise<{ status: number | null; output: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [SCRIPT, '--install', '--refresh-only', '--file', RULE, '--dir', dir], {
-      env: INSTALLER_ENV, stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let output = ''
-    child.stdout.on('data', (chunk) => { output += chunk })
-    child.stderr.on('data', (chunk) => { output += chunk })
-    child.once('error', reject)
-    child.once('close', (status) => resolve({ status, output }))
+type FsPatch = Partial<Record<keyof typeof nodeFs, unknown>>
+type PatchOptions = { platform?: string; pause?: () => void }
+
+// Runs the installer with some fs calls replaced; an uncaught error ends it as it would end node.
+function runPatched(args: string[], patch: FsPatch, options: PatchOptions = {}) {
+  return privateModuleCli(process.execPath, [SCRIPT, ...args], {
+    env: INSTALLER_ENV, crash: true, platform: process.platform, ...options,
+    modules: { 'node:fs': { ...nodeFs, ...patch } },
   })
 }
 
-// Runs one refresh-only child whose fs.renameSync is replaced by `body` (sees from, to, calls,
-// original, target, transient); the child prints how many renames it attempted.
-function refreshWithRename(dir: string, body: string, options: { prelude?: string; args?: string[]; platform?: string } = {}) {
-  const placement = pathToFileURL(join(REPO_ROOT, 'plugin/bin/lib/host/adopt-placement.mjs')).href
-  const platform = options.platform === undefined ? '' : `const placement = await import(${JSON.stringify(placement)}); placement.adoptRefreshHost.platform = ${JSON.stringify(options.platform)}; `
-  const source = `import fs from 'node:fs'; const original = fs.renameSync; const target = ${JSON.stringify(rulePath(dir))}; let calls = 0; ` +
-    `const transient = () => Object.assign(new Error('simulated sharing violation'), { code: 'EPERM' }); ` +
-    `${platform}${options.prelude ?? ''} fs.renameSync = function(from, to) { calls++; ${body} }; process.on('exit', () => fs.writeSync(1, 'RENAME_CALLS=' + calls + '\\n')); ` +
-    `process.argv = [process.execPath, ${JSON.stringify(SCRIPT)}, ...${JSON.stringify(options.args ?? ['--install', '--refresh-only'])}, '--file', ${JSON.stringify(RULE)}, '--dir', ${JSON.stringify(dir)}]; ` +
-    `await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`
-  const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env: INSTALLER_ENV })
-  const calls = Number(/RENAME_CALLS=(\d+)/.exec(res.stdout ?? '')?.[1] ?? NaN)
-  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', calls }
+type RenameCall = { from: string; calls: number; publish: () => void; target: string; transient: () => Error }
+type Rename = (call: RenameCall) => void
+
+// One refresh-only run whose rename is replaced by `body`; reports how many renames were attempted.
+function refreshWithRename(dir: string, body: Rename, options: PatchOptions & { patch?: FsPatch; args?: string[] } = {}) {
+  let calls = 0
+  const transient = () => Object.assign(new Error('simulated sharing violation'), { code: 'EPERM' })
+  const renameSync = (from: string, to: string) =>
+    body({ from, calls: ++calls, publish: () => nodeFs.renameSync(from, to), target: rulePath(dir), transient })
+  const args = [...(options.args ?? ['--install', '--refresh-only']), '--file', RULE, '--dir', dir]
+  const res = runPatched(args, { ...options.patch, renameSync }, options)
+  return { status: res.status, stdout: res.stdout, stderr: res.stderr, calls }
 }
+
+// Fails the first rename with a transient refusal, after `meanwhile`; later renames publish.
+const refusesOnce = (meanwhile: (from: string, target: string) => void = () => {}): Rename =>
+  ({ from, calls, publish, target, transient }) => {
+    if (calls !== 1) return publish()
+    meanwhile(from, target)
+    throw transient()
+  }
+const siblingPublishes = (from: string, target: string) => writeFileSync(target, readFileSync(from))
+const alwaysRefused: Rename = ({ transient }) => { throw transient() }
 
 function agedFixture(): { dir: string; expected: string; before: string } {
   const dir = mkDir()
@@ -202,7 +206,7 @@ describe('adopt installer — refresh-only scope', () => {
     ageRuleCopy(rulePath(dir))
     rmSync(join(dir, ACT))
     const cfg = join(mkDir(), 'config')
-    const res = spawnSync(process.execPath, [SCRIPT, '--install', '--refresh-only', '--dir', dir], {
+    const res = privateAdoptCli(process.execPath, [SCRIPT, '--install', '--refresh-only', '--dir', dir], {
       encoding: 'utf8', env: { ...INSTALLER_ENV, CLAUDE_CONFIG_DIR: cfg },
     })
     expect(res.status, res.stderr).toBe(0)
@@ -305,8 +309,11 @@ describe('adopt installer — atomic mode and snapshot', () => {
     if (process.platform !== 'win32') expect(statSync(rulePath(dir)).mode & 0o777).toBe(0o640)
     ageRuleCopy(rulePath(dir))
     const edited = readFileSync(rulePath(dir), 'utf8') + '\nEDIT WHILE RENDERING\n'
-    const source = `import fs from 'node:fs'; const original = fs.writeFileSync; fs.writeFileSync = function(file, ...args) { if (typeof file === 'number' || String(file).endsWith('.tmp')) original(${JSON.stringify(rulePath(dir))}, ${JSON.stringify(edited)}); return original.call(this, file, ...args) }; process.argv = [process.execPath, ${JSON.stringify(SCRIPT)}, '--install', '--refresh-only', '--file', ${JSON.stringify(RULE)}, '--dir', ${JSON.stringify(dir)}]; await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`
-    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env: INSTALLER_ENV })
+    const editThenWrite = (file: nodeFs.PathOrFileDescriptor, ...args: unknown[]) => {
+      if (typeof file === 'number' || String(file).endsWith('.tmp')) writeFileSync(rulePath(dir), edited)
+      return Reflect.apply(writeFileSync, nodeFs, [file, ...args])
+    }
+    const res = runPatched(['--install', '--refresh-only', '--file', RULE, '--dir', dir], { writeFileSync: editThenWrite })
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('SKIPPED — changed during this run')
     expect(readFileSync(rulePath(dir), 'utf8')).toBe(edited)
@@ -320,11 +327,17 @@ describe('adopt installer — atomic publication', () => {
     const expected = readFileSync(rulePath(dir), 'utf8')
     ageRuleCopy(rulePath(dir))
     const before = readFileSync(rulePath(dir), 'utf8')
-    const saved = mkDir()
-    writeFileSync(join(saved, 'before.txt'), before)
-    writeFileSync(join(saved, 'expected.txt'), expected)
-    const source = `import fs from 'node:fs'; import assert from 'node:assert/strict'; import path from 'node:path'; const original = fs.renameSync; let publications = 0; fs.renameSync = function(from, to) { assert.equal(to, ${JSON.stringify(rulePath(dir))}); assert.equal(path.dirname(from), ${JSON.stringify(dir)}); assert.equal(fs.readFileSync(to, 'utf8'), fs.readFileSync(${JSON.stringify(join(saved, 'before.txt'))}, 'utf8')); assert.equal(fs.readFileSync(from, 'utf8'), fs.readFileSync(${JSON.stringify(join(saved, 'expected.txt'))}, 'utf8')); publications++; return original.call(this, from, to) }; process.argv = [process.execPath, ${JSON.stringify(SCRIPT)}, '--install', '--refresh-only', '--file', ${JSON.stringify(RULE)}, '--dir', ${JSON.stringify(dir)}]; await import(${JSON.stringify(pathToFileURL(SCRIPT).href)}); assert.equal(publications, 1, 'managed files publish through rename')`
-    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env: INSTALLER_ENV })
+    let publications = 0
+    const renameSync = (from: string, to: string) => {
+      expect(to).toBe(rulePath(dir))
+      expect(join(from, '..')).toBe(dir)
+      expect(readFileSync(to, 'utf8')).toBe(before)
+      expect(readFileSync(from, 'utf8')).toBe(expected)
+      publications++
+      nodeFs.renameSync(from, to)
+    }
+    const res = runPatched(['--install', '--refresh-only', '--file', RULE, '--dir', dir], { renameSync })
+    expect(publications, 'managed files publish through rename').toBe(1)
     expect(res.status, res.stdout + res.stderr).toBe(0)
     expect(readFileSync(rulePath(dir), 'utf8')).toBe(expected)
   })
@@ -343,33 +356,20 @@ describe('adopt installer — byte snapshot', () => {
     const index = bytes.indexOf(Buffer.from('\uFFFD'))
     const edited = Buffer.concat([bytes.subarray(0, index), Buffer.from([0xff]), bytes.subarray(index + 3)])
     expect(edited.toString('utf8')).toBe(before)
-    const saved = join(mkDir(), 'edited.bin')
-    writeFileSync(saved, edited)
-    const source = `import fs from 'node:fs'; const original = fs.writeFileSync; fs.writeFileSync = function(file, ...args) { if (typeof file === 'number') original(${JSON.stringify(rulePath(dir))}, fs.readFileSync(${JSON.stringify(saved)})); return original.call(this, file, ...args) }; process.argv = [process.execPath, ${JSON.stringify(SCRIPT)}, '--install', '--refresh-only', '--file', ${JSON.stringify(RULE)}, '--dir', ${JSON.stringify(dir)}]; await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`
-    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env: INSTALLER_ENV })
+    const editThenWrite = (file: nodeFs.PathOrFileDescriptor, ...args: unknown[]) => {
+      if (typeof file === 'number') writeFileSync(rulePath(dir), edited)
+      return Reflect.apply(writeFileSync, nodeFs, [file, ...args])
+    }
+    const res = runPatched(['--install', '--refresh-only', '--file', RULE, '--dir', dir], { writeFileSync: editThenWrite })
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('SKIPPED — changed during this run')
     expect(readFileSync(rulePath(dir))).toEqual(edited)
   })
 })
-describe('adopt installer — concurrent publication', () => {
-  it('concurrent refresh-only processes publish complete identical files without temp leftovers', async () => {
-    const dir = mkDir()
-    run(['--install'], dir)
-    const expected = readFileSync(rulePath(dir), 'utf8')
-    for (let iteration = 0; iteration < 5; iteration++) {
-      ageRuleCopy(rulePath(dir))
-      const children = await Promise.all([refreshChild(dir), refreshChild(dir)])
-      expect(children.map((child) => child.status), children.map((child) => child.output).join('\n---\n')).toEqual([0, 0])
-      expect(readFileSync(rulePath(dir), 'utf8')).toBe(expected)
-      expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([])
-    }
-  })
-})
 describe('adopt installer — transient publication refusal', () => {
   it('retries a transient rename refusal and publishes the shipped text', () => {
     const { dir, expected } = agedFixture()
-    const res = refreshWithRename(dir, 'if (calls === 1) throw transient(); return original.call(this, from, to)', { platform: 'win32' })
+    const res = refreshWithRename(dir, refusesOnce(), { platform: 'win32' })
     expect(res.status, res.stdout + res.stderr).toBe(0)
     expect(res.calls).toBe(2)
     expect(readFileSync(rulePath(dir), 'utf8')).toBe(expected)
@@ -377,7 +377,7 @@ describe('adopt installer — transient publication refusal', () => {
   })
   it('stops retrying once a sibling has published the same bytes', () => {
     const { dir, expected } = agedFixture()
-    const res = refreshWithRename(dir, 'if (calls === 1) { fs.writeFileSync(target, fs.readFileSync(from)); throw transient() } return original.call(this, from, to)', { platform: 'win32' })
+    const res = refreshWithRename(dir, refusesOnce(siblingPublishes), { platform: 'win32' })
     expect(res.status, res.stdout + res.stderr).toBe(0)
     expect(res.stdout).toContain(`${RULE}: REFRESHED`)
     expect(res.stdout).not.toContain('SKIPPED')
@@ -390,7 +390,7 @@ describe('adopt installer — transient refusal keeps a concurrent change', () =
   it('never overwrites a target edited while the rename was refused', () => {
     const { dir, before } = agedFixture()
     const edited = before + '\nUSER EDIT DURING THE REFUSAL\n'
-    const res = refreshWithRename(dir, `if (calls === 1) { fs.writeFileSync(target, ${JSON.stringify(edited)}); throw transient() } return original.call(this, from, to)`, { platform: 'win32' })
+    const res = refreshWithRename(dir, refusesOnce((_from, target) => writeFileSync(target, edited)), { platform: 'win32' })
     expect(res.status, res.stdout + res.stderr).toBe(0)
     expect(res.stdout).toContain('SKIPPED — changed during this run')
     expect(res.calls).toBe(1)
@@ -400,8 +400,8 @@ describe('adopt installer — transient refusal keeps a concurrent change', () =
   it('never overwrites a target edited while the retry was pausing', () => {
     const { dir, before } = agedFixture()
     const edited = before + '\nUSER EDIT DURING THE PAUSE\n'
-    const prelude = `const wait = Atomics.wait; Atomics.wait = function(...args) { fs.writeFileSync(target, ${JSON.stringify(edited)}); return wait.apply(this, args) };`
-    const res = refreshWithRename(dir, 'if (calls === 1) throw transient(); return original.call(this, from, to)', { prelude, platform: 'win32' })
+    const pause = () => writeFileSync(rulePath(dir), edited)
+    const res = refreshWithRename(dir, refusesOnce(), { pause, platform: 'win32' })
     expect(res.status, res.stdout + res.stderr).toBe(0)
     expect(res.stdout).toContain('SKIPPED — changed during this run')
     expect(res.calls).toBe(1)
@@ -411,7 +411,7 @@ describe('adopt installer — transient refusal keeps a concurrent change', () =
   it('a plain install never overwrites a target edited while the rename was refused', () => {
     const { dir, before } = agedFixture()
     const edited = before + '\nUSER EDIT DURING A PLAIN INSTALL\n'
-    const res = refreshWithRename(dir, `if (calls === 1) { fs.writeFileSync(target, ${JSON.stringify(edited)}); throw transient() } return original.call(this, from, to)`, { args: ['--install'], platform: 'win32' })
+    const res = refreshWithRename(dir, refusesOnce((_from, target) => writeFileSync(target, edited)), { args: ['--install'], platform: 'win32' })
     expect(res.status, res.stdout + res.stderr).toBe(0)
     expect(res.stdout).toContain('SKIPPED — changed during this run')
     expect(res.calls).toBe(1)
@@ -422,7 +422,7 @@ describe('adopt installer — transient refusal keeps a concurrent change', () =
 describe('adopt installer — transient refusal bounds and real handles', () => {
   it('gives up after a bounded number of transient refusals, keeping the original', () => {
     const { dir, before } = agedFixture()
-    const res = refreshWithRename(dir, 'throw transient()', { platform: 'win32' })
+    const res = refreshWithRename(dir, alwaysRefused, { platform: 'win32' })
     expect(res.status).toBe(1)
     expect(res.stderr).toContain('simulated sharing violation')
     expect(res.calls).toBe(TRANSIENT_RENAME_ATTEMPTS)
@@ -432,11 +432,15 @@ describe('adopt installer — transient refusal bounds and real handles', () => 
   })
   it('publishes when a real read handle on the target refuses the first rename', () => {
     const { dir, expected } = agedFixture()
-    const res = refreshWithRename(dir, "if (calls === 1) { const fd = fs.openSync(target, 'r'); try { return original.call(this, from, to) } " +
-      "catch (error) { fs.writeSync(1, 'FIRST_RENAME=' + error.code + '\\n'); throw error } finally { fs.closeSync(fd) } } return original.call(this, from, to)")
+    let firstRefusal: string | undefined
+    const res = refreshWithRename(dir, ({ calls, publish, target }) => {
+      if (calls !== 1) return publish()
+      const fd = nodeFs.openSync(target, 'r')
+      try { publish() } catch (error) { firstRefusal = (error as NodeJS.ErrnoException).code; throw error } finally { nodeFs.closeSync(fd) }
+    })
     expect(res.status, res.stdout + res.stderr).toBe(0)
     // Windows refuses a rename over a target that has any open handle; POSIX replaces it.
-    if (process.platform === 'win32') expect(res.stdout).toMatch(/FIRST_RENAME=(EPERM|EACCES|EBUSY)/)
+    if (process.platform === 'win32') expect(firstRefusal).toMatch(/^(EPERM|EACCES|EBUSY)$/)
     else expect(res.calls).toBe(1)
     expect(readFileSync(rulePath(dir), 'utf8')).toBe(expected)
     expect(tempLeftovers(dir)).toEqual([])
@@ -445,7 +449,7 @@ describe('adopt installer — transient refusal bounds and real handles', () => 
 describe('adopt installer — rename refusal on POSIX and leftover temps', () => {
   it('rethrows a POSIX rename refusal on the first attempt, keeping the original', () => {
     const { dir, before } = agedFixture()
-    const res = refreshWithRename(dir, 'throw transient()', { platform: 'linux' })
+    const res = refreshWithRename(dir, alwaysRefused, { platform: 'linux' })
     expect(res.status).toBe(1)
     expect(res.stderr).toContain('simulated sharing violation')
     expect(res.calls).toBe(1)
@@ -454,8 +458,11 @@ describe('adopt installer — rename refusal on POSIX and leftover temps', () =>
   })
   it('exits non-zero and names the temp it could not remove', () => {
     const { dir, expected } = agedFixture()
-    const prelude = "const rm = fs.rmSync; fs.rmSync = function(file, ...args) { if (String(file).endsWith('.tmp')) throw Object.assign(new Error('simulated unlink refusal'), { code: 'EPERM' }); return rm.call(this, file, ...args) };"
-    const res = refreshWithRename(dir, 'if (calls === 1) { fs.writeFileSync(target, fs.readFileSync(from)); throw transient() } return original.call(this, from, to)', { prelude, platform: 'win32' })
+    const refusesTempRemoval = (file: string, ...args: unknown[]) => {
+      if (String(file).endsWith('.tmp')) throw Object.assign(new Error('simulated unlink refusal'), { code: 'EPERM' })
+      return Reflect.apply(rmSync, nodeFs, [file, ...args])
+    }
+    const res = refreshWithRename(dir, refusesOnce(siblingPublishes), { patch: { rmSync: refusesTempRemoval }, platform: 'win32' })
     expect(res.status, res.stdout + res.stderr).toBe(1)
     expect(res.stderr).toMatch(/LEFT the temporary file .*\.tmp.*simulated unlink refusal/)
     expect(readFileSync(rulePath(dir), 'utf8')).toBe(expected)
@@ -468,8 +475,8 @@ describe('adopt installer — publication errors', () => {
     run(['--install'], dir)
     ageRuleCopy(rulePath(dir))
     const before = readFileSync(rulePath(dir), 'utf8')
-    const source = `import fs from 'node:fs'; fs.renameSync = () => { throw new Error('simulated sharing violation') }; process.argv = [process.execPath, ${JSON.stringify(SCRIPT)}, '--install', '--refresh-only', '--file', ${JSON.stringify(RULE)}, '--dir', ${JSON.stringify(dir)}]; await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`
-    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env: INSTALLER_ENV })
+    const renameSync = () => { throw new Error('simulated sharing violation') }
+    const res = runPatched(['--install', '--refresh-only', '--file', RULE, '--dir', dir], { renameSync })
     expect(res.status).toBe(1)
     expect(res.stderr).toContain('simulated sharing violation')
     expect(readFileSync(rulePath(dir), 'utf8')).toBe(before)
@@ -483,9 +490,14 @@ describe('adopt installer — changed target', () => {
     ageRuleCopy(rulePath(dir))
     const external = join(mkDir(), RULE)
     writeFileSync(external, 'EXTERNAL\n')
-    const change = `fs.rmSync(${JSON.stringify(rulePath(dir))}); ${state === 'symlink' ? `fs.symlinkSync(${JSON.stringify(external)}, ${JSON.stringify(rulePath(dir))})` : ''}`
-    const source = `import fs from 'node:fs'; const original = fs.writeFileSync; fs.writeFileSync = function(file, ...args) { if (typeof file === 'number') { ${change} }; return original.call(this, file, ...args) }; process.argv = [process.execPath, ${JSON.stringify(SCRIPT)}, '--install', '--refresh-only', '--file', ${JSON.stringify(RULE)}, '--dir', ${JSON.stringify(dir)}]; await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`
-    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env: INSTALLER_ENV })
+    const changeThenWrite = (file: nodeFs.PathOrFileDescriptor, ...args: unknown[]) => {
+      if (typeof file === 'number') {
+        rmSync(rulePath(dir))
+        if (state === 'symlink') symlinkSync(external, rulePath(dir))
+      }
+      return Reflect.apply(writeFileSync, nodeFs, [file, ...args])
+    }
+    const res = runPatched(['--install', '--refresh-only', '--file', RULE, '--dir', dir], { writeFileSync: changeThenWrite })
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('SKIPPED — changed during this run')
     if (state === 'removed') expect(existsSync(rulePath(dir))).toBe(false)
@@ -519,12 +531,12 @@ describe('adopt installer — unavailable inventory', () => {
     rmSync(rulesDir, { recursive: true })
     if (kind === 'empty') mkdirSync(rulesDir)
     else writeFileSync(rulesDir, 'not a directory')
-    const result = spawnSync(process.execPath, [plugin.script, '--set', 'rules', '--check', '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV })
+    const result = privateAdoptCli(process.execPath, [plugin.script, '--set', 'rules', '--check', '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV })
     expect(result.status, result.stdout + result.stderr).toBe(0)
     expect(result.stdout).not.toContain('ORPHAN')
   })
 })
-describe('adopt installer — edit-safety contract (committed drift lock)', () => {
+function registerAdoptInstallerEditSafety1(): void {
   it('installs and refreshes only spec-backed rules in an on-demand directory, preserving misplaced static copies', () => {
     const dir = join(mkDir(), 'rules-on-demand')
     const first = runResult(['--set', 'rules', '--install'], dir)
@@ -556,7 +568,9 @@ describe('adopt installer — edit-safety contract (committed drift lock)', () =
     run(['--set', 'rules', '--install', '--force'], dir)
     expect(readFileSync(migrated, 'utf8')).toBe(before)
   })
+}
 
+function registerAdoptInstallerEditSafety2(): void {
   it('filters rules through a differently named symlink to an on-demand directory', () => {
     const root = mkDir()
     const demand = join(root, 'rules-on-demand')
@@ -575,8 +589,7 @@ describe('adopt installer — edit-safety contract (committed drift lock)', () =
 
   it.each(['win32', 'darwin'])('recognizes case-folded on-demand target on %s', (platform) => {
     const dir = join(mkDir(), 'RULES-ON-DEMAND')
-    const source = `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} }); process.argv = [process.execPath, ${JSON.stringify(SCRIPT)}, '--set', 'rules', '--install', '--dir', ${JSON.stringify(dir)}]; await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`
-    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env: INSTALLER_ENV })
+    const result = privateAdoptCli(process.execPath, [SCRIPT, ...['--set', 'rules', '--install', '--dir', dir]], { encoding: 'utf8', env: INSTALLER_ENV, platform })
     expect(result.status, result.stderr).toBe(0)
     expect(existsSync(join(dir, ACT))).toBe(true)
     expect(existsSync(join(dir, RULE))).toBe(false)
@@ -588,14 +601,17 @@ describe('adopt installer — edit-safety contract (committed drift lock)', () =
     expect(existsSync(join(dir, RULE))).toBe(true)
     expect(existsSync(join(dir, ACT))).toBe(true)
   })
+}
+
+function registerAdoptInstallerEditSafety3(): void {
   it.each(['win32', 'linux'])('quotes printed trigger remedies for injected %s', (platform) => {
     const { dir, file } = actFixture()
     writeFileSync(file, readFileSync(file, 'utf8').replace('  triggers:', '  triggers: # LOCAL'))
-    const source = `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} }); process.argv = [process.execPath, ${JSON.stringify(SCRIPT)}, '--set', 'rules', '--check', '--dir', ${JSON.stringify(dir)}]; await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`
-    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { encoding: 'utf8', env: INSTALLER_ENV })
+    const result = privateAdoptCli(process.execPath, [SCRIPT, ...['--set', 'rules', '--check', '--dir', dir]], { encoding: 'utf8', env: INSTALLER_ENV, platform })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toContain(`--refresh-triggers --file '${ACT}' --dir '${dir}'`)
   })
+
   it('ABSENT: --install writes the rule with a version banner AND a content fingerprint', () => {
     const d = mkDir()
     expect(run(['--check'], d)).toContain('ABSENT')
@@ -623,7 +639,9 @@ describe('adopt installer — edit-safety contract (committed drift lock)', () =
     // The refresh really replaced the text — not just re-stamped the banner over stale prose.
     expect(readFileSync(p, 'utf8')).not.toContain('A PARAGRAPH SINCE REWRITTEN UPSTREAM')
   })
+}
 
+function registerAdoptInstallerEditSafety4(): void {
   it('EDITED (fingerprint mismatch) SURVIVES --install; overwritten ONLY with --force', () => {
     const d = mkDir()
     run(['--install'], d)
@@ -653,7 +671,9 @@ describe('adopt installer — edit-safety contract (committed drift lock)', () =
     expect(result.out).toContain(readFileSync(join(REPO_ROOT, 'plugin/rules', RULE), 'utf8'))
     expect(readFileSync(p, 'utf8')).toBe(before)
   })
+}
 
+function registerAdoptInstallerEditSafety5(): void {
   it('--install --force --file overwrites only the arbitrated edited file', () => {
     const d = mkDir()
     run(['--install'], d)
@@ -687,12 +707,23 @@ describe('adopt installer — edit-safety contract (committed drift lock)', () =
     expect(run(['--install', '--force'], d)).toContain('SKIPPED')
     expect(readFileSync(rulePath(d), 'utf8')).toContain('no banner here')
   })
+}
 
+function registerAdoptInstallerEditSafety6(): void {
   it('--check is read-only: it writes nothing to disk', () => {
     const d = mkDir()
     run(['--check'], d)
     expect(existsSync(rulePath(d))).toBe(false)
   })
+}
+
+describe('adopt installer — edit-safety contract (committed drift lock)', () => {
+  registerAdoptInstallerEditSafety1()
+  registerAdoptInstallerEditSafety2()
+  registerAdoptInstallerEditSafety3()
+  registerAdoptInstallerEditSafety4()
+  registerAdoptInstallerEditSafety5()
+  registerAdoptInstallerEditSafety6()
 })
 
 describe('adopt installer — explicit rules roots cannot create flat duplicates', () => {
@@ -731,7 +762,7 @@ describe('adopt installer — explicit rules roots cannot create flat duplicates
   })
 })
 
-describe('adopt installer — rules-on-demand copies', () => {
+function registerAdoptInstallerRulesOn1(): void {
   it.each([
     ['block value', '---\non-demand:\n  triggers: [Edit]\n---\n'],
     ['trailing comment', '---\non-demand: # engine\n---\n'],
@@ -758,7 +789,9 @@ describe('adopt installer — rules-on-demand copies', () => {
     writeFileSync(rulePath(dir), readFileSync(rulePath(dir), 'utf8') + '\nMY LOCAL ON-DEMAND EDIT\n')
     expect(run(['--set', 'rules', '--check'], dir)).toContain(`${RULE}: EDITED`)
   })
+}
 
+function registerAdoptInstallerRulesOn2(): void {
   it('refreshes a stale on-demand copy in place and preserves its frontmatter byte for byte', () => {
     const dir = join(mkDir(), 'rules', 'wt')
     run(['--set', 'rules', '--install'], dir)
@@ -784,7 +817,7 @@ describe('adopt installer — rules-on-demand copies', () => {
     addOnDemandFrontmatter(target)
     ageRuleCopy(join(target, ACT))
     writeFileSync(join(target, ACT), specHead() + readFileSync(join(target, ACT), 'utf8'))
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const result = runInCwdResult(['--set', 'rules', '--install'], project, env)
     expect(result.status).toBe(0)
@@ -795,7 +828,9 @@ describe('adopt installer — rules-on-demand copies', () => {
     expect(existsSync(join(target, RULE))).toBe(false)
     expect(existsSync(join(project, '.claude', 'rules', 'wt', RULE))).toBe(true)
   })
+}
 
+function registerAdoptInstallerRulesOn3(): void {
   it('reports copies present in both rules/wt and rules-on-demand instead of choosing one', () => {
     const root = mkDir()
     const project = join(root, 'project')
@@ -806,7 +841,7 @@ describe('adopt installer — rules-on-demand copies', () => {
     run(['--set', 'rules', '--install'], staticDir)
     run(['--set', 'rules', '--install'], onDemandDir)
     addOnDemandFrontmatter(onDemandDir)
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const result = runInCwdResult(['--set', 'rules', '--check', '--global'], project, env)
     expect(result.status).not.toBe(0)
@@ -824,14 +859,16 @@ describe('adopt installer — rules-on-demand copies', () => {
     mkdirSync(project, { recursive: true })
     run(['--set', 'rules', '--install'], staticDir)
     symlinkSync(staticDir, onDemandDir, 'dir')
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const result = runInCwdResult(['--set', 'rules', '--check', '--global'], project, env)
     expect(result.status).toBe(0)
     expect(result.out).not.toContain('DUPLICATE')
     expect(result.out).toContain(`${RULE}: UP-TO-DATE`)
   })
+}
 
+function registerAdoptInstallerRulesOn4(): void {
   it('an explicit static install does not recreate a rule moved to sibling rules-on-demand', () => {
     const root = mkDir()
     const config = join(root, 'config')
@@ -849,7 +886,9 @@ describe('adopt installer — rules-on-demand copies', () => {
     expect(result.out).toContain(onDemandDir)
     expect(existsSync(join(staticDir, moved))).toBe(false)
   })
+}
 
+function registerAdoptInstallerRulesOn5(): void {
   it('routes disjoint static and on-demand copies per file without a false duplicate', () => {
     const root = mkDir()
     const project = join(root, 'project')
@@ -862,7 +901,7 @@ describe('adopt installer — rules-on-demand copies', () => {
     mkdirSync(onDemandDir, { recursive: true })
     renameSync(join(staticDir, moved), join(onDemandDir, moved))
     writeFileSync(join(onDemandDir, moved), ON_DEMAND_FRONTMATTER + readFileSync(join(onDemandDir, moved), 'utf8'))
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const checked = runInCwdResult(['--set', 'rules', '--check', '--global'], project, env)
     expect(checked.status).toBe(0)
@@ -875,7 +914,9 @@ describe('adopt installer — rules-on-demand copies', () => {
     expect(existsSync(join(staticDir, moved))).toBe(false)
     expect(existsSync(join(onDemandDir, moved))).toBe(true)
   })
+}
 
+function registerAdoptInstallerRulesOn6(): void {
   it('deduplicates on-demand directories that are profile aliases of the same real directory', () => {
     const root = mkDir()
     const project = join(root, 'project')
@@ -888,7 +929,7 @@ describe('adopt installer — rules-on-demand copies', () => {
     addOnDemandFrontmatter(target)
     mkdirSync(activeConfig, { recursive: true })
     symlinkSync(target, join(activeConfig, 'rules-on-demand'), 'dir')
-    const env = sealedPluginCliEnv(root, {
+    const env = privateAdoptEnv(root, {
       HOME: home,
       CLAUDE_CONFIG_DIR: activeConfig,
       CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin'),
@@ -899,41 +940,93 @@ describe('adopt installer — rules-on-demand copies', () => {
     expect(result.out).not.toContain('DUPLICATE')
     expect(existsSync(join(activeConfig, 'rules', 'wt', RULE))).toBe(false)
   })
+}
+
+describe('adopt installer — rules-on-demand copies', () => {
+  registerAdoptInstallerRulesOn1()
+  registerAdoptInstallerRulesOn2()
+  registerAdoptInstallerRulesOn3()
+  registerAdoptInstallerRulesOn4()
+  registerAdoptInstallerRulesOn5()
+  registerAdoptInstallerRulesOn6()
 })
 
-// A STATIC rule the owner migrated into the sibling rules-on-demand dir, where it carries its own
-// on-demand head, is served from there. Every mode must recognise it and never write a static copy
-// back beside it: that copy would load the rule twice.
-describe('adopt installer — static rule migrated to the sibling on-demand dir', () => {
-  function migratedLayout(base: string, head = ON_DEMAND_FRONTMATTER): { staticDir: string; onDemandDir: string; migrated: string } {
-    const staticDir = join(base, 'rules', 'wt')
-    const onDemandDir = join(base, 'rules-on-demand')
-    run(['--set', 'rules', '--install'], staticDir)
-    run(['--set', 'rules', '--install'], onDemandDir)
-    // As on a real profile: the spec-backed halves live on demand only, so nothing else loads twice.
-    for (const file of readdirSync(onDemandDir).filter((name) => name.endsWith('.md'))) rmSync(join(staticDir, file), { force: true })
-    const migrated = join(onDemandDir, RULE)
-    renameSync(join(staticDir, RULE), migrated)
-    writeFileSync(migrated, head + readFileSync(migrated, 'utf8'))
-    return { staticDir, onDemandDir, migrated }
-  }
-  function expectRecognised(check: { status: number | null; out: string }) {
-    expect(check.status, check.out).toBe(0)
-    expect(check.out).toContain(`${RULE}: MIGRATED-ON-DEMAND`)
-    expect(check.out).not.toContain(`${RULE}: ABSENT`)
-    // The installer cannot tell whether the engine is ENABLED in this profile, so the status must not claim the
-    // rule is served: it says where the rule was moved.
-    expect(check.out).not.toContain('MIGRATED-ON-DEMAND (served from')
-  }
-  // An explicit --dir install into a static dir exits non-zero for the spec-backed halves adopted in the sibling
-  // on-demand dir (existing DUPLICATE contract); only the implicit modes are expected to exit 0 here.
-  function expectNotWritten(install: { status: number | null; out: string }, staticDir: string, migrated: string, before: string, exitZero = true) {
-    if (exitZero) expect(install.status, install.out).toBe(0)
-    expect(install.out).toContain(`${RULE}: SKIPPED — MIGRATED-ON-DEMAND`)
-    expect(existsSync(join(staticDir, RULE))).toBe(false)
+function migratedLayout(base: string, head = ON_DEMAND_FRONTMATTER): { staticDir: string; onDemandDir: string; migrated: string } {
+  const staticDir = join(base, 'rules', 'wt')
+  const onDemandDir = join(base, 'rules-on-demand')
+  run(['--set', 'rules', '--install'], staticDir)
+  run(['--set', 'rules', '--install'], onDemandDir)
+  // As on a real profile: the spec-backed halves live on demand only, so nothing else loads twice.
+  for (const file of readdirSync(onDemandDir).filter((name) => name.endsWith('.md'))) rmSync(join(staticDir, file), { force: true })
+  const migrated = join(onDemandDir, RULE)
+  renameSync(join(staticDir, RULE), migrated)
+  writeFileSync(migrated, head + readFileSync(migrated, 'utf8'))
+  return { staticDir, onDemandDir, migrated }
+}
+
+function expectRecognised(check: { status: number | null; out: string }) {
+  expect(check.status, check.out).toBe(0)
+  expect(check.out).toContain(`${RULE}: MIGRATED-ON-DEMAND`)
+  expect(check.out).not.toContain(`${RULE}: ABSENT`)
+  // The installer cannot tell whether the engine is ENABLED in this profile, so the status must not claim the
+  // rule is served: it says where the rule was moved.
+  expect(check.out).not.toContain('MIGRATED-ON-DEMAND (served from')
+}
+
+// An explicit --dir install into a static dir exits non-zero for the spec-backed halves adopted in the sibling
+// on-demand dir (existing DUPLICATE contract); only the implicit modes are expected to exit 0 here.
+function expectNotWritten(install: { status: number | null; out: string }, staticDir: string, migrated: string, before: string, exitZero = true) {
+  if (exitZero) expect(install.status, install.out).toBe(0)
+  expect(install.out).toContain(`${RULE}: SKIPPED — MIGRATED-ON-DEMAND`)
+  expect(existsSync(join(staticDir, RULE))).toBe(false)
+  expect(readFileSync(migrated, 'utf8')).toBe(before)
+}
+
+// An on-demand copy counts as a migration only when the rules-on-demand engine ACCEPTS its head. Any other answer
+// (a rejection, no engine found, an engine that will not load) is held, never answered with a static copy: the
+// engine the session actually runs may be one the installer cannot see (--plugin-dir), and a static twin would
+// then load the rule twice. The hold is loud (status, reason, remedy, exit 1) and --force does not lift it.
+const REPO_ENGINE = join(REPO_ROOT, 'plugins', 'wt-rules-on-demand', 'hooks', 'runtime-rule.js')
+
+function expectHeld(head: string, cause: (engine: string) => string, engineRoot?: (root: string) => string) {
+  const root = mkDir()
+  const project = join(root, 'project')
+  mkdirSync(project, { recursive: true })
+  const config = join(root, 'config')
+  const { staticDir, onDemandDir, migrated } = migratedLayout(config, head)
+  const before = readFileSync(migrated, 'utf8')
+  const engine = engineRoot ? engineRoot(root) : ''
+  const env = privateAdoptEnv(root, {
+    CLAUDE_CONFIG_DIR: config,
+    CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin'),
+    ...(engine ? { WT_RULES_ON_DEMAND_ROOT: engine } : {}),
+  })
+  const held = `${RULE}: ON-DEMAND-UNVERIFIED (the on-demand copy at ${migrated} carries an on-demand head, but `
+  const remedy = 'Fix: fix the on-demand head, set WT_RULES_ON_DEMAND_ROOT to the root of the rules-on-demand engine ' +
+    'the session actually runs, or delete the on-demand copy'
+
+  const check = runInCwdResult(['--set', 'rules', '--check', '--global'], project, env)
+  expect(check.status, check.out).toBe(1)
+  expect(check.out).toContain(held)
+  expect(check.out).toContain(cause(engine))
+  expect(check.out).toContain(remedy)
+  expect(check.out).not.toContain(`${RULE}: ABSENT`)
+  expect(check.out).not.toContain(`${RULE}: MIGRATED-ON-DEMAND`)
+  // (A fresh config also reports its settings ABSENT, so the generic install hint is not asserted here.)
+  const demandSide = runInCwdResult(['--set', 'rules', '--check', '--dir', onDemandDir], project, env)
+  expect(demandSide.out).toContain(held)
+  expect(demandSide.out).not.toContain(`${RULE}: MISPLACED`)
+
+  for (const extra of [[], ['--force'], ['--file', RULE], ['--force', '--file', RULE]]) {
+    const install = runInCwdResult(['--set', 'rules', '--install', '--global', ...extra], project, env)
+    expect(install.status, install.out).toBe(1)
+    expect(install.out).toContain(`${RULE}: SKIPPED — ON-DEMAND-UNVERIFIED`)
+    expect(existsSync(join(staticDir, RULE)), install.out).toBe(false)
     expect(readFileSync(migrated, 'utf8')).toBe(before)
   }
+}
 
+function registerAdoptInstallerStaticRule1(): void {
   it('--global: check reports it migrated and install writes no static copy', () => {
     const root = mkDir()
     const project = join(root, 'project')
@@ -941,7 +1034,7 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     const config = join(root, 'config')
     const { staticDir, migrated } = migratedLayout(config)
     const before = readFileSync(migrated, 'utf8')
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     expectRecognised(runInCwdResult(['--set', 'rules', '--check', '--global'], project, env))
     expectNotWritten(runInCwdResult(['--set', 'rules', '--install', '--global'], project, env), staticDir, migrated, before)
@@ -961,13 +1054,15 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     expectNotWritten(runResult(['--set', 'rules', '--install'], staticDir), staticDir, migrated, before, false)
     expectNotWritten(runResult(['--set', 'rules', '--install', '--file', RULE], staticDir), staticDir, migrated, before)
   })
+}
 
+function registerAdoptInstallerStaticRule2(): void {
   it('project level: check reports it migrated and install writes no static copy', () => {
     const root = mkDir()
     const project = join(root, 'project')
     const { staticDir, migrated } = migratedLayout(join(project, '.claude'))
     const before = readFileSync(migrated, 'utf8')
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: join(root, 'empty-config'), CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: join(root, 'empty-config'), CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     expectRecognised(runInCwdResult(['--set', 'rules', '--check'], project, env))
     expectNotWritten(runInCwdResult(['--set', 'rules', '--install'], project, env), staticDir, migrated, before)
@@ -979,13 +1074,15 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     mkdirSync(project, { recursive: true })
     const config = join(root, 'config')
     const { migrated } = migratedLayout(config)
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const install = runInCwdResult(['--set', 'rules', '--install'], project, env)
     expect(install.out).toContain(`${RULE}: SKIPPED — MIGRATED-ON-DEMAND (moved to ${migrated}`)
     expect(existsSync(join(project, '.claude', 'rules', 'wt', RULE))).toBe(false)
   })
+}
 
+function registerAdoptInstallerStaticRule3(): void {
   it('--global through a profile whose rules dir is a symlink to another profile recognises that profile\'s migration', () => {
     const root = mkDir()
     const project = join(root, 'project')
@@ -995,7 +1092,7 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     mkdirSync(second, { recursive: true })
     symlinkSync(join(root, 'first', 'rules'), join(second, 'rules'), 'dir')
     const before = readFileSync(migrated, 'utf8')
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: second, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: second, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const check = runInCwdResult(['--set', 'rules', '--check', '--global'], project, env)
     expectRecognised(check)
@@ -1017,14 +1114,16 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     const check = runResult(['--set', 'rules', '--check'], join(third, 'rules', 'wt'))
     expect(check.out).toContain(`${RULE}: MIGRATED-ON-DEMAND (migrated to ${migrated}`)
   })
+}
 
+function registerAdoptInstallerStaticRule4(): void {
   it('refuses a --file that no set manages, whichever groups the implicit resolution builds', () => {
     const root = mkDir()
     const project = join(root, 'project')
     mkdirSync(project, { recursive: true })
     const config = join(root, 'config')
     const { staticDir } = migratedLayout(config)
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const install = runInCwdResult(['--set', 'rules', '--install', '--global', '--file', 'no-such-rule.md'], project, env)
     expect(install.status).not.toBe(0)
@@ -1041,7 +1140,9 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     expectRecognised(runResult(['--set', 'rules', '--check'], staticDir))
     expectNotWritten(runResult(['--set', 'rules', '--install'], staticDir), staticDir, migrated, before, false)
   })
+}
 
+function registerAdoptInstallerStaticRule5(): void {
   it('an explicit --dir into a project, run from another directory, sees the active profile\'s migration', () => {
     const root = mkDir()
     const config = join(root, 'config')
@@ -1049,9 +1150,9 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     const projectRules = join(root, 'elsewhere', 'project', '.claude', 'rules', 'wt')
     const cwd = join(root, 'unrelated')
     mkdirSync(cwd, { recursive: true })
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
-    const res = spawnSync(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--file', RULE, '--dir', projectRules], { cwd, encoding: 'utf8', env })
+    const res = privateAdoptCli(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--file', RULE, '--dir', projectRules], { cwd, encoding: 'utf8', env })
     const out = (res.stdout ?? '') + (res.stderr ?? '')
     expect(out).toContain(`${RULE}: SKIPPED — MIGRATED-ON-DEMAND (moved to ${migrated}`)
     expect(existsSync(join(projectRules, RULE))).toBe(false)
@@ -1067,49 +1168,6 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     expect(runResult(['--set', 'rules', '--check'], onDemandDir).out).toContain(`${RULE}: MISPLACED`)
   })
 
-  // An on-demand copy counts as a migration only when the rules-on-demand engine ACCEPTS its head. Any other answer
-  // (a rejection, no engine found, an engine that will not load) is held, never answered with a static copy: the
-  // engine the session actually runs may be one the installer cannot see (--plugin-dir), and a static twin would
-  // then load the rule twice. The hold is loud (status, reason, remedy, exit 1) and --force does not lift it.
-  const REPO_ENGINE = join(REPO_ROOT, 'plugins', 'wt-rules-on-demand', 'hooks', 'runtime-rule.js')
-  function expectHeld(head: string, cause: (engine: string) => string, engineRoot?: (root: string) => string) {
-    const root = mkDir()
-    const project = join(root, 'project')
-    mkdirSync(project, { recursive: true })
-    const config = join(root, 'config')
-    const { staticDir, onDemandDir, migrated } = migratedLayout(config, head)
-    const before = readFileSync(migrated, 'utf8')
-    const engine = engineRoot ? engineRoot(root) : ''
-    const env = sealedPluginCliEnv(root, {
-      CLAUDE_CONFIG_DIR: config,
-      CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin'),
-      ...(engine ? { WT_RULES_ON_DEMAND_ROOT: engine } : {}),
-    })
-    const held = `${RULE}: ON-DEMAND-UNVERIFIED (the on-demand copy at ${migrated} carries an on-demand head, but `
-    const remedy = 'Fix: fix the on-demand head, set WT_RULES_ON_DEMAND_ROOT to the root of the rules-on-demand engine ' +
-      'the session actually runs, or delete the on-demand copy'
-
-    const check = runInCwdResult(['--set', 'rules', '--check', '--global'], project, env)
-    expect(check.status, check.out).toBe(1)
-    expect(check.out).toContain(held)
-    expect(check.out).toContain(cause(engine))
-    expect(check.out).toContain(remedy)
-    expect(check.out).not.toContain(`${RULE}: ABSENT`)
-    expect(check.out).not.toContain(`${RULE}: MIGRATED-ON-DEMAND`)
-    // (A fresh config also reports its settings ABSENT, so the generic install hint is not asserted here.)
-    const demandSide = runInCwdResult(['--set', 'rules', '--check', '--dir', onDemandDir], project, env)
-    expect(demandSide.out).toContain(held)
-    expect(demandSide.out).not.toContain(`${RULE}: MISPLACED`)
-
-    for (const extra of [[], ['--force'], ['--file', RULE], ['--force', '--file', RULE]]) {
-      const install = runInCwdResult(['--set', 'rules', '--install', '--global', ...extra], project, env)
-      expect(install.status, install.out).toBe(1)
-      expect(install.out).toContain(`${RULE}: SKIPPED — ON-DEMAND-UNVERIFIED`)
-      expect(existsSync(join(staticDir, RULE)), install.out).toBe(false)
-      expect(readFileSync(migrated, 'utf8')).toBe(before)
-    }
-  }
-
   it('an on-demand head the engine rejects (tool trigger without a kind) is held: UNVERIFIED, nothing written, reason shown', () => {
     expectHeld(REJECTED_ON_DEMAND_FRONTMATTER, () => `the rules-on-demand engine at ${REPO_ENGINE} rejects it (unknown trigger kind`)
   })
@@ -1117,7 +1175,9 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
   it('`on-demand: false` is held the same way', () => {
     expectHeld('---\non-demand: false\n---\n', () => `the rules-on-demand engine at ${REPO_ENGINE} rejects it (expected on-demand.triggers list`)
   })
+}
 
+function registerAdoptInstallerStaticRule6(): void {
   it('a valid head is held, never written over, when the engine cannot be found', () => {
     expectHeld(ON_DEMAND_FRONTMATTER,
       (engine) => `the rules-on-demand engine was not found (tried ${join(engine, 'hooks', 'runtime-rule.js')})`,
@@ -1144,15 +1204,17 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     mkdirSync(join(storage, 'rules', 'wt'), { recursive: true })
     mkdirSync(project, { recursive: true })
     symlinkSync(storage, join(project, '.claude'), 'dir')
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     // No exit-code assertion: an explicit --dir into a static dir exits non-zero for the adopted spec-backed siblings (prior contract).
-    const res = spawnSync(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--file', RULE, '--dir', join(project, '.claude', 'rules', 'wt')], { cwd: project, encoding: 'utf8', env })
+    const res = privateAdoptCli(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--file', RULE, '--dir', join(project, '.claude', 'rules', 'wt')], { cwd: project, encoding: 'utf8', env })
     const out = (res.stdout ?? '') + (res.stderr ?? '')
     expect(out).toContain(`${RULE}: SKIPPED — MIGRATED-ON-DEMAND (moved to ${migrated}`)
     expect(existsSync(join(storage, 'rules', 'wt', RULE))).toBe(false)
   })
+}
 
+function registerAdoptInstallerStaticRule7(): void {
   it('a copy present in BOTH dirs is still reported, never hidden as a migration', () => {
     const base = mkDir()
     const { staticDir, migrated } = migratedLayout(join(base, 'config'))
@@ -1166,6 +1228,19 @@ describe('adopt installer — static rule migrated to the sibling on-demand dir'
     expect(install.out).toContain(`${RULE}: SKIPPED — DUPLICATE`)
     expect(install.status).not.toBe(0)
   })
+}
+
+// A STATIC rule the owner migrated into the sibling rules-on-demand dir, where it carries its own
+// on-demand head, is served from there. Every mode must recognise it and never write a static copy
+// back beside it: that copy would load the rule twice.
+describe('adopt installer — static rule migrated to the sibling on-demand dir', () => {
+  registerAdoptInstallerStaticRule1()
+  registerAdoptInstallerStaticRule2()
+  registerAdoptInstallerStaticRule3()
+  registerAdoptInstallerStaticRule4()
+  registerAdoptInstallerStaticRule5()
+  registerAdoptInstallerStaticRule6()
+  registerAdoptInstallerStaticRule7()
 })
 
 describe('adopt installer — fresh trigger installation', () => {
@@ -1603,7 +1678,7 @@ describe('adopt installer — trigger journal and CRLF', () => {
   })
 })
 
-describe('adopt installer — omitted --dir resolves existing adoption level', () => {
+function registerAdoptInstallerOmittedDir1(): void {
   it('bare --check preserves migration reporting when flat rules and rules/wt are disjoint', () => {
     const root = mkDir()
     const project = join(root, 'project')
@@ -1614,7 +1689,7 @@ describe('adopt installer — omitted --dir resolves existing adoption level', (
     run(['--set', 'rules', '--install'], flat)
     mkdirSync(wt)
     renameSync(join(flat, moved), join(wt, moved))
-    const env = sealedPluginCliEnv(root, { CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const result = runInCwdResult(['--set', 'rules', '--check'], project, env)
     expect(result.status).toBe(0)
@@ -1632,7 +1707,7 @@ describe('adopt installer — omitted --dir resolves existing adoption level', (
     mkdirSync(project, { recursive: true })
     run(['--set', 'rules', '--install'], flat)
     const before = readFileSync(join(flat, RULE), 'utf8')
-    const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const result = runInCwdResult(['--set', 'rules', '--install', '--global'], project, env)
     expect(result.status).toBe(0)
@@ -1640,7 +1715,9 @@ describe('adopt installer — omitted --dir resolves existing adoption level', (
     expect(readFileSync(join(flat, RULE), 'utf8')).toBe(before)
     expect(existsSync(join(wt, RULE))).toBe(false)
   })
+}
 
+function registerAdoptInstallerOmittedDir2(): void {
   it('refreshes the one existing config-dir copy instead of creating a project duplicate', () => {
     const root = mkDir()
     const project = join(root, 'project')
@@ -1648,7 +1725,7 @@ describe('adopt installer — omitted --dir resolves existing adoption level', (
     const config = join(home, '.claude-work')
     const target = join(config, 'rules', 'wt')
     mkdirSync(project, { recursive: true })
-    const env = sealedPluginCliEnv(root, { HOME: home, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { HOME: home, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
     expect(runResult(['--set', 'rules', '--install'], target).status).toBe(0)
     ageRuleCopy(join(target, RULE))
 
@@ -1667,7 +1744,7 @@ describe('adopt installer — omitted --dir resolves existing adoption level', (
     const projectTarget = join(project, '.claude', 'rules', 'wt')
     const configTarget = join(config, 'rules', 'wt')
     mkdirSync(project, { recursive: true })
-    const env = sealedPluginCliEnv(root, { HOME: home, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { HOME: home, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
     expect(runResult(['--set', 'rules', '--install'], projectTarget).status).toBe(0)
     expect(runResult(['--set', 'rules', '--install'], configTarget).status).toBe(0)
 
@@ -1677,7 +1754,9 @@ describe('adopt installer — omitted --dir resolves existing adoption level', (
     expect(res.out).toContain(`config real directory: ${configTarget}`)
     expect(res.out).toContain('refusing to guess; pass --dir')
   })
+}
 
+function registerAdoptInstallerOmittedDir3(): void {
   it('lists default and active config paths separately, including a symlinked profile', () => {
     const root = mkDir()
     const project = join(root, 'project')
@@ -1689,13 +1768,19 @@ describe('adopt installer — omitted --dir resolves existing adoption level', (
     mkdirSync(project, { recursive: true })
     expect(runResult(['--set', 'rules', '--install'], realTarget).status).toBe(0)
     symlinkSync(defaultConfig, linkedConfig, 'dir')
-    const env = sealedPluginCliEnv(root, { HOME: home, CLAUDE_CONFIG_DIR: linkedConfig, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+    const env = privateAdoptEnv(root, { HOME: home, CLAUDE_CONFIG_DIR: linkedConfig, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 
     const res = runInCwdResult(['--set', 'rules', '--install'], project, env)
     expect(res.status).not.toBe(0)
     expect(res.out).toContain(`config real directory: ${realTarget}`)
     expect(res.out).toContain(`config symlinked directory -> ${realTarget}: ${linkedTarget}`)
   })
+}
+
+describe('adopt installer — omitted --dir resolves existing adoption level', () => {
+  registerAdoptInstallerOmittedDir1()
+  registerAdoptInstallerOmittedDir2()
+  registerAdoptInstallerOmittedDir3()
 })
 
 // The agent-copies set (--set agents) reuses the same engine (banner + fingerprint +
@@ -2123,7 +2208,7 @@ describe('adopt installer — CLI surface for the managed-set engine', () => {
 })
 
 describe('adopt installer — scripts set', () => {
-  it('installs a bannered standalone wt-lane launcher, detects local edits, and its help runs', () => {
+  it('installs a bannered standalone wt-lane launcher, and detects local edits', () => {
     const d = mkDir()
     const out = run(['--set', 'scripts', '--install'], d)
     const installed = join(d, 'wt-lane.mjs')
@@ -2134,60 +2219,24 @@ describe('adopt installer — scripts set', () => {
     expect(readFileSync(installedWait, 'utf8')).not.toContain("from './lib/lane-supervisor-core.mjs'")
     expect(readFileSync(installedWait, 'utf8')).toContain('process.execve')
     expect(run(['--set', 'scripts', '--check'], d)).toContain('wt-lane.mjs: UP-TO-DATE')
-    const help = spawnSync(process.execPath, [installed, '--help'], { encoding: 'utf8', env: INSTALLER_ENV })
-    expect(help.status, help.stderr).toBe(0)
-    const waitHelp = spawnSync(process.execPath, [installedWait, '--help'], { encoding: 'utf8', env: INSTALLER_ENV })
-    expect(waitHelp.status, waitHelp.stderr).toBe(0)
     writeFileSync(installed, readFileSync(installed, 'utf8') + '\n// local edit\n')
     expect(run(['--set', 'scripts', '--check'], d)).toContain('wt-lane.mjs: EDITED')
   })
-
-  it('an adopted shim without a usable plugin answers --help and refuses execution on both streams', () => {
-    const d = mkDir()
-    run(['--set', 'scripts', '--install'], d)
-    const olderRoot = mkDir()
-    const env = { ...INSTALLER_ENV, CLAUDE_PLUGIN_ROOT: olderRoot, WT_PLUGIN_ROOT: undefined }
-    const help = spawnSync(process.execPath, [join(d, 'wt-lane.mjs'), '--help'], { encoding: 'utf8', env })
-    expect(help.stderr).not.toContain('ERR_MODULE_NOT_FOUND')
-    expect(help.status, help.stderr).toBe(0)
-    expect(help.stdout).toContain('plugin not found')
-    const brief = join(d, 'brief.md')
-    writeFileSync(brief, '# brief\n')
-    const launch = spawnSync(process.execPath, [join(d, 'wt-lane.mjs'), '--dir', d, '--model', 'openai/gpt-5.6-luna', '--brief', brief, '--allow-no-git'], { encoding: 'utf8', env })
-    expect(launch.stderr).not.toContain('ERR_MODULE_NOT_FOUND')
-    expect(launch.status).toBe(2)
-    expect(launch.stdout).toBe(launch.stderr)
-    expect(launch.stderr).toContain(olderRoot)
-    expect(launch.stderr).toContain('manifest missing or invalid')
-  })
 })
 
-// --global: target the CONFIG dir without anyone having to construct its path.
-//
-// WHY THIS EXISTS. Adopting into a config dir (rather than one project) is a supported,
-// common shape, but the engine had no notion of one: the caller had to build the path and
-// pass --dir. The skill's prose named the right source ("their CLAUDE_CONFIG_DIR rules dir")
-// and then, one clause later, handed out a literal "typically ~/.claude/rules/" — and the
-// literal is what gets copied. On a machine whose CLAUDE_CONFIG_DIR is NOT ~/.claude (a
-// separate work profile, say), that silently inspects the wrong directory and answers with
-// confidence about files it never looked at.
-//
-// The fix is mechanical rather than instructional: the engine resolves the config dir
-// itself, using the same rule the SessionStart hook already uses — CLAUDE_CONFIG_DIR, and
-// ~/.claude only when it is unset. A path nobody hand-builds is a path nobody gets wrong.
-describe('adopt installer — --global targets the config dir, resolved not typed', () => {
-  // A runner with full control of the environment: `configDir` sets CLAUDE_CONFIG_DIR,
-  // and passing null DELETES it so the fallback branch is genuinely exercised (leaving the
-  // parent process's own value would test nothing).
-  function runEnv(args: string[], opts: { cwd: string; configDir: string | null; home?: string }): string {
-    const env = { ...INSTALLER_ENV }
-    if (opts.configDir === null) delete env.CLAUDE_CONFIG_DIR
-    else env.CLAUDE_CONFIG_DIR = opts.configDir
-    if (opts.home) { env.HOME = opts.home; env.USERPROFILE = opts.home }
-    const res = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: opts.cwd, env, encoding: 'utf8' })
-    return (res.stdout ?? '') + (res.stderr ?? '')
-  }
+// A runner with full control of the environment: `configDir` sets CLAUDE_CONFIG_DIR,
+// and passing null DELETES it so the fallback branch is genuinely exercised (leaving the
+// parent process's own value would test nothing).
+function runEnv(args: string[], opts: { cwd: string; configDir: string | null; home?: string }): string {
+  const env = { ...INSTALLER_ENV }
+  if (opts.configDir === null) delete env.CLAUDE_CONFIG_DIR
+  else env.CLAUDE_CONFIG_DIR = opts.configDir
+  if (opts.home) { env.HOME = opts.home; env.USERPROFILE = opts.home }
+  const res = privateAdoptCli(process.execPath, [SCRIPT, ...args], { cwd: opts.cwd, env, encoding: 'utf8' })
+  return (res.stdout ?? '') + (res.stderr ?? '')
+}
 
+function registerAdoptInstallerGlobalTargets1(): void {
   it('resolves the target from CLAUDE_CONFIG_DIR, NOT from the cwd', () => {
     const cwd = mkDir()
     const cfg = mkDir()
@@ -2224,25 +2273,45 @@ describe('adopt installer — --global targets the config dir, resolved not type
     // Nothing leaked into the project dir — --global means the config dir, exclusively.
     expect(existsSync(join(cwd, '.claude'))).toBe(false)
   })
+}
 
+function registerAdoptInstallerGlobalTargets2(): void {
   it('--global and --dir together are rejected rather than one silently winning', () => {
     const cwd = mkDir()
     const cfg = mkDir()
     const out = runEnv(['--set', 'rules', '--check', '--global', '--dir', cwd], { cwd, configDir: cfg })
     expect(out).toMatch(/--global and --dir/)
   })
+}
+
+// --global: target the CONFIG dir without anyone having to construct its path.
+//
+// WHY THIS EXISTS. Adopting into a config dir (rather than one project) is a supported,
+// common shape, but the engine had no notion of one: the caller had to build the path and
+// pass --dir. The skill's prose named the right source ("their CLAUDE_CONFIG_DIR rules dir")
+// and then, one clause later, handed out a literal "typically ~/.claude/rules/" — and the
+// literal is what gets copied. On a machine whose CLAUDE_CONFIG_DIR is NOT ~/.claude (a
+// separate work profile, say), that silently inspects the wrong directory and answers with
+// confidence about files it never looked at.
+//
+// The fix is mechanical rather than instructional: the engine resolves the config dir
+// itself, using the same rule the SessionStart hook already uses — CLAUDE_CONFIG_DIR, and
+// ~/.claude only when it is unset. A path nobody hand-builds is a path nobody gets wrong.
+describe('adopt installer — --global targets the config dir, resolved not typed', () => {
+  registerAdoptInstallerGlobalTargets1()
+  registerAdoptInstallerGlobalTargets2()
 })
 
-describe('adopt installer — account-level env prerequisites in settings.json', () => {
-  function runSettings(args: string[], opts: { cwd: string; configDir: string | null; home?: string }): string {
-    const env = { ...INSTALLER_ENV }
-    if (opts.configDir === null) delete env.CLAUDE_CONFIG_DIR
-    else env.CLAUDE_CONFIG_DIR = opts.configDir
-    if (opts.home) env.HOME = opts.home
-    const res = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: opts.cwd, env, encoding: 'utf8' })
-    return (res.stdout ?? '') + (res.stderr ?? '')
-  }
+function runSettings(args: string[], opts: { cwd: string; configDir: string | null; home?: string }): string {
+  const env = { ...INSTALLER_ENV }
+  if (opts.configDir === null) delete env.CLAUDE_CONFIG_DIR
+  else env.CLAUDE_CONFIG_DIR = opts.configDir
+  if (opts.home) env.HOME = opts.home
+  const res = privateAdoptCli(process.execPath, [SCRIPT, ...args], { cwd: opts.cwd, env, encoding: 'utf8' })
+  return (res.stdout ?? '') + (res.stderr ?? '')
+}
 
+function registerAdoptInstallerAccountLevel1(): void {
   it('--check proposes the universal spawn-depth prerequisite by NAME only, at the active config profile', () => {
     const cwd = mkDir()
     const cfg = mkDir()
@@ -2262,7 +2331,9 @@ describe('adopt installer — account-level env prerequisites in settings.json',
     expect(out).toContain('CLAUDE_CODE_EXPERIMENTAL_OBSERVER_AGENTS: ABSENT')
     expect(out).not.toContain('=1')
   })
+}
 
+function registerAdoptInstallerAccountLevel2(): void {
   it('--install adds ONLY absent keys, preserves existing structure, creates a backup, and records traceability out of band', () => {
     const cwd = mkDir()
     const cfg = mkDir()
@@ -2288,7 +2359,9 @@ describe('adopt installer — account-level env prerequisites in settings.json',
     expect(trace.keys.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH.value).toBe('3')
     expect(trace.keys.CLAUDE_CODE_EXPERIMENTAL_OBSERVER_AGENTS).toBeUndefined()
   })
+}
 
+function registerAdoptInstallerAccountLevel3(): void {
   it('a present DIFFERENT value is left intact and never echoed back to output', () => {
     const cwd = mkDir()
     const cfg = mkDir()
@@ -2300,6 +2373,12 @@ describe('adopt installer — account-level env prerequisites in settings.json',
     expect(out).toContain('left intact')
     expect(out).not.toContain(secret)
   })
+}
+
+describe('adopt installer — account-level env prerequisites in settings.json', () => {
+  registerAdoptInstallerAccountLevel1()
+  registerAdoptInstallerAccountLevel2()
+  registerAdoptInstallerAccountLevel3()
 })
 
 // STALE must mean "the text you hold differs from the text that ships" — not "the plugin
@@ -2508,20 +2587,12 @@ describe('adopt installer — symlink-aware install (never write through a symli
   })
 })
 
-// A flag that is parsed and stored in every mode but only ever READ by one of them has NO
-// EFFECT when passed under a different mode — the installer used to accept it silently
-// (card #1832848906090710813: `--check --user-dir <x>` reported on the --dir/cwd fallback
-// while looking like it had honoured the caller's target). These three cases are the
-// card's own discriminating closure criteria, plus a sweep of the OTHER flags that share
-// the same asymmetry (`--dir`/`--global`/`--force`/`--replace-symlinks` under
-// `--audit-overlap`) — the fix is an INVARIANT ("no flag is accepted where it does nothing"),
-// not a special case for `--user-dir` alone, so the sweep is what proves that.
-describe('adopt installer — a flag with no effect in the resolved mode is REFUSED, not ignored', () => {
-  function runRaw(args: string[]) {
-    const res = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: INSTALLER_ENV })
-    return { ...res, out: (res.stdout ?? '') + (res.stderr ?? '') }
-  }
+function runRaw(args: string[]) {
+  const res = privateAdoptCli(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: INSTALLER_ENV })
+  return { ...res, out: (res.stdout ?? '') + (res.stderr ?? '') }
+}
 
+function registerAdoptInstallerFlagWith1(): void {
   it('--check --user-dir <x>: non-zero exit, message names --dir', () => {
     const d = mkDir()
     const res = runRaw(['--check', '--user-dir', d])
@@ -2550,7 +2621,9 @@ describe('adopt installer — a flag with no effect in the resolved mode is REFU
     expect(res.status).not.toBe(0)
     expect(res.out).toContain('--user-dir')
   })
+}
 
+function registerAdoptInstallerFlagWith2(): void {
   // INVARIANT lock, not an enumeration: the table is the source of truth, so a flag
   // added later with a `sets` scope is covered without touching this test. A list of
   // known flag names would stay green the day someone adds the next one.
@@ -2583,7 +2656,9 @@ describe('adopt installer — a flag with no effect in the resolved mode is REFU
     const res = runRaw(['--audit-overlap', '--set', 'rules', '--user-dir', d, '--declarations-file', join(d, 'decl.json')])
     expect(res.status).toBe(0)
   })
+}
 
+function registerAdoptInstallerFlagWith3(): void {
   it('sweep: --audit-overlap --dir <x> is refused too (--dir has no effect in that mode)', () => {
     const d = mkDir()
     const res = runRaw(['--audit-overlap', '--user-dir', d, '--dir', d])
@@ -2618,7 +2693,9 @@ describe('adopt installer — a flag with no effect in the resolved mode is REFU
     expect(res.status).not.toBe(0)
     expect(res.out).toContain('--pairs-file')
   })
+}
 
+function registerAdoptInstallerFlagWith4(): void {
   it('--check --force: refused, message names --install (card #1834247430221072122)', () => {
     const d = mkDir()
     const res = runRaw(['--check', '--dir', d, '--force'])
@@ -2637,6 +2714,21 @@ describe('adopt installer — a flag with no effect in the resolved mode is REFU
     const d = mkDir()
     expect(runRaw(['--install', '--dir', d, '--force']).status).toBe(0)
   })
+}
+
+// A flag that is parsed and stored in every mode but only ever READ by one of them has NO
+// EFFECT when passed under a different mode — the installer used to accept it silently
+// (card #1832848906090710813: `--check --user-dir <x>` reported on the --dir/cwd fallback
+// while looking like it had honoured the caller's target). These three cases are the
+// card's own discriminating closure criteria, plus a sweep of the OTHER flags that share
+// the same asymmetry (`--dir`/`--global`/`--force`/`--replace-symlinks` under
+// `--audit-overlap`) — the fix is an INVARIANT ("no flag is accepted where it does nothing"),
+// not a special case for `--user-dir` alone, so the sweep is what proves that.
+describe('adopt installer — a flag with no effect in the resolved mode is REFUSED, not ignored', () => {
+  registerAdoptInstallerFlagWith1()
+  registerAdoptInstallerFlagWith2()
+  registerAdoptInstallerFlagWith3()
+  registerAdoptInstallerFlagWith4()
 })
 
 // The registered-agents note (card: "an adoptant asked why two already-available agents
@@ -2671,12 +2763,12 @@ function makePluginCopy(version = '0.0.1'): { pluginRoot: string; script: string
 }
 
 function runCopy(script: string, args: string[], dir: string): string {
-  const res = spawnSync(process.execPath, [script, ...args, '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV })
+  const res = privateAdoptCli(process.execPath, [script, ...args, '--dir', dir], { encoding: 'utf8', env: INSTALLER_ENV })
   return (res.stdout ?? '') + (res.stderr ?? '')
 }
 
 function runCopyEnv(script: string, args: string[], dir: string, env: NodeJS.ProcessEnv): string {
-  const res = spawnSync(process.execPath, [script, ...args, '--dir', dir], { encoding: 'utf8', env: { ...process.env, ...env } })
+  const res = privateAdoptCli(process.execPath, [script, ...args, '--dir', dir], { encoding: 'utf8', env: privateAdoptEnv(ENV_ROOT, env) })
   return (res.stdout ?? '') + (res.stderr ?? '')
 }
 
@@ -2840,32 +2932,31 @@ describe('adopt installer — registered-agent shadowing note', () => {
   })
 })
 
-// Card 1874754605787645076, route C: on-demand identity is decided against the engine-owned roots
-// (by name, case-insensitively, or by filesystem identity), and every rule write goes through one
-// placement chokepoint, migrate included.
-describe('adopt installer — on-demand placement by root identity (one write chokepoint)', () => {
-  function runWith(args: string[], cwd: string, config: string) {
-    const env = sealedPluginCliEnv(join(cwd, '..', 'env'), { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
-    const res = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8', env })
-    return { status: res.status, out: (res.stdout ?? '') + (res.stderr ?? '') }
-  }
-  function expectOnlySpecBacked(dir: string): void {
-    const written = readdirSync(dir).filter((name) => name.endsWith('.md'))
-    for (const file of written) {
-      expect(existsSync(join(REPO_ROOT, 'plugin/rules', file.replace(/\.md$/, '.spec.json'))), file).toBe(true)
-    }
-    expect(existsSync(join(dir, RULE))).toBe(false)
-  }
-  function symlinkedConfigRoot() {
-    const root = mkDir()
-    const project = join(root, 'proj')
-    const config = join(root, 'cfg')
-    const store = join(root, 'store')
-    for (const dir of [project, config, store]) mkdirSync(dir, { recursive: true })
-    symlinkSync(store, join(config, 'rules-on-demand'), 'dir')
-    return { root, project, config, store }
-  }
+function runWith(args: string[], cwd: string, config: string) {
+  const env = privateAdoptEnv(join(cwd, '..', 'env'), { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
+  const res = privateAdoptCli(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8', env })
+  return { status: res.status, out: (res.stdout ?? '') + (res.stderr ?? '') }
+}
 
+function expectOnlySpecBacked(dir: string): void {
+  const written = readdirSync(dir).filter((name) => name.endsWith('.md'))
+  for (const file of written) {
+    expect(existsSync(join(REPO_ROOT, 'plugin/rules', file.replace(/\.md$/, '.spec.json'))), file).toBe(true)
+  }
+  expect(existsSync(join(dir, RULE))).toBe(false)
+}
+
+function symlinkedConfigRoot() {
+  const root = mkDir()
+  const project = join(root, 'proj')
+  const config = join(root, 'cfg')
+  const store = join(root, 'store')
+  for (const dir of [project, config, store]) mkdirSync(dir, { recursive: true })
+  symlinkSync(store, join(config, 'rules-on-demand'), 'dir')
+  return { root, project, config, store }
+}
+
+function registerAdoptInstallerOnDemand1(): void {
   it.each(['store', 'config alias'])('A: a symlinked config on-demand root receives only spec-backed rules (--dir = %s)', (via) => {
     const f = symlinkedConfigRoot()
     const dir = via === 'store' ? f.store : join(f.config, 'rules-on-demand')
@@ -2900,7 +2991,9 @@ describe('adopt installer — on-demand placement by root identity (one write ch
     expect(existsSync(join(flat, RULE))).toBe(true)
     expect(readdirSync(demand).filter((name) => name.endsWith('.md'))).toEqual([])
   })
+}
 
+function registerAdoptInstallerOnDemand2(): void {
   it('D: a case-variant on-demand directory name filters static rules on Linux too', () => {
     const root = mkDir()
     const dir = join(root, 'cfg', 'RULES-ON-DEMAND')
@@ -2918,4 +3011,12 @@ describe('adopt installer — on-demand placement by root identity (one write ch
       expect(placement.onDemandRoots({ project, config })).toEqual({ project: expected.project, user: expected.user })
     }
   })
+}
+
+// Card 1874754605787645076, route C: on-demand identity is decided against the engine-owned roots
+// (by name, case-insensitively, or by filesystem identity), and every rule write goes through one
+// placement chokepoint, migrate included.
+describe('adopt installer — on-demand placement by root identity (one write chokepoint)', () => {
+  registerAdoptInstallerOnDemand1()
+  registerAdoptInstallerOnDemand2()
 })

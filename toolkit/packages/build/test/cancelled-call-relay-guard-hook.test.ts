@@ -8,6 +8,7 @@
 // written in the exact record shape the harness produces (assistant tool_use, `hook_cancelled`
 // attachment, user tool_result with `toolDenialKind`), and asserts exit code and stderr.
 
+import './helpers/lot-memory-host.js'
 import fs from 'node:fs'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

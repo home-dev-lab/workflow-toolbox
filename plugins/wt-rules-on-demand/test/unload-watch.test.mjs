@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdtemp, writeFile, appendFile, readFile, rm, mkdir, readdir, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { unloadWatchMain } from '../scripts/unload-watch-hook.mjs';
 import { sessionKey } from '../session-key.mjs';
 import { FIRST_SCAN_CAP, INCREMENTAL_CAP, scanPlan, scanTranscript, announcement } from '../scripts/unload-watch-lib.mjs';
@@ -177,7 +177,7 @@ test('inflight prune cursor advances when the watcher state directory is unwrita
   const old = join(dir, 'z-old.json');
   await writeFile(old, '{}');
   await utimes(old, new Date('2020-01-01'), new Date('2020-01-01'));
-  inject(s, 'writeFileSync', (path) => String(path).startsWith(s.dir + '/'));
+  inject(s, 'writeFileSync', (path) => String(path).startsWith(s.dir + sep));
   runSwallowing(/injected writeFileSync failure/, s);
   assert.ok((await readdir(dir)).includes('z-old.json'), 'the first run must retain the 200-file inspection bound');
   runSwallowing(/injected writeFileSync failure/, s);

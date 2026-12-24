@@ -9,7 +9,9 @@ import { spawnSync } from 'node:child_process';
 
 const cli = fileURLToPath(new URL('../scripts/compliance-report.mjs', import.meta.url));
 // A sealed environment: only what the case names, never the caller's HOME or config directory.
-const sealed = (extra) => ({ ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}), ...extra });
+// Windows refills a missing USERPROFILE from the caller when it starts a child, so there it is sealed as an empty value.
+const hostSeal = process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, USERPROFILE: '' } : {};
+const sealed = (extra) => ({ ...hostSeal, ...extra });
 
 test('the real entry reports from its environment\'s config directory, refuses an unknown option with 2, and an unresolvable config with 1', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rod-report-entry-'));

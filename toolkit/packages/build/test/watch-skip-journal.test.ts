@@ -1,10 +1,15 @@
-import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
+vi.mock('node:fs', async (original) => {
+  const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
+  return lotSevenFiles(await original<typeof import('node:fs')>())
+})
 class Clock extends Date {
   constructor(value: string | number = 1_797_120_000_000) { super(value) }
   static now() { return 1_797_120_000_000 }

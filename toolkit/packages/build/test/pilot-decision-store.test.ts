@@ -375,12 +375,12 @@ describe('pilot decision store — production defaults', () => {
   })
   it('the default state root comes from process.env, process.platform and the injected home directory', () => {
     const state = mkdtempSync(join(tmpdir(), 'wt-decide-default-root-'))
-    expect(sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' }).pilotDecisionStateRoot()).toBe(`${state}/workflow-toolbox/pilot-runs`)
-    expect(sandboxStore({ env: { XDG_STATE_HOME: '' }, home: () => state }).pilotDecisionStateRoot()).toBe(`${state}/.local/state/workflow-toolbox/pilot-runs`)
+    expect(sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' }).pilotDecisionStateRoot()).toBe(posix.join(state, 'workflow-toolbox/pilot-runs'))
+    expect(sandboxStore({ env: { XDG_STATE_HOME: '' }, home: () => state }).pilotDecisionStateRoot()).toBe(posix.join(state, '.local/state/workflow-toolbox/pilot-runs'))
     expect(sandboxStore({ platform: 'darwin', home: () => '/Users/u' }).pilotDecisionStateRoot()).toBe('/Users/u/Library/Application Support/workflow-toolbox/pilot-runs')
     expect(sandboxStore({ platform: 'win32', env: { LOCALAPPDATA: '' }, home: () => 'C:\\Users\\u' }).pilotDecisionStateRoot()).toBe('C:\\Users\\u\\AppData\\Local\\workflow-toolbox\\pilot-runs')
     const store = sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' })
-    expect(store.initializePilotDecisionStore('default-root')).toBe(`${state}/workflow-toolbox/pilot-runs/default-root/dod-decisions.json`)
+    expect(store.initializePilotDecisionStore('default-root')).toBe(join(state, 'workflow-toolbox/pilot-runs/default-root/dod-decisions.json'))
   })
   it('XDG_STATE_HOME unset and LOCALAPPDATA set (|| on both): unset falls back to home, set wins over home', () => {
     expect(sandboxStore({ env: {}, home: () => '/home/u' }).pilotDecisionStateRoot()).toBe('/home/u/.local/state/workflow-toolbox/pilot-runs')
@@ -393,6 +393,6 @@ describe('pilot decision store — production defaults', () => {
     const file = store.initializePilotDecisionStore('cli-default')
     store.registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: DECIDED })
     const result = await decideCli(['decide', '--run', 'cli-default', '--request', 'r', '--dod', '1', '--reading', 'answer'], store)
-    expect(result.stdout).toBe(`decided run=cli-default dod=1 state=${state}/workflow-toolbox/pilot-runs/cli-default/dod-decisions.json\n`)
+    expect(result.stdout).toBe(`decided run=cli-default dod=1 state=${join(state, 'workflow-toolbox/pilot-runs/cli-default/dod-decisions.json')}\n`)
   })
 })

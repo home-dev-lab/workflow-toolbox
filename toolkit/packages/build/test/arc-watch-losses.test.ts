@@ -1,9 +1,8 @@
-import * as fs from 'node:fs'
-import * as fsp from 'node:fs/promises'
+import { fs, fsp } from './helpers/arc-watch-memory-program.js'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { about, agent, agentFile, at, CHILD, childOf, childStuck, declare, endTurn, inFolder,
-  PILOT, pilotAsleep, SESSION, useWatchFolder, watch, write } from './helpers/arc-watch-program.js'
+  PILOT, pilotAsleep, SESSION, useWatchFolder, watch, write } from './helpers/arc-watch-memory-program.js'
 
 useWatchFolder(beforeEach, afterEach)
 const pilot = () => { agent(PILOT, pilotAsleep); declare(PILOT) }

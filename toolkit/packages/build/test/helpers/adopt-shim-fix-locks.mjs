@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawnSync } from '../../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -19,16 +18,15 @@ function fakePlugin(root, label) {
   return plugin
 }
 
-function fixture(source) {
+function fixture(source, host) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-shim-fix-')))
   const config = path.join(root, 'config'), project = path.join(root, 'project'), scripts = path.join(config, 'scripts')
   fs.mkdirSync(path.join(config, 'plugins'), { recursive: true }); fs.mkdirSync(project)
-  const env = { ...process.env, HOME: root, USERPROFILE: root, XDG_STATE_HOME: path.join(root, 'state'), NPM_CONFIG_PREFIX: path.join(root, 'npm-prefix'), CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: project }
-  for (const key of ['WT_PLUGIN_ROOT', 'CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'NODE_OPTIONS', 'WT_ADOPT_REFRESH']) delete env[key]
+  const env = { HOME: root, USERPROFILE: root, XDG_STATE_HOME: path.join(root, 'state'), NPM_CONFIG_PREFIX: path.join(root, 'npm-prefix'), CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: project }
   const plugin = fakePlugin(root, 'preferred')
   const registry = (entries) => fs.writeFileSync(path.join(config, 'plugins/installed_plugins.json'), JSON.stringify({ plugins: { 'workflow-toolbox@fixture': entries } }))
   registry([{ scope: 'user', installPath: plugin }])
-  const node = (args, options = {}) => spawnSync(process.execPath, args, { env, cwd: project, encoding: 'utf8', timeout: 15_000, ...options })
+  const node = (args, options = {}) => host(args, { env, cwd: project, encoding: 'utf8', ...options })
   const installer = (...args) => node([path.join(source, 'skills/adopt/scripts/install.mjs'), '--set', 'scripts', '--dir', scripts, ...args])
   const installed = installer('--install')
   assert.equal(installed.status, 0, installed.stdout + installed.stderr)
@@ -196,8 +194,16 @@ export const fixLocks = {
   },
 }
 
-export function runFixLock(name, source = process.env.WT_SHIM_TEST_PLUGIN || SOURCE) {
-  const f = fixture(source)
+// These locks observe the interpreter itself: its options, its access preflight, its file descriptors.
+export const processLocks = [
+  'execArgv execve propagation',
+  'execArgv spawn propagation',
+  'non executable interpreter preflight',
+  'closed diagnostic descriptors',
+]
+
+export function runFixLock(name, { host, source = process.env.WT_SHIM_TEST_PLUGIN || SOURCE } = {}) {
+  const f = fixture(source, host)
   try { fixLocks[name](f, source) }
   finally { fs.rmSync(f.root, { recursive: true, force: true }) }
 }

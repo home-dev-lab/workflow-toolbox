@@ -27,8 +27,7 @@ import * as crypto from 'node:crypto'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import * as fs from 'node:fs'
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync, existsSync, utimesSync } from 'node:fs'
-import * as fsp from 'node:fs/promises'
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync, existsSync, utimesSync, lstatSync, renameSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path, { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -170,6 +169,12 @@ function missingGatedComponentsPayload() {
     incidents: [],
   }
 }
+
+// The scripts' asynchronous file calls, answered synchronously on the private fixture directories: no request is
+// left in flight, so no virtual timer can overtake a real read on a loaded machine.
+const promised = <A extends unknown[], R>(call: (...args: A) => R) => async (...args: A): Promise<R> => call(...args)
+const fsp = { lstat: promised(lstatSync), readdir: promised(readdirSync), readFile: promised(readFileSync),
+  writeFile: promised(writeFileSync), rename: promised(renameSync), unlink: promised(unlinkSync) }
 
 class WatchExit extends Error {}
 
@@ -1004,11 +1009,11 @@ function quotaImports(cfg: string, globals: Record<string, unknown>, clock: Virt
 
 // The program is idle once no real filesystem request (or file-handle close) is pending: only then may the next virtual timer fire.
 async function settleRealIo() {
-  for (let turn = 0; turn < 10_000; turn += 1) {
+  // No turn count: how many turns a request takes depends on the machine; the test timeout bounds a hang.
+  for (;;) {
     await new Promise((resolve) => setImmediate(resolve))
     if (!process.getActiveResourcesInfo().some((kind) => kind.startsWith('FSReq') || kind === 'CloseReq')) return
   }
-  throw new Error('a filesystem request never settled')
 }
 
 async function pumpUntil(clock: VirtualClock, out: EntryRun, stopWhen?: (stdout: string) => boolean) {
@@ -1526,8 +1531,8 @@ describe('service-flag and quota-cache: the clock boundaries', () => {
   })
   it('the default flag path honours CLAUDE_CONFIG_DIR unset, empty and set', () => {
     const flagPathFor = (env: Record<string, string>) => libsFor({ env, home: '/fixture-home' })('service-flag.mjs').defaultFlagPath!()
-    expect(flagPathFor({})).toBe('/fixture-home/.claude/.wt-service-degraded.json')
-    expect(flagPathFor({ CLAUDE_CONFIG_DIR: '' })).toBe('/fixture-home/.claude/.wt-service-degraded.json')
-    expect(flagPathFor({ CLAUDE_CONFIG_DIR: '/cfg' })).toBe('/cfg/.wt-service-degraded.json')
+    expect(flagPathFor({})).toBe(join('/fixture-home', '.claude/.wt-service-degraded.json'))
+    expect(flagPathFor({ CLAUDE_CONFIG_DIR: '' })).toBe(join('/fixture-home', '.claude/.wt-service-degraded.json'))
+    expect(flagPathFor({ CLAUDE_CONFIG_DIR: '/cfg' })).toBe(join('/cfg', '.wt-service-degraded.json'))
   })
 })

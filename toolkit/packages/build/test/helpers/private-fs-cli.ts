@@ -1,6 +1,6 @@
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './module-sandbox.js'
 // @ts-expect-error shared runtime clock has no declarations
@@ -16,15 +16,15 @@ const repository = fileURLToPath(new URL('../../../../../', import.meta.url)).re
 
 /** Register an existing caller-owned temporary directory for in-process CLI fixtures. */
 export function allowPrivateRoot(root: string) {
-  roots.add(root)
-  roots.add(fs.realpathSync(root))
+  roots.add(resolve(root))
+  roots.add(resolve(fs.realpathSync(root)))
 }
 
 export function mkdtempSync(prefix: string) {
   const root = fs.mkdtempSync(prefix)
-  roots.add(root)
+  roots.add(resolve(root))
   // The OS may hand back another spelling of the same directory (macOS: /var/folders -> /private/var/folders).
-  roots.add(fs.realpathSync(root))
+  roots.add(resolve(fs.realpathSync(root)))
   return root
 }
 
@@ -70,6 +70,36 @@ export function privateRuntime(home: string, env: Environment = {}, input = '', 
   { process, JSON, Date: fixedDate(() => now), performance: { now: clock ?? (() => now) },
     Atomics: { wait: (_array: unknown, _index: number, _value: number, ms: number) => { now += ms; return 'timed-out' } }, SharedArrayBuffer, Int32Array,
     console: { log: (...text: unknown[]) => { stdout += `${text.join(' ')}\n` }, error: (...text: unknown[]) => { stderr += `${text.join(' ')}\n` } } })
+  return { load: sandbox.load, execute(file: string) {
+    try { sandbox.load(file) } catch (error) { if (error !== exit) throw error }
+    return { stdout, stderr, status, signal: null }
+  } }
+}
+
+/** In-memory fixtures need no native private-root allocation or path registration. */
+export function memoryRuntime(files: typeof fs, home: string, env: Environment = {}, input = '', args: string[] = []) {
+  let stdout = '', stderr = '', status = 0
+  let now = instant
+  const exit = new Error('memory CLI exit')
+  const unavailable = () => { throw new Error('unexpected external dependency') }
+  const process = { env, argv: ['node', ...args], execPath: 'node', pid: 42, ppid: 1, platform: 'linux',
+    cwd: () => home, getuid: () => 1000, on() {},
+    stdout: { write: (text: string) => { stdout += text; return true } },
+    stderr: { write: (text: string) => { stderr += text; return true } },
+    get exitCode() { return status }, set exitCode(value: number) { status = value },
+    exit: (code: number) => { status = code; throw exit } }
+  const sandbox = moduleSandbox({ 'node:fs': { ...files,
+    readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) => file === 0 ? input : Reflect.apply(files.readFileSync, files, [file, ...rest]),
+    writeSync: (fd: number, text: string) => { if (fd === 1) stdout += text; else stderr += text; return Buffer.byteLength(text) } },
+  'node:os': { homedir: () => env.HOME || home, tmpdir: () => resolve('/virtual/tmp') },
+  'node:child_process': { spawnSync: (binary: string, argv: string[], options: Options) => {
+    if (binary !== 'node' || !['wt-memory-index-check.mjs', 'wt-check-observer-pairing.mjs'].includes(basename(argv[0]!))) unavailable()
+    return memoryRuntime(files, home, env, options.input, argv).execute(argv[0]!)
+  }, spawn: unavailable, exec: unavailable, execSync: unavailable, execFile: unavailable, execFileSync: unavailable, fork: unavailable } },
+  { process, JSON, Date: fixedDate(() => now), performance: { now: () => now },
+    Atomics: { wait: (_array: unknown, _index: number, _value: number, ms: number) => { now += ms; return 'timed-out' } }, SharedArrayBuffer, Int32Array,
+    console: { log: (...text: unknown[]) => { stdout += `${text.join(' ')}\n` }, error: (...text: unknown[]) => { stderr += `${text.join(' ')}\n` } } },
+  file => files.readFileSync(file, 'utf8'), (parent, specifier) => resolve(dirname(parent), specifier))
   return { load: sandbox.load, execute(file: string) {
     try { sandbox.load(file) } catch (error) { if (error !== exit) throw error }
     return { stdout, stderr, status, signal: null }

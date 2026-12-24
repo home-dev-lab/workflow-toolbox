@@ -3,18 +3,19 @@ import type { ChildProcess, ChildProcessByStdio } from 'node:child_process'
 import { setTimeout, clearTimeout, setInterval, clearInterval } from '../../../test-support/virtual-watcher.js'
 // The watcher script runs in-process on virtual time; nothing is spawned.
 import * as watcher from '../../../test-support/virtual-watcher.js'
-import * as filesystem from 'node:fs'
+import * as filesystem from '../../../test-support/memory-files.js'
 import {
   mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
   utimesSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+} from '../../../test-support/memory-files.js'
+import { tmpdir } from '../../../test-support/memory-files.js'
 import { FixtureDate, FixtureDate as Date } from '../../../test-support/async-script.js'
 import { privateModule } from '../../../test-support/private-module.mjs'
 import { existsSync as committedExists } from 'node:fs'
+import { readFileSync as readSource } from 'node:fs'
 import type { Readable } from 'node:stream'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,6 +33,9 @@ const os = { tmpdir }
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const ARC_WATCH = path.join(REPO_ROOT, 'plugin/bin/wt-arc-watch.mjs')
+const manifest = path.join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+filesystem.mkdirSync(path.dirname(manifest), { recursive: true })
+filesystem.writeFileSync(manifest, readSource(manifest, 'utf8'))
 
 const spawned: ChildProcess[] = []
 const roots: string[] = []
@@ -57,7 +61,7 @@ function owned(file: string): string {
   throw Object.assign(new Error(`fixture path outside the test-owned temp roots: ${file}`), { code: 'ERR_FIXTURE_OUTSIDE_TEMP' })
 }
 const writeFileSync = (file: string, data: string) => filesystem.writeFileSync(owned(file), data)
-const mkdirSync = (directory: string, options?: filesystem.MakeDirectoryOptions) => filesystem.mkdirSync(owned(directory), options)
+const mkdirSync = (directory: string, options?: { recursive?: boolean }) => filesystem.mkdirSync(owned(directory), options)
 const existsSync = (file: string) => filesystem.existsSync(owned(file))
 
 function projectSlug(dir: string): string {

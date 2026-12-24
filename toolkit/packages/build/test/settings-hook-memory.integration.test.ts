@@ -1,3 +1,4 @@
+// Integration: each substitution case measures actual V8 heap allocation in a fresh --expose-gc process.
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { expect, it } from 'vitest'
 

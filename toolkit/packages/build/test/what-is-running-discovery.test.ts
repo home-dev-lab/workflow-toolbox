@@ -6,6 +6,11 @@ import { basename, join, resolve, sep, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { canonical } from './helpers/what-is-running-path.js'
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
+vi.mock('node:fs', async (original) => {
+  const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
+  return lotSevenFiles(await original<typeof import('node:fs')>())
+})
 // @ts-expect-error Host-loaded JavaScript module.
 import { detectArtifactUrl, markdownToHtml, SNAPSHOT_PROGRAM } from '../../../../plugin/hooks/snapshot-program.js'
 // @ts-expect-error Host-loaded JavaScript module.

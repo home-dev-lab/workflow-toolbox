@@ -1,5 +1,5 @@
-import * as fs from 'node:fs'
-import { tmpdir } from 'node:os'
+import type * as NativeFs from 'node:fs'
+import { fixtureFs as fs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +11,7 @@ const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(tmpdir(), 'skill-paths-unit-')); roots.push(root)
+  const root = path.resolve(fs.mkdtempSync(path.join(tmpdir(), 'skill-paths-unit-'))); roots.push(root)
   const env = { HOME: root, CLAUDE_CONFIG_DIR: root, XDG_STATE_HOME: root, WT_LANE_SANDBOX: 'off',
     WT_IDENTITY_MARKER: 'same', WT_EXTERNAL_MODEL_ENV_ALLOW: 'WT_IDENTITY_MARKER',
     OPENCODE_CONFIG: path.join(root, 'unsafe.json'), OPENAI_API_KEY: 'openai-key',
@@ -96,7 +96,7 @@ describe('all toolbox-owned OpenCode launch paths', () => {
     const source = fs.readFileSync(entry, 'utf8')
     replaceSource(entry, source.replace('await runFailOpenHookAsync(HOOK, main)', 'void runFailOpenHookAsync(HOOK, main)'))
     const read = f.host.fs.readFileSync
-    f.host.fs.readFileSync = ((file: fs.PathOrFileDescriptor, ...args: Parameters<typeof fs.readFileSync> extends [unknown, ...infer Rest] ? Rest : never) => file === 0
+    f.host.fs.readFileSync = ((file: NativeFs.PathOrFileDescriptor, ...args: Parameters<typeof fs.readFileSync> extends [unknown, ...infer Rest] ? Rest : never) => file === 0
       ? JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Agent', cwd: f.root,
         tool_input: { subagent_type: 'workflow-toolbox:opencode-verifier', prompt: 'OPENCODE_MODEL: openai/gpt-5\nreview' } }) : read(file, ...args)) as typeof fs.readFileSync
     try { f.host.load(entry); f.host.run('') } finally { replaceSource(entry, source) }

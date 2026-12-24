@@ -24,13 +24,13 @@
 // Never edit an embedded copy's wording independently of its canonical source.
 
 import { describe, it, expect } from 'vitest'
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const ACTIVE_ROOT = process.env.EMBEDDED_COPY_SYNC_ROOT ?? REPO_ROOT
+const { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = lotMemoryFiles(REPO_ROOT)
+const tmpdir = () => '/fixture/tmp'
 const PLUGIN_ROOT = join(REPO_ROOT, 'plugin')
 
 // The lookahead permits a canonical block nested at its ladder position inside a larger block.
@@ -201,8 +201,9 @@ function withTempPluginFixture(run: (root: string) => void) {
   }
 }
 
-describe('embedded-copy-sync — marker-delimited duplicates stay identical to their source', () => {
-  const { canonicalBlocks, embeddedBlocks, failures } = inspectEmbeddedCopies(ACTIVE_ROOT)
+const { canonicalBlocks, embeddedBlocks, failures } = inspectEmbeddedCopies(REPO_ROOT)
+
+function registerEmbeddedCopySyncMarker1(): void {
   // `walkMd(PLUGIN_ROOT)` yields ABSOLUTE paths, so `b.file` (repo-relative) is always
   // prefixed `plugin/rules/…` for a canonical block — never bare `rules/…`. Compute the
   // exclusion prefix from RULES_DIR itself (not a re-typed literal) so this stays correct
@@ -236,7 +237,9 @@ describe('embedded-copy-sync — marker-delimited duplicates stay identical to t
     const dupes = [...counts.entries()].filter(([, n]) => n > 1)
     expect(dupes, `ids with >1 canonical source: ${JSON.stringify(dupes)}`).toEqual([])
   })
+}
 
+function registerEmbeddedCopySyncMarker2(): void {
   it('finds at least one embedded copy to actually check (sanity floor only, not copy-set proof)', () => {
     // This floor does ONE thing only: stop a vacuous green when no embedded copies remain.
     // It does NOT prove the full carrier set still exists; whole-file copy loss is out of
@@ -270,7 +273,9 @@ describe('embedded-copy-sync — marker-delimited duplicates stay identical to t
       )
     })
   })
+}
 
+function registerEmbeddedCopySyncMarker3(): void {
   it('passes a legitimate propagated edit with no extra flag', () => {
     withTempPluginFixture((root) => {
       const files = inspectEmbeddedCopies(root).canonicalBlocks.concat(inspectEmbeddedCopies(root).embeddedBlocks)
@@ -303,4 +308,10 @@ describe('embedded-copy-sync — marker-delimited duplicates stay identical to t
       expect(inspected.embeddedBlocks.map((b) => b.file)).toContain('plugin/skills/embedded-copy-sync-fixture.md')
     })
   })
+}
+
+describe('embedded-copy-sync — marker-delimited duplicates stay identical to their source', () => {
+  registerEmbeddedCopySyncMarker1()
+  registerEmbeddedCopySyncMarker2()
+  registerEmbeddedCopySyncMarker3()
 })

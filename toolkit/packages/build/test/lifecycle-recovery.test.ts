@@ -15,7 +15,8 @@ afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursiv
 
 // The fake process and its files come from one host model, so platform, getuid and stats agree.
 function recoveryRuntime(model: HostModel = runnerHost()) {
-  const root = fs.mkdtempSync(join(tmpdir(), 'recovery-unit-'))
+  // Production reports canonical paths; macOS spells its temp directory through a link (/var -> /private/var).
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'recovery-unit-')))
   roots.push(root)
   const process = { env: { HOME: root, WT_LANE_HOST_STATE: join(root, 'host'), WT_LANE_SANDBOX: 'off' },
     pid: 42, execPath: '/fixture/node', ...hostProcessFields(model, () => model.fs.statSync(root).uid),

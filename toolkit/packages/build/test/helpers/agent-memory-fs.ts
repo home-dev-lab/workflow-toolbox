@@ -1,6 +1,7 @@
-import { posix as path, resolve } from 'node:path'
+import { posix as path } from 'node:path'
 import assert from 'node:assert/strict'
 import { fixtureKey } from './fixture-path.js'
+import { hostSpelling } from '../../../../test-support/host-volume.mjs'
 
 type Entry = { kind: 'dir' | 'file' | 'link' | 'pipe'; text: string }
 const entries = new Map<string, Entry>()
@@ -117,7 +118,7 @@ export const agentMemoryFs = {
   readlinkSync: (file: string) => lookup(file, false).text,
   lstatSync: (file: string) => metadata(lookup(file, false)),
   statSync: (file: string) => metadata(lookup(file)),
-  realpathSync(file: string) { lookup(file); return resolve(canonical(file)) },
+  realpathSync(file: string) { lookup(file); return hostSpelling(file, canonical(file)) },
   fstatSync(fd: number) { const entry = handles.get(fd); assert(entry); return metadata(entry) },
   closeSync(fd: number) { assert(handles.delete(fd), 'close requires an open descriptor') },
 }

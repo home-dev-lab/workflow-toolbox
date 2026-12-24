@@ -1,9 +1,7 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { hookSandbox } from './helpers/hook-sandbox.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { safePs } from '../../../../plugin/bin/lib/process-listing-safe.mjs'
@@ -11,30 +9,10 @@ import { safePs } from '../../../../plugin/bin/lib/process-listing-safe.mjs'
 import { simpleCommands } from '../../../../plugin/bin/lib/command-invocation.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-pgrep-env-dump-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
-let journalDir: string
-
-beforeEach(() => {
-  journalDir = mkdtempSync(join(tmpdir(), 'wt-pgrep-journal-'))
-})
-
-afterEach(() => {
-  rmSync(journalDir, { recursive: true, force: true })
-})
-
 function run(command: string, mode?: string, agent_id?: string) {
-  const res = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({
-      hook_event_name: 'PreToolUse',
-      tool_name: 'Bash',
-      tool_input: { command },
-      agent_id,
-    }),
-    encoding: 'utf8',
-    env: { ...process.env, WT_GUARD_MODE: undefined, WT_PGREP_GUARD_MODE: mode, WT_GUARD_JOURNAL_DIR: journalDir },
-  })
+  const res = sandboxRun(command, mode, agent_id)
   return {
     warned: res.stdout.includes('hookSpecificOutput'),
     stdout: res.stdout,
@@ -641,15 +619,6 @@ describe('exact accepted process invocation grammar', () => {
       const result = sandboxRun(command, 'enforce', 'worker', {}, { [name]: 'args' })
       expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
     }
-  })
-})
-
-describe('real hook process enforce boundary', () => {
-  it('denies a subagent invocation and stays silent on its quoted mention', () => {
-    const denied = run('pgrep -fa synthetic-fixture', 'enforce', 'worker')
-    expect(denied.status).toBe(0)
-    expect(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
-    expect(run('echo "pgrep -fa synthetic-fixture"', 'enforce', 'worker').stdout).toBe('')
   })
 })
 

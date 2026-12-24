@@ -130,11 +130,12 @@ function mode(f: Fixture, name: string) { return fs.readFileSync(path.join(f.roo
 
 function instrumentSource(file: string, f: Fixture) {
   const source = fs.readFileSync(file, 'utf8')
-  if (file.endsWith('/wt-opencode-envelope.mjs')) return source.replace('process.exit(3)', 'return process.exit(3)')
-  if (file.endsWith('/admission-containment.mjs') && f.platform && f.platform !== 'native') {
+  const name = path.basename(file)
+  if (name === 'wt-opencode-envelope.mjs') return source.replace('process.exit(3)', 'return process.exit(3)')
+  if (name === 'admission-containment.mjs' && f.platform && f.platform !== 'native') {
     return source.replace('return { platform: process.platform, fork }', `return { platform: ${JSON.stringify(f.platform)}, fork }`)
   }
-  if (file.endsWith('/admission-snapshot-copy.mjs') && mode(f, 'copy') === 'fail') {
+  if (name === 'admission-snapshot-copy.mjs' && mode(f, 'copy') === 'fail') {
     return source.replace('export async function copyBoundedSnapshot(', 'async function originalCopyBoundedSnapshot(')
       + '\nexport async function copyBoundedSnapshot() { throw new Error("injected copy error") }'
   }
