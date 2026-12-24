@@ -25,6 +25,11 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: () => '/tmp', homedir: () => '/fixture/home' }))
+vi.mock('node:fs', async (original) => {
+  const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
+  return lotSevenFiles(await original<typeof import('node:fs')>())
+})
 
 const HOOK = fileURLToPath(new URL('../../../../plugin/bin/wt-verifier-cli-guard-hook.mjs', import.meta.url))
 const hostRoot = mkdtempSync(join(tmpdir(), 'envelope-host-'))

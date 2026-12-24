@@ -6,6 +6,10 @@ import { createServer, type Server } from 'node:http'
 import { main, scanRunsForPrune } from '../src/observe-cli.js'
 import { readBootId, readProcStartStamp } from '../src/observe-identity.js'
 import { serializeObservePidfile, type ObservePidfile } from '../src/observe-lifecycle.js'
+vi.mock('node:fs', async (original) => {
+  const { lotSevenFiles } = await import('../../build/test/helpers/lot-seven-files.js')
+  return lotSevenFiles(await original<typeof import('node:fs')>())
+})
 
 const fixtureProcess = { platform: 'linux', pid: 4242 }
 const made: string[] = []
@@ -24,7 +28,7 @@ const transport = vi.hoisted(() => ({
 }))
 
 vi.mock('node:os', async (original) => ({
-  ...await original<typeof import('node:os')>(), homedir: () => root,
+  ...await original<typeof import('node:os')>(), homedir: () => root, tmpdir: () => '/tmp',
 }))
 
 vi.mock('node:http', () => ({
