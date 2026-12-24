@@ -375,8 +375,8 @@ describe('pilot decision store — production defaults', () => {
   })
   it('the default state root comes from process.env, process.platform and the injected home directory', () => {
     const state = mkdtempSync(join(tmpdir(), 'wt-decide-default-root-'))
-    expect(sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' }).pilotDecisionStateRoot()).toBe(join(state, 'workflow-toolbox/pilot-runs'))
-    expect(sandboxStore({ env: { XDG_STATE_HOME: '' }, home: () => state }).pilotDecisionStateRoot()).toBe(join(state, '.local/state/workflow-toolbox/pilot-runs'))
+    expect(sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' }).pilotDecisionStateRoot()).toBe(posix.join(state, 'workflow-toolbox/pilot-runs'))
+    expect(sandboxStore({ env: { XDG_STATE_HOME: '' }, home: () => state }).pilotDecisionStateRoot()).toBe(posix.join(state, '.local/state/workflow-toolbox/pilot-runs'))
     expect(sandboxStore({ platform: 'darwin', home: () => '/Users/u' }).pilotDecisionStateRoot()).toBe('/Users/u/Library/Application Support/workflow-toolbox/pilot-runs')
     expect(sandboxStore({ platform: 'win32', env: { LOCALAPPDATA: '' }, home: () => 'C:\\Users\\u' }).pilotDecisionStateRoot()).toBe('C:\\Users\\u\\AppData\\Local\\workflow-toolbox\\pilot-runs')
     const store = sandboxStore({ env: { XDG_STATE_HOME: state }, home: () => '/home-not-chosen' })

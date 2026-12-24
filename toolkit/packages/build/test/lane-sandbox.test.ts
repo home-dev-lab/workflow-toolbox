@@ -2216,7 +2216,7 @@ describe('host-side git hardening (H1)', () => {
 })
 
 function writeFileSyncFixture(file: string) {
-  mkdirSync(dirname(file), { recursive: true })
+  mkdirSync(nativePath.dirname(file), { recursive: true })
   writeFileSync(file, '', { mode: 0o755 })
   chmodSync(file, 0o755)
 }

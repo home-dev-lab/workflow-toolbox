@@ -180,7 +180,8 @@ async function assistantOnlySummary() {
   expect(stdout).not.toMatch(/fresh=(?:undefined|NaN|0) turns=/)
 }
 
-function pilotEntryModules(result: Awaited<ReturnType<typeof runPilot>>, sdk = join(ROOT, 'fixture', 'sdk.mjs'), windows = process.platform === 'win32') {
+function pilotEntryModules(result: Awaited<ReturnType<typeof runPilot>>, sdk = join(ROOT, 'fixture', 'sdk.mjs')) {
+  const windows = win32.isAbsolute(sdk) && !posix.isAbsolute(sdk)
   return {
     'node:fs': { existsSync: () => true },
     './lib/pilot-runner-core.mjs': { parsePilotRunnerArgs: () => ({ dir: '/fixture', contract: '/contract', cardFile: '/card' }), runPilot: async () => result },
@@ -201,7 +202,7 @@ vitestIt.each([['posix', posix], ['win32', win32]] as const)('prints the assista
   const completed = new Promise<number>(resolve => { finish = resolve })
   const process = { argv: ['node', CLI], env: {}, exit() {}, set exitCode(code: number) { finish(code) },
     stdout: { write: (s: string) => { stdout += s } }, stderr: { write: (s: string) => { stderr += s } } }
-  const modules = { ...pilotEntryModules(result, f.file('sdk #é.mjs'), windows),
+  const modules = { ...pilotEntryModules(result, f.file('sdk #é.mjs')),
     'node:url': { pathToFileURL: (file: string) => pathToFileURL(file, { windows }) } }
   expect(await executePilotEntry(process, modules, completed)).toBe(1)
   expect(stderr).toBe('')

@@ -30,6 +30,12 @@ it.each([['posix', path.posix, '/scratch'], ['win32', path.win32, 'D:\\scratch']
     expect(fixtureKey(f.file('nested', 'data'))).toBe('/scratch/fixture/nested/data')
   })
 
+it('a Windows checkout gives relative paths that split on the separator the double announces', () => {
+  const api = virtualPath(() => '/fixture', 'D:\\checkout\\', path.win32)
+  expect(api.relative('D:\\checkout\\plugin', 'D:\\checkout\\plugin\\bin\\hook.mjs').split(api.sep)).toEqual(['bin', 'hook.mjs'])
+  expect(api.relative('D:\\checkout\\plugin', 'D:\\checkout\\other\\hook.mjs').split(api.sep)).toEqual(['..', 'other', 'hook.mjs'])
+})
+
 it('Windows synchronous CLI output retains the native observer filename', () => {
   const f = fixturePaths(path.win32, 'D:\\scratch', 'pairing')
   const directory = f.file('session', 'subagents')

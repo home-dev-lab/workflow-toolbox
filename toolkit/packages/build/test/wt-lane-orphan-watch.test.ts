@@ -27,7 +27,7 @@ import { sessionLauncherNotice, launcherRestartFlag } from '../../../../plugin/b
 
 const WATCHER = fileURLToPath(new URL('../../../../plugin/bin/wt-lane-orphan-watch.mjs', import.meta.url))
 type Row = { pid: number; ppid: number; command: string; startTime: number; cwd: string; argv?: string[]; elapsedMs?: number }
-const row = (pid: number, ppid: number, command: string): Row => ({ pid, ppid, command, startTime: pid, cwd: '/project' })
+const row = (pid: number, ppid: number, command: string): Row => ({ pid, ppid, command, startTime: pid, cwd: path.resolve('/project') })
 
 function withTempDir(run: (root: string) => void) {
   const root = mkdtempSync(join(tmpdir(), 'wt-lane-orphan-watch-'))
