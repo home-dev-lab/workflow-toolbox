@@ -1,8 +1,8 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { fixtureFs as fs, fixtureTmpdir } from './helpers/lot-memory-fs.js'
+const { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = fs
 import { EventEmitter } from 'node:events'
-import os from 'node:os'
+const os = { tmpdir: fixtureTmpdir }
 import path from 'node:path'
-import * as fs from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error The plugin's standalone executable has no declaration surface.
 import type * as Verifier from '../../../../plugin/bin/wt-opencode-verify.mjs'
