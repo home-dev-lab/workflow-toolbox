@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, it } from 'vitest'
+import { afterEach, expect, it } from 'vitest'
 import { retryInvocation } from './helpers/ssh-sign-retry-unit.js'
-import { adoptionMemoryFixture } from './helpers/adopt-memory-fixture.js'
+import { privateAdoptCli, privateAdoptEnv } from './helpers/private-adopt-cli.js'
 // @ts-expect-error shared runtime source-function adapter
 import { sourceFunctions } from '../../../test-support/source-functions.mjs'
 
@@ -11,29 +13,35 @@ const SOURCE = fileURLToPath(new URL('../../../../plugin/bin/lib/host/wt-ssh-sig
 const SIGN = ['-Y', 'sign', '-n', 'git', '-f', 'fake public key', '-']
 const PAYLOAD = Buffer.from([0, 255, 13, 10, 120])
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+const roots: string[] = []
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function adoptionFixture() {
-  return adoptionMemoryFixture('/ssh-adopt-unit', join(ROOT, 'plugin'))
+  const root = mkdtempSync(join(tmpdir(), 'ssh-adopt-unit-')); roots.push(root)
+  const env = privateAdoptEnv(root, { CLAUDE_PLUGIN_ROOT: join(ROOT, 'plugin'),
+    GIT_CONFIG_GLOBAL: join(root, 'gitconfig') })
+  const target = join(env.HOME!, '.workflow-toolbox/ssh-sign-retry/wt-ssh-sign-retry.mjs')
+  return { root, env, target }
 }
 
 it('all and ordinary script adoption never install or configure the optional wrapper', () => {
   const f = adoptionFixture()
   for (const set of ['all', 'scripts']) {
-    const result = f.run(process.execPath, [join(ROOT, 'plugin/skills/adopt/scripts/install.mjs'),
+    const result = privateAdoptCli(process.execPath, [join(ROOT, 'plugin/skills/adopt/scripts/install.mjs'),
       '--set', set, '--install', '--global'], { cwd: f.root, env: f.env, encoding: 'utf8' })
     expect(result.status, result.stdout + result.stderr).toBe(0)
-    expect(f.exists(f.target)).toBe(false)
-    expect(f.exists(f.env.GIT_CONFIG_GLOBAL!)).toBe(false)
+    expect(existsSync(f.target)).toBe(false)
+    expect(existsSync(f.env.GIT_CONFIG_GLOBAL!)).toBe(false)
   }
 })
 
 it('refresh-only never creates the wrapper or sets git config', () => {
   const f = adoptionFixture()
-  const result = f.run(process.execPath, [join(ROOT, 'plugin/skills/adopt/scripts/install.mjs'),
+  const result = privateAdoptCli(process.execPath, [join(ROOT, 'plugin/skills/adopt/scripts/install.mjs'),
     '--set', 'ssh-sign-retry', '--install', '--global', '--refresh-only'], { cwd: f.root, env: f.env, encoding: 'utf8' })
   expect(result.status, result.stdout + result.stderr).toBe(0)
-  expect(f.exists(f.target)).toBe(false)
-  expect(f.exists(f.env.GIT_CONFIG_GLOBAL!)).toBe(false)
+  expect(existsSync(f.target)).toBe(false)
+  expect(existsSync(f.env.GIT_CONFIG_GLOBAL!)).toBe(false)
 })
 
 it.each([0, 1, 2, 3])('sign with %i initial failures: bounded retries and uncontaminated output', async (failures) => {
