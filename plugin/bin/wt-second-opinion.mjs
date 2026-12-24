@@ -62,9 +62,9 @@ function removeSignalListeners() {
 
 function sameRequestFile(options) {
   if (!options.out || !options.request || !existsSync(options.out) || !existsSync(options.request)) return false
-  const request = statSync(options.request)
-  const out = statSync(options.out)
-  return realpathSync(options.out) === realpathSync(options.request) || (request.dev === out.dev && request.ino === out.ino)
+  const request = statSync(options.request, { bigint: true })
+  const out = statSync(options.out, { bigint: true })
+  return realpathSync(options.out) === realpathSync(options.request) || (request.ino !== 0n && request.dev === out.dev && request.ino === out.ino)
 }
 
 function outputNamesRequest(options, argv) {
