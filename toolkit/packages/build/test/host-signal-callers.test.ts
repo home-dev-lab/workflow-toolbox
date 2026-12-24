@@ -11,6 +11,13 @@ import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 // @ts-expect-error runtime .mjs helper
 import { hostAdapter } from '../../../../plugin/bin/lib/host/adapter.mjs'
 
+vi.mock('node:fs', async () => {
+  const native = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
+  return lotFilesystem(native)
+})
+vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp', homedir: () => '/fixture/home' }))
+
 vi.mock('../../../../plugin/bin/lib/host/lane-host-dir.mjs', () => ({
   laneHostDir: (worktree: string) => join(dirname(worktree), 'host-state'),
   ensureLaneHostDir: (worktree: string) => {

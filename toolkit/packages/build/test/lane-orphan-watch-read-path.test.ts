@@ -39,7 +39,7 @@ function preload(f: ReturnType<typeof fixture>) {
 }
 
 function deletedRegistration(f: ReturnType<typeof fixture>) {
-  const env = { ...process.env, HOME: f.root, GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+  const env = { HOME: f.root, GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
   expect(env.GIT_CONFIG_NOSYSTEM).toBe('1')
   const metadata = join(f.work, '.git', 'worktrees', 'deleted')
   mkdirSync(metadata, { recursive: true })
