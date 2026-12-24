@@ -1,6 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import * as fs from 'node:fs'
-import { tmpdir } from 'node:os'
+import { memoryHost } from './helpers/lot03-memory-host.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
@@ -8,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
 type Ranked = { number: number; light: boolean; waitedMs: number; reason: { passable: boolean } }
+const { files: fs, tmpdir } = memoryHost()
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } = fs
 let order: { orderSuiteLockTickets: (...args: unknown[]) => { levelOrder: string; tickets: Ranked[] } }
 let status: { suiteLockStatusSnapshot: (...args: unknown[]) => { queue: Ranked[] };
   formatSuiteLockStatus: (...args: unknown[]) => string }
@@ -29,6 +29,7 @@ beforeEach(() => {
     './host/adapter.mjs': adapter, './adapter.mjs': adapter,
     './host/pid-namespace.mjs': identity, './pid-namespace.mjs': identity,
     './host/suite-lock-resources.mjs': { startSuiteResourceSampler: () => undefined },
+    '../artifact-server.mjs': { pidAlive: () => true },
   }, { process: { env: {}, pid: 4242, platform: 'linux', argv: ['node', 'fixture'], cwd: () => root,
     stderr: Object.assign(new EventEmitter(), { write: () => true }) },
     Date, performance, setTimeout, clearTimeout, AbortController })
