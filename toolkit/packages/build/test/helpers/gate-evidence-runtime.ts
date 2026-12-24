@@ -6,7 +6,7 @@ import { moduleSandbox } from './module-sandbox.js'
 type Gate = { name: string; command: string; cwd: string }
 type Problem = { gate: Gate; status: string }
 type State = ReturnType<typeof runtimeState>
-type Runtime = { root: string; state: State; events: Record<string, unknown>[] }
+type Runtime = { root: string; state: State; events: Record<string, unknown>[]; filesystem: typeof fs }
 function runtimeState() {
   const gate: Gate = { name: 'test', command: 'pnpm test', cwd: 'toolkit' }
   return { declaration: { gates: [gate], paths: ['plugin/', 'toolkit/'] } as { gates: Gate[]; paths: string[] } | null,
@@ -14,8 +14,8 @@ function runtimeState() {
     branch: 'main', remoteDefault: 'public/main' as string | null, head: 'a'.repeat(40), tracking: null as string | null,
     checks: 0, failCheck: 0, denyMarkerWrite: false }
 }
-export function gateEvidenceRuntime(root: string) {
-  const runtime: Runtime = { root, state: runtimeState(), events: [] }
+export function gateEvidenceRuntime(root: string, filesystem = fs) {
+  const runtime: Runtime = { root, state: runtimeState(), events: [], filesystem }
   const { state, events } = runtime
   function run(release = false, command = release ? 'git push public HEAD:main' : 'git commit -m x',
     extraEnv: Record<string, string> = {}, payload: Record<string, unknown> | string = {}) {
@@ -36,7 +36,7 @@ export function gateEvidenceRuntime(root: string) {
 function dependencies(runtime: Runtime, input: string, env: Record<string, string>, process: { stdout: { write: (text: string) => void } }) {
   const { root, state, events } = runtime
   const unavailable = () => { throw new Error('unexpected external process') }
-  return { 'node:fs': files(state, input), 'node:os': { homedir: () => root, tmpdir: () => root },
+   return { 'node:fs': files(state, input, runtime.filesystem), 'node:os': { homedir: () => root, tmpdir: () => root },
       'node:child_process': { spawnSync: (program: string, args: string[]) => gitResult(state, program, args),
         execFileSync: (program: string, args: string[]) => git(state, program, args), spawn: unavailable },
       './lib/gate-evidence.mjs': { repoRoot: () => root, readGateDeclaration: () => state.declaration,
@@ -53,7 +53,7 @@ function dependencies(runtime: Runtime, input: string, env: Record<string, strin
       './plugin-data-dir.mjs': { pluginName: () => 'fixture', resolvePluginDataDir: ({ fallback }: { fallback: string }) => ({ dir: fallback }) },
     }
 }
-function files(state: State, input: string) {
+function files(state: State, input: string, fs: typeof import('node:fs')) {
     return { ...fs, readFileSync: ((file: fs.PathOrFileDescriptor, ...args: []) => file === 0 ? input : fs.readFileSync(file, ...args)) as typeof fs.readFileSync,
       existsSync: (file: fs.PathLike) => {
         if (String(file).endsWith('release-push-branch-unresolved.warned') && ++state.checks === state.failCheck) throw new Error('later target fixture')

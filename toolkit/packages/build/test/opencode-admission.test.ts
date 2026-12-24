@@ -1,13 +1,15 @@
 // Unit: admission validation, worker events and request integrity use explicit dependencies and clocks.
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import * as realFs from 'node:fs'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
 import * as realPath from 'node:path'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
 import { afterEach, expect, it } from 'vitest'
 import { admissionWorkerUnit } from './helpers/admission-worker-unit.mjs'
 import { opencodeAdmissionUnit } from './helpers/opencode-admission-unit.js'
 import { privateModule } from '../../../test-support/private-module.mjs'
+
+const realFs = lotMemoryFiles()
+const { mkdtempSync, mkdirSync, readFileSync, rmSync } = realFs
+const tmpdir = () => '/fixture/tmp'
 
 it.each([
   { verdict: null, expected: null },

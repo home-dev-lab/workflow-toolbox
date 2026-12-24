@@ -1,18 +1,18 @@
-import * as fs from 'node:fs'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error isolated JavaScript entry loader
 import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error production JavaScript module has no declaration file
 import { pilotCardIds, respawnOf } from '../../../../plugin/bin/lib/pilot-card-ids.mjs'
-// @ts-expect-error production JavaScript module has no declaration file
-import * as ownershipFiles from '../../../../plugin/bin/lib/host/duplicate-pilot-files.mjs'
-// @ts-expect-error production JavaScript module has no declaration file
-import * as journalReader from '../../../../plugin/bin/lib/guard-journal-read.mjs'
+import type * as NativeFs from 'node:fs'
+
+const fs = lotMemoryFiles(fileURLToPath(new URL('../../../..', import.meta.url)))
+const { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, utimesSync } = fs
+const tmpdir = () => '/fixture/tmp'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(ROOT, 'plugin/bin/wt-duplicate-pilot-guard-hook.mjs')
@@ -106,6 +106,9 @@ function silent(payload = pre()) {
   expect(r.stdout, 'an allowed spawn must be silent').toBe('')
 }
 function moduleValue(file: string, expression: string) {
+  const sandbox = moduleSandbox({ 'node:fs': fs }, { process: { env }, Date })
+  const ownershipFiles = sandbox.load(OWNERSHIP_FILES)
+  const journalReader = sandbox.load(JOURNAL_READER)
   const modules = { [OWNERSHIP_FILES]: ownershipFiles, [JOURNAL_READER]: journalReader }
   expect(Object.hasOwn(modules, file)).toBe(true)
   return JSON.parse(runInNewContext(`JSON.stringify(${expression})`, { m: modules[file], process: { env } }))
@@ -122,7 +125,7 @@ function refusedFiles(paths: string[], regular: boolean) {
     if (blocked.has(String(file))) throw new Error('forbidden fixture read')
   }
   const double = { ...fs,
-    statSync: (file: fs.PathLike) => blocked.has(String(file))
+    statSync: (file: NativeFs.PathLike) => blocked.has(String(file))
       ? { isFile: () => regular, mtimeMs: Date.parse(regular ? OLD : NOW) } : fs.statSync(file),
     readFileSync: new Proxy(fs.readFileSync, { apply(target, receiver, args) {
       record(args[0]); return Reflect.apply(target, receiver, args)

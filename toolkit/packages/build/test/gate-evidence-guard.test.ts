@@ -1,6 +1,6 @@
 // Unit: gate decisions use explicit record, filesystem, environment and Git responses.
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
+import { lotMemoryFiles } from './helpers/lot10-memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,11 +8,14 @@ import { gateEvidenceUnit } from './helpers/gate-evidence-unit.js'
 import { gateEvidenceRuntime } from './helpers/gate-evidence-runtime.js'
 
 const roots: string[] = []
+const fs = lotMemoryFiles()
+const { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } = fs
+const tmpdir = () => '/fixture/tmp'
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'gate-evidence-unit-'))
   roots.push(root)
-  return gateEvidenceRuntime(root)
+  return gateEvidenceRuntime(root, fs)
 }
 function output(result: { stdout: string }) { return JSON.parse(result.stdout).hookSpecificOutput }
 
