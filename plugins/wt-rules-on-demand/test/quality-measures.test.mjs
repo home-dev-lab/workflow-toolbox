@@ -1,10 +1,11 @@
+import './memory-preload.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { runCommand } from './sync-script.mjs';
 import { fileURLToPath } from 'node:url';
 import { measureDependencies, measureRules, ruleId } from '../scripts/quality-measures.mjs';
 import { scanTranscripts } from '../scripts/transcript-verdicts.mjs';
@@ -15,8 +16,6 @@ import { runScript } from './script-run.mjs';
 
 const time = Date.parse('2026-09-20T12:00:00Z');
 beforeEach((t) => {
-  // This untouched oversized callback still launches a real process; its clock must agree with that child.
-  if (t.name === 'quality-check archives measure rows and enforces strict incomplete/problem exit codes') return;
   t.mock.timers.enable({ apis: ['Date'], now: time });
 });
 const migrateRule = (root, name, spec, proof) => migrate(root, name, spec, proof, { configDir: join(root, 'private-config') });
@@ -345,15 +344,15 @@ test('quality-check archives measure rows and enforces strict incomplete/problem
     { type: 'assistant', cwd: project, timestamp: now, message: { content: [{ type: 'tool_use', id: 'call', name: 'Agent', input: { prompt: 'yes' } }] } }];
   await writeFile(join(projects, 'session.jsonl'), records.map(JSON.stringify).join('\n') + '\n');
   const args = [fileURLToPath(new URL('../scripts/quality-check.mjs', import.meta.url)), '--config-dir', config, '--projects-dir', projects, '--project', project, '--data-dir', data, '--strict-measures'];
-  const run = () => spawnSync(process.execPath, args, { encoding: 'utf8', env: cleanEnv({ HOME: root, CLAUDE_CONFIG_DIR: config, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }) });
-  const incomplete = run();
+  const run = () => runCommand(process.execPath, args, { encoding: 'utf8', env: cleanEnv({ HOME: root, CLAUDE_CONFIG_DIR: config, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }) });
+  const incomplete = await run();
   assert.equal(incomplete.status, 3, incomplete.stderr);
   assert.ok(JSON.parse(incomplete.stdout).measures.rules);
   const archived = await readFile(join(data, `measure-rows-${now.slice(0, 10)}.jsonl`), 'utf8');
   assert.match(archived, /"type":"delivery"/);
   const store = join(config, 'plugins', 'store'); await mkdir(store, { recursive: true });
   await writeFile(join(store, 'wt-rules-on-demand_test.json'), JSON.stringify({ health: { days: { [now.slice(0, 10)]: { calls: 1, errors: 1, slow: 0, totalMs: 1, maxMs: 1 } } } }));
-  const problem = run();
+  const problem = await run();
   assert.equal(problem.status, 4, problem.stderr);
   assert.equal(JSON.parse(problem.stdout).measures.health.status, 'problem');
   assert.ok((await readFile(join(data, 'measures-state.json'), 'utf8')).includes('lastRunAt'));
@@ -371,7 +370,7 @@ test('quality-check archives measure rows and enforces strict incomplete/problem
   const rulePath = join(project, '.claude', 'rules-on-demand', 'a.md');
   await writeFile(rulePath, (await readFile(rulePath, 'utf8')).replace('Follow.\n', () => `<!-- installed from workflow-toolbox v1 · content sha256:${fp} by the adopt skill -->\n\nFollow.\n`));
   await writeFile(join(store, 'wt-rules-on-demand_test.json'), JSON.stringify({ health: { days: { [now.slice(0, 10)]: { calls: 1, errors: 0 } } } }));
-  const cross = spawnSync(process.execPath, [args[0], '--config-dir', config, '--config-dir', second, ...args.slice(3).filter((arg) => arg !== '--strict-measures')],
+  const cross = await runCommand(process.execPath, [args[0], '--config-dir', config, '--config-dir', second, ...args.slice(3).filter((arg) => arg !== '--strict-measures')],
     { encoding: 'utf8', env: cleanEnv({ HOME: root, CLAUDE_CONFIG_DIR: config, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }) });
   assert.equal(cross.status, 0, cross.stderr);
   const result = JSON.parse(cross.stdout);

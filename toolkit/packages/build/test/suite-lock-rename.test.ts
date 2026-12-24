@@ -1,9 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import * as fs from 'node:fs'
-import { tmpdir } from 'node:os'
+import { fixtureFs as fs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
+const { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } = fs
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
+import { suiteLockPrivateHost } from './helpers/lot-suite-host.js'
 // @ts-expect-error plugin runtime module
 import type * as Lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 // @ts-expect-error plugin runtime module

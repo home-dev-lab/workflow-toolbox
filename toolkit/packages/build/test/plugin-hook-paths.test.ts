@@ -23,9 +23,8 @@
 // so here because a reader who assumed the first test covered the incident would delete the
 // shim as redundant.
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
-import * as fs from 'node:fs'
-import { tmpdir } from 'node:os'
+import { fixtureFs as fs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
+const { existsSync, mkdirSync, mkdtempSync, rmSync } = fs
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it, expect } from 'vitest'
@@ -51,7 +50,7 @@ function spawnSync(binary: string, args: string[], options: {
   expect(binary).toBe('node')
   expect(args).toHaveLength(1)
   expect(options.encoding).toBe('utf8')
-  return runPlugin(args[0], { ...options, fs, realFilesystem: true })
+   return runPlugin(args[0], { ...options, fs, realFilesystem: true })
 }
 
 describe('plugin manifest — every registered hook entry point resolves', () => {

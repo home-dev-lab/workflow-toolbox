@@ -1,9 +1,8 @@
-import * as fs from 'node:fs'
-import { tmpdir } from 'node:os'
+import { fixtureFs as fs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
 import path from 'node:path'
 import { isolatedModule } from './helpers/isolated-module.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
-import { readFileSync } from 'node:fs'
+const { readFileSync } = fs
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'

@@ -1,3 +1,4 @@
+import './helpers/lot-memory-host.js'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync as statSyncReal, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

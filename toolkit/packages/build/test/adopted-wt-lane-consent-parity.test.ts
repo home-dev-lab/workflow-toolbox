@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import './helpers/lot-memory-host.js'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +13,11 @@ import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const INSTALLER = join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')
 const roots: string[] = []
+
+beforeEach(() => {
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => new AbortController().signal)
+})
+afterEach(() => vi.restoreAllMocks())
 
 afterEach(() => {
   for (const root of roots.splice(0)) { rmSync(laneHostDir(join(root, 'project')), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }) }

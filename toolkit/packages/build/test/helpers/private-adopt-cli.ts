@@ -9,7 +9,7 @@ import ts from 'typescript'
 
 type Options = { cwd?: string | undefined; env?: NodeJS.ProcessEnv; input?: string; encoding?: string; timeout?: number;
   modules?: Record<string, unknown>; operator?: boolean; platform?: string; now?: () => number;
-  crash?: boolean; pause?: () => void }
+  crash?: boolean; pause?: () => void; promise?: unknown }
 type Result = { status: number; stdout: string; stderr: string; signal: null }
 const nativeRequire = createRequire(import.meta.url)
 const compiled = new Map<string, string>()
@@ -37,7 +37,7 @@ function unavailableCommand(command: string, args: string[]) {
   return { status: null, signal: null, stdout: '', stderr: '', error: Object.assign(new Error('fixture command absent'), { code: 'ENOENT' }) }
 }
 
-function compile(file: string, operator = false) {
+function compile(file: string, operator = false, synchronous = false) {
   const source = fs.readFileSync(file, 'utf8')
   // This module serializes function.toString(); transpiler formatting would change shipped bytes.
   if (path.basename(file) === 'adopted-script-shim.mjs') {
@@ -45,11 +45,11 @@ function compile(file: string, operator = false) {
     return importsAsVariables(source).replaceAll('export function ', 'function ') +
       '\n' + names.map(name => `exports.${name} = ${name};`).join('\n')
   }
-  const key = file + '\0' + operator + '\0' + source
-  if (!compiled.has(key)) compiled.set(key, ts.transpileModule(importsAsVariables(source.replace(/^#![^\n]*\n/, '')
+  const key = file + '\0' + operator + '\0' + synchronous + '\0' + source
+  if (!compiled.has(key)) compiled.set(key, ts.transpileModule((synchronous && file.endsWith('rollback-check.mjs') ? '(async function(){' : '') + importsAsVariables(source.replace(/^#![^\n]*\n/, '')
     .replaceAll('import.meta.url', JSON.stringify(url.pathToFileURL(file).href))
-    .replaceAll('import.meta.dirname', JSON.stringify(path.dirname(file)))), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    .replaceAll('import.meta.dirname', JSON.stringify(path.dirname(file)))) + (synchronous && file.endsWith('rollback-check.mjs') ? '})().catch(error => { process.stderr.write(String(error)); process.exitCode = 1 })' : ''), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: synchronous ? ts.ScriptTarget.ES2016 : ts.ScriptTarget.ES2022, esModuleInterop: true },
     transformers: { before: [preserveExit, ...(operator ? [preservePromiseExit] : [])] },
   }).outputText)
   return compiled.get(key)!
@@ -118,17 +118,20 @@ export function privateModuleCli(command: string, args: string[], options: Optio
   const stopped = new Error('fixture exit')
   const child = childProcess(command, entry, args, env, cwd, result, stopped)
   child.platform = options.platform ?? child.platform
+  const fixtureFs = options.modules?.['node:fs'] as { realpathSync?: (file: string) => string } | undefined
+  if (fixtureFs?.realpathSync) child.cwd = () => fixtureFs.realpathSync!(cwd)
   const { now } = options
   const realm = createContext({ process: child, Buffer, URL, Error, TextEncoder, TextDecoder, Date: now ? class extends Clock { static override now() { return now() } } : Clock, __exit: stopped,
     console: { log: (text: string) => child.stdout.write(text + '\n') },
     Atomics: { wait: () => { options.pause?.(); return 'timed-out' } }, SharedArrayBuffer, Int32Array }, { microtaskMode: 'afterEvaluate' })
   if (options.operator) Object.assign(realm, operatorGlobals(child))
+  if (options.promise) Object.assign(realm, { Promise: options.promise })
   const modules = { ...hostModules(child, options), ...options.modules }
   if (options.operator) {
     modules['node:process'] = child
     modules['node:fs'] = operatorFilesystem(child)
   }
-  const load = moduleLoader(entry, modules, realm, stopped, options.operator)
+  const load = moduleLoader(entry, modules, realm, stopped, options.operator, Boolean(options.promise))
   try { load(entry) } catch (error) {
     // `crash` mirrors an interpreter dying on an uncaught error: status 1, the stack on stderr.
     if (!options.crash) throw error
@@ -148,7 +151,7 @@ function childProcess(command: string, entry: string, args: string[], env: NodeJ
     exit: (code: number) => { result.status = code; throw stopped } }
 }
 
-function moduleLoader(entry: string, modules: Record<string, unknown>, realm: ReturnType<typeof createContext>, stopped: Error, operator = false) {
+function moduleLoader(entry: string, modules: Record<string, unknown>, realm: ReturnType<typeof createContext>, stopped: Error, operator = false, synchronous = false) {
   const cache = new Map<string, { exports: Record<string, unknown> }>()
   const load = (file: string): Record<string, unknown> => {
     if (cache.has(file)) return cache.get(file)!.exports
@@ -157,8 +160,8 @@ function moduleLoader(entry: string, modules: Record<string, unknown>, realm: Re
       ? { createRequire: () => require, syncBuiltinESMExports: () => {} } : Object.hasOwn(modules, name) ? modules[name]
       : name.startsWith('node:') ? pureBuiltin(name)
         : load(name.startsWith('file:') ? url.fileURLToPath(name) : path.resolve(path.dirname(file), name))
-    const async = file === entry || operator
-    const code = operator ? compile(file, true).replaceAll('require(', '__load(') : compile(file)
+    const async = (file === entry || operator) && !synchronous
+    const code = operator ? compile(file, true, synchronous).replaceAll('require(', '__load(') : compile(file)
     const parameter = operator ? '__load' : 'require'
     const fn = runInContext(`(${async ? 'async ' : ''}function(${parameter},module,exports){${code}\n})`, realm)
     Object.assign(realm, { __fn: fn, __require: require, __module: module })

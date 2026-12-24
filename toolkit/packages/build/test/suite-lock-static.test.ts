@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events'
-import * as fs from 'node:fs'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync as readSource } from 'node:fs'
+import { memoryHost } from './helpers/lot03-memory-host.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -11,21 +10,24 @@ import { installSuiteCommandDouble, suiteLockPrivateHost } from './helpers/suite
 import type * as Lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 
 const roots: string[] = []
+const { files: fs, tmpdir } = memoryHost(1_700_000_000_000)
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } = fs
 const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'wt-static-')); roots.push(root); return root }
 const envFor = (root: string) => ({ WT_SUITE_LEASE: '', WT_SUITE_LOCK: '1', WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LOCK_PRIORITY: 'P1', WT_SUITE_LOCK_STATIC_LANE: '1', HOME: root })
 afterEach(() => { vi.useRealTimers(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 let host: ReturnType<typeof suiteLockPrivateHost>
 beforeEach(() => {
-  host = suiteLockPrivateHost(scratch())
+  host = suiteLockPrivateHost(scratch(), { files: fs })
   Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
 })
 
 function unitLock(root: string) {
-  vi.useFakeTimers()
-  host = suiteLockPrivateHost(root)
+  vi.useFakeTimers({ now: 1_700_000_000_000 })
+  host = suiteLockPrivateHost(root, { files: fs })
   Object.assign(host.files, { statSync: fs.statSync, lstatSync: fs.lstatSync, chmodSync: fs.chmodSync })
-  Object.assign(host.globals, { performance,
+  Object.assign(host.globals, { performance, Date,
+    Atomics: { wait: (_array: unknown, _index: number, _value: number, ms: number) => { vi.advanceTimersByTime(ms); return 'timed-out' } },
     setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
     clearTimeout: (timer: NodeJS.Timeout) => clearTimeout(timer),
   })
@@ -47,7 +49,7 @@ it('grants static while an exclusive holder runs and switch off restores exclusi
 it('classifies whole static jobs and routes release plus static to the main queue', async () => {
   const { staticRunCommand, staticLaneEnabled } = host.load('lib/suite-lock-static.mjs')
   for (const script of ['typecheck', 'lint', 'quality', 'quality:lint', 'quality:dup', 'quality:dead', 'quality:changed', 'quality:host', 'quality:deps']) expect(staticRunCommand(['pnpm', script])).toBe(true)
-  const scripts = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).scripts
+  const scripts = JSON.parse(readSource(new URL('../../../package.json', import.meta.url), 'utf8')).scripts
   for (const name of Object.keys(scripts).filter((name) => staticRunCommand(['pnpm', name]))) expect(scripts[name]).toMatch(/with-suite-lease\.mjs (?:--[\w-]+ )*--static --/)
   for (const argv of [['pnpm', 'test'], ['pnpm', 'quality:coverage'], ['node', '--test'], ['pnpm', 'lint', 'test']]) expect(staticRunCommand(argv)).toBe(false)
   expect(staticLaneEnabled({ WT_SUITE_LOCK_STATIC_LANE: '0' })).toBe(false)
@@ -157,12 +159,15 @@ async function flushMicrotasks() {
 }
 
 function brokerFixture(root: string, maxHoldS = 2700) {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ now: 1_700_000_000_000 })
   let accept!: (socket: EventEmitter) => void
   const server = { releaseAll: () => true }
   const sandbox = moduleSandbox({
     'node:net': { createServer: (callback: typeof accept) => { accept = callback; return server } },
     'node:fs': host.files,
+    '../artifact-server.mjs': { pidAlive: (pid: number) => host.starts.has(pid) },
+    './pid-namespace.mjs': host.identity,
+    './adapter.mjs': { hostAdapter: host.adapter },
     '../suite-lock.mjs': host.load('lib/suite-lock.mjs'),
     './suite-lock-broker-journal.mjs': host.load('lib/host/suite-lock-broker-journal.mjs'),
   }, { ...host.globals, setTimeout, clearTimeout })

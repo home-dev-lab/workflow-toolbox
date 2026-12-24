@@ -1,3 +1,4 @@
+import './helpers/lot-memory-host.js'
 import { EventEmitter } from 'node:events'
 import * as privateFs from 'node:fs'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'

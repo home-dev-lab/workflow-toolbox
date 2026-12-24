@@ -1,14 +1,19 @@
 // What one hook call costs on a large transcript, as counts: bytes read, bytes copied, lines parsed. Never a duration.
-import { privateRuntime, runPrivateCli, type FilesystemDecorator } from './helpers/private-fs-cli.js'
+import { privateRuntime, type FilesystemDecorator } from './helpers/private-fs-cli.js'
 // Namespace import: each private root is visibly an mkdtemp directory under os.tmpdir(), registered with the private runtime.
-import * as privateFs from './helpers/private-fs-cli.js'
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { memoryHost } from './helpers/lot03-memory-host.js'
+import { readFileSync as readSource } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 const MIB = 1024 * 1024
+const { files: privateFs, tmpdir } = memoryHost(1_797_120_000_000)
+const { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } = privateFs
+const sourceRoot = fileURLToPath(new URL('../../../..', import.meta.url))
+const moduleFiles = { ...privateFs, readFileSync: ((file: string, ...args: unknown[]) =>
+  typeof file === 'string' && file.startsWith(sourceRoot) ? Reflect.apply(readSource, null, [file, ...args])
+    : Reflect.apply(privateFs.readFileSync, privateFs, [file, ...args])) as typeof readFileSync }
 const CHUNK = 256 * 1024
 const WINDOWS = 2 * 4096
 const from = 'claude-opus-5-5'
@@ -24,13 +29,15 @@ type Cache = { cachedTargets: (file: string, options: Options) => Result }
 type Core = { analyseTranscript: (file: string, options?: object) => Result; createModelTracker: () => { observe: (record: unknown) => void; result: () => Result } }
 
 const home = privateFs.mkdtempSync(join(tmpdir(), 'wt-fallback-cost-runtime-'))
-const runtime = privateRuntime(home)
+const runtime = privateRuntime(home, {}, '', [], () => moduleFiles)
 const load = (name: string) => runtime.load(fileURLToPath(new URL(`../../../../plugin/bin/lib/${name}.mjs`, import.meta.url)))
 const { cachedTargets } = load('model-fallback-cache') as Cache
 const { analyseTranscript, createModelTracker } = load('model-fallback-core') as Core
 const { cacheFiles, transcriptIo } = load('host/model-fallback-cache-files') as { cacheFiles: Files; transcriptIo: Io }
 const hook = fileURLToPath(new URL('../../../../plugin/bin/wt-model-fallback-hook.mjs', import.meta.url))
 const scratch: string[] = []
+const runPrivateCli = (_binary: string, args: string[], options: { input: string; filesystem: FilesystemDecorator; env: NodeJS.ProcessEnv; encoding: string }) =>
+  privateRuntime(home, options.env, options.input, args, () => options.filesystem(moduleFiles)).execute(args[0]!)
 afterAll(() => rmSync(home, { recursive: true, force: true }))
 afterEach(() => { vi.restoreAllMocks(); for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
@@ -244,7 +251,7 @@ describe('the number of saved positions', () => {
     const [old] = readdirSync(state)
     const other = join(root, 'other.jsonl')
     writeFileSync(other, toolResult(100))
-    timed(other, state, Infinity, { now: () => Date.now() + 15 * 24 * 60 * 60 * 1000 })
+    timed(other, state, Infinity, { now: () => 1_797_120_000_000 + 15 * 24 * 60 * 60 * 1000 })
     expect(readdirSync(state)).toHaveLength(1)
     expect(readdirSync(state)).not.toContain(old)
   })

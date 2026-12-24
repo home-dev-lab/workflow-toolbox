@@ -1,4 +1,5 @@
-import { test } from 'node:test';
+import './memory-preload.mjs';
+import { beforeEach, test } from 'node:test';
 import { onboard, followed as runFollowed, engine, concurrencyCase } from './onboard-project.test-helpers.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
@@ -8,6 +9,8 @@ import { createHash } from 'node:crypto';
 import { cleanEnv } from './clean-env.mjs';
 import { register, resetForSelftest } from '../hooks/hooks.js';
 import { addFollowed } from '../scripts/followed-projects.mjs';
+
+beforeEach((t) => t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 2, 14, 12) }));
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'onboard-')));
