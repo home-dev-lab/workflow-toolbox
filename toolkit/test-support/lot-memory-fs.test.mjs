@@ -25,3 +25,15 @@ test('memory filesystem keeps identity across hard links and changes identity on
   assert.notEqual(files.statSync('/tmp/original').ino, before);
   assert.equal(files.readFileSync('/tmp/link', 'utf8'), 'bytes');
 });
+
+test('the volume holds the OS temporary directory wherever the run puts it', () => {
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = '/var/gate-run/tmp';
+  try {
+    const files = memoryFilesystem();
+    assert.equal(files.existsSync('/var/gate-run/tmp'), process.platform !== 'win32');
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+});

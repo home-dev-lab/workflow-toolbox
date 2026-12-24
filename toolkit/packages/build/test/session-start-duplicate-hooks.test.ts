@@ -87,8 +87,8 @@ function run(configDir: string, pluginRoot: string | undefined, root: string, pl
 }
 
 function runEntry(hook: string, root: string, options: Record<string, unknown>) {
-  const host = unitHost({ nativeFs: fs, env: options.env })
-  host.process.execPath = '/fixture/node'
+  const host = unitHost({ nativeFs: fs, env: options.env as NodeJS.ProcessEnv })
+  ;(host.process as { execPath?: string }).execPath = '/fixture/node'
   host.process.cwd = () => root
   host.spawn = (command: string, args: string[], settings: unknown) => {
     expect(command).toBe('/fixture/node')
@@ -96,7 +96,7 @@ function runEntry(hook: string, root: string, options: Record<string, unknown>) 
     expect(settings).toEqual({ encoding: 'utf8', timeout: 10_000 })
     return { status: 2, stdout: '', stderr: '' }
   }
-  const result = executeEntry(host, hook, options.input)
+  const result = executeEntry(host, hook, options.input as string | undefined)
   expect(result.status).toBe(0)
   return result
 }

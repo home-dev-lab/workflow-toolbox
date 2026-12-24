@@ -47,7 +47,7 @@ function scaffold() {
   }
 }
 
-function run(script: string, env: NodeJS.ProcessEnv, args: string[] = []) {
+function run(script: string, env: Record<string, unknown>, args: string[] = []) {
   const res = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, timeout: 10_000 })
   return { status: res.status, stdout: res.stdout.trim() }
 }

@@ -13,7 +13,6 @@ import { describe, expect, it } from 'vitest'
 import { memoryRuntime } from './helpers/private-fs-cli.js'
 import { lotFiles } from './helpers/lot11-memory-files.js'
 
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { moduleSandbox } from './helpers/module-sandbox.js'
 const { declaredHookPaths } = moduleSandbox({ 'node:fs': lotFiles }, {}).load(new URL('../../../../plugin/bin/lib/hook-manifest.mjs', import.meta.url)) as { declaredHookPaths: (file: string) => HookPathEntry[] }
 

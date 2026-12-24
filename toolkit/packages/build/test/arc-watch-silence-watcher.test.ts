@@ -41,7 +41,7 @@ describe('when the watch cannot tell', () => {
   it('does not trust a pilot transcript with a malformed line', async () => {
     sleepingPair()
     const text = fs.readFileSync(agentFile(PILOT), 'utf8')
-    write(agentFile(PILOT), text.replace('\n', '\n{ broken\n'))
+    write(agentFile(PILOT), String(text).replace('\n', '\n{ broken\n'))
     fs.utimesSync(agentFile(PILOT), at(1), at(1))
     expect(about(await watch({ from: 5, polls: 10 }), CHILD).flat()).toEqual([expect.stringContaining('not proven at work')])
   })

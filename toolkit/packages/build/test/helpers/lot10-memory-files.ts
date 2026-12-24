@@ -24,7 +24,7 @@ export function lotMemoryFiles(repository?: string) {
     }
   }) as typeof write
   const stat = files.statSync
-  files.statSync = ((file: fs.PathLike) => {
+  ;(files as { statSync: unknown }).statSync = ((file: fs.PathLike) => {
     const info = stat(file)
     const mtimeMs = info.mtimeMs < 1_000_000 ? 1_800_000_000_000 : info.mtimeMs
     return { ...info, mtimeMs, mtime: new Date(mtimeMs) }
@@ -47,7 +47,7 @@ function repositoryReads(files: typeof fs, root: string) {
   const exists = files.existsSync
   files.existsSync = file => String(file).startsWith(root) ? fs.existsSync(file) : exists(file)
   const stat = files.statSync
-  files.statSync = ((file: fs.PathLike, ...args: []) =>
+  ;(files as { statSync: unknown }).statSync = ((file: fs.PathLike, ...args: []) =>
     String(file).startsWith(root) ? fs.statSync(file, ...args) : stat(file, ...args)) as typeof stat
   const entries = files.readdirSync
   files.readdirSync = ((file: fs.PathLike, ...args: []) =>

@@ -61,7 +61,7 @@ function owned(file: string): string {
   throw Object.assign(new Error(`fixture path outside the test-owned temp roots: ${file}`), { code: 'ERR_FIXTURE_OUTSIDE_TEMP' })
 }
 const writeFileSync = (file: string, data: string) => filesystem.writeFileSync(owned(file), data)
-const mkdirSync = (directory: string, options?: filesystem.MakeDirectoryOptions) => filesystem.mkdirSync(owned(directory), options)
+const mkdirSync = (directory: string, options?: { recursive?: boolean }) => filesystem.mkdirSync(owned(directory), options)
 const existsSync = (file: string) => filesystem.existsSync(owned(file))
 
 function projectSlug(dir: string): string {

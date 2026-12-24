@@ -43,7 +43,7 @@ export function sandboxTests(): typeof vitestIt {
     },
     get(test, key) {
       if (key === 'each') return (...rows: unknown[]) => wrap(Reflect.apply(test.each, test, rows))
-      if (key === 'skipIf') return (condition: boolean) => wrap(test.skipIf(condition))
+      if (key === 'skipIf') return (condition: boolean) => wrap(test.skipIf(condition) as unknown as typeof test)
       return Reflect.get(test, key)
     },
   })

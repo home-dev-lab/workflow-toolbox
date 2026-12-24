@@ -23,6 +23,8 @@ export function isolatedMemoryFs() {
   return { ...agentMemoryFs, readFileSync, statSync, readdirSync,
     writeFileSync: (file: string, text: string | Buffer) => agentMemoryFs.writeFileSync(file, text.toString()),
     utimesSync: (file: string, _atime: number, mtime: number) => { mtimes.set(file, mtime * 1000) },
+    // The shared filesystem removes a tree on its own: the node:fs options are accepted and ignored.
+    rmSync: (file: string, _options?: { recursive?: boolean; force?: boolean }) => agentMemoryFs.rmSync(file),
     tmpdir: () => '/fixtures/temporary',
   }
 }

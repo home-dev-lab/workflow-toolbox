@@ -4,7 +4,7 @@ import { lotFilesystem } from './lot-filesystem.js'
 
 it('keeps runtime reads, writes and inode replacement inside memory', () => {
   const readFileSync = vi.fn(() => { throw new Error('host runtime read') })
-  const fs = lotFilesystem({ ...native, readFileSync } as typeof native)
+  const fs = lotFilesystem({ ...native, readFileSync } as unknown as typeof native)
   const root = fs.mkdtempSync('/fixture/tmp/unit-')
   fs.writeFileSync(`${root}/one`, 'before')
   const first = fs.statSync(`${root}/one`).ino
@@ -18,7 +18,7 @@ it('keeps runtime reads, writes and inode replacement inside memory', () => {
 
 it('allows source URLs as read-only inputs and rejects missing runtime paths', () => {
   const readFileSync = vi.fn(() => 'source')
-  const fs = lotFilesystem({ ...native, readFileSync } as typeof native)
+  const fs = lotFilesystem({ ...native, readFileSync } as unknown as typeof native)
   const source = new URL('./lot-filesystem.ts', import.meta.url)
   expect(fs.readFileSync(source, 'utf8')).toBe('source')
   expect(readFileSync).toHaveBeenCalledExactlyOnceWith(source, 'utf8')

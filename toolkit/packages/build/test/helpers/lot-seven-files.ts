@@ -7,7 +7,7 @@ const repository = resolve(import.meta.dirname, '../../../../..')
 const pathOf = (file: unknown) => file instanceof URL ? fileURLToPath(file) : String(file)
 
 // Each Vitest file gets its own volume. Only checked-in inputs can use native IO.
-export function lotSevenFiles(real: typeof Fs, now = Date.parse('2026-09-12T12:30:00Z')) {
+export function lotSevenFiles(real: typeof Fs, now = Date.parse('2026-09-12T12:30:00Z')): typeof Fs & { default: typeof Fs } {
   const volume = new Volume()
   const files = createFsFromVolume(volume) as unknown as typeof Fs
   files.mkdirSync('/tmp', { recursive: true })

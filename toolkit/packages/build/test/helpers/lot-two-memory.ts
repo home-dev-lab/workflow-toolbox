@@ -12,7 +12,7 @@ memory.mkdirSync('/scratch', { recursive: true })
 
 // Committed source is input to the VM, never application state. All fixture IO,
 // including descriptors, permissions, binary contents and links, stays in memfs.
-export const files = {
+export const files: typeof Native = {
   ...memory,
   readFileSync: ((file: Native.PathOrFileDescriptor, ...args: unknown[]) => {
     if (typeof file === 'string' && file.startsWith(sourceRoot)) {
@@ -25,6 +25,6 @@ export const files = {
     memory.mkdirSync(directory)
     return directory
   },
-}
+} as unknown as typeof Native
 
 export const tmpdir = () => '/scratch'

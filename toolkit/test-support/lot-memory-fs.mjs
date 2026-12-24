@@ -1,5 +1,6 @@
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 import { dirname, resolve, sep } from 'node:path';
 import { Volume, createFsFromVolume } from 'memfs';
 
@@ -23,6 +24,8 @@ export function memoryFilesystem() {
   for (const name of ['plugin', 'plugins/wt-rules-on-demand']) copy(resolve(root, name));
   memory.mkdirSync(resolve(root, 'toolkit'), { recursive: true });
   memory.mkdirSync('/tmp', { recursive: true });
+  // macOS gates run with their own TMPDIR: fixtures make their directories under os.tmpdir(), wherever it is.
+  memory.mkdirSync(tmpdir(), { recursive: true });
   // A fixture interpreter is metadata, never the executable on this machine.
   memory.mkdirSync(dirname(process.execPath), { recursive: true });
   memory.writeFileSync(process.execPath, 'fixture interpreter');
