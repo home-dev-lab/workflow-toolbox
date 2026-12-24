@@ -3,13 +3,17 @@
 import { describe, expect, it } from 'vitest'
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { shippedHits, rulesPrivateContent } from './helpers/shipped-audit.js'
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url))
 const plugin = join(root, 'plugins', 'wt-rules-on-demand')
+it('contains no private data or machine path', () => {
+  expect(shippedHits(root, plugin, content => rulesPrivateContent(content, homedir()))).toEqual([])
+})
 // macOS (/var -> /private/var) and Windows (8.3 short names) hand out temp paths that are not their own real path,
 // so a fixture that confuses a path with its physical identity passes on Linux and fails there. Where the OS temp
 // directory is already physical, run the suite under an aliased one so Linux gates catch that class too.
