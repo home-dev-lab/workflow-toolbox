@@ -25,7 +25,9 @@ export class PilotSuiteGit extends LifecycleGit {
 
   revision(root: string, repo: Parameters<LifecycleGit['reads']>[1], args: string[], options: Parameters<LifecycleGit['reads']>[3]) {
     if (args.includes('--git-common-dir')) return join(this.common.get(root) ?? root, '.git')
-    if (args.includes('--show-toplevel')) return root
+    // The product opens this path on disk. A memory key has no drive letter, and Windows would then look on the
+    // current drive (D: on a runner whose temporary folder is on C:) and find no repository there.
+    if (args.includes('--show-toplevel')) return (options as { cwd: string }).cwd.replace(/\\/g, '/')
     // As real git: HEAD names no commit until the first one, so the report edge cannot take a base.
     if (repo.count === 0 && args.some(arg => arg.startsWith('HEAD'))) {
       throw Object.assign(new Error("fatal: ambiguous argument 'HEAD': unknown revision"), { status: 128 })
