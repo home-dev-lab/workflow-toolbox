@@ -1,11 +1,12 @@
 import { spawnSync as nativeSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import * as nativeFs from 'node:fs'
 import { tmpdir as nativeTmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve, posix, win32 } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, expect, vi } from 'vitest'
 import { pilotSuiteHost } from './helpers/pilot-suite-host.js'
+import { pilotMemoryHost } from './helpers/pilot-memory-host.js'
 import { pilotSuiteIntegration } from './helpers/pilot-suite-mode.js'
 import { afterEach, describe, pilotSuiteTests } from './helpers/pilot-suite-registration.js'
 import { pilotSuiteSdk } from './helpers/pilot-suite-sdk.js'
@@ -35,7 +36,9 @@ import type * as Account from '../../../../plugin/bin/lib/sdk-account-check.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import type * as ParentWake from '../../../../plugin/bin/lib/pilot-parent-wake.mjs'
 const integration = pilotSuiteIntegration()
-const host = pilotSuiteHost()
+const host = integration ? pilotSuiteHost() : pilotMemoryHost()
+const { appendFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } = (integration ? nativeFs : host.fs) as typeof nativeFs
+const cpSync = nativeFs.cpSync
 const process = (integration ? globalThis.process : host.process) as typeof globalThis.process
 const Date = integration ? globalThis.Date : host.Date
 const setTimeout = (integration ? globalThis.setTimeout : host.setTimeout) as typeof globalThis.setTimeout

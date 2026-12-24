@@ -7,11 +7,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { producerCompletion } from './helpers/producer-completion.js'
+import { shippedHits } from './helpers/shipped-audit.js'
 // @ts-expect-error Plain ESM test-support script has no TypeScript declarations.
 import { reapHeld } from '../../../test-support/held-processes.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGINS = ['wt-secret-guard']
+it('contains no machine-specific home path or private 19-digit identifier', () => {
+  const home = new RegExp('/home/' + ['double', 'fx'].join(''))
+  const hits = PLUGINS.flatMap(plugin => shippedHits(REPO_ROOT, join(REPO_ROOT, 'plugins', plugin), text => home.test(text) || /(?<!\d)\d{19}(?!\d)/.test(text)))
+  expect(hits).toEqual([])
+})
+it('derives file paths from import.meta.url with fileURLToPath, never URL.pathname', () => {
+  const hits = PLUGINS.flatMap(plugin => shippedHits(REPO_ROOT, join(REPO_ROOT, 'plugins', plugin), text => /import\.meta\.url\)\.pathname/.test(text)))
+  expect(hits).toEqual([])
+})
 const NOTICE_LOCKS = [
   'D13 subagent denial names the unmeasured storage gap without touching the main transcript',
   'D14 read policy covers expansions, multiple paths, globs, envrc and backslashes',

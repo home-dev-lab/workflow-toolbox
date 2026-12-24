@@ -2,6 +2,12 @@ import { afterEach as vitestAfterEach, beforeEach as vitestBeforeEach, describe 
 
 // Exact titles keep the split auditable without changing any legacy registration callback.
 export const runnerIntegrations: Record<string, string> = {
+  'has no up-front lane-consent refusal path': 'Audits the actual shipped CLI source for retired consent code.',
+  'documents lifecycle-only lane delegation in the adopted contract': 'Audits the shipped contract and runner documentation.',
+  'keeps the adopted contract under 6 KB': 'Measures the actual shipped contract and installer declaration.',
+  'tells pilots that lifecycle transitions name the phase being left': 'Audits the shipped authoritative contract text.',
+  'keeps the two escalation limits a contract compression once dropped': 'Audits the shipped escalation contract.',
+  'tells pilots the exact same-line E2E report format': 'Audits the shipped report-format contract.',
   'records the launching session id and replaces an existing env log': 'The real CLI must propagate its launcher environment into the host-owned log.',
   'parses required arguments and refuses absent card, bad timeout, and malformed profile env': 'This mixed legacy case also asserts the native CLI exit status and stderr.',
   'rejects the removed lane-silence option and omits it from usage': 'This mixed legacy case also verifies the usage printed by the native CLI.',

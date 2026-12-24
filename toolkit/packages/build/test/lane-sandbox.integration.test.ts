@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { hermeticPath } from './helpers/hermetic-path.js'
 import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
+import { sandboxIntegrationCases } from './helpers/sandbox-population.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { initializePilotDecisionStore, registerPilotDecisionRequest } from '../../../../plugin/bin/lib/host/pilot-decision-store.mjs'
 
@@ -710,3 +711,5 @@ it.runIf(process.platform !== 'linux')('on this non-Linux host, a real lane plan
   expect(real.wrap('opencode', ['run', 'x'])).toEqual(['opencode', ['run', 'x']])
   expect(lines).toEqual([`workflow-toolbox: ${real.line}\n`])
 })
+
+await sandboxIntegrationCases()

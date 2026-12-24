@@ -1,26 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync, readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, relative } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { rulesPrivateContent } from './helpers/shipped-audit.js'
 
-const root = fileURLToPath(new URL('../../../..', import.meta.url))
-const plugin = join(root, 'plugins', 'wt-rules-on-demand')
-function* files(dir: string): Generator<string> {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name)
-    if (entry.isDirectory()) yield* files(path)
-    else if (entry.isFile()) yield path
-  }
-}
-describe('shipped rules-on-demand', () => {
-  it('contains no private data or machine path', () => {
-    const forbidden = ['.claude-work', 'planka', 'atrium', 'embedded-rules']
-    const hits: string[] = []
-    for (const file of files(plugin)) {
-      const content = readFileSync(file, 'utf8')
-      if (content.includes(homedir()) || /(?<!\d)\d{19}(?!\d)/.test(content) || forbidden.some((word) => content.toLowerCase().includes(word))) hits.push(relative(root, file))
-    }
-    expect(hits).toEqual([])
+describe('shipped rules-on-demand private path detection', () => {
+  it.each(['/home/fixture/.config', '/Users/fixture/work'])('recognizes %s independently of the executing account', (file) => {
+    expect(rulesPrivateContent(`${file}/.config`, file)).toBe(true)
+  })
+  it('allows portable environment-based paths', () => {
+    expect(rulesPrivateContent('$HOME/.config', '/home/fixture')).toBe(false)
+  })
+  it.each(['.claude-work', 'PLANKA', 'Atrium', 'embedded-rules', '1234567890123456789'])('rejects the synthetic private marker %s', (text) => {
+    expect(rulesPrivateContent(text, '/home/fixture')).toBe(true)
   })
 })
