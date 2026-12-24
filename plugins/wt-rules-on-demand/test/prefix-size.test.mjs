@@ -1,4 +1,3 @@
-import './memory-preload.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';

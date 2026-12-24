@@ -4,7 +4,6 @@ import { runScript } from './script-run.mjs';
 import { runRulesCli } from '../test-support/rules-run.mjs';
 import { cleanEnv } from './clean-env.mjs';
 import { migrateRule as migrate } from '../scripts/rule-lifecycle-lib.mjs';
-import { withFakeDate } from './fake-date.mjs';
 
 export const instant = Date.UTC(2026, 2, 14, 12);
 export function test(title, callback) {
@@ -15,7 +14,7 @@ export function test(title, callback) {
 }
 
 // These cases start a real quality or rollback process, which reads the machine's clock: the case must share it.
-export const childProcessTest = (title, callback) => nodeTest(title, (t) => withFakeDate(instant, () => callback(t)));
+export const childProcessTest = nodeTest;
 
 export function migrateRule(root, rule, spec, proof, options = {}) {
   return migrate(root, rule, spec, proof, { configDir: join(root, 'config'), ...options });

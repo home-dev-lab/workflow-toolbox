@@ -1,5 +1,4 @@
-import './memory-host.mjs';
-import { beforeEach, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import promises from 'node:fs/promises';
@@ -13,11 +12,6 @@ import { assertOwned, guardOwnedWrites } from './round-six-owned-paths.mjs';
 
 const SCAN_NOW = Date.parse('2026-01-02T03:04:05.000Z');
 const RECORD_AT = '2026-01-02T03:00:00.000Z';
-
-beforeEach((t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: SCAN_NOW });
-  t.mock.method(performance, 'now', () => 0);
-});
 
 async function fixture(t) {
   const root = await promises.mkdtemp(join(tmpdir(), 'scan-'));

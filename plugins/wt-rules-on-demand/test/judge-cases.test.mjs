@@ -1,4 +1,3 @@
-import './memory-host.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, stat, readdir, realpath } from 'node:fs/promises';
@@ -385,8 +384,21 @@ test('extract filters and parses empty, scalar, array and unterminated records',
   assert.deepEqual((await extractCases(options)).summary, { rawServed: 0 });
 });
 
-async function referenceModules() {
-  return { ...await judgeInternals('judge-extract.mjs'), ...await judgeInternals('judge-cases.mjs') };
+async function referenceModules(t) {
+  const { rm } = await import('node:fs/promises');
+  const { pathToFileURL } = await import('node:url');
+  const root = await mkdtemp(join(tmpdir(), 'judge-reference-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const scripts = new URL('../scripts/', import.meta.url);
+  for (const name of ['judge-extract.mjs', 'judge-cases.mjs']) {
+    const path = new URL(name, scripts);
+    const text = (await readFile(path, 'utf8')).replace(/from '(\.[^']+)'/g, (whole, relative) => {
+      const target = relative === './judge-extract.mjs' ? pathToFileURL(join(root, 'judge-extract.mjs')) : new URL(relative, scripts);
+      return `from '${target.href}'`;
+    });
+    await writeFile(join(root, name), text);
+  }
+  return { ...await import(pathToFileURL(join(root, 'judge-extract.mjs'))), ...await import(pathToFileURL(join(root, 'judge-cases.mjs'))) };
 }
 
 async function observedMain(t, main, argv, directory) {
