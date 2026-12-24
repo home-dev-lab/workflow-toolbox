@@ -5,15 +5,17 @@ import {
   realpathSync,
   rmSync,
   writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+  mkdtempSync, tmpdir,
+} from './helpers/lot11-memory-files.js'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, privateRuntime } from './helpers/private-fs-cli.js'
+import { memoryRuntime } from './helpers/private-fs-cli.js'
+import { lotFiles } from './helpers/lot11-memory-files.js'
 
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { declaredHookPaths } from '../../../../plugin/bin/lib/hook-manifest.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+const { declaredHookPaths } = moduleSandbox({ 'node:fs': lotFiles }, {}).load(new URL('../../../../plugin/bin/lib/hook-manifest.mjs', import.meta.url)) as { declaredHookPaths: (file: string) => HookPathEntry[] }
 
 type HookPathEntry = { event: string; rel: string }
 
@@ -70,7 +72,7 @@ function writeHookFile(pluginRoot: string, rel: string) {
 }
 
 function runHook(hookPath: string, payload: unknown, stateDir: string) {
-  return privateRuntime(stateDir, {
+  return memoryRuntime(lotFiles, stateDir, {
     HOME: join(stateDir, 'home'), WT_HOOK_DRIFT_DIR: stateDir,
   }, `${JSON.stringify(payload)}\n`, [hookPath]).execute(hookPath)
 }

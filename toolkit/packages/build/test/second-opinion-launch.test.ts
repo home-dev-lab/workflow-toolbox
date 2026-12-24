@@ -1,6 +1,5 @@
 // Unit: execute lifecycle decisions with a virtual clock/process table and case-owned files.
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, tmpdir } from './helpers/lot11-memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'

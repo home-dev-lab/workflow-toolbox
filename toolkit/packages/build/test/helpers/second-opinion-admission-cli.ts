@@ -1,6 +1,6 @@
-import * as fs from 'node:fs'
+import type * as NativeFs from 'node:fs'
+import { lotFiles as fs, tmpdir } from './lot11-memory-files.js'
 import { EventEmitter } from 'node:events'
-import { tmpdir } from 'node:os'
 import path, { join } from 'node:path'
 import { moduleSandbox } from './module-sandbox.js'
 
@@ -71,15 +71,15 @@ function formatError(error: unknown): string {
 
 export function windowsPublication(f: Fixture, failRetry = false, denialCode = 'EACCES', failRollback = false) {
   return {
-    chmodSync(file: fs.PathLike, mode: number) {
+    chmodSync(file: NativeFs.PathLike, mode: number) {
       if (failRollback && !(mode & 0o200)) throw new Error('rollback denied')
       fs.chmodSync(file, mode)
     },
-    writeFileSync(file: fs.PathOrFileDescriptor, text: string) {
+    writeFileSync(file: NativeFs.PathOrFileDescriptor, text: string) {
       if (file === f.out) throw Object.assign(new Error('read-only output'), { code: 'EPERM' })
       fs.writeFileSync(file, text)
     },
-    renameSync(from: fs.PathLike, to: fs.PathLike) {
+    renameSync(from: NativeFs.PathLike, to: NativeFs.PathLike) {
       if (to === f.out) {
         if (!(fs.statSync(to).mode & 0o200)) throw Object.assign(new Error('read-only rename'), { code: 'EPERM' })
         if (failRetry) throw Object.assign(new Error('retry denied'), { code: denialCode })

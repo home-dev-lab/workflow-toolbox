@@ -5,13 +5,13 @@ import { writeFileSync } from 'node:fs'
 // @ts-expect-error -- runtime .mjs helper intentionally has no declaration file.
 import { runNarrativePlugin } from '../../../test-support/in-process-plugin.mjs'
 
-export function runNarrativeHook(file: string, input: unknown, env: NodeJS.ProcessEnv) {
-  return runNarrativePlugin(file, { input: JSON.stringify(input), env, realFilesystem: true, fs,
+export function runNarrativeHook(file: string, input: unknown, env: NodeJS.ProcessEnv, files = fs) {
+  return runNarrativePlugin(file, { input: JSON.stringify(input), env, realFilesystem: true, fs: files,
     spawn: (_bin: string, argv: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) =>
-      narrativeChild(env.TEST_RULE_STUB_MODE ?? 'valid', env.TEST_RULE_STUB_RECORD!, argv, options) })
+      narrativeChild(env.TEST_RULE_STUB_MODE ?? 'valid', env.TEST_RULE_STUB_RECORD!, argv, options, files.writeFileSync) })
 }
 
-export function narrativeChild(mode: string, record: string, argv: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+export function narrativeChild(mode: string, record: string, argv: string[], options: { cwd: string; env: NodeJS.ProcessEnv }, write = writeFileSync) {
   if (mode === 'absent') throw Object.assign(new Error('absent'), { code: 'ENOENT' })
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), unref() {},
@@ -20,7 +20,7 @@ export function narrativeChild(mode: string, record: string, argv: string[], opt
     const env = Object.fromEntries(['CLAUDE_CODE_DISABLE_THINKING', 'WT_RULE_NARRATIVE_SPLIT_CHILD',
       'ATRIUM_IDENTITY', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT'].filter(key => options.env[key] !== undefined)
       .map(key => [key, options.env[key]]))
-    writeFileSync(record, JSON.stringify({ argv, stdin: input, cwd: options.cwd, env }))
+    write(record, JSON.stringify({ argv, stdin: input, cwd: options.cwd, env }))
     child.stdout.emit('data', proposalOutput(mode, input))
     child.stdout.emit('end')
     child.emit('exit', mode === 'exit' ? 1 : 0)

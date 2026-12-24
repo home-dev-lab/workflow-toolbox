@@ -6,14 +6,14 @@
 // sends (verified on Claude Code 2.1.215: a SUBAGENT's PreToolUse stdin carries
 // top-level agent_type + agent_id; a main-session call carries neither).
 
-import * as filesystem from 'node:fs'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { lotFiles as filesystem } from './helpers/lot11-memory-files.js'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync, tmpdir } from './helpers/lot11-memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, it, expect } from 'vitest'
 import { DELEGATION_EXPECTATIONS } from '@workflow-toolbox/debugger/external-delegation'
-import { mkdtempSync as allocatePrivateDirectory, privateRuntime } from './helpers/private-fs-cli.js'
+import { memoryRuntime } from './helpers/private-fs-cli.js'
+const allocatePrivateDirectory = mkdtempSync
 // @ts-expect-error shared ESM evaluator has no declarations
 import { runPlugin, runProgram } from '../../../test-support/in-process-plugin.mjs'
 import { pathModels, type PathModule } from './helpers/windows-path-model.js'
@@ -38,7 +38,7 @@ function spawnSync(binary: string, args: string[], options: {
   expect(args).toHaveLength(1)
   if (args[0] === ENVELOPE_INTERCEPT_HOOK)
     return runPlugin(args[0], { ...options, cwd: home, fs: filesystem, realFilesystem: true })
-  return privateRuntime(home, options.env, options.input, args).execute(args[0]!)
+  return memoryRuntime(filesystem, home, options.env, options.input, args).execute(args[0]!)
 }
 
 function evaluateModule(args: string[], options: { env: NodeJS.ProcessEnv; path?: PathModule | undefined }, home: string) {
