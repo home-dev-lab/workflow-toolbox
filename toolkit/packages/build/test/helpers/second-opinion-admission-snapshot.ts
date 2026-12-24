@@ -1,5 +1,12 @@
-import * as fs from 'node:fs'
-import * as promises from 'node:fs/promises'
+import { lotFiles as fs } from './lot-memory-files.js'
+const promises = Object.fromEntries(Object.entries(fs).filter(([name]) => name.endsWith('Sync')).map(([name, operation]) => [name.slice(0, -4), async (...args: unknown[]) => Reflect.apply(operation as (...args: unknown[]) => unknown, fs, args)]))
+promises.open = async (file: string, flags: string | number, mode?: number) => {
+  const fd = fs.openSync(file, flags, mode)
+  let position = 0
+  return { stat: async () => fs.fstatSync(fd), close: async () => fs.closeSync(fd),
+    read: async (buffer: Buffer) => { const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, position); position += bytesRead; return { bytesRead } },
+    write: async (buffer: Buffer, offset: number, length: number) => ({ bytesWritten: fs.writeSync(fd, buffer, offset, length) }) }
+}
 import path, { join } from 'node:path'
 import { moduleSandbox } from './module-sandbox.js'
 import { EventEmitter } from 'node:events'

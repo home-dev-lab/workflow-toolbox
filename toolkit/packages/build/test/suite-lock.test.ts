@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, tmpdir, lotFiles } from './helpers/lot-memory-files.js'
 import path, { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -25,7 +24,7 @@ function tempRoot(tag: string): string {
 }
 
 beforeEach(() => {
-  library = suiteLockPrivateHost(tempRoot('unit-host'))
+  library = suiteLockPrivateHost(tempRoot('unit-host'), { files: lotFiles })
   // Explicitly controlled timers for concurrent waiters; no wall-clock or process-table reads.
   vi.useFakeTimers({ now: library.clock.value, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   const stat = library.files.statSync

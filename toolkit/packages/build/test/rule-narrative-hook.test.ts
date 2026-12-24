@@ -1,6 +1,5 @@
 import { runNarrativeHook } from './rule-narrative-hook.fixture.js'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, tmpdir, lotFiles } from './helpers/lot-memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -31,7 +30,7 @@ function fixture(tag: string) {
 }
 
 function runHook(payload: unknown, env: NodeJS.ProcessEnv) {
-  const run = runNarrativeHook(HOOK, payload, env)
+  const run = runNarrativeHook(HOOK, payload, env, lotFiles)
   const stdout = run.stdout.trim()
   const output = stdout ? JSON.parse(stdout).hookSpecificOutput : {}
   if (stdout) expect(output.hookEventName).toBe('PreToolUse')

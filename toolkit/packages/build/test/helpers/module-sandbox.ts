@@ -37,7 +37,7 @@ function compile(absolute: string, readSource: (file: string) => string, names: 
 // Only source loading reads the checkout. Application reads go to the supplied fs.
 // One context serves every synchronous module of a sandbox: V8 precise coverage keeps each context alive until the
 // worker ends, and one context per module and per run filled the heap of a file that runs a hook hundreds of times.
-export function moduleSandbox(modules: Modules, globals: Record<string, unknown>, readSource = defaultSource) {
+export function moduleSandbox(modules: Modules, globals: Record<string, unknown>, readSource = defaultSource, resolveImport?: (parent: string, specifier: string) => string) {
   const cache = new Map<string, { exports: Record<string, unknown> }>()
   const shared = createContext({})
   let suppliedNames: string[] = []
@@ -50,7 +50,7 @@ export function moduleSandbox(modules: Modules, globals: Record<string, unknown>
     const localRequire = createRequire(absolute)
     const requireModule = (specifier: string): unknown => {
       if (specifier in modules) return modules[specifier]
-      if (specifier.startsWith('.')) return load(localRequire.resolve(specifier))
+      if (specifier.startsWith('.')) return load(resolveImport ? resolveImport(absolute, specifier) : localRequire.resolve(specifier))
       return localRequire(specifier)
     }
     const scope = { ...globals, require: requireModule, module, exports: module.exports,

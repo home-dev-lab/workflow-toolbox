@@ -4,16 +4,20 @@
 // against regression. Finding numbers reference the review's own ordering.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, tmpdir, lotFiles } from '../../build/test/helpers/lot-memory-files.js'
+import { moduleSandbox } from '../../build/test/helpers/module-sandbox.js'
+import * as paths from '../src/paths.js'
+import * as ids from '../src/ids.js'
+import * as validate from '../src/validate.js'
+import * as schemas from '../src/schemas.js'
 import { join } from 'node:path'
-import {
+const {
   writeMessage,
   claimSettlement,
   readSettlement,
   readSettlementFor,
   respondToQuestion,
-} from '../src/fs.js'
+} = moduleSandbox({ 'node:fs': lotFiles, './paths.js': paths, './ids.js': ids, './validate.js': validate, './schemas.js': schemas }, {}).load(new URL('../src/fs.ts', import.meta.url)) as typeof import('../src/fs.js')
 import { consumedPath, messagePath } from '../src/paths.js'
 import { decisionIdFor, mintQuestionId } from '../src/ids.js'
 import { DECISION_ID_PATTERN } from '../src/schemas.js'
