@@ -8,13 +8,11 @@
 // embedded scanner and the canonical signal fails here.
 
 import { afterEach, describe, it, expect } from 'vitest'
-import * as fs from 'node:fs'
-import { mkdirSync, realpathSync, readdirSync } from 'node:fs'
+import { isolatedMemoryFs } from '../../../test-support/isolated-memory-fs.js'
 import * as path from 'node:path'
 import * as crypto from 'node:crypto'
 import { runInNewContext } from 'node:vm'
 import { privateModule } from '../../../test-support/private-module.mjs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -33,6 +31,8 @@ import {
 } from '../src/provenance-gate.js'
 
 let instant = 1_800_000_000_000
+const fs = isolatedMemoryFs()
+const { mkdirSync, realpathSync, readdirSync, tmpdir } = fs
 const process = { env: {} }
 const Date = { now: () => instant }
 const directories: string[] = []
@@ -42,7 +42,7 @@ let pendingScanner: (() => void) | undefined
 let pendingWrite: (() => void) | undefined
 let pendingWriteAt = 0
 function mkdtempSync(prefix: string): string {
-  // The scanner and hook receive real fs; all fixture roots are owned here.
+  // The scanner and hook share the same memory filesystem and fixture roots.
   const dir = fs.mkdtempSync(prefix)
   directories.push(dir)
   return dir
@@ -106,9 +106,11 @@ function execFileSync(binary: string, args: string[], options: { env: NodeJS.Pro
     env: options.env, argv: ['node', GUARD_HOOK],
     stdout: { write: (text: string) => { output += text } },
     stderr: { write: (text: string) => { throw new Error(text) } },
-  }, () => instant, { 'node:fs': { ...fs, writeFileSync, readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => {
+  }, () => instant, { 'node:fs': { ...fs, writeFileSync,
+    realpathSync: (file: string) => file === GUARD_HOOK ? GUARD_HOOK : fs.realpathSync(file),
+    readFileSync: (file: string | number, encoding: BufferEncoding) => {
     if (file === 0) { expect(encoding).toBe('utf8'); return options.input }
-    return fs.readFileSync(file, encoding)
+    return fs.readFileSync(String(file), encoding)
   } } })
   return output
 }
