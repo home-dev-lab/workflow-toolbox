@@ -46,9 +46,14 @@ function run(f: ReturnType<typeof fixture>, file: string, args: string[] = []) {
   return spawnSync(process.execPath, [join(f.scripts, file), ...args], { env: f.env, cwd: f.project })
 }
 
-const realProcess = (args: string[], options: { env: NodeJS.ProcessEnv }) => spawnSync(process.execPath, args, {
-  ...options, env: { PATH: process.env.PATH, ...options.env }, timeout: 15_000,
-})
+// A private home by default: a lock that passes none must not let the child resolve the account's home.
+const realProcess = (args: string[], options: { env: NodeJS.ProcessEnv }) => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'wt-shim-home-'))); roots.push(home)
+  return spawnSync(process.execPath, args, {
+    ...options, timeout: 15_000,
+    env: { PATH: process.env.PATH, ...options.env, HOME: options.env.HOME ?? home, CLAUDE_CONFIG_DIR: options.env.CLAUDE_CONFIG_DIR ?? join(home, '.claude') },
+  })
+}
 
 describe('adopted script review regression locks, on a real interpreter', () => {
   for (const name of processLocks as string[]) {

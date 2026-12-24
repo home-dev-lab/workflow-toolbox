@@ -9,7 +9,7 @@ const KEPT_HOST_PATH_LINES: Record<string, readonly string[]> = {
     'const oldPath = process.env.PATH; const oldConfig = process.env.CLAUDE_CONFIG_DIR; const oldState = process.env.XDG_STATE_HOME; const oldNodeOptions = process.env.NODE_OPTIONS; const oldMinimum = process.env.WT_LANE_MIN_AVAILABLE_MIB; const oldModels = process.env.WT_LANE_MODELS',
     'process.env.PATH = oldPath',
   ],
-  'wt-lane-launcher.test.ts': [
+  'wt-lane-launcher.integration.test.ts': [
     "try { trustedSystemExecutable('ionice', process.env.PATH); return false } catch (error) {",
   ],
 }
@@ -30,8 +30,8 @@ describe('hermeticPath', () => {
 
   it.each([
     'lane-sandbox.integration.test.ts',
-    'wt-lane-launcher.test.ts',
-    'suite-lock.test.ts',
+    'wt-lane-launcher.integration.test.ts',
+    'suite-lock.integration.test.ts',
     'sdk-pilot-lifecycle-server.test.ts',
   ])('%s does not hand the host PATH to its lane spawns', (file) => {
     const source = readFileSync(join(TEST_DIR, file), 'utf8')

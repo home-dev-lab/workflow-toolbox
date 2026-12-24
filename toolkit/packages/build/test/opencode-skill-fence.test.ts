@@ -74,7 +74,8 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); probeModes.clear(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function stub(mode: 'honor' | 'ignore' | 'invisible-allow') {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'wt-skill-fence-')); roots.push(root)
+  // The probe receives the canonical path (macOS: /var is a link), so the fixture is keyed by it.
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'wt-skill-fence-'))); roots.push(root)
   const bin = path.join(root, 'opencode')
   const calls = path.join(root, 'calls')
   writeFileSync(bin, 'synthetic binary identity', { mode: 0o755 })

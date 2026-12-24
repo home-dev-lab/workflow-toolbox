@@ -45,7 +45,7 @@ test('adoption preserves serialized functions for either host separator', () => 
 })
 
 test('receipt readiness follows injected events for absent, empty, ready and aborted writers', async () => {
-  const file = new URL('./adopted-wt-lane-consent-parity.test.ts', import.meta.url)
+  const file = helper('adopted-lane-waits')
   for (const state of ['absent', 'empty', 'ready', 'aborted']) {
     const controller = new AbortController()
     let content = state === 'absent' || state === 'aborted' ? undefined : state === 'ready' ? 'ready' : ''

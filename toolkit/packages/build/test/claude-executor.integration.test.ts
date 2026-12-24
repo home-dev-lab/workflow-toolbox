@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, watch } from 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const roots: string[] = []
@@ -22,14 +22,15 @@ function realSdkFixture() {
 }
 
 function finalMarker(log: string) {
-  return new Promise<string>((resolve, reject) => {
+  return new Promise<string>((resolve) => {
     const watcher = watch(dirname(log), check)
-    const timer = setTimeout(() => { watcher.close(); reject(new Error('SDK log did not finish')) }, 150_000)
+    // The test timeout is the hang bound; the watcher is closed when the test ends either way.
+    onTestFinished(() => watcher.close())
     function check() {
       if (!existsSync(log)) return
       const last = readFileSync(log, 'utf8').trim().split(/\r?\n/).at(-1) ?? ''
       if (!/^EXIT=\d+$/.test(last)) return
-      clearTimeout(timer); watcher.close(); resolve(last)
+      watcher.close(); resolve(last)
     }
     check()
   })
