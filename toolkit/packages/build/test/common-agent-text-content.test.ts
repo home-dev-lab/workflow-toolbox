@@ -26,7 +26,9 @@ describe('one common text for every project', () => {
   it('the orchestrator passes the path to every pilot', () => {
     expect(TEXTS[1]![1]).toContain('Put `PROJECT_FACTS: <absolute path of that file>` in every pilot brief')
   })
+})
 
+describe('how an agent resumes, waits and is refused', () => {
   it.each(TEXTS)('%s follows a restart message and hands the paragraph on', (_name, text) => {
     expect(text).toContain('whoever started you sends you a message that begins with "The session was restarted". That message is part of this mission')
     expect(text).toContain('Put this paragraph, word for word, in the brief of every agent you start.')
@@ -49,7 +51,9 @@ describe('one common text for every project', () => {
     expect(text).toContain('NEVER A `Bash(...)` PATTERN IN `disallowedTools`')
     expect(text).not.toContain('NO `disallowedTools` HERE')
   })
+})
 
+describe('who waits, and when work counts as hung', () => {
   it.each(TEXTS)('%s calls a lane hung, never a silent pilot', (_name, text) => {
     expect(text).toContain('whose worktree and gate log have both stood still for 30 minutes is hung')
     expect(text).toContain('A lane still queued, or inside its declared wait, is not hung.')
@@ -76,7 +80,9 @@ describe('one common text for every project', () => {
   ] as const)('%s gives every round its own report name', (_name, text) => {
     expect(text).toContain('`<cardId>-r2-report.md`')
   })
+})
 
+describe('what the spawn brief and the intake carry', () => {
   it('a pilot reads the project facts before its first tracker call', () => {
     const text = TEXTS[0]![1]
     const at = (part: string): number => {

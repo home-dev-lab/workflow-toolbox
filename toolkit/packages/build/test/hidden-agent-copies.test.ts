@@ -41,7 +41,7 @@ function writeAgent(dir: string, name: string, version: string | null, body = 't
 
 const agents = (base: string): string => join(base, '.claude', 'agents')
 
-describe('hiddenAgentCopies', () => {
+describe('which hidden copies are named', () => {
   it('names both files and both versions when the repository root holds an older copy', () => {
     const { repo, scope } = fixture()
     const used = writeAgent(agents(repo), 'pilot.md', '0.181.0')
@@ -65,7 +65,9 @@ describe('hiddenAgentCopies', () => {
     }
     expect(hiddenAgentCopies(scope)).toHaveLength(4)
   })
+})
 
+describe('which folders are read', () => {
   it('stops at the repository root', () => {
     const { root, scope } = fixture()
     writeAgent(agents(root), 'pilot.md', '0.181.0')
@@ -92,7 +94,9 @@ describe('hiddenAgentCopies', () => {
     symlinkSync(scope.cwd, join(root, 'short'))
     expect(hiddenAgentCopies({ ...scope, cwd: join(root, 'short') })).toEqual([expect.stringContaining(used)])
   })
+})
 
+describe('when nothing is hidden', () => {
   it('says nothing without a profile copy, without a project copy, for equal text, and for a link to it', () => {
     const { repo, scope } = fixture()
     writeAgent(agents(repo), 'pilot.md', '0.181.0')
