@@ -1,14 +1,15 @@
 import { moduleSandbox } from './helpers/module-sandbox.js'
-import * as fs from 'node:fs'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { unitHost, runEntry as executeEntry } from './helpers/unit-host.mjs'
+import { fixtureFs as fs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
+const { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = fs
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error the dependency-free production parser is JavaScript
 import { settingsHookScripts } from '../../../../plugin/bin/lib/settings-hook-command.mjs'
 // @ts-expect-error the dependency-free production classifier is JavaScript
-import { pluginRootState } from '../../../../plugin/bin/lib/plugin-root-state.mjs'
+import type { pluginRootState as PluginRootState } from '../../../../plugin/bin/lib/plugin-root-state.mjs'
+const { pluginRootState } = moduleSandbox({ 'node:fs': fs }, { process: { env: {}, platform: 'linux' } }).load(new URL('../../../../plugin/bin/lib/plugin-root-state.mjs', import.meta.url)) as { pluginRootState: typeof PluginRootState }
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_ROOT = join(REPO_ROOT, 'plugin')
@@ -86,22 +87,18 @@ function run(configDir: string, pluginRoot: string | undefined, root: string, pl
 }
 
 function runEntry(hook: string, root: string, options: Record<string, unknown>) {
-  let stdout = '', stderr = ''
-  const exit = (status: number) => { expect(status).toBe(0); throw exit }
-  const spawnSync = (command: string, args: string[], settings: unknown) => {
+  const host = unitHost({ nativeFs: fs, env: options.env })
+  host.process.execPath = '/fixture/node'
+  host.process.cwd = () => root
+  host.spawn = (command: string, args: string[], settings: unknown) => {
     expect(command).toBe('/fixture/node')
     expect(args).toEqual([join(hook, '../wt-spawn-registry-scan.mjs'), '--session', 'session-double', '--quiet-min', '20'])
     expect(settings).toEqual({ encoding: 'utf8', timeout: 10_000 })
     return { status: 2, stdout: '', stderr: '' }
   }
-  try {
-    moduleSandbox({ 'node:fs': { ...fs,
-      readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => file === 0 ? options.input : fs.readFileSync(file, encoding) },
-    'node:os': { homedir: () => root }, 'node:child_process': { spawnSync } }, {
-    process: { env: options.env, argv: ['/fixture/node', hook], execPath: '/fixture/node', cwd: () => root,
-      stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } }, exit } }).load(hook)
-  } catch (error) { if (error !== exit) throw error }
-  return { status: 0, stdout, stderr }
+  const result = executeEntry(host, hook, options.input)
+  expect(result.status).toBe(0)
+  return result
 }
 
 describe('SessionStart plugin-root state', () => {

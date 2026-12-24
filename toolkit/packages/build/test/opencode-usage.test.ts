@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import * as fs from 'node:fs'
+import { fixtureFs as fs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } = fs
 import * as path from 'node:path'
 import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { unitHost } from './helpers/unit-host.mjs'
 
 const fake = { sandbox: {} as Record<string, unknown> }
+const process = { platform: 'linux' }
 let host: ReturnType<typeof unitHost>
 // @ts-expect-error Standalone plugin helpers have no declaration surface.
 let launcher: typeof import('../../../../plugin/bin/lib/opencode-skill-fence.mjs')
@@ -22,7 +22,7 @@ beforeEach(() => {
   host = unitHost({ nativeFs: fs, clock: { value: 1_700_000_000_000 }, env: {} })
   host.path = path
   const cache = (file: string, exports: object) => host.cache.set(fileURLToPath(new URL(`../../../../plugin/bin/${file}`, import.meta.url)), { exports })
-  cache('lib/node:process', { platform: globalThis.process.platform })
+   cache('lib/node:process', { platform: 'linux' })
   cache('lib/host/lane-sandbox.mjs', { resolveLaneSandbox: () => fake.sandbox, announceUnsandboxedLane() {}, announceDroppedBinds() {} })
   launcher = host.load(new URL('../../../../plugin/bin/lib/opencode-skill-fence.mjs', import.meta.url).href)
   store = host.load(new URL('../../../../plugin/bin/lib/host/opencode-session-store.mjs', import.meta.url).href)

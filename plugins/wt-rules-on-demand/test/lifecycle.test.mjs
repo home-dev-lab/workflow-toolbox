@@ -1,4 +1,4 @@
-import './memory-host.mjs';
+import './memory-preload.mjs';
 import { test, childProcessTest, migrateRule, rollback as runRollback, rules } from './lifecycle.test-helpers.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, cp, symlink, readlink, stat, utimes, realpath } from 'node:fs/promises';

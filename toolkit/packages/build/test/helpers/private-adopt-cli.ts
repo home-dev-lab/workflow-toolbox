@@ -118,6 +118,8 @@ export function privateModuleCli(command: string, args: string[], options: Optio
   const stopped = new Error('fixture exit')
   const child = childProcess(command, entry, args, env, cwd, result, stopped)
   child.platform = options.platform ?? child.platform
+  const fixtureFs = options.modules?.['node:fs'] as { realpathSync?: (file: string) => string } | undefined
+  if (fixtureFs?.realpathSync) child.cwd = () => fixtureFs.realpathSync!(cwd)
   const { now } = options
   const realm = createContext({ process: child, Buffer, URL, Error, TextEncoder, TextDecoder, Date: now ? class extends Clock { static override now() { return now() } } : Clock, __exit: stopped,
     console: { log: (text: string) => child.stdout.write(text + '\n') },

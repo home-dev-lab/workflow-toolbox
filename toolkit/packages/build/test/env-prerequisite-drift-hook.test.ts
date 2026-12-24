@@ -18,6 +18,14 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
 import { inProcessCli } from './helpers/in-process-cli.mjs'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { vi } from 'vitest'
+
+vi.mock('node:fs', async () => {
+  const native = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
+  return lotFilesystem(native)
+})
+vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp' }))
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-env-prerequisite-drift-hook.mjs')

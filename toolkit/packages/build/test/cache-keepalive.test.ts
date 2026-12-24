@@ -8,6 +8,21 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { vi } from 'vitest'
+
+vi.mock('node:fs', async () => {
+  const native = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
+  return lotFilesystem(native)
+})
+vi.mock('node:os', () => ({ tmpdir: () => '/fixture/tmp' }))
+vi.mock('../../../../plugin/bin/lib/host/cache-keepalive-settings.mjs', async () => {
+  const { moduleSandbox } = await import('./helpers/module-sandbox.js')
+  const fs = await import('node:fs')
+  return moduleSandbox({ 'node:fs/promises': {
+    readFile: fs.readFileSync, lstat: fs.lstatSync,
+  } }, {}).load(new URL('../../../../plugin/bin/lib/host/cache-keepalive-settings.mjs', import.meta.url))
+})
 
 // The local spawnSync executes a VM, with real fs restricted to owned roots and committed inputs.
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))

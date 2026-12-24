@@ -2,14 +2,15 @@
 // (J2), readers read the store before listing archives (J3), unreadable archives are skipped and named (J4), archive
 // parts respect the host file limit (J5), a failing archive cannot feed health flushes without end (J6), and archive
 // names and segment ids stay distinct between module instances under one pid (J7).
+import './memory-host.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostStore, hookFixture, atLimitStore, settleHostOps, realFs, HOST_FILE_LIMIT, HOST_STORE_LIMIT, sandboxRoot } from './store-host-fake.mjs';
-import { readerTotals, readerEnv } from './store-budget-readers.mjs';
-import { runScript } from './in-process-cli.mjs';
+import { hostStore, hookFixture, atLimitStore, settleHostOps, realFs, HOST_FILE_LIMIT, HOST_STORE_LIMIT, sandboxRoot } from './memory-store-host.mjs';
+import { readerTotals, readerEnv } from './memory-store-readers.mjs';
+import { runScript } from './memory-cli.mjs';
 import { fakeDateForTests } from './fake-date.mjs';
 import { STORE_BUDGETS, STORE_ARCHIVE, ARCHIVE_PART_BYTES, archiveTexts, jsonLength } from '../hooks/store-budget.js';
 import { sumSessions, sumServed, mergeSessions, archivedSegments } from '../scripts/delivery-join.mjs';

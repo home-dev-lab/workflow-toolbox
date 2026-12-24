@@ -1,4 +1,4 @@
-import './memory-host.mjs';
+import './memory-preload.mjs';
 import { spawnSync } from './sync-script.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';

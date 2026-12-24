@@ -1,14 +1,15 @@
 // Round-4 locks. K1: the pieces of one split context are reassembled into the one context, never joined as copies of
 // each other. K2: every new trigger-error row carries an event id, so identical errors stay distinct events when copies
 // of their segment are joined. K4: a property over random split boundaries and orders, and the eid stamp at write time.
+import './memory-host.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { hostStore, hookFixture, exhaustedBudgetClock, sandboxRoot } from './store-host-fake.mjs';
-import { readerTotals } from './store-budget-readers.mjs';
+import { hostStore, hookFixture, exhaustedBudgetClock, sandboxRoot } from './memory-store-host.mjs';
+import { readerTotals } from './memory-store-readers.mjs';
 import { fakeDateForTests } from './fake-date.mjs';
-import { settleHostOps } from './store-host-fake.mjs';
+import { settleHostOps } from './memory-store-host.mjs';
 fakeDateForTests(settleHostOps);
 import { STORE_ARCHIVE, archiveTexts, splitUnit } from '../hooks/store-budget.js';
 import { archivedSegments, sumSessions } from '../scripts/delivery-join.mjs';

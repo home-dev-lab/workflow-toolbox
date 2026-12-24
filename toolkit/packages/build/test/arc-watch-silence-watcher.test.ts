@@ -1,8 +1,8 @@
 // What reaches the main session when agents fall silent, poll after poll and across restarts of the watch.
-import * as fs from 'node:fs'
+import { fs } from './helpers/arc-watch-memory-program.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { about, agent, agentFile, at, CHILD, childOf, childStuck, endTurn, PILOT, SESSION, sleepingPair, told, useWatchFolder,
-  wakePilotAt, watch, write } from './helpers/arc-watch-program.js'
+  wakePilotAt, watch, write } from './helpers/arc-watch-memory-program.js'
 
 useWatchFolder(beforeEach, afterEach)
 

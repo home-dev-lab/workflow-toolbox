@@ -1,4 +1,4 @@
-import './memory-host.mjs';
+import './memory-preload.mjs';
 import { beforeEach, test } from 'node:test';
 import { onboard, followed as runFollowed, engine, concurrencyCase } from './onboard-project.test-helpers.mjs';
 import assert from 'node:assert/strict';
