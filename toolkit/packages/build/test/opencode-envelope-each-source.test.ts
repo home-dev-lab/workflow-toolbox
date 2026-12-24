@@ -1,10 +1,11 @@
 import { spawnSync, process, Date, realFilesPath } from './helpers/envelope-private-host.mjs'
 import { pathModels } from './helpers/windows-path-model.js'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { basename, delimiter, dirname, join } from 'node:path'
+import { tmpdir } from './helpers/lot-two-memory.js'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('node:fs', async () => (await import('./helpers/lot-two-memory.js')).files)
 // @ts-expect-error -- runtime .mjs helper intentionally has no declaration file.
 import { applyItemTemplate, generateEachTasks, parseEachSource } from '../../../../plugin/bin/lib/opencode-envelope-tasks.mjs'
 
@@ -34,6 +35,12 @@ function makeRoot() {
   mkdirSync(join(root, 'config'))
   return root
 }
+
+it('allocates fixture state on the deterministic memory volume', () => {
+  const root = makeRoot()
+  expect(dirname(root)).toBe(resolve('/scratch'))
+  expect(basename(root)).toMatch(/^wt-opencode-envelope-each-\d+$/)
+})
 
 // The CLI runs over real files: its paths keep the host's spelling (Windows CI received `/Users/RUNNER~1/…` for
 // `C:\Users\RUNNER~1\…` when the fixture host resolved them on the virtual volume).

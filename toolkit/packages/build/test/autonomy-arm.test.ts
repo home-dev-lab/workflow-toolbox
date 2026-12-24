@@ -42,12 +42,12 @@ function scaffold() {
     // targets `projectDir` explicitly rather than relying on `process.cwd()`, so the test does not
     // depend on where the test runner happens to be invoked from.
     mandatePath: join(stateHome, 'wt-queue-gate', `engine-${projectSlug(projectDir)}.json`),
-    env: { ...process.env, XDG_STATE_HOME: stateHome, CLAUDE_CODE_SESSION_ID: sessionId },
+    env: { ...sandboxEnv, XDG_STATE_HOME: stateHome, CLAUDE_CODE_SESSION_ID: sessionId },
     args: ['--project', projectDir],
   }
 }
 
-function run(script: string, env: NodeJS.ProcessEnv, args: string[] = []) {
+function run(script: string, env: Record<string, unknown>, args: string[] = []) {
   const res = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, timeout: 10_000 })
   return { status: res.status, stdout: res.stdout.trim() }
 }

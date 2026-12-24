@@ -1,12 +1,15 @@
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { isolatedMemoryFs } from '../../../test-support/isolated-memory-fs.js'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findJournalByTaskId, listRuns, resolveConfigDir, resolveDir } from '../src/source.js'
 
-vi.mock('node:os', async (original) => ({
-  ...await original<typeof import('node:os')>(), homedir: () => tmp,
-}))
+vi.mock('node:fs', async () => {
+  const { isolatedMemoryFs } = await import('../../../test-support/isolated-memory-fs.js')
+  return isolatedMemoryFs()
+})
+const { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, tmpdir } = isolatedMemoryFs()
+
+vi.mock('node:os', () => ({ homedir: () => tmp }))
 
 vi.mock('node:path', async (original) => {
   const path = await original<typeof import('node:path')>()

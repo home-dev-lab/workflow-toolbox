@@ -2,11 +2,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 // @ts-expect-error test-only isolated module adapter
 import { fixedDate, importPlugin as loadPlugin, runPlugin } from '../../../test-support/in-process-plugin.mjs'
 import { files as preloadSources } from '../../../test-support/virtual-file-operations.mjs'
-import * as nativeFs from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { files as nativeFs } from '../../../test-support/virtual-file-operations.mjs'
+import { join, resolve, sep } from 'node:path'
 const fs = { ...nativeFs }
-const { appendFileSync, chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } = fs
+fs.mkdirSync(fileURLToPath(new URL('../../../../plugin/.claude-plugin', import.meta.url)), { recursive: true })
+fs.writeFileSync(fileURLToPath(new URL('../../../../plugin/.claude-plugin/plugin.json', import.meta.url)), '{"name":"workflow-toolbox"}')
+const tmpdir = () => '/virtual/tmp'
+const { appendFileSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } = fs
 import { readFileSync as readRepositoryFile } from 'node:fs'
 const Date = fixedDate()
 const process = { env: { PATH: '' }, execPath: '/virtual/node', platform: 'linux', getuid: () => 1000 }
@@ -27,6 +29,10 @@ function liveFiles(): typeof nativeFs {
     typeof value === 'function' ? (...args: unknown[]) => Reflect.apply(Reflect.get(fs, key), fs, args) : value])) as unknown as typeof nativeFs
 }
 
+// The only programs a case may start, spelled the way the host spells a path.
+const ENTRIES = ['wt-arc-watch.mjs', 'wt-delegate-wake-scan.mjs']
+  .map(name => fileURLToPath(new URL(`../../../../plugin/bin/${name}`, import.meta.url)))
+
 type CommandResult = { stdout: string; stderr: string; status: number; error?: Error }
 function runCommand(command: string, args: string[] | Record<string, unknown>, options: Record<string, unknown> = {}): CommandResult {
   if (!Array.isArray(args)) return runAcknowledgement(command, args)
@@ -35,7 +41,7 @@ function runCommand(command: string, args: string[] | Record<string, unknown>, o
   registerPreload(preload)
   registerPreload((options.env as Record<string, string> | undefined)?.NODE_OPTIONS?.slice('--require '.length))
   const entry = args[preload ? 2 : 0]!
-  expect(entry).toMatch(/\/plugin\/bin\/wt-(arc-watch|delegate-wake-scan)\.mjs$/)
+  expect(ENTRIES).toContain(entry)
   return runPlugin(entry, { ...options, args: args.slice(preload ? 3 : 1), preload, fs: liveFiles(),
     realFilesystem: true, cwd: temp, env: { HOME: temp, XDG_STATE_HOME: temp, ...options.env as object } })
 }
@@ -47,7 +53,7 @@ function runAcknowledgement(command: string, options: Record<string, unknown>): 
   return runCommand('/virtual/node', words, options)
 }
 
-// The loader's source registry holds code only; every application fs operation uses nativeFs.
+// Preloads and application state share the deterministic virtual volume.
 function registerPreload(source: string | undefined) {
   if (!source) return
   preloadSources.mkdirSync(join(source, '..'), { recursive: true })
@@ -451,8 +457,25 @@ it('route b: a result holding one WAKE and one FORWARD announces exactly the WAK
   expect(announced).toHaveLength(1)
   expect(announced[0].kind).toBe('WAKE')
   expect(announced[0].line).toContain(`SendMessage to "${owner}"`)
-  const watcher = readFileSync(new URL('../../../../plugin/bin/wt-arc-watch.mjs', import.meta.url), 'utf8')
-  expect(watcher).toContain('candidates = announceable(result.lines)')
+})
+
+function plantForwardCandidate(mainFile: string) {
+  const { agents, meta } = forwardScenario()
+  appendFileSync(mainFile, `${JSON.stringify(inbound(0, notice(child)))}\n`)
+  const subs = join(mainFile.slice(0, -'.jsonl'.length), 'subagents')
+  for (const id of [parent, child] as const) {
+    writeFileSync(join(subs, `agent-${id}.jsonl`), agents[id].map((r) => JSON.stringify(r)).join('\n') + '\n')
+    writeFileSync(join(subs, `agent-${id}.meta.json`), JSON.stringify(meta[id]))
+  }
+}
+
+it('route b: the watcher announces the WAKE and stays silent on the FORWARD candidate', () => {
+  const f = watcherFixture()
+  plantForwardCandidate(f.mainFile)
+  const lines = f.run().flat()
+  expect(lines.filter((line) => line.startsWith('WAKE:'))).toHaveLength(1)
+  expect(lines.filter((line) => line.startsWith('FORWARD'))).toEqual([])
+  expect(lines.filter((line) => line.includes(`SendMessage to "${parent}"`))).toEqual([])
 })
 
 it('route b: the one-shot scanner prefixes FORWARD candidates as unverified, keeps WAKE plain, and its help says why', () => {
@@ -653,18 +676,30 @@ it('fix5 #4 watcher serves WAKE before 20 diagnostics and drains pending diagnos
   expect(new Set(diagnostics).size).toBe(20)
 })
 
-it('fix5 #5 watcher uses empty eligibility for a valid fully-throttled state in an unwritable directory', (context) => {
-  if (process.getuid?.() === 0) context.skip('chmod cannot make a directory unwritable for root')
-  if (process.platform === 'win32') context.skip('POSIX chmod directory permissions unavailable on Windows')
+// The refusal is injected at the filesystem seam: a real chmod depends on the host's platform and user.
+function refuseNewEntriesUnder(directory: string) {
+  const refuse = (target: unknown) => {
+    if (String(target).startsWith(`${directory}${sep}`)) throw Object.assign(new Error('EACCES: injected refusal'), { code: 'EACCES' })
+  }
+  const { writeFileSync: write, mkdirSync: makeDirectory, renameSync: rename } = nativeFs
+  const spies = [
+    vi.spyOn(fs, 'writeFileSync').mockImplementation((...args) => { refuse(args[0]); return write(...args) }),
+    vi.spyOn(fs, 'mkdirSync').mockImplementation(((...args: Parameters<typeof makeDirectory>) => { refuse(args[0]); return makeDirectory(...args) }) as typeof makeDirectory),
+    vi.spyOn(fs, 'renameSync').mockImplementation((...args) => { refuse(args[1]); return rename(...args) }),
+  ]
+  return () => { for (const spy of spies) spy.mockRestore() }
+}
+
+it('fix5 #5 watcher uses empty eligibility for a valid fully-throttled state in an unwritable directory', () => {
   const f = watcherFixture()
   const candidate = detectRelays(forwardScenario()).lines.find((entry: { kind: string }) => entry.kind === 'WAKE')
   writeFileSync(f.stateFile, JSON.stringify({ [candidate.key]: { lastEmittedAt: start + 100000, count: 1 } }))
-  chmodSync(f.stateDir, 0o500)
+  const restore = refuseNewEntriesUnder(f.stateDir)
   try {
     const polls = f.run()
     expect((polls[0] ?? []).filter((line) => line.startsWith('WAKE:'))).toHaveLength(1)
     expect(polls.flat().filter((line) => line.startsWith('ARC WATCH DEGRADED: throttle state'))).toEqual(['ARC WATCH DEGRADED: throttle state unwritable'])
-  } finally { chmodSync(f.stateDir, 0o700) }
+  } finally { restore() }
 })
 
 it('fix5 #4 watcher retains an unprinted transient throttle diagnostic after the state is repaired', () => {

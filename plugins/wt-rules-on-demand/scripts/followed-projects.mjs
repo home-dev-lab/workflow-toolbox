@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configDirectory } from '../paths.js';
+import { scriptHost } from './script-host.mjs';
+
+const host = scriptHost(import.meta.url);
 
 const fileOf = (configDir) => join(configDir, 'rules-on-demand', 'followed-projects.json');
 
@@ -77,18 +80,18 @@ export async function removeFollowed(configDir, root) {
   });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (host.argv()[1] && resolve(host.argv()[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [action, ...args] = process.argv.slice(2);
+    const [action, ...args] = host.argv().slice(2);
     const options = {};
     for (let i = 0; i < args.length; i += 2) {
       if (!['--config-dir', '--project'].includes(args[i]) || !args[i + 1]) throw new Error('usage: followed-projects.mjs list|add|remove [--config-dir <dir>] [--project <dir>]');
       options[args[i]] = args[i + 1];
     }
-    const configDir = resolve(options['--config-dir'] || configDirectory(process.env));
+    const configDir = resolve(options['--config-dir'] || configDirectory(host.env()));
     if (!['list', 'add', 'remove'].includes(action) || (action !== 'list' && !options['--project'])) throw new Error('usage: followed-projects.mjs list|add|remove [--config-dir <dir>] [--project <dir>]');
     const change = action === 'add' ? addFollowed : removeFollowed;
     const rows = action === 'list' ? await readFollowed(configDir) : await change(configDir, options['--project']);
-    console.log(JSON.stringify(rows, null, 2));
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
+    host.log(JSON.stringify(rows, null, 2));
+  } catch (error) { host.error(error.message); host.setExitCode(1); }
 }

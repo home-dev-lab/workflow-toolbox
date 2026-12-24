@@ -1,15 +1,15 @@
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
-import * as fs from 'node:fs'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync as readSource } from 'node:fs'
+import { memoryHost } from './helpers/lot03-memory-host.js'
 import path, { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createContext, runInContext } from 'node:vm'
 import ts from 'typescript'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 
-// Owned filesystem fixtures are real; process, HOME, procfs and clock are isolated below.
+const { files: fs, tmpdir } = memoryHost()
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } = fs
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const WATCH = join(REPO_ROOT, 'plugin/bin/wt-autonomy-watch.mjs')
 const MONITORS_JSON = join(REPO_ROOT, 'plugin/monitors/monitors.json')
@@ -51,7 +51,7 @@ async function launchLane(args0: string, cwd: string, holdStartup = false): Prom
   return pid
 }
 
-const watchSource = ts.transpileModule(readFileSync(WATCH, 'utf8').replace(/^#![^\n]*\n/, ''), {
+const watchSource = ts.transpileModule(readSource(WATCH, 'utf8').replace(/^#![^\n]*\n/, ''), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 
@@ -851,7 +851,7 @@ describe('wt-autonomy-watch says whether it can actually fire', () => {
 
 describe('monitors.json registers autonomy-watch', () => {
   it('lists autonomy-watch pointing at wt-autonomy-watch.mjs and armed unconditionally', () => {
-    const monitors = JSON.parse(readFileSync(MONITORS_JSON, 'utf8')) as Array<{ name: string; command: string; when: string }>
+    const monitors = JSON.parse(readSource(MONITORS_JSON, 'utf8')) as Array<{ name: string; command: string; when: string }>
     const entry = monitors.find((monitor) => monitor.name === 'autonomy-watch')
     expect(entry).toBeTruthy()
     expect(entry?.command).toContain('wt-autonomy-watch.mjs')

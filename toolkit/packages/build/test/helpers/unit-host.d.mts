@@ -19,3 +19,4 @@ export interface UnitHost {
 }
 export function unitHost(options?: { fs?: unknown; nativeFs?: typeof import('node:fs'); env?: NodeJS.ProcessEnv; clock?: { value: number } }): UnitHost
 export function replaceSource(file: string, source: string): void
+export function runEntry(host: UnitHost, file: string, input?: string, argv?: string[]): { status: number; stdout: string; stderr: string }

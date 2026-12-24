@@ -1,10 +1,10 @@
 // A silence kept back is a debt to the main session. These cases try to make the watch forget one:
 // bookkeeping writes, another agent's stop, a service outage, a deleted transcript, a restart.
-import * as fs from 'node:fs'
+import { fs } from './helpers/arc-watch-memory-program.js'
 import * as nodePath from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { about, agent, agentFile, at, calls, CHILD, childOf, childStuck, declare, ended, endTurn, inFolder, launch, message, PILOT, pilotAsleep,
-  type Rec, SESSION, sleepingPair, told, useWatchFolder, wakePilotAt, watch, write } from './helpers/arc-watch-program.js'
+  type Rec, SESSION, sleepingPair, told, useWatchFolder, wakePilotAt, watch, write } from './helpers/arc-watch-memory-program.js'
 
 useWatchFolder(beforeEach, afterEach)
 

@@ -38,7 +38,8 @@ export const resolveBoardPointer = pointers.resolveBoardPointer
 export { tmpdir }
 export const { existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } = files
 export function mkdtempSync(prefix: string) {
-  fixtureRoot = files.mkdtempSync(prefix)
+  // Production canonicalises the tree; macOS spells its temp directory through a link (/var -> /private/var).
+  fixtureRoot = files.realpathSync.native(files.mkdtempSync(prefix))
   return fixtureRoot
 }
 export function chmodSync(file: string, mode: number) {
@@ -107,7 +108,8 @@ export function removalGit(project: string) {
     expect(args).toHaveLength(6)
     sameFixturePath(options.cwd, project)
     expect(options.stdio).toBe('inherit')
-    files.rmSync(fixtureKey(root), { recursive: true, force: true })
+    // A host spelling keeps its drive; only a foreign spelling needs the one-volume key.
+    files.rmSync(path.isAbsolute(root) ? root : fixtureKey(root), { recursive: true, force: true })
     return ''
   }
 }

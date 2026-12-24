@@ -9,6 +9,10 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 - `wt-rules-on-demand`: sub-agents that start together share one reading of the rule files instead of each reading all of them, and version-control folders inside a rules folder are no longer searched. An edited rule still reaches the next sub-agent, unless the edit keeps both the size and the time of the file: `touch` it then.
 - `wt-rules-on-demand`: a tool call no longer runs without its rules because it waited for another call. All such waits of one call now share one limit of 6 seconds, below the time the host gives a hook, and the call then goes on alone. A rule sent with a call that was interrupted no longer counts as served: the next matching call gets it.
+- The second-opinion command no longer refuses `--out and --request name the same file` for two
+  different files. It compared file ids as ordinary numbers, and a Windows file id is 64 bits, so two
+  ids could round to the same value. Ids are now compared in full, and an id of 0, which some Windows
+  file systems report, no longer counts as a match.
 - The model-fallback hook no longer rereads the whole session transcript at every agent stop. The
   stored progress of a long session outgrew its size limit and was dropped each time, so a session
   of several gigabytes cost minutes of processor time per stop and the hook was cut off before it

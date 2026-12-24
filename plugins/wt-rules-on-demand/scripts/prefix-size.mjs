@@ -5,6 +5,9 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node
 import { fileURLToPath } from 'node:url';
 import { ancestorsOf, projectRuleRoots, sameDirectory } from '../paths.js';
 import { linkedWorktree } from './worktree-node.mjs';
+import { scriptHost } from './script-host.mjs';
+
+const host = scriptHost(import.meta.url);
 
 const missing = (error) => ['ENOENT', 'ENOTDIR'].includes(error.code);
 const inside = (path, root) => sameDirectory(path, root) || (!relative(root, path).startsWith('..' + sep) && relative(root, path) !== '..' && !isAbsolute(relative(root, path)));
@@ -250,14 +253,14 @@ export async function measureStaticPrefix({ configDirs = [process.env.CLAUDE_CON
   return { status: checks[0]?.status ?? 'ok', limit, warnAt: limit * 0.9, contextTokens: options.contextTokens ?? 1000000, checks, unresolved };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (host.argv()[1] && resolve(host.argv()[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const options = { configDirs: [], roots: [] };
+    const options = { ...host.prefixOptions?.(), configDirs: [], roots: [] };
     let json = false;
-    for (let i = 2; i < process.argv.length; i++) {
-      const flag = process.argv[i];
+    for (let i = 2; i < host.argv().length; i++) {
+      const flag = host.argv()[i];
       if (flag === '--json') { json = true; continue; }
-      const value = process.argv[++i];
+      const value = host.argv()[++i];
       if (flag === '--config-dir') options.configDirs.push(resolve(value));
       else if (flag === '--project') options.roots.push(resolve(value));
       else if (flag === '--home') options.home = resolve(value);
@@ -268,17 +271,17 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       else if (flag === '--days') options.days = Number(value);
       else throw new Error(`unknown option: ${flag}`);
     }
-    if (!options.configDirs.length) options.configDirs = [resolve(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'))];
-    const report = await measureStaticPrefix(options);
-    if (json) console.log(JSON.stringify(report));
+    if (!options.configDirs.length) options.configDirs = [resolve(host.env().CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'))];
+    const report = await measureStaticPrefix({ now: host.now().getTime(), ...options });
+    if (json) host.log(JSON.stringify(report));
     else {
       for (const check of report.checks) {
         const loaded = check.loadedChars > check.totalChars ? ` (${check.loadedChars} chars loaded, files over the per-file limit included)` : '';
         const largest = check.largest.map((item) => `${item.path} (${item.chars})`).join(', ');
-        console.log(`${check.status}: ${check.totalChars} chars in ${check.fileCount} files${loaded}, limit ${check.totalLimit} — ${check.configDir} at ${check.root}; largest: ${largest}`);
+        host.log(`${check.status}: ${check.totalChars} chars in ${check.fileCount} files${loaded}, limit ${check.totalLimit} — ${check.configDir} at ${check.root}; largest: ${largest}`);
       }
-      for (const file of report.unresolved) console.log(`unresolved: ${file}`);
+      for (const file of report.unresolved) host.log(`unresolved: ${file}`);
     }
-    process.exitCode = { ok: 0, warn: 2, unknown: 3, over: 4 }[report.status];
-  } catch (error) { console.error(`prefix-size: ${error.message}`); process.exitCode = 3; }
+    host.setExitCode({ ok: 0, warn: 2, unknown: 3, over: 4 }[report.status]);
+  } catch (error) { host.error(`prefix-size: ${error.message}`); host.setExitCode(3); }
 }

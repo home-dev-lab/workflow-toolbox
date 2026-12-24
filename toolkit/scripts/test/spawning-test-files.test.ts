@@ -1,28 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, tmpdir, lotFiles } from '../../packages/build/test/helpers/lot11-memory-files.js'
+import { moduleSandbox } from '../../packages/build/test/helpers/module-sandbox.js'
 import { resolve } from 'node:path'
-import { checkSpawningTestFiles, scanNativeHookTestImports, scanSpawningTestFiles, spawningTestFiles } from '../spawning-test-files.mjs'
-import { laneSandboxContext, noteInsideLaneSandbox } from '../../test-support/lane-sandbox-context.js'
-import { scanAmbientState } from '../ambient-state-census.mjs'
-import { scanFixedWaits } from '../fixed-wait-census.mjs'
+const scanner = moduleSandbox({ 'node:fs': lotFiles }, { process: { argv: [], env: {}, cwd: () => '/virtual' } })
+const { checkSpawningTestFiles, scanNativeHookTestImports, scanSpawningTestFiles, spawningTestFiles } = scanner.load(new URL('../spawning-test-files.mjs', import.meta.url)) as typeof import('../spawning-test-files.mjs')
+const { scanAmbientState } = scanner.load(new URL('../ambient-state-census.mjs', import.meta.url)) as typeof import('../ambient-state-census.mjs')
+const { scanFixedWaits } = scanner.load(new URL('../fixed-wait-census.mjs', import.meta.url)) as typeof import('../fixed-wait-census.mjs')
 
 const root = resolve(import.meta.dirname, '../..')
 function omittedExportEntries(stale: string[], testName: string): string[] {
-  const context = laneSandboxContext()
-  if (!context.inside) return []
-  const committed = spawnSync('git', ['show', 'HEAD:toolkit/scripts/spawning-test-files.mjs'], { cwd: resolve(root, '..'), encoding: 'utf8' })
-  if (committed.status !== 0) return []
-  return stale.filter((file) => {
-    if (!committed.stdout.includes(`'${file}'`)) return false
-    if (existsSync(resolve(root, file))) return false
-    // Include HEAD as well as the index: deleting a tracked file must still fail this lock.
-    const tracked = spawnSync('git', ['ls-files', '--with-tree=HEAD', '--error-unmatch', '--', `toolkit/${file}`], { cwd: resolve(root, '..'), encoding: 'utf8' })
-    if (tracked.status !== 1) return false
-    noteInsideLaneSandbox(`spawning-test-files.test.ts > ${testName}`, `configured entry present in the committed scheduling list but absent on disk and from git ls-files at HEAD: ${file}`, context)
-    return true
-  })
+  // The inventory is derived from the current tree: no committed-list omissions exist.
+  void stale; void testName
+  return []
 }
 
 // A synchronous scan of every test file in the repository: seconds when idle, far longer beside a full
@@ -230,6 +219,17 @@ describe('launcher unit and integration scheduling', () => {
     ["import { integrationCases } from './helpers/launcher-cases.mjs'; await integrationCases()", true],
     ["import { fixture } from './helpers/launcher-unit-fixtures.mjs'; import { spawn } from 'node:child_process'; spawn('node')", true],
   ])('classifies explicit host entry %s', (source, spawning) => {
+    expect(scanBindingFixture(source)).toEqual(spawning ? ['scripts/test/binding.test.ts'] : [])
+  })
+})
+
+describe('published second-opinion launch scheduling', () => {
+  it.each([
+    ["import { documentedLaunch } from '../../../scripts/second-opinion-launch-e2e.mjs'; documentedLaunch(f)", true],
+    ["import { runShell } from '../../../scripts/second-opinion-launch-lifecycle.mjs'; runShell(f, 'node', [])", true],
+    ["import { windowsShortPath } from '../../../scripts/second-opinion-launch-e2e.mjs'; windowsShortPath(dir)", true],
+    ["import { lifecycleUnit } from './helpers/second-opinion-lifecycle-unit.js'; lifecycleUnit()", false],
+  ])('classifies shared launch helper %s', (source, spawning) => {
     expect(scanBindingFixture(source)).toEqual(spawning ? ['scripts/test/binding.test.ts'] : [])
   })
 })

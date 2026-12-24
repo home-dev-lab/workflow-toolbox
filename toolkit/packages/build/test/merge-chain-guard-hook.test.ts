@@ -1,6 +1,6 @@
-import { runPrivateCli as spawnSync, mkdtempSync } from './helpers/private-fs-cli.js'
-import { readdirSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { runPrivateCli as spawnSync, mkdtempSync } from './helpers/lot-memory-cli.js'
+import { fixtureFs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
+const { readdirSync, readFileSync, rmSync } = fixtureFs
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'

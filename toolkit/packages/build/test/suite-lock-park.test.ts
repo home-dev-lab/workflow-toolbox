@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto'
-import * as fs from 'node:fs'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { fixtureFs as fs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
+const { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } = fs
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { installSuiteCommandDouble, suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
+import { installSuiteCommandDouble, suiteLockPrivateHost } from './helpers/lot-suite-host.js'
 // @ts-expect-error plugin runtime module
 import type * as LockRuntime from '../../../../plugin/bin/lib/suite-lock.mjs'
 // @ts-expect-error plugin runtime module

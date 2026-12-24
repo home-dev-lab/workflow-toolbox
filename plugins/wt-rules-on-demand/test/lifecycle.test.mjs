@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, childProcessTest, migrateRule, rollback as runRollback, rules } from './lifecycle.test-helpers.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, cp, symlink, readlink, stat, utimes, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { readSpec, migrateRule, revertRule, retireRule, triggersHash } from '../scripts/rule-lifecycle-lib.mjs';
+import { readSpec, revertRule, retireRule, triggersHash } from '../scripts/rule-lifecycle-lib.mjs';
 import { externalTest } from './external-test.mjs';
 
 test('JSON migration specs accept boolean and string unconditional values', async (t) => {
@@ -31,11 +31,11 @@ test('transcript evidence before last migration cannot trigger mechanical rollba
   const rows = (at) => Array.from({ length: 5 }, (_, index) => JSON.stringify({ rule: 'sample.md', scope: 'user', rulesDir: directory, verdict: 'not followed', at, line: index + 1 })).join('\n') + '\n';
   // Static baseline measured before the migration: the rule was followed then, so a lower on-demand rate reverts.
   const baseline = Array.from({ length: 5 }, (_, index) => JSON.stringify({ rule: 'sample.md', scope: 'user', rulesDir: directory, phase: 'before', verdict: 'static baseline', checkVerdict: 'followed', at: new Date(Date.now() - 259200000).toISOString(), line: 100 + index })).join('\n') + '\n';
-  const run = () => spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url)), '--user', '--config-dir', root, '--verdicts', verdicts, '--mechanical-only', '--dry-run', '--json'], { encoding: 'utf8' });
+  const run = () => runRollback(['--user', '--config-dir', root, '--verdicts', verdicts, '--mechanical-only', '--dry-run', '--json'], root);
   await writeFile(verdicts, baseline + rows(new Date(Date.now() - 172800000).toISOString()));
-  assert.equal(JSON.parse(run().stdout)[0].action, 'none');
+  assert.equal(JSON.parse((await run()).stdout)[0].action, 'none');
   await writeFile(verdicts, baseline + rows(new Date().toISOString()));
-  assert.equal(JSON.parse(run().stdout)[0].action, 'would revert');
+  assert.equal(JSON.parse((await run()).stdout)[0].action, 'would revert');
 });
 test('rollback reads bounded external verdict archives by rule identity', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rod-archive-'));
@@ -53,17 +53,20 @@ test('rollback reads bounded external verdict archives by rule identity', async 
   // A model-judged rule keeps reading store and archive verdicts; the transcript file only carries the static baseline.
   const baseline = join(root, 'baseline.jsonl');
   await writeFile(baseline, Array.from({ length: 5 }, (_, index) => JSON.stringify({ rule: 'sample.md', scope: 'user', rulesDir: directory, phase: 'before', verdict: 'static baseline', checkVerdict: 'followed', at: new Date(Date.now() - 259200000).toISOString(), line: index + 1 })).join('\n') + '\n');
-  const run = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url)), '--user', '--config-dir', root, '--store', store, '--verdicts', baseline, '--dry-run', '--json'], { encoding: 'utf8' });
+  const run = await runRollback(['--user', '--config-dir', root, '--store', store, '--verdicts', baseline, '--dry-run', '--json'], root);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(JSON.parse(run.stdout)[0].action, 'would revert');
 });
-import { cleanEnv, managedPolicyArgs } from './clean-env.mjs';
+import { cleanEnv } from './clean-env.mjs';
 import { installFixture } from '../test-support/profile-fixture.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/rules.mjs', import.meta.url));
 const quality = fileURLToPath(new URL('../scripts/quality-check.mjs', import.meta.url));
 const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
-const ruleTest = externalTest('../../../plugin/rules/wt-delegation-ladder-at-act.md', import.meta.url);
+const artifactTest = externalTest('../../../plugin/rules/wt-delegation-ladder-at-act.md', import.meta.url);
+const ruleTest = (title, callback) => artifactTest(title, async (t, realRule) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 2, 14, 12) });
+  await callback(t, realRule);
+});
 const realSpec = fileURLToPath(new URL('./fixtures/lifecycle.spec.json', import.meta.url));
 const name = 'wt-delegation-ladder-at-act.md';
 async function sandbox(t, realRule) {
@@ -112,19 +115,19 @@ test('project rollback resolves default stores and archives inside its temporary
   const { env, ambientStore } = await qualityEnvironment(root, join(root, 'config'));
   // No CLAUDE_CONFIG_DIR: this run exercises the $HOME/.claude fallback inside the temporary home.
   const fallback = cleanEnv({ HOME: env.HOME, USERPROFILE: env.USERPROFILE, CLAUDE_CONFIG_DIR: undefined });
-  const run = (env) => spawnSync(process.execPath, [rollback, '--project', project, '--dry-run', '--json', '--verdicts', verdicts], { encoding: 'utf8', env });
-  const legacyOnly = run(fallback);
+   const run = (env) => runRollback(['--project', project, '--dry-run', '--json', '--verdicts', verdicts], root, env);
+   const legacyOnly = await run(fallback);
   assert.equal(legacyOnly.status, 0, legacyOnly.stderr);
   assert.match(legacyOnly.stderr, /legacy rows skipped: 1/);
   const archives = join(env.HOME, '.claude/plugins/data/wt-rules-on-demand/quality');
   await mkdir(archives, { recursive: true });
   await writeFile(join(archives, 'compliance-verdicts-archive-1000-1.jsonl'), legacyVerdict);
   await writeFile(ambientStore, 'not-json');
-  const unreadable = run(fallback);
+   const unreadable = await run(fallback);
   assert.equal(unreadable.status, 1, unreadable.stderr);
   assert.match(unreadable.stderr, /legacy rows skipped: 1/);
   assert.deepEqual(JSON.parse(unreadable.stdout)[0].unreadableStores.map((row) => row.path), [ambientStore]);
-  const pinned = run(env);
+   const pinned = await run(env);
   assert.equal(pinned.status, 0, pinned.stderr);
   assert.equal(pinned.stderr, '');
 });
@@ -155,21 +158,21 @@ ruleTest('proof binds body, scope and every trigger; named override is unproven'
   const spec = await readSpec(realSpec);
   const proof = join(root, 'proof.json');
   const report = { rule: name, scopeRoot: root, bodyHash: createHash('sha256').update(body).digest('hex'), triggersHash: triggersHash(spec.triggers), byTrigger: spec.triggers.map(() => ({ matches: 1 })) };
-   const run = () => spawnSync(process.execPath, [cli, 'migrate', `wt/${name}`, '--project', root, '--spec', realSpec, '--proof', proof], { encoding: 'utf8', env: cleanEnv() });
+   const run = () => rules(['migrate', `wt/${name}`, '--project', root, '--spec', realSpec, '--proof', proof], root);
   await writeFile(proof, JSON.stringify({ ...report, scopeRoot: '/other' }));
-  assert.match(run().stderr, /scope root/);
+  assert.match((await run()).stderr, /scope root/);
   await writeFile(proof, JSON.stringify({ ...report, byTrigger: [{ matches: 0 }, ...report.byTrigger.slice(1)] }));
-  assert.match(run().stderr, /zero matches for triggers: 0/);
+  assert.match((await run()).stderr, /zero matches for triggers: 0/);
   await writeFile(proof, JSON.stringify(report));
-  assert.equal(run().status, 0);
+  assert.equal((await run()).status, 0);
 });
 
 ruleTest('project migration records the --config-dir profile, not the environment one', async (t, realRule) => {
   const root = await sandbox(t, realRule);
   const environmentProfile = join(root, 'profile-env'), selectedProfile = join(root, 'profile-selected');
   for (const dir of [environmentProfile, selectedProfile]) await mkdir(dir, { recursive: true });
-  const run = spawnSync(process.execPath, [cli, 'migrate', `wt/${name}`, '--project', root, '--config-dir', selectedProfile, '--spec', realSpec, '--no-proof', 'fixture'],
-    { encoding: 'utf8', env: cleanEnv({ CLAUDE_CONFIG_DIR: environmentProfile }) });
+  const run = await rules(['migrate', `wt/${name}`, '--project', root, '--config-dir', selectedProfile, '--spec', realSpec, '--no-proof', 'fixture'],
+    root, { CLAUDE_CONFIG_DIR: environmentProfile });
   assert.equal(run.status, 0, run.stderr);
   const migration = JSON.parse((await readFile(join(root, '.claude/rules-on-demand-ledger.jsonl'), 'utf8')).trim().split('\n').at(-1));
   // The ledger keeps the profile as named; its physical identity is recorded beside it (macOS /var and Windows 8.3 temp paths differ).
@@ -184,13 +187,13 @@ ruleTest('user migration requires enabled plugin and Function Hooks for every pr
   const primary = join(root, 'primary');
   for (const dir of [primary, mirror]) { await mkdir(join(dir, 'rules'), { recursive: true }); await installFixture(dir); }
   await writeFile(join(primary, 'rules', name), await readFile(realRule));
-  const args = [...managedPolicyArgs, cli, 'migrate', name, '--user', '--config-dir', primary, '--mirror-dir', mirror, '--spec', realSpec, '--no-proof', 'fixture'];
-   const run = (...rest) => spawnSync(process.execPath, [...args, ...rest], { encoding: 'utf8', env: cleanEnv({ CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '0' }) });
-  assert.match(run().stderr, /profile .*primary.*engine not enabled/);
+  const args = ['migrate', name, '--user', '--config-dir', primary, '--mirror-dir', mirror, '--spec', realSpec, '--no-proof', 'fixture'];
+   const run = (...rest) => rules([...args, ...rest], root, { CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '0' });
+  assert.match((await run()).stderr, /profile .*primary.*engine not enabled/);
   await writeFile(join(primary, 'settings.json'), JSON.stringify({ enabledPlugins: { 'wt-rules-on-demand@local': true }, pluginConfigs: { 'wt-rules-on-demand@local': { options: { enabled: true } } }, env: { CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' } }));
-  assert.match(run().stderr, /profile .*mirror.*engine not enabled/);
+  assert.match((await run()).stderr, /profile .*mirror.*engine not enabled/);
   await writeFile(join(mirror, 'settings.json'), JSON.stringify({ enabledPlugins: { 'wt-rules-on-demand@local': true }, pluginConfigs: { 'wt-rules-on-demand@local': { options: { enabled: true } } }, env: { CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' } }));
-  assert.equal(run('--assume-loaded', mirror).status, 0);
+  assert.equal((await run('--assume-loaded', mirror)).status, 0);
   const ledger = await readFile(join(primary, 'rules-on-demand-ledger.jsonl'), 'utf8');
   assert.match(ledger, /"assumedLoaded":\[".*mirror"\]/);
 });
@@ -261,7 +264,7 @@ ruleTest('held lifecycle lock is refused with a legible message', async (t, real
   const lock = join(root, '.claude/rules-on-demand.lock');
   await writeFile(lock, 'held');
   const spec = await readSpec(realSpec);
-  await assert.rejects(() => migrateRule(root, `wt/${name}`, spec, {}), /lifecycle lock held/);
+  await assert.rejects(() => migrateRule(root, `wt/${name}`, spec, {}, { io: { lock: { wait: async () => {} } } }), /lifecycle lock held/);
   assert.equal(await readFile(lock, 'utf8'), 'held');
 });
 
@@ -287,12 +290,12 @@ test('revert user rule succeeds after the engine is disabled', async (t) => {
   await writeFile(join(profile, 'rules/example.md'), 'Body\n');
   const spec = { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'none', reason: 'fixture' } };
   await migrateRule(profile, 'example.md', spec, {}, { scope: 'user' });
-  const result = spawnSync(process.execPath, [cli, 'revert', 'example.md', '--user', '--config-dir', profile], { encoding: 'utf8', env: cleanEnv() });
+   const result = await rules(['revert', 'example.md', '--user', '--config-dir', profile], root);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(await readFile(join(profile, 'rules/example.md'), 'utf8'), 'Body\n');
 });
 
-test('manual rollback publishes its report under owned plugin data', async (t) => {
+childProcessTest('manual rollback publishes its report under owned plugin data', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rod-rollback-data-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const project = join(root, 'project');
@@ -361,7 +364,7 @@ ruleTest('unattributed dry-run needs attention and leaves rule and ledger byte-i
   const ledgerBefore = await readFile(ledgerFile);
   const store = join(root, 'store.json');
    await writeFile(store, JSON.stringify({ sessions: { sample: { last: new Date(Date.now() + 1000).toISOString(), contexts: { '0': { governedActs: [{ rule: name, ruleIdentity: `project:${join(root, '.claude/rules-on-demand')}:${name}`, at: new Date(Date.now() + 1000).toISOString() }] } } } } }));
-   const run = spawnSync(process.execPath, [rollback, '--project', root, '--store', store, '--dry-run', '--json'], { encoding: 'utf8', env: cleanEnv({ CLAUDE_CONFIG_DIR: config }) });
+    const run = await runRollback(['--project', root, '--store', store, '--dry-run', '--json'], root, { CLAUDE_CONFIG_DIR: config });
   assert.equal(run.status, 0, run.stderr);
    assert.equal(JSON.parse(run.stdout)[0].action, 'attention');
   assert.deepEqual(await readFile(destination), sourceBefore);
@@ -389,7 +392,7 @@ test('unattributed user dry-run preserves mirror links and ledgers', async (t) =
   const ledgerBefore = await readFile(join(primary, 'rules-on-demand-ledger.jsonl'));
   const store = join(root, 'store.json');
    await writeFile(store, JSON.stringify({ sessions: { sample: { last: new Date(Date.now() + 1000).toISOString(), contexts: { '0': { governedActs: [{ rule, ruleIdentity: `user:${join(primary, 'rules-on-demand')}:${rule}`, at: new Date(Date.now() + 1000).toISOString() }] } } } } }));
-   const run = spawnSync(process.execPath, [rollback, '--user', '--config-dir', primary, '--project', project, '--mirror-dir', mirror, '--store', store, '--dry-run', '--json'], { encoding: 'utf8', env: cleanEnv() });
+    const run = await runRollback(['--user', '--config-dir', primary, '--project', project, '--mirror-dir', mirror, '--store', store, '--dry-run', '--json'], root);
   assert.equal(run.status, 0, run.stderr);
    assert.equal(JSON.parse(run.stdout)[0].action, 'attention');
   assert.deepEqual(await readFile(destination), before);
@@ -397,7 +400,7 @@ test('unattributed user dry-run preserves mirror links and ledgers', async (t) =
   assert.deepEqual(await readFile(join(primary, 'rules-on-demand-ledger.jsonl')), ledgerBefore);
 });
 
-test('quality report identifies explicitly unproven migrations without editing their rule', async (t) => {
+childProcessTest('quality report identifies explicitly unproven migrations without editing their rule', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rod-quality-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const project = join(root, 'project');
@@ -426,7 +429,7 @@ test('quality report identifies explicitly unproven migrations without editing t
   assert.deepEqual(await readFile(join(project, '.claude/rules-on-demand-ledger.jsonl')), Buffer.concat([ledgerBefore, Buffer.from('not-json\n')]));
 });
 
-test('automatic quality pipeline reports would-revert but leaves entire rule tree untouched', async (t) => {
+childProcessTest('automatic quality pipeline reports would-revert but leaves entire rule tree untouched', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rod-daily-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const project = join(root, 'project');

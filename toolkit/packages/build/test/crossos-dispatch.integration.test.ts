@@ -228,7 +228,7 @@ describe('cross-OS host layer against the tracked tree', () => {
       expect(globs.some((glob: string) => matchesHostPath(`toolkit/${file}`, glob)), file).toBe(true)
     }
     // Shipped secondary plugins run their hooks and scripts on every OS; a change to any of their files must
-    // trigger the matrix, whose suite drives their own tests (shipped-rules-on-demand.test.ts).
+    // trigger the matrix, whose suite drives their own tests (shipped-rules-on-demand.integration.test.ts).
     for (const file of tracked.filter((path) => path.startsWith('plugins/'))) {
       expect(globs.some((glob: string) => matchesHostPath(file, glob)), file).toBe(true)
     }

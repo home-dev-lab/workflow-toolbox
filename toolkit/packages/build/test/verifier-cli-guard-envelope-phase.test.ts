@@ -21,10 +21,15 @@ import * as fs from 'node:fs'
 import * as crypto from 'node:crypto'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
+vi.mock('node:fs', async (original) => {
+  const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
+  return lotSevenFiles(await original<typeof import('node:fs')>())
+})
 
 const HOOK = fileURLToPath(new URL('../../../../plugin/bin/wt-verifier-cli-guard-hook.mjs', import.meta.url))
 const hostRoot = mkdtempSync(join(tmpdir(), 'envelope-host-'))
@@ -191,7 +196,7 @@ function laneIdFromMetaFilename(name: string): string {
 
 /** Both turns (`type: 'user'` then `type: 'assistant'`) of one lane's own transcript, parsed. */
 function readLaneTurns(runDir: string, laneId: string): { user: { timestamp: string }; assistant: { timestamp: string } } {
-  expect(runDir.startsWith(`${hostRoot}/`)).toBe(true)
+  expect(runDir.startsWith(hostRoot + sep)).toBe(true)
   const lines = readFileSync(join(runDir, `agent-${laneId}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
   const user = lines.find((l) => l.type === 'user')
   const assistant = lines.find((l) => l.type === 'assistant')
@@ -199,7 +204,7 @@ function readLaneTurns(runDir: string, laneId: string): { user: { timestamp: str
 }
 
 it('expands the omitted home through the isolated OS adapter', () => {
-  expect(streamFilePathFromCommand('STREAMFILE="$HOME/answer.jsonl"\nopencode run > "$STREAMFILE"')).toBe(join(hostRoot, 'answer.jsonl'))
+  expect(streamFilePathFromCommand('STREAMFILE="$HOME/answer.jsonl"\nopencode run > "$STREAMFILE"')).toBe(`${hostRoot}/answer.jsonl`)
 })
 
 describe('handleEnvelopeBatch (via handlePostToolUse) — call nodes inherit the parent’s phase', () => {

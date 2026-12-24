@@ -1,11 +1,10 @@
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { privateAdoptCli, privateAdoptEnv } from './helpers/private-adopt-cli.js'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(ROOT, 'plugin/skills/adopt/scripts/install.mjs')
@@ -595,8 +594,9 @@ function checkCommandHeadsAndCorpus() {
 
 function checkAdoptsBothHalves() {
   target = mkdtempSync(join(tmpdir(), 'wt-rule-splits-'))
-  const env = sealedPluginCliEnv(join(target, 'env'), { CLAUDE_PLUGIN_ROOT: join(ROOT, 'plugin') })
-  const install = spawnSync(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--dir', target], {
+  const env = privateAdoptEnv(join(target, 'env'), { CLAUDE_PLUGIN_ROOT: join(ROOT, 'plugin') })
+  mkdirSync(join(target, 'env')) // the in-process installer runs from here
+  const install = privateAdoptCli(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--dir', target], {
     encoding: 'utf8',
     env,
   })
@@ -612,7 +612,7 @@ function checkAdoptsBothHalves() {
     expect(spec['on-demand']?.triggers?.length, `${name} trigger spec`).toBeGreaterThan(0)
   }
 
-  const check = spawnSync(process.execPath, [SCRIPT, '--set', 'rules', '--check', '--dir', target], {
+  const check = privateAdoptCli(process.execPath, [SCRIPT, '--set', 'rules', '--check', '--dir', target], {
     encoding: 'utf8',
     env,
   })

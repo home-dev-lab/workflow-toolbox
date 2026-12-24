@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import fs, { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { memoryFiles } from './helpers/unit-memory-files.mjs'
 import { moduleSandbox } from './helpers/module-sandbox.ts'
-import { hostProcessFields, runnerHost } from './helpers/host-model.mjs'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test, launcherGateIntegrationMode } from './helpers/launcher-gates-population.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { artifact, assertState, command, events, gateArgs, gateFixture, plugin, runCli } from './helpers/launcher-gate-fixtures.mjs'
 import { eventPaths } from '../../../../plugin/bin/lib/host/launcher-maildir.mjs'
 import { acquireJournalWriter, releaseJournalWriter } from '../../../../plugin/bin/lib/host/launcher-reader.mjs'
 import { createLaneExitNotices } from '../../../../plugin/bin/lib/lane-exit-notices.mjs'
@@ -15,6 +14,10 @@ import { launcherGateUnit } from './helpers/launcher-gate-unit.mjs'
 import { assertSuiteImportIdentity } from './launcher-gates.node.test-import.mjs'
 import { suiteEntrypointUnit } from './launcher-gates-suite-unit.mjs'
 import { launcherRoutingUnit } from './launcher-gates-routing.mjs'
+
+const plugin = fileURLToPath(new URL('../../../../plugin/', import.meta.url))
+const { artifact, assertState, command, events, gateArgs, gateFixture, runCli } = launcherGateIntegrationMode()
+  ? await import('./helpers/launcher-gate-fixtures.mjs') : {}
 
 const unitGateArgs = ['--name', 'probe', '--out-dir', '/fixture/out', '--', 'fixture-command', 'argument']
 
@@ -317,16 +320,16 @@ test('suite-lock entrypoint clears identity during execution and restores an emp
   assert.deepEqual(unit.completed, [])
 })
 
-test('reservation watchdog spawn explicitly strips identity without mutating its parent', (t) => {
-  const f = gateFixture(t), root = path.join(f.root, 'queue')
-  mkdirSync(root)
-  writeFileSync(path.join(root, 'reservations.json'), JSON.stringify({ version: 1, generation: 'synthetic', holders: [], createdAt: 1000 }))
+test('reservation watchdog spawn explicitly strips identity without mutating its parent', () => {
+  const fs = memoryFiles(() => 1000), f = { root: '/fixture', id: 'fixture', env: { WT_LAUNCHER_AGENT: 'fixture' } }, root = '/fixture/queue'
+  fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(path.join(root, 'reservations.json'), JSON.stringify({ version: 1, generation: 'synthetic', holders: [], createdAt: 1000 }))
   const url = pathToFileURL(path.join(plugin, 'bin/lib/host/suite-lock-reservations.mjs')).href
   let captured
-  const runtime = { env: { ...f.env, WT_SUITE_LEASE: 'synthetic-parent-lease' }, pid: 41, execPath: '/fixture/node',
-    ...hostProcessFields(runnerHost(), () => fs.statSync(root).uid), cwd: () => f.root, stderr: { on() {}, write() {} } }
+  const runtime = { env: { ...f.env, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: 'synthetic-parent-lease' }, pid: 41, execPath: '/fixture/node',
+    platform: 'linux', getuid: () => 1000, cwd: () => f.root, stderr: { on() {}, write() {} } }
   const cp = { spawn(exe, args, options) { captured = { exe, args, env: options.env }; return { pid: 41, on() {}, unref() {} } } }
-  const loaded = moduleSandbox({ 'node:fs': fs, 'node:child_process': cp },
+  const loaded = moduleSandbox({ 'node:fs': fs, 'node:child_process': cp, '../artifact-server.mjs': {} },
     { process: runtime, Date: class extends Date { static now() { return 1000 } } }).load(fileURLToPath(url))
   loaded.maintainReservationWatchdog({ root })
   const parent = runtime.env.WT_LAUNCHER_AGENT
