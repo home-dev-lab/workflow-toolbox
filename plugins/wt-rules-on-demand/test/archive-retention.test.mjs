@@ -192,14 +192,17 @@ test('retention checks protected data directories before deleting any archive', 
   assert.deepEqual(await readdir(directory), [old], 'refusal precedes deletion');
 });
 
+// Far past any run, yet a stamp every file system stores: Windows refuses JavaScript's own last instant with EINVAL.
+const FAR_FUTURE = new Date(Date.UTC(2200, 0, 1));
+
 test('without an injected instant the sweep measures the grace against the real clock', async (t) => {
   const { directory } = await scope(t);
   const ancient = await archive(directory, STORE_ARCHIVE, 1);
   await utimes(join(directory, ancient), new Date(0), new Date(0));
   const pinned = await archive(directory, STORE_ARCHIVE, 2);
-  await utimes(join(directory, pinned), new Date(8.64e15), new Date(8.64e15));
+  await utimes(join(directory, pinned), FAR_FUTURE, FAR_FUTURE);
   assert.deepEqual(await retainArchives(directory), [ancient], 'an empty archive dated 1970 is past the grace of any real now');
-  assert.deepEqual(await readdir(directory), [pinned], 'one dated at the end of time is still within it');
+  assert.deepEqual(await readdir(directory), [pinned], 'one dated in the year 2200 is still within it');
 });
 
 test('the scope check refuses a forwarded path outside the case directory', async (t) => {

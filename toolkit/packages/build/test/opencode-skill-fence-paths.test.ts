@@ -11,7 +11,7 @@ const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(tmpdir(), 'skill-paths-unit-')); roots.push(root)
+  const root = path.resolve(fs.mkdtempSync(path.join(tmpdir(), 'skill-paths-unit-'))); roots.push(root)
   const env = { HOME: root, CLAUDE_CONFIG_DIR: root, XDG_STATE_HOME: root, WT_LANE_SANDBOX: 'off',
     WT_IDENTITY_MARKER: 'same', WT_EXTERNAL_MODEL_ENV_ALLOW: 'WT_IDENTITY_MARKER',
     OPENCODE_CONFIG: path.join(root, 'unsafe.json'), OPENAI_API_KEY: 'openai-key',

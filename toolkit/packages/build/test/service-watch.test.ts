@@ -1531,8 +1531,8 @@ describe('service-flag and quota-cache: the clock boundaries', () => {
   })
   it('the default flag path honours CLAUDE_CONFIG_DIR unset, empty and set', () => {
     const flagPathFor = (env: Record<string, string>) => libsFor({ env, home: '/fixture-home' })('service-flag.mjs').defaultFlagPath!()
-    expect(flagPathFor({})).toBe('/fixture-home/.claude/.wt-service-degraded.json')
-    expect(flagPathFor({ CLAUDE_CONFIG_DIR: '' })).toBe('/fixture-home/.claude/.wt-service-degraded.json')
-    expect(flagPathFor({ CLAUDE_CONFIG_DIR: '/cfg' })).toBe('/cfg/.wt-service-degraded.json')
+    expect(flagPathFor({})).toBe(join('/fixture-home', '.claude/.wt-service-degraded.json'))
+    expect(flagPathFor({ CLAUDE_CONFIG_DIR: '' })).toBe(join('/fixture-home', '.claude/.wt-service-degraded.json'))
+    expect(flagPathFor({ CLAUDE_CONFIG_DIR: '/cfg' })).toBe(join('/cfg', '.wt-service-degraded.json'))
   })
 })

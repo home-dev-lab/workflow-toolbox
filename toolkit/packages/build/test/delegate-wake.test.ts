@@ -29,6 +29,10 @@ function liveFiles(): typeof nativeFs {
     typeof value === 'function' ? (...args: unknown[]) => Reflect.apply(Reflect.get(fs, key), fs, args) : value])) as unknown as typeof nativeFs
 }
 
+// The only programs a case may start, spelled the way the host spells a path.
+const ENTRIES = ['wt-arc-watch.mjs', 'wt-delegate-wake-scan.mjs']
+  .map(name => fileURLToPath(new URL(`../../../../plugin/bin/${name}`, import.meta.url)))
+
 type CommandResult = { stdout: string; stderr: string; status: number; error?: Error }
 function runCommand(command: string, args: string[] | Record<string, unknown>, options: Record<string, unknown> = {}): CommandResult {
   if (!Array.isArray(args)) return runAcknowledgement(command, args)
@@ -37,7 +41,7 @@ function runCommand(command: string, args: string[] | Record<string, unknown>, o
   registerPreload(preload)
   registerPreload((options.env as Record<string, string> | undefined)?.NODE_OPTIONS?.slice('--require '.length))
   const entry = args[preload ? 2 : 0]!
-  expect(entry).toMatch(/\/plugin\/bin\/wt-(arc-watch|delegate-wake-scan)\.mjs$/)
+  expect(ENTRIES).toContain(entry)
   return runPlugin(entry, { ...options, args: args.slice(preload ? 3 : 1), preload, fs: liveFiles(),
     realFilesystem: true, cwd: temp, env: { HOME: temp, XDG_STATE_HOME: temp, ...options.env as object } })
 }

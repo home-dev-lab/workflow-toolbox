@@ -13,7 +13,7 @@ it.each([posix, win32])('removal git double accepts $sep spellings of the same f
   const tree = join(root, 'trees', 'first')
   mkdirSync(project, { recursive: true }); mkdirSync(tree, { recursive: true }); writeFileSync(join(tree, 'marker'), 'x')
   const git = removalGit(project)
-  const spelled = (value: string) => path.resolve(path.sep === '\\' ? 'C:\\' : '/', value)
+  const spelled = (value: string) => path.sep === '/' ? value.replaceAll('\\', '/') : path.resolve('C:\\', value)
   expect(git('git', ['-C', spelled(tree), 'rev-parse', '--git-common-dir'], { cwd: spelled(join(root, 'trees')), encoding: 'utf8' }))
     .toContain('.git')
   git('git', ['-C', spelled(project), 'worktree', 'remove', '--force', spelled(tree)], { cwd: spelled(project), stdio: 'inherit' })

@@ -202,7 +202,7 @@ describe('wt-pilot-card-reconcile — registry directory resolution (WT_OUTBOUND
     writeFileSync(cardsPath, '[]')
     const r = run(['--cards', cardsPath, '--session', 'sess', '--json'], env, { home })
     expect(r.code, r.stdout).toBe(0)
-    expect((JSON.parse(r.stdout) as { file: string }).file).toBe(`${home}/.local/state/wt-outbound-guard/sess.jsonl`)
+    expect((JSON.parse(r.stdout) as { file: string }).file).toBe(join(home, '.local/state/wt-outbound-guard/sess.jsonl'))
   }
   it('unset: falls back to <home>/.local/state/wt-outbound-guard', () => fallbackCase({}))
   it('empty string: falls back exactly like unset (||, not ??)', () => fallbackCase({ WT_OUTBOUND_GUARD_DIR: '' }))
@@ -213,7 +213,7 @@ describe('wt-pilot-card-reconcile — registry directory resolution (WT_OUTBOUND
     writeFileSync(cardsPath, '[]')
     const r = run(['--cards', cardsPath, '--session', 'sess', '--json'], { WT_OUTBOUND_GUARD_DIR: dir })
     expect(r.code).toBe(0)
-    expect((JSON.parse(r.stdout) as { file: string }).file).toBe(`${dir}/sess.jsonl`)
+    expect((JSON.parse(r.stdout) as { file: string }).file).toBe(join(dir, 'sess.jsonl'))
   })
 })
 
@@ -267,15 +267,15 @@ describe('wt-pilot-card-reconcile — session selection and argv', () => {
     fs.utimesSync(join(dir, 'newest.txt'), 3_000, 3_000)
     const r = run(['--cards', cardsPath, '--json'], { WT_OUTBOUND_GUARD_DIR: dir })
     expect(r.code).toBe(0)
-    expect(r.stderr).toBe(`No --session given; using most recent journal: ${dir}/new.jsonl`)
-    expect(JSON.parse(r.stdout).file).toBe(`${dir}/new.jsonl`)
+    expect(r.stderr).toBe(`No --session given; using most recent journal: ${join(dir, 'new.jsonl')}`)
+    expect(JSON.parse(r.stdout).file).toBe(join(dir, 'new.jsonl'))
   })
   it('exits 2 on an empty registry directory and on a named session with no file', () => {
     const dir = mkRoot('empty-registry')
     const cardsPath = join(mkRoot('empty-cards'), 'cards.json')
     writeFileSync(cardsPath, '[]')
     expect(run(['--cards', cardsPath], { WT_OUTBOUND_GUARD_DIR: dir })).toEqual({ stdout: 'Registry directory is empty.', stderr: '', code: 2 })
-    expect(run(['--cards', cardsPath, '--session', 'gone'], { WT_OUTBOUND_GUARD_DIR: dir })).toEqual({ stdout: `No registry file: ${dir}/gone.jsonl`, stderr: '', code: 2 })
+    expect(run(['--cards', cardsPath, '--session', 'gone'], { WT_OUTBOUND_GUARD_DIR: dir })).toEqual({ stdout: `No registry file: ${join(dir, 'gone.jsonl')}`, stderr: '', code: 2 })
   })
   it('refuses an unknown flag with exit 2 and prints help with exit 0', () => {
     const dir = mkRoot('argv')

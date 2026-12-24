@@ -46,7 +46,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 function spawnSync(command: string, args: string[], options: Record<string, unknown> = {}): { status: number | null; stdout: string; stderr: string; error?: Error } {
   expect(command).toBe(process.execPath)
-  expect(args[0]).toMatch(/\/wt-(duplicate-pilot-guard-hook|outbound-guard-hook|spawn-registry-scan)\.mjs$/)
+  expect([HOOK, OUTBOUND, SCAN]).toContain(args[0])
   const result = executeEntry(args[0]!, args.slice(1), String(options.input ?? ''))
   return result
 }
