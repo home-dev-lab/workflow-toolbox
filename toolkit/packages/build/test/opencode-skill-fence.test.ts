@@ -1,7 +1,5 @@
 import crypto from 'node:crypto'
-import * as fs from 'node:fs'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
+import { lotMemoryFiles } from './helpers/lot-memory-files.js'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,6 +13,9 @@ import type * as Environment from '../../../../plugin/bin/lib/external-model-env
 import type * as Fence from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
 
 let host: ReturnType<typeof unitHost>
+const fs = lotMemoryFiles(fileURLToPath(new URL('../../../..', import.meta.url)))
+const { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } = fs
+const os = { tmpdir: () => '/fixture/tmp' }
 let fence: typeof Fence, environment: typeof Environment
 const opencodeChildEnv = (...args: unknown[]) => fence.opencodeChildEnv(...args)
 const spawnOpencode = (...args: unknown[]) => fence.spawnOpencode(...args)

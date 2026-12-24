@@ -2,10 +2,12 @@ import { afterEach, expect, it, vi } from 'vitest'
 // @ts-expect-error test-only isolated module adapter
 import { fixedDate, importPlugin as loadPlugin, runPlugin } from '../../../test-support/in-process-plugin.mjs'
 import { files as preloadSources } from '../../../test-support/virtual-file-operations.mjs'
-import * as nativeFs from 'node:fs'
-import { tmpdir } from 'node:os'
+import { files as nativeFs } from '../../../test-support/virtual-file-operations.mjs'
 import { join, resolve, sep } from 'node:path'
 const fs = { ...nativeFs }
+fs.mkdirSync(fileURLToPath(new URL('../../../../plugin/.claude-plugin', import.meta.url)), { recursive: true })
+fs.writeFileSync(fileURLToPath(new URL('../../../../plugin/.claude-plugin/plugin.json', import.meta.url)), '{"name":"workflow-toolbox"}')
+const tmpdir = () => '/virtual/tmp'
 const { appendFileSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } = fs
 import { readFileSync as readRepositoryFile } from 'node:fs'
 const Date = fixedDate()
@@ -47,7 +49,7 @@ function runAcknowledgement(command: string, options: Record<string, unknown>): 
   return runCommand('/virtual/node', words, options)
 }
 
-// The loader's source registry holds code only; every application fs operation uses nativeFs.
+// Preloads and application state share the deterministic virtual volume.
 function registerPreload(source: string | undefined) {
   if (!source) return
   preloadSources.mkdirSync(join(source, '..'), { recursive: true })

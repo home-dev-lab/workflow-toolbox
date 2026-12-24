@@ -24,12 +24,13 @@
 // Never edit an embedded copy's wording independently of its canonical source.
 
 import { describe, it, expect } from 'vitest'
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { lotMemoryFiles } from './helpers/lot-memory-files.js'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+const { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = lotMemoryFiles(REPO_ROOT)
+const tmpdir = () => '/fixture/tmp'
 const PLUGIN_ROOT = join(REPO_ROOT, 'plugin')
 
 // The lookahead permits a canonical block nested at its ladder position inside a larger block.

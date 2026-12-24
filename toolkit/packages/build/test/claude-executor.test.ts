@@ -1,5 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { lotMemoryFiles } from './helpers/lot-memory-files.js'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +6,6 @@ import { executorUnitFixture } from './helpers/executor-unit.js'
 import { executorWorkerUnit } from './helpers/executor-worker-unit.js'
 // @ts-expect-error shared runtime source-function adapter
 import { sourceFunctions } from '../../../test-support/source-functions.mjs'
-import fs from 'node:fs'
 import path from 'node:path'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -18,6 +16,9 @@ const HOOK_SPAWN_TIMEOUT_MS = 30_000
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 12 + 5000
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+const fs = lotMemoryFiles(ROOT)
+const { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } = fs
+const tmpdir = () => '/fixture/tmp'
 const roots: string[] = []
 const laneHostDir = (worktree: string) => join(dirname(worktree), 'host-state')
 let executorCanUseTool: typeof ExecutorCore.executorCanUseTool

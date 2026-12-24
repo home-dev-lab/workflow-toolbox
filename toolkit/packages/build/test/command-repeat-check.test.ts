@@ -1,6 +1,4 @@
-import * as fs from 'node:fs'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { lotMemoryFiles } from './helpers/lot-memory-files.js'
 import * as path from 'node:path'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,6 +7,9 @@ import { hookSandbox } from './helpers/hook-sandbox.js'
 import { classifyCommandShape, classifyVerdict, fingerprintResult, normalizeCommandShape, observeCommandRepeat } from '../../../../plugin/bin/lib/command-repeat-core.mjs'
 
 const roots: string[] = []
+const fs = lotMemoryFiles()
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = fs
+const tmpdir = () => '/fixture/tmp'
 // The core eagerly evaluates its clock fallback even when a case supplies nowMs.
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: 1_797_120_000_000 }) })
 afterEach(() => {
