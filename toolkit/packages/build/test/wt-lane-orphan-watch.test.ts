@@ -5,6 +5,11 @@ import path, { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: () => '/tmp', homedir: () => '/fixture/home' }))
+vi.mock('node:fs', async (original) => {
+  const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
+  return lotSevenFiles(await original<typeof import('node:fs')>())
+})
 // @ts-expect-error ESM fixture executes the unchanged watcher with an isolated virtual host.
 import { runWatcherScenario } from '../../../test-support/orphan-watch-scenario.mjs'
 // @ts-expect-error runtime module
