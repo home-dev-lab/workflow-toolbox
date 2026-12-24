@@ -32,8 +32,10 @@ it('keeps the pairing retry initial read and late publication observably distinc
   files.writeFileSync(directory + '/agent-observed.meta.json', '{"observerTaskId":"watcher"}')
   const script = fileURLToPath(new URL('../../../../plugin/bin/wt-check-observer-pairing.mjs', import.meta.url))
   scheduleScriptEvent(() => files.writeFileSync(directory + '/agent-watcher.meta.json', '{"isObserver":true}'), 150)
+  expect(files.existsSync(directory + '/agent-watcher.meta.json')).toBe(false)
   const output = execFileSync(process.execPath, [script, '--subagents-dir', directory, '--agent-id', 'observed', '--retry-ms', '1500', '--retry-interval-ms', '50'], { encoding: 'utf8' })
   expect(JSON.parse(output)).toEqual({ status: 'pass', matchedBy: 'id', attachedBy: 'observerTaskId',
     reason: 'observerTaskId field present and resolves to an isObserver:true sibling — resolved during the bounded retry window',
     observerFile: join(directory, 'agent-watcher.meta.json'), malformed: [] })
+  expect(files.readFileSync(directory + '/agent-watcher.meta.json', 'utf8')).toBe('{"isObserver":true}')
 })
