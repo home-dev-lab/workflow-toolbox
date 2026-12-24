@@ -65,11 +65,15 @@ function host(texts, { config = '/sample-config', times = true, sessionRoot = tr
       stat: async (path) => { await h.before('stat', path, agent); return bare(files.stat(path)); },
       read: async (path) => { h.reads.push(path); await h.before('read', path, agent); const text = files.read(path); await h.after?.('read', path, agent); return text; },
     },
-    clock: { now: async () => Date.now(), sleep: (ms, { signal } = {}) => (!clock ? Promise.reject(new Error('no clock')) : ms === 0 ? Promise.resolve() : new Promise((resolve, reject) => {
-      const wait = { ms, resolve };
-      h.sleeps.push(wait);
-      signal?.addEventListener('abort', () => { h.sleeps.splice(h.sleeps.indexOf(wait), 1); reject(new Error('aborted')); });
-    })) },
+    clock: { now: async () => Date.now(), sleep: (ms, { signal } = {}) => {
+      if (!clock) return Promise.reject(new Error('no clock'));
+      if (ms === 0) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const wait = { ms, resolve };
+        h.sleeps.push(wait);
+        signal?.addEventListener('abort', () => { h.sleeps.splice(h.sleeps.indexOf(wait), 1); reject(new Error('aborted')); });
+      });
+    } },
     ui: { log: (line) => h.logLine(line) },
     store: { get: async (name) => stored.get(name), set: async (name, value) => stored.set(name, value) },
     session: { id: async () => 'sample-session', messages: async () => [], repo: async () => null, root: async () => (sessionRoot ? root : null) },
@@ -77,7 +81,11 @@ function host(texts, { config = '/sample-config', times = true, sessionRoot = tr
   h.call = (agentId, { root = '/sample-project', profile = config, tool = 'Agent' } = {}) =>
     handlers.get('tool.call')(handle(agentId, root, profile), { tool, agentId, cwd: root }, async () => ({}));
   // Every wait on another call's work ends now.
-  h.expireJoins = () => { const due = h.sleeps.filter(({ ms }) => ms === JOIN_MS); for (const wait of due) wait.resolve(); return due.length; };
+  h.expireJoins = () => {
+    const due = h.sleeps.filter(({ ms }) => ms === JOIN_MS);
+    for (const wait of due) wait.resolve();
+    return due.length;
+  };
   h.expireFirstJoin = () => h.sleeps.find(({ ms }) => ms === JOIN_MS).resolve();
   h.readsOf = (path) => h.reads.filter((read) => read === path).length;
   return h;
@@ -214,7 +222,10 @@ for (const [twin, body, later] of [['different', 'Another rule.\n', ['u.md', 'p.
 test('a log line that fails never removes a rule for the agents after it', async () => {
   const h = host({ ...SET, [`${USER_STATIC}/p.md`]: 'Another rule.\n' });
   const log = h.logLine;
-  h.logLine = async (line) => { if (line.includes('same name')) throw new Error('log unavailable'); return log(line); };
+  h.logLine = async (line) => {
+    if (line.includes('same name')) throw new Error('log unavailable');
+    return log(line);
+  };
   await h.call('a1');
   h.logLine = log;
   assert.deepEqual(served(await h.call('a2')), ['u.md', 'p.md', 'q.md']);

@@ -19,6 +19,12 @@ const gate = () => { let open; const passed = new Promise((resolve) => { open = 
 const never = () => new Promise(() => {});
 const SCAN = { path: '/sample.jsonl', offset: 0, identity: '1:1', tail: null, boundaries: [], size: 0 };
 
+const statOf = (text) => async (path) => {
+  if (path === PATH) return { kind: 'file', size: text.length, mtimeMs: 5, realPath: path };
+  if (path.includes('.claude')) throw new Error('ENOENT');
+  return { kind: 'dir', realPath: path };
+};
+
 // A host whose every answer can be held: `h.on[name]` replaces one operation. Waits end only when the test ends them.
 function host(text = toolRule('Agent')) {
   resetForSelftest();
@@ -29,12 +35,16 @@ function host(text = toolRule('Agent')) {
   const sleep = (ms, { signal } = {}) => (ms === 0 ? Promise.resolve() : new Promise((resolve, reject) => {
     const wait = { ms, signaled: Boolean(signal), resolve };
     h.sleeps.push(wait); h.asked.push(ms);
-    signal?.addEventListener('abort', () => { const at = h.sleeps.indexOf(wait); if (at >= 0) h.sleeps.splice(at, 1); reject(new Error('aborted')); });
+    signal?.addEventListener('abort', () => {
+      const at = h.sleeps.indexOf(wait);
+      if (at >= 0) h.sleeps.splice(at, 1);
+      reject(new Error('aborted'));
+    });
   }));
   const $ = {
     env: { get: async (name) => ({ CLAUDE_CONFIG_DIR: '/sample-config', HOME: '/sample-home', WT_ROD_NO_REFUSE_AGENT_TYPES: 'my-agent' })[name] },
     fs: { list: op('list', async (dir) => (dir === DIR ? [{ name: 'r.md', kind: 'file', isLink: false, size: text.length, mtimeMs: 5 }] : [])),
-      stat: async (path) => { if (path === PATH) return { kind: 'file', size: text.length, mtimeMs: 5, realPath: path }; if (path.includes('.claude')) throw new Error('ENOENT'); return { kind: 'dir', realPath: path }; },
+      stat: statOf(text),
       read: op('read', async () => text), write: async () => {}, exists: async () => false },
     clock: { now: async () => Date.now(), sleep },
     ui: { log: op('log', async (line) => { h.logs.push(line); }) },
@@ -222,7 +232,10 @@ test('a refusal interrupted after its mark, before its answer, does not count as
   h.on.usage = never;
   const slow = gate();
   // The bookkeeping of the refusal answers; the health write that follows the mark does not.
-  h.on.get = async (name) => { if (name === 'identityActivity' || name === 'health') await slow.passed; return structuredClone(h.stored.get(name)); };
+  h.on.get = async (name) => {
+    if (name === 'identityActivity' || name === 'health') await slow.passed;
+    return structuredClone(h.stored.get(name));
+  };
   const refused = h.call('a1', { signal: stop.signal });
   await turns();
   assert.equal(await settledNow(refused), LATE, 'held after the mark');

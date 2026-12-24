@@ -234,20 +234,23 @@ async function runDetectorPlan($, plan) {
   return step.value;
 }
 
+// The calls of one context share this scan; a call that would wait too long for it runs its own.
+async function servedScan($, ctx, wait, { env, key }) {
+  const joined = ctx.lspServed?.key === key && await within($, wait, settled(ctx.lspServed.scan)) !== LATE;
+  if (!joined || ctx.lspServed?.key !== key) ctx.lspServed = { key, scan: runDetectorPlan($, servedExtensions(env)) };
+  const scan = ctx.lspServed.scan;
+  try { return await scan; }
+  catch (error) { if (ctx.lspServed?.scan === scan) { ctx.lspServed = null; } throw error; }
+}
+
 async function lspSymbolGrep($, event, ctx, wait) {
   const input = event.input ?? event;
   if (!extractSymbol(input?.pattern) || input['-i'] === true) return false;
   const prepared = await runDetectorPlan($, detectorEnvironment(event));
   if (!prepared) return false;
-  const { env, key: cacheKey } = prepared;
-  const joined = ctx.lspServed?.key === cacheKey && await within($, wait, settled(ctx.lspServed.scan)) !== LATE;
-  if (!joined || ctx.lspServed?.key !== cacheKey) ctx.lspServed = { key: cacheKey, scan: runDetectorPlan($, servedExtensions(env)) };
-  const scan = ctx.lspServed.scan;
-  let served;
-  try { served = await scan; }
-  catch (error) { if (ctx.lspServed?.scan === scan) { ctx.lspServed = null; } throw error; }
+  const served = await servedScan($, ctx, wait, prepared);
   if (!served.size) return false;
-  return runDetectorPlan($, classifyGrep(input, env, served));
+  return runDetectorPlan($, classifyGrep(input, prepared.env, served));
 }
 
 // Reserve a store-write turn without retaining a host handle in a callback.
@@ -739,7 +742,10 @@ function* loadWinner($, { name, found, twins, physicalDir }, reading) {
   try {
     const text = yield readCapped($, winner, reading);
     for (const outer of found.slice(0, -1)) {
-      const other = yield readCapped($, outer, reading).catch((error) => { if (!(error instanceof RuleContentError)) reading.complete = false; return null; });
+      const other = yield readCapped($, outer, reading).catch((error) => {
+        if (!(error instanceof RuleContentError)) reading.complete = false;
+        return null;
+      });
       if (other !== null && ruleBody(other, true) !== ruleBody(text, true)) yield notice($, `shadowed: ${outer.file} by ${winner.file}`);
     }
     let suppressed = false;
@@ -1013,21 +1019,23 @@ async function journal($, names, loop, suppressed = [], acts = [], injected = []
   const turn = writeTurn(), { at: now = new Date().toISOString(), main = currentMain } = closeMark ?? {};
   const id = await sessionId($);
   await turn.previous.catch(() => {});
-  try {
-    try {
-      const served = storedObject(await readKey($, 'served'));
-      journalServed(served, names, now, channel);
-      if (names.length) await setWithin($, 'served', served);
-      if (!id) return;
-      const sessions = storedObject(await readKey($, 'sessions'));
-      const { session, ck, ctx } = journalSession(sessions, id, now, loop, main);
-      journalContext(ctx, names, { suppressed, acts, injected }, { triggerErrors, now, channel, closeMark });
-      session.contexts[ck] = ctx;
-      sessions[id] = session;
-      // Over its budget, the oldest contexts move to an archive file first; this context moves last.
-      await setWithin($, 'sessions', sessions, { id, ck, newSeg });
-    } catch (error) { await notice($, `journal write failed: ${error.message}`).catch(() => {}); }
-  } finally { turn.release(); }
+  try { await writeJournal($, names, { suppressed, acts, injected }, { id, loop, main, triggerErrors, now, channel, closeMark }); }
+  catch (error) { await notice($, `journal write failed: ${error.message}`).catch(() => {}); }
+  finally { turn.release(); }
+}
+
+async function writeJournal($, names, rows, { id, loop, main, ...event }) {
+  const served = storedObject(await readKey($, 'served'));
+  journalServed(served, names, event.now, event.channel);
+  if (names.length) await setWithin($, 'served', served);
+  if (!id) return;
+  const sessions = storedObject(await readKey($, 'sessions'));
+  const { session, ck, ctx } = journalSession(sessions, id, event.now, loop, main);
+  journalContext(ctx, names, rows, event);
+  session.contexts[ck] = ctx;
+  sessions[id] = session;
+  // Over its budget, the oldest contexts move to an archive file first; this context moves last.
+  await setWithin($, 'sessions', sessions, { id, ck, newSeg });
 }
  async function verdict($, pending, loop, value, evidence, reason, act = {}) {
    const { rule } = pending;
@@ -1784,43 +1792,59 @@ async function windowShrank($, ctx, verify) {
   ctx.absentSigned = false;
   return baseline && tokens < previous;
 }
- async function promptSubmitWork($, e, next, wait) {
-     if (!enabled) return next(e);
-     const admission = ++sequence;
-    const ctx = await context($, MAIN, wait);
-     const rules = await rulesFor($, ctx, e.cwd ?? '.', wait);
-       const triggerErrors = [];
-        const budget = regexCallBudget(triggerClock);
-          const candidates = await selected($, ctx, rules, e, true, { errors: triggerErrors, budget, slice: { start: Date.now(), wait } });
-        book(wait, journal($, [], MAIN, [], [], [], { channel: 'prompt.submit', triggerErrors }));
-        if (budget.exhausted) await progress($, exhaustionNotice(budget));
-      while (true) {
-        const conflicts = candidates.filter((rule) => eligible(ctx, rule)).map((rule) => ctx.prompting.get(rule.name)).filter(Boolean);
-        if (!conflicts.length) break;
-        // Late, this prompt carries its own copy; the reservation stays with the prompt that holds it.
-        if (await within($, wait, Promise.all(conflicts)) === LATE) break;
-      }
-      const prompting = ctx.prompting;
-     const chosen = candidates.filter((rule) => eligible(ctx, rule));
-     let release;
-     const reservation = new Promise((resolve) => { release = resolve; });
-      for (const rule of chosen) if (!prompting.has(rule.name)) prompting.set(rule.name, reservation);
-      let result;
-      try {
-        result = await next(chosen.length ? { ...e, context: [...(e.context ?? []), ...chosen.map(block)] } : e);
-        const currentPrompting = ctx.prompting;
-        if (result && ('deny' in result || 'drop' in result) || !chosen.length || wait.dropped) return result;
-       const ride = chosen.filter((rule) => currentPrompting.get(rule.name) === reservation && eligible(ctx, rule));
-        if (!ride.length) { return result; }
-        claim(ctx, ride, wait);
-         const injected = inject(ctx, ride, 'prompt.submit', admission);
-        book(wait, journal($, ride, MAIN, [], ride, injected, { channel: 'prompt.submit' }));
-       for (const rule of ride) await progress($, `wt-rules-on-demand: serving ${rule.name}`);
-       return result;
-      } finally {
-        for (const rule of chosen) for (const state of new Set([prompting, ctx.prompting])) if (state.get(rule.name) === reservation) state.delete(rule.name);
-        release();
-     }
+async function promptCandidates($, ctx, e, wait) {
+  const rules = await rulesFor($, ctx, e.cwd ?? '.', wait);
+  const triggerErrors = [];
+  const budget = regexCallBudget(triggerClock);
+  const candidates = await selected($, ctx, rules, e, true, { errors: triggerErrors, budget, slice: { start: Date.now(), wait } });
+  book(wait, journal($, [], MAIN, [], [], [], { channel: 'prompt.submit', triggerErrors }));
+  if (budget.exhausted) await progress($, exhaustionNotice(budget));
+  return candidates;
+}
+
+// Choosing the rules and reserving them is one step with no wait inside, so two prompts never both take a free rule.
+async function reservePrompt($, ctx, candidates, wait) {
+  while (true) {
+    const conflicts = candidates.filter((rule) => eligible(ctx, rule)).map((rule) => ctx.prompting.get(rule.name)).filter(Boolean);
+    if (!conflicts.length) break;
+    // Late, this prompt carries its own copy; the reservation stays with the prompt that holds it.
+    if (await within($, wait, Promise.all(conflicts)) === LATE) break;
+  }
+  const prompting = ctx.prompting;
+  const chosen = candidates.filter((rule) => eligible(ctx, rule));
+  let settle;
+  const reservation = new Promise((resolve) => { settle = resolve; });
+  for (const rule of chosen) if (!prompting.has(rule.name)) prompting.set(rule.name, reservation);
+  const release = () => {
+    for (const rule of chosen) for (const state of new Set([prompting, ctx.prompting])) if (state.get(rule.name) === reservation) state.delete(rule.name);
+    settle();
+  };
+  return { chosen, reservation, release };
+}
+
+async function servePrompt($, ctx, { chosen, reservation }, admission, wait) {
+  const currentPrompting = ctx.prompting;
+  const ride = chosen.filter((rule) => currentPrompting.get(rule.name) === reservation && eligible(ctx, rule));
+  if (!ride.length) return;
+  claim(ctx, ride, wait);
+  const injected = inject(ctx, ride, 'prompt.submit', admission);
+  book(wait, journal($, ride, MAIN, [], ride, injected, { channel: 'prompt.submit' }));
+  for (const rule of ride) await progress($, `wt-rules-on-demand: serving ${rule.name}`);
+}
+
+const promptRefused = (result) => Boolean(result && ('deny' in result || 'drop' in result));
+
+async function promptSubmitWork($, e, next, wait) {
+  if (!enabled) return next(e);
+  const admission = ++sequence;
+  const ctx = await context($, MAIN, wait);
+  const held = await reservePrompt($, ctx, await promptCandidates($, ctx, e, wait), wait);
+  const { chosen } = held;
+  try {
+    const result = await next(chosen.length ? { ...e, context: [...(e.context ?? []), ...chosen.map(block)] } : e);
+    if (chosen.length && !promptRefused(result) && !wait.dropped) await servePrompt($, ctx, held, admission, wait);
+    return result;
+  } finally { held.release(); }
 }
 async function turnCompleteWork($, e, next, wait) {
     const result = await next(e);
@@ -1955,7 +1979,10 @@ function* toolResultSteps($, call, next, rules, chosen, measured) {
   for (const rule of ride) yield progress($, `wt-rules-on-demand: serving ${rule.name}`);
   yield* servedSteps($, call, rules, measured);
   bookUnregistered($, ride, { e, loop, admission, wait });
-  if (!ride.length) return result;
+  return ride.length ? resultWithRules(result, refused, ride) : result;
+}
+
+function resultWithRules(result, refused, ride) {
   // A refusal carries only its text: what rides on it goes inside, after the guard's own words.
   if (refused) return { deny: [result.deny, ...ride.map(block)].join('\n\n') };
   return { ...result, context: [...(result.context ?? []), ...ride.map(block)] };
