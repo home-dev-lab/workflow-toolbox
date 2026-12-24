@@ -444,6 +444,25 @@ describe('second-opinion unprintable verdict publication', () => {
 
 })
 
+describe('second-opinion file ids', () => {
+  // Windows file ids are 64 bits: two different files can round to one double.
+  it.each([
+    { ids: 'differ only beyond 2^53', request: 2n ** 53n, out: 2n ** 53n + 1n },
+    { ids: 'are both reported as 0', request: 0n, out: 0n },
+  ])('accepts two different files whose ids $ids', async (ids) => {
+    const f = unitFixture()
+    writeFileSync(f.out, '')
+    const statIds = (file: string, options?: { bigint?: boolean }) => {
+      const ino = file === f.out ? ids.out : ids.request
+      return Object.assign(statSync(file, options) as object, { dev: options?.bigint ? 1n : 1, ino: options?.bigint ? ino : Number(ino) })
+    }
+    const result = await secondOpinionCli(f, { filesystem: { statSync: statIds } })
+    expect(result.stderr).not.toContain('--out and --request name the same file')
+    expect(result.status).toBe(0)
+    expect(result.launches).toHaveLength(1)
+  })
+})
+
 describe('second-opinion admission file identity', () => {
   it.each(['same path', 'symlink', 'hard link'])('preserves request when out is %s', async (kind) => {
     const f = unitFixture()

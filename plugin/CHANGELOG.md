@@ -7,6 +7,10 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The second-opinion command no longer refuses `--out and --request name the same file` for two
+  different files. It compared file ids as ordinary numbers, and a Windows file id is 64 bits, so two
+  ids could round to the same value. Ids are now compared in full, and an id of 0, which some Windows
+  file systems report, no longer counts as a match.
 - The model-fallback hook no longer rereads the whole session transcript at every agent stop. The
   stored progress of a long session outgrew its size limit and was dropped each time, so a session
   of several gigabytes cost minutes of processor time per stop and the hook was cut off before it
