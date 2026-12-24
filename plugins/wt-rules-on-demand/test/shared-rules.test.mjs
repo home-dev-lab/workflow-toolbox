@@ -357,7 +357,7 @@ test('the first complete set of an agent stays when a slower load ends after an 
   assert.match((await h.call('a1', { tool: 'Read' })).deny, /First text\./);
 });
 
-test('a call that arrives after another one stopped waiting for the first load does not wait for it', async () => {
+test('a call that arrives after another one stopped waiting for the first load joins the live reading, not that load', async () => {
   const path = `${PROJECT}/p.md`;
   const h = host(SET);
   await interrupted(h, path);
@@ -370,7 +370,7 @@ test('a call that arrives after another one stopped waiting for the first load d
   await turns();
   const third = h.call('a1');
   await turns();
-  assert.equal(h.sleeps.filter(({ ms }) => ms === JOIN_MS).length, 0);
+  assert.equal(reads, 1, 'the reading of the second call serves the third');
   own.open();
   const all = (await Promise.all([second, third])).flatMap(served);
   assert.deepEqual([...new Set(all)].sort(), ['p.md', 'q.md', 'u.md']);
