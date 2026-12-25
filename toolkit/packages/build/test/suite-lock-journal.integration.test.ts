@@ -6,9 +6,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { SUITE_JOURNAL_ROTATE_BYTES } from '../../../../plugin/bin/lib/host/suite-lock-journal-append.mjs'
 
 const appendUrl = new URL('../../../../plugin/bin/lib/host/suite-lock-journal-append.mjs', import.meta.url).href
+const { SUITE_JOURNAL_ROTATE_BYTES } = await import(appendUrl)
 const WRITERS = 6
 const ARGV = 'x'.repeat(900)
 
