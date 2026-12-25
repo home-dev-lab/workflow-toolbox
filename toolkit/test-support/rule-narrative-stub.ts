@@ -22,7 +22,10 @@ process.stdin.on('end', () => {
     const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: 'inherit' })
     record.grandchild = child.pid
   }
-  fs.writeFileSync(process.env.TEST_RULE_STUB_RECORD, JSON.stringify(record))
+  // Published in one move: a reader that waits for the file never sees it empty.
+  const partial = process.env.TEST_RULE_STUB_RECORD + '.partial'
+  fs.writeFileSync(partial, JSON.stringify(record))
+  fs.renameSync(partial, process.env.TEST_RULE_STUB_RECORD)
   if (mode === 'stall' || mode === 'grandchild') {
     process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); return
   }
