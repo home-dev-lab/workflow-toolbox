@@ -49,7 +49,7 @@ cheaper, and more repeatably).
   running its own card is free to launch any workflow in this family
   **mid-arc**, as one step of a larger arc (a review fan-out, a grounding
   pass): that is a supported seam with its own wake-up contract (see
-  `pilot-wave`'s "own the wake-ups" step) — it is not a prohibition on pilots
+  `pilot-wave`'s "one owner per wait" step) — it is not a prohibition on pilots
   touching workflows.
 - **A scoped chantier, or a review of an existing change set**, run from a
   session with a human present to read the produced artifact or report before

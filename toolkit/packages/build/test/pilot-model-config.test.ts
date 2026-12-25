@@ -72,18 +72,18 @@ describe('pilot model configuration: pilot defaults and precedence', () => {
     })).toEqual({
       pilot: { value: 'haiku', source: 'env', effective: 'haiku', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       pilotHard: { value: 'fable', source: 'settings', effective: 'fable', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
-      orchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
+      orchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       sdkPilot: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       sdkPilotHard: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
       sdkOrchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
     })
   })
 
-  it('defaults every harness and SDK pilot/orchestrator cell to opus with pilots at medium and orchestrators and hard pilots at high (owner 2026-09-22, 2026-09-24)', () => {
+  it('defaults every harness and SDK pilot/orchestrator cell to opus with pilots and the harness orchestrator at medium, hard pilots and the SDK orchestrator at high (owner 2026-09-20, 2026-09-22, 2026-09-24)', () => {
     expect(resolvePilotModels({ env: {}, settingsEnv: {} })).toEqual({
       pilot: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       pilotHard: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
-      orchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
+      orchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       sdkPilot: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       sdkPilotHard: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
       sdkOrchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
@@ -291,7 +291,7 @@ describe('pilot model configuration: pilot and implementation effort overrides',
 })
 
 describe('pilot model configuration: hard and Claude executor efforts', () => {
-  it.each(['pilotHard', 'sdkPilotHard', 'orchestrator', 'sdkOrchestrator'] as const)('keeps the %s role at high: the medium decision covers pilots and implementation only', (role) => {
+  it.each(['pilotHard', 'sdkPilotHard', 'sdkOrchestrator'] as const)('keeps the %s role at high: the medium decision covers pilots and implementation only', (role) => {
     expect(resolveRoleVariant(role, 'opus', { env: {}, readPluginOption: noPluginOption })).toMatchObject({ value: 'high', origin: 'role base' })
   })
 
@@ -358,7 +358,7 @@ describe('pilot model configuration: manifest effort defaults', () => {
     expect(variants).toEqual({
       pilot_variant: 'medium',
       pilot_hard_variant: 'high',
-      orchestrator_variant: 'high',
+      orchestrator_variant: 'medium',
       sdk_pilot_variant: 'medium',
       sdk_pilot_hard_variant: 'high',
       sdk_orchestrator_variant: 'high',
@@ -433,7 +433,7 @@ describe('pilot model configuration: alias remapping', () => {
 })
 
 describe('pilot model configuration: successful CLI output', () => {
-  it('prints only the three resolved lines and succeeds for a settings profile', () => {
+  it('prints the three model lines, then the three effort lines, and succeeds for a settings profile', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-pilot-models-cli-'))
     roots.push(root)
     const config = join(root, 'config')
@@ -442,6 +442,7 @@ describe('pilot model configuration: successful CLI output', () => {
       WT_PILOT_MODEL: 'haiku',
       WT_PILOT_HARD_MODEL: 'opus',
       WT_ORCHESTRATOR_MODEL: 'claude-3-5-sonnet-latest',
+      WT_PILOT_VARIANT: 'low',
     } }))
     const result = spawnSync(process.execPath, [CLI], {
       cwd: root,
@@ -453,11 +454,42 @@ describe('pilot model configuration: successful CLI output', () => {
       'pilot=haiku (source=settings)',
       'pilotHard=opus (source=settings)',
       'orchestrator=claude-3-5-sonnet-latest (source=settings)',
+      'pilotEffort=low (source=settings)',
+      'pilotHardEffort=high (source=default)',
+      'orchestratorEffort=medium (source=default)',
       '',
     ].join('\n'))
     expect(result.stderr).toBe('')
   })
 
+})
+
+describe('pilot model configuration: effort output', () => {
+  const run = (name: string, settings: Record<string, string>, env: Record<string, string> = {}) => {
+    const root = mkdtempSync(join(tmpdir(), `wt-pilot-models-effort-${name}-`))
+    roots.push(root)
+    writeFileSync(join(root, 'settings.json'), JSON.stringify({ env: settings }))
+    return spawnSync(process.execPath, [CLI], { cwd: root, env: scrubbedEnv({ CLAUDE_CONFIG_DIR: root, ...env }), encoding: 'utf8' })
+  }
+
+  it('names where each effort comes from, the process environment first', () => {
+    const result = run('sources', { WT_PILOT_VARIANT: 'low', WT_ORCHESTRATOR_VARIANT: 'high' }, { WT_PILOT_VARIANT: 'xhigh' })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('pilotEffort=xhigh (source=env)\n')
+    expect(result.stdout).toContain('pilotHardEffort=high (source=default)\n')
+    expect(result.stdout).toContain('orchestratorEffort=high (source=settings)\n')
+  })
+
+  it.each(['none', 'hgih'])('refuses %s, which no agent can start with, and prints no line', (value) => {
+    const result = run('refused', { WT_PILOT_HARD_VARIANT: value })
+    expect(result.status).toBe(2)
+    expect(result.stderr).toContain(value)
+    expect(result.stdout).toBe('')
+  })
+
+  it('names the setting to correct when it refuses none', () => {
+    expect(run('named', { WT_PILOT_HARD_VARIANT: 'none' }).stderr).toContain('WT_PILOT_HARD_VARIANT=none (source=settings)')
+  })
 })
 
 describe('pilot model configuration: refused CLI output', () => {

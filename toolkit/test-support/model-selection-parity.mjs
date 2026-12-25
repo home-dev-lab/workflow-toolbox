@@ -22,12 +22,22 @@ export const DECLARED_DEFAULT_CHANGES = Object.freeze({
   'true.true.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
   'sdkWake.review': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
   'sdkWake.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+  'orchestrator.variant': ['high', 'medium'],
 })
+
+// A role's details also hold its effort: a declared effort change is checked on its own pair, then everything
+// else in the details must still be equal.
+function withDeclaredVariant(site, oldValue, newValue) {
+  const variantSite = site.replace(/\.details$/, '.variant')
+  if (variantSite === site || !DECLARED_DEFAULT_CHANGES[variantSite]) return newValue
+  assertDeclaredSelection(variantSite, oldValue.variant.value, newValue.variant.value)
+  return { ...newValue, variant: { ...newValue.variant, value: oldValue.variant.value } }
+}
 
 export function assertDeclaredSelection(site, oldValue, newValue) {
   const expected = DECLARED_DEFAULT_CHANGES[site]
   if (expected) assert.deepEqual([oldValue, newValue], expected, `${site}: default change must match its declaration`)
-  else assert.deepEqual(newValue, oldValue, `${site}: undeclared default change`)
+  else assert.deepEqual(withDeclaredVariant(site, oldValue, newValue), oldValue, `${site}: undeclared default change`)
 }
 
 function recorded(run) {
