@@ -195,3 +195,57 @@ export function renameRetryingTransient(from, to, options = {}) {
     }
   }
 }
+
+const PILOT_SUITE_FILES = ['pilot.md', 'pilot-watchdog.md', 'pilot-orchestrator.md', 'pilot-orchestrator-watchdog.md']
+
+/** The `.claude/agents` directories Claude Code reads for a session started in `cwd`, closest first:
+ *  `cwd` with its links resolved, then each parent up to the repository root. Outside a repository, up to
+ *  the home folder, which is not read. Measured on disposable sessions (Claude Code, 2026-12-24). */
+function projectAgentDirs(cwd, home) {
+  const dirs = []
+  const stop = realDir(home)
+  for (let current = realDir(cwd); current !== stop; current = path.dirname(current)) {
+    dirs.push(path.join(current, '.claude', 'agents'))
+    if (fs.existsSync(path.join(current, '.git')) || path.dirname(current) === current) break
+  }
+  return dirs
+}
+
+function realDir(dir) {
+  try {
+    return fs.realpathSync(dir)
+  } catch {
+    return path.resolve(dir)
+  }
+}
+
+function agentCopy(file) {
+  try {
+    const text = readRegularFileText(file)
+    const version = /installed from workflow-toolbox v(\d+\.\d+\.\d+)/.exec(text)?.[1]
+    return { file, real: fs.realpathSync(file), text, label: version ? `v${version}` : 'no version line' }
+  } catch {
+    return null
+  }
+}
+
+/** The pilot-suite copies of a project that Claude Code starts INSTEAD of the profile's copy of the
+ *  same name, when the two differ. Matches by file name only: a copy renamed or kept in a subfolder of
+ *  `.claude/agents` also hides the profile's one and is not reported. */
+export function hiddenAgentCopies({ cwd, configDir, home = os.homedir() }) {
+  const dirs = projectAgentDirs(cwd, home)
+  return PILOT_SUITE_FILES.flatMap((name) => {
+    const common = agentCopy(path.join(configDir, 'agents', name))
+    const used = common && dirs.map((dir) => agentCopy(path.join(dir, name))).find(Boolean)
+    if (!used || used.real === common.real || used.text === common.text) return []
+    return [`${used.file} (${used.label}) hides ${common.file} (${common.label})`]
+  })
+}
+
+/** One message for the session, or null when this project hides nothing. */
+export function hiddenAgentCopiesMessage(scope) {
+  const hidden = hiddenAgentCopies(scope)
+  if (!hidden.length) return null
+  return `Agents started in this project come from its OWN copies, not from the profile's: ${hidden.join('; ')}. ` +
+    'To use the profile\'s, move the project copies to a backup folder outside `.claude/agents`, then check again: a parent folder can hold another copy. To keep them, change nothing.'
+}

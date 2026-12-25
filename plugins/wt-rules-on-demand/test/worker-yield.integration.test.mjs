@@ -1,28 +1,27 @@
-// Each event case measures real event-loop responsiveness under synchronous regex work.
-// A fake clock can prove yield decisions but cannot prove that host timers get CPU time.
+// Each event case counts how much synchronous regex work the handler does before the real event loop turns again.
+// Host timers run only when the loop turns, so a bounded amount of work per turn is what keeps them running.
+// Work is counted in matching steps and never timed: a busy machine cannot change the verdict.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { performance } from 'node:perf_hooks';
-import { build, heavy, events } from './worker-yield-fixture.mjs';
+import { build, heavy, events, countWorkPerTurn, unitsIn } from './worker-yield-fixture.mjs';
 
-function lagProbe() {
-  let last = performance.now(), max = 0;
-  const timer = setInterval(() => { const now = performance.now(); max = Math.max(max, now - last); last = now; }, 5);
-  return { stop() { clearInterval(timer); return Math.max(max, performance.now() - last); } };
-}
+const RULES = 60;
+// The handler hands control back at the first rule that starts after 50 ms of matching.
+const SLICE_UNITS = unitsIn(50);
+// A yield ends at the next turn of the real event loop; a deadline stays pending, since the test takes no real time.
+const nextTurn = (ms) => new Promise((resolve) => { if (!ms) setImmediate(resolve); });
 
 for (const [name, args] of events) {
-  test(`${name}: real timers turn within a third of handler time`, async () => {
-    const probe = lagProbe();
-    const began = performance.now();
-    const outcome = await build({ rules: heavy(150), clock: () => new Promise((resolve) => setImmediate(resolve)) })(name, args);
-    const total = performance.now() - began;
-    const lag = probe.stop();
+  test(`${name}: the event loop turns after every slice of matching work`, async () => {
+    const { outcome, total, longest } = await countWorkPerTurn((budgetClock) =>
+      build({ rules: heavy(RULES), clock: nextTurn, budgetClock })(name, args));
     assert.equal(outcome.error, undefined);
-    assert.ok(total >= 600, `precondition: handler wall ${total} ms must be >= 600`);
-    assert.ok(lag <= total / 3, `longest event-loop lag ${lag} ms > ${total / 3} ms`);
+    assert.ok(total >= 10 * SLICE_UNITS, `precondition: ${total} work units must fill at least ten slices of ${SLICE_UNITS}`);
+    // A slice may end inside a rule, which is never interrupted; the second rule of slack covers bookkeeping reads.
+    const allowed = SLICE_UNITS + 2 * Math.ceil(total / RULES);
+    assert.ok(longest <= allowed, `most work in one event-loop turn: ${longest} units > ${allowed}, out of ${total}`);
     assert.ok(outcome.sleeps >= 1, 'clock.sleep was called');
-    const without = await build({ rules: heavy(150), clock: null })(name, args);
+    const without = await build({ rules: heavy(RULES), clock: null, budgetClock: () => 0 })(name, args);
     assert.ok(!['{}', '{"context":null}'].includes(JSON.stringify(outcome.result)), 'result is not empty');
     assert.deepEqual(outcome.result, without.result, 'same result with and without clock');
   });

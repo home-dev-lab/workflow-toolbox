@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { build, heavy, events, guardRule, checkRule, withSteppingNow } from './worker-yield-fixture.mjs';
+import { build, heavy, events, guardRule, checkRule, turnRule, withSteppingNow } from './worker-yield-fixture.mjs';
 
 for (const [name, args] of events) {
   test(`${name}: stale slices yield with the same non-empty result as without a clock`, async () => {
@@ -26,8 +26,11 @@ test('every rule loop yields: served checks and turn end reach clock.sleep', asy
     const second = await run('tool.call', args);
     assert.equal(second.error, undefined);
     assert.ok(second.sleeps - first.sleeps >= 3 * count, 'selected, check and declarative loops yield per rule');
-    const turn = await run('turn.complete', {});
-    assert.ok(turn.sleeps - second.sleeps >= count, 'turn-end correlation yields per rule');
+    const correlated = build({ rules: [guardRule, ...Array.from({ length: count }, () => turnRule)] });
+    await correlated('tool.call', args);
+    const before = await correlated('tool.call', args);
+    const turn = await correlated('turn.complete', {});
+    assert.ok(turn.sleeps - before.sleeps >= count, 'turn-end correlation yields per rule');
   });
 });
 

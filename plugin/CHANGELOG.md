@@ -7,6 +7,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- `wt-rules-on-demand`: sub-agents that start together share one reading of the rule files instead of each reading all of them, and version-control folders inside a rules folder are no longer searched. An edited rule still reaches the next sub-agent, unless the edit keeps both the size and the time of the file: `touch` it then.
+- `wt-rules-on-demand`: a tool call no longer runs without its rules because it waited for another call. All such waits of one call now share one limit of 6 seconds, below the time the host gives a hook, and the call then goes on alone. A rule sent with a call that was interrupted no longer counts as served: the next matching call gets it.
 - The second-opinion command no longer refuses `--out and --request name the same file` for two
   different files. It compared file ids as ordinary numbers, and a Windows file id is 64 bits, so two
   ids could round to the same value. Ids are now compared in full, and an id of 0, which some Windows
@@ -52,6 +54,9 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Added
 
+- The session-start check, and every agents check or install run from a project, now say when a project copy of a pilot definition is started instead of the copy installed for the whole profile, with both files and both versions. Before, an old project copy could stay in use while the check reported nothing.
+- One copy of the pilot and orchestrator definitions can serve every project of a profile. What belongs to one project goes in `<project>/.claude/pilot-project.md`, which both agents read when it exists; a project without one needs nothing.
+- The effort of a pilot, of a hard pilot and of an orchestrator is now a setting used at spawn, with a default, like their models: `WT_PILOT_VARIANT` (medium), `WT_PILOT_HARD_VARIANT` (high) and `WT_ORCHESTRATOR_VARIANT` (medium). `wt-pilot-models` prints them after the three model lines, and the pilot-wave skill passes them. The orchestrator's default was high in the setting and medium in its definition; both now say medium.
 - Ship an existing-tools-first rule for planning and plan critics, an `## Existing tools`
   plan section, and a critic truth check without adding a mechanical plan-shape refusal.
 
@@ -60,6 +65,10 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   missing configuration and non-admissions retain the existing queue path. A
   failed journal append disables the light admitter for the rest of the process,
   and a cancelled pending admission sends the admitter process TERM, then KILL.
+
+### Changed
+
+- A pilot orchestrator wakes itself with its own bounded background wait on the reports it expects, instead of asking the main session to watch and ping it, and the pilot-wave skill no longer tells the main session to watch too: whoever started the work waits for it. Each round of a card has its own report name, so an old report cannot end a wait. Both definitions also carry the duties they need when no rule file is loaded, the message sent after a session restart, and an order to report a guard refusal instead of working around it.
 
 ## [0.206.0] - 2026-12-15
 

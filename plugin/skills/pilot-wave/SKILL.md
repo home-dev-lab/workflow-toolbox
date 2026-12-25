@@ -83,8 +83,10 @@ node <plugin-root>/bin/wt-pilot-models.mjs
 ```
 
 It resolves `WT_PILOT_MODEL`, `WT_PILOT_HARD_MODEL`, and `WT_ORCHESTRATOR_MODEL` in that order
-from the process environment, the active `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`
-`env` block, or the shipped default `sonnet`. The CLI prints each resolved value and its source.
+from the plugin option, the process environment, the active `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`
+`env` block, or the shipped default (`opus`). The CLI prints each resolved value and its source, then one effort
+line per role (`pilotEffort`, `pilotHardEffort`, `orchestratorEffort`) from `WT_PILOT_VARIANT`,
+`WT_PILOT_HARD_VARIANT` and `WT_ORCHESTRATOR_VARIANT`.
 Use `model=<value>` from that output on the corresponding spawn: `pilot` for an ordinary card,
 `pilotHard` when the card is classified hard by the stated criteria, and `orchestrator` for a
 wave. The prompt must name the same `model=<value> (source=<env|settings|default>[, effective=<model> via ANTHROPIC_DEFAULT_<ALIAS>_MODEL (<env|settings>)])` — a GPT pilot is the same alias under a profile that remaps it, never a separate runner; never let an
@@ -98,8 +100,8 @@ model already running this session. A PINNED `model:`, by contrast, could name a
 user's account cannot access, and that hard-fails the spawn. Omitting the pin is therefore what
 makes the definition portable; YOU, the spawner, still SHOULD elevate explicitly here — the
 Agent tool's `model` parameter overrides the frontmatter, so pin the strongest model you can
-reliably call, falling back down the tiers if the top one is not available. Effort is pinned in
-the definitions and is universal — leave it unless you have a reason.
+reliably call, falling back down the tiers if the top one is not available. **Pass the effort the
+resolver printed** (`effort=<value>`) on the same call; the definitions' own effort is only a fallback.
 
 **Resolution rule for every spawn this skill composes: check the project's `.claude/agents/`
 first, then the user config dir's `agents/` (`${CLAUDE_CONFIG_DIR:-~/.claude}/agents/`) — if
@@ -126,11 +128,13 @@ The spawn prompt must carry:
 2. Repo scope with ABSOLUTE paths — and, when it matters, **which repos/dirs are PUBLIC vs
    private** (a write that lands product artifacts on a public surface is outward-facing; the
    agents treat that as a boundary concern to flag, not a silent commit — see below).
-3. The resolved environment-brief blocks from Step 1.
+3. The resolved environment-brief blocks from Step 1, and `PROJECT_FACTS: <absolute path>` of
+   `<project>/.claude/pilot-project.md` (`PROJECT_FACTS: none` when it has none, which is normal): an
+   agent working in another repository cannot find it alone.
 4. Invariants, non-goals, and known traps for the work.
 5. The file-report contract: "write your full report to a file under `REPORT_DIR`, named so
    its basename does NOT start with `report`/`summary`/`findings`/`analysis` (e.g.
-   `<cardId>-report.md`); your final message is ONE line: REPORT WRITTEN: <verdict>".
+   `<cardId>-report.md`, then `<cardId>-r2-report.md` for the next round); your final message is ONE line: REPORT WRITTEN: <verdict>".
 6. "Address escalations to <the spawning agent> via SendMessage."
 7. `LIVENESS_AGENT_ID` is deliberately NOT in this list's prompt text — the raw agent id does
    not exist until the spawn call returns, one step after the prompt is composed. See the
@@ -169,26 +173,25 @@ delegate spawned through this skill falls back to tier 2 (its own declared name)
 (`UNCORRELATABLE`) — silently losing exactly the correlation coverage the mechanism exists to
 provide for anonymous, lane-delegating pilots.
 
-## Step 4 — own the wake-ups, relay, integrate
+## Step 4 — one owner per wait, relay, integrate
 
-Delegated runs and the agents' own background waits do NOT reliably re-wake a dormant agent —
-only an inbound SendMessage does. So YOUR main session owns the wake-ups: arm a disk/tick
-watcher on the report dir (and the agents' transcripts), and on each tick poll the expected
-report files before acting. A settled-but-unprocessed report found on a wake was a missed
-wake — process it. Pilots and the orchestrator message you by name when they hit a hard
-escalation or relay a non-gating concern; answer promptly (a reply may add a constraint they
-integrate without restarting).
+**One owner per awaited result: whoever started the work waits for it.**
 
-**Pilots launching delegated runs is a SUPPORTED seam — with the wake contract, not instead
-of it.** A pilot may launch a headless run mid-arc (a review fan-out, an audit) via the
-project's run launcher; only the in-session Workflow tool is main-loop-exclusive. What is
-unreliable is solely a dormant agent's own background wait, and the pilot definitions carry
-their half of the protocol: journal `awaiting <runId>`, send the spawner ONE line —
-"launched <runId>, awaiting — please wake me at settle" — keep a best-effort await, never
-depend on it. YOUR half, on receiving that line: arm the same disk/tick watcher on that
-run's settle signal and SendMessage the pilot when it fires (with an orchestrator in the
-middle, it relays the arm request up to you). Read the pilot's warning as this protocol,
-never as "pilots must not use workflows".
+- **You** wait for the agent you spawned: its completion notice, or its report file through ONE
+  background Bash call. Every round gets a new report name, so an old report never ends your wait.
+- **The orchestrator** waits for its pilots' reports, and **a pilot** for its own gates, lanes and
+  delegated runs, each with one bounded background wait. The line they send you once ("I wait on
+  <what>, in <file>") is information: arm nothing on it. Two waiters on one result wake two
+  transcripts for the same event.
+- **What stays yours:** when the arc watch prints an exact SendMessage call for a completion nobody
+  processed, send it word for word. A finished report found on any wake is processed, whoever missed it.
+- **A silent agent is not a dead one.** A pilot waiting for a gate writes nothing for up to an hour.
+  Send it one question; never stop it for its silence.
+
+Pilots and the orchestrator message you when they hit a hard escalation or relay a non-gating
+concern; answer promptly (a reply may add a constraint they integrate without restarting). A pilot
+may launch a headless run mid-arc (a review fan-out, an audit) through the project's run launcher;
+only the in-session Workflow tool is main-loop-exclusive.
 
 **Harvest each pilot's mandatory memory lessons into the knowledge base.** Every pilot and
 orchestrator final report ends with a **"Lessons for the memory"** section — the reusable

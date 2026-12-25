@@ -48,7 +48,9 @@ const fsOperations = {
   exists: async (path) => lstat(path).then(() => true, () => false),
   list: async (path) => Promise.all((await readdir(path, { withFileTypes: true })).map(async (entry) => {
     const kind = entry.isFile() ? 'file' : entry.isDirectory() ? 'dir' : 'other';
-    return { name: entry.name, kind, isLink: entry.isSymbolicLink(), size: kind === 'file' ? (await stat(join(path, entry.name))).size : 0 };
+    // Measured (host-fs-surface.json `list`): only a file has its size and its time; every other entry has 0 for both.
+    const { size, mtimeMs } = kind === 'file' ? await stat(join(path, entry.name)) : { size: 0, mtimeMs: 0 };
+    return { name: entry.name, kind, isLink: entry.isSymbolicLink(), size, mtimeMs };
   })),
   stat: async (path, options) => {
     const info = await stat(path);
