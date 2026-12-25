@@ -101,8 +101,7 @@ user's account cannot access, and that hard-fails the spawn. Omitting the pin is
 makes the definition portable; YOU, the spawner, still SHOULD elevate explicitly here — the
 Agent tool's `model` parameter overrides the frontmatter, so pin the strongest model you can
 reliably call, falling back down the tiers if the top one is not available. **Pass the effort the
-resolver printed** (`effort=<value>`) on the same call: the definitions carry one only as the fallback
-of a spawn that names none.
+resolver printed** (`effort=<value>`) on the same call; the definitions' own effort is only a fallback.
 
 **Resolution rule for every spawn this skill composes: check the project's `.claude/agents/`
 first, then the user config dir's `agents/` (`${CLAUDE_CONFIG_DIR:-~/.claude}/agents/`) — if
@@ -129,10 +128,9 @@ The spawn prompt must carry:
 2. Repo scope with ABSOLUTE paths — and, when it matters, **which repos/dirs are PUBLIC vs
    private** (a write that lands product artifacts on a public surface is outward-facing; the
    agents treat that as a boundary concern to flag, not a silent commit — see below).
-3. The resolved environment-brief blocks from Step 1, and `PROJECT_FACTS: <absolute path>` naming the
-   file `<project>/.claude/pilot-project.md` (`PROJECT_FACTS: none` when the project has none, which is
-   normal). The agent cannot find that file by itself when the card's repository is not the project
-   that holds it.
+3. The resolved environment-brief blocks from Step 1, and `PROJECT_FACTS: <absolute path>` of the
+   project's `.claude/pilot-project.md` (`PROJECT_FACTS: none` when it has none, which is normal): an
+   agent working in another repository cannot find it alone.
 4. Invariants, non-goals, and known traps for the work.
 5. The file-report contract: "write your full report to a file under `REPORT_DIR`, named so
    its basename does NOT start with `report`/`summary`/`findings`/`analysis` (e.g.

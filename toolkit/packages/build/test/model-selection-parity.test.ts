@@ -82,6 +82,7 @@ it('closes the default migration list with exact old and new values per call sit
     'true.true.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
     'sdkWake.review': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
     'sdkWake.refutation': ['openai/gpt-6-astra', 'openai/gpt-6.3-astra'],
+    'orchestrator.variant': ['high', 'medium'],
   })
   for (const [site, [oldValue, newValue]] of Object.entries(DECLARED_DEFAULT_CHANGES) as [string, string[]][]) {
     expect(() => assertDeclaredSelection(site, 'synthetic/wrong-old', newValue)).toThrow('must match its declaration')
@@ -115,5 +116,20 @@ it('compares pilot effective remappings and complete variant metadata', async ()
     expect(current['pilot.details']).toEqual(old['pilot.details'])
     expect(current['pilot.details']).toMatchObject({ effective: 'synthetic/remapped', remappedBy: 'ANTHROPIC_DEFAULT_OPUS_MODEL (env)' })
     expect(() => assertDeclaredSelection('pilot.details', old['pilot.details'], { ...current['pilot.details'], effective: 'synthetic/wrong' })).toThrow('undeclared default change')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('admits the orchestrator effort change alone, never another change beside it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'orchestrator-contract-mutation-'))
+  try {
+    // @ts-expect-error Standalone executable profile adapter.
+    const { profileModels } = await import('../../../test-support/model-entry-selections.mjs')
+    const env = { CLAUDE_CONFIG_DIR: root }, site = 'orchestrator.details'
+    const old = profileModels(await selectionRuntime(true, env))[site], current = profileModels(await selectionRuntime(false, env))[site]
+    expect([old.variant.value, current.variant.value]).toEqual(['high', 'medium'])
+    expect(() => assertDeclaredSelection(site, old, current)).not.toThrow()
+    expect(() => assertDeclaredSelection(site, old, { ...current, effective: 'synthetic/wrong' })).toThrow('undeclared default change')
+    expect(() => assertDeclaredSelection(site, old, { ...current, variant: { ...current.variant, source: 'synthetic/wrong' } })).toThrow('undeclared default change')
+    expect(() => assertDeclaredSelection(site, old, { ...current, variant: { ...current.variant, value: 'low' } })).toThrow('must match its declaration')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
