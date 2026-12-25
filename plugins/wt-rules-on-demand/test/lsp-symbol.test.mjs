@@ -535,3 +535,35 @@ test('a missing file reported in the real host error shape reads as absent, not 
   assert.match(result.deny ?? '', /Use LSP/);
   assert.ok(!(f.store.get('sessions')?.s?.contexts?.['0']?.triggerErrors ?? []).some((row) => /detector failed/.test(row.error)));
 });
+
+test('a symbol search does not wait past its allowance for the language-server scan of another call', async () => {
+  const f = fake(), waits = [];
+  f.$.clock = { now: async () => Date.now(), sleep: (ms, { signal } = {}) => (ms === 0 ? Promise.resolve() : new Promise((resolve, reject) => { waits.push(resolve); signal?.addEventListener('abort', () => reject(new Error('aborted'))); })) };
+  const read = f.$.fs.read, entered = pause();
+  f.$.fs.read = async (path) => { if (path === '/ts/.lsp.json') { entered.release(); return new Promise(() => {}); } return read(path); };
+  void f.call('Grep', { pattern: 'buildEnvelope', path: '/repo/a.ts' });
+  await entered.promise;
+  f.$.fs.read = read;
+  waits.length = 0;
+  const second = f.call('Grep', { pattern: 'buildEnvelope', path: '/repo/a.ts' });
+  for (let i = 0; i < 500 && !waits.length; i++) await new Promise(setImmediate);
+  assert.ok(waits.length, 'the wait for the other scan has a limit');
+  waits[0]();
+  assert.match(String((await second).deny), /Use LSP/);
+});
+
+test('a language-server scan already finished is used even when no time is left to wait', async () => {
+  const f = fake();
+  let scans = 0;
+  const read = f.$.fs.read;
+  f.$.fs.read = async (path) => {
+    if (path.endsWith('plugins/installed_plugins.json')) scans++;
+    return read(path);
+  };
+  const callAt = (path, budget) => f.hooks.get('tool.call')(f.$, { tool: 'Grep', cwd: '/repo', input: { pattern: 'buildEnvelope', path } },
+    Object.assign(async () => ({}), { budget }));
+  assert.equal((await callAt('/repo/a.groovy')).deny, undefined);
+  assert.equal(scans, 1);
+  assert.match(String((await callAt('/repo/a.ts', { remainingMs: 0 })).deny), /Use LSP/);
+  assert.equal(scans, 1);
+});

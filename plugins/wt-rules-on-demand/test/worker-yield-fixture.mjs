@@ -4,6 +4,7 @@ const HARD_PATTERN = '[a-y]{1,40}[a-y]{1,40}[Q]\\d+[Z]';
 export const hardRule = `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Bash$'\n      input-regex: '${HARD_PATTERN}'\n    - kind: 'prompt'\n      regex: '${HARD_PATTERN}'\n  compliance:\n    kind: 'none'\n    reason: 'fixture'\n---\nSynthetic instruction.\n`;
 export const guardRule = `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Bash$'\n      unconditional: 'true'\n      before-first-act: 'true'\n    - kind: 'prompt'\n      regex: 'abc'\n  compliance:\n    kind: 'none'\n    reason: 'fixture'\n---\nGuard text.\n`;
 export const checkRule = `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Bash$'\n      unconditional: 'true'\n  compliance:\n    kind: 'check'\n    check: 'agent-model'\n---\nCheck text.\n`;
+export const turnRule = `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Bash$'\n      unconditional: 'true'\n  compliance:\n    kind: 'turn-correlation'\n    tool: '^Bash$'\n    id-regex: 'card (\\\\d{6,})'\n    act-regex: 'label'\n    value-regex: 'label (\\\\w+)'\n    min-distinct: '1'\n    window: '1'\n    on-close: 'not applicable'\n---\nTurn text.\n`;
 const subject = 'abcdefghijklmnopqrstuvwxy'.repeat(700).slice(0, 1536);
 export const heavy = (count) => [guardRule, ...Array.from({ length: count }, () => hardRule)];
 export const events = [
@@ -28,7 +29,9 @@ function syntheticHost(rules, logs, store, sleep) {
   };
 }
 
-export function build({ rules, clock = () => Promise.resolve(), budgetClock = () => 0 }) {
+// A yield (0 ms) ends at once; a deadline stays pending, since the test takes no real time.
+const yieldOnly = (ms) => (ms ? new Promise(() => {}) : Promise.resolve());
+export function build({ rules, clock = yieldOnly, budgetClock = () => 0 }) {
   resetForSelftest();
   const handlers = new Map(), store = new Map(), logs = [];
   let sleeps = 0;
@@ -43,12 +46,33 @@ export function build({ rules, clock = () => Promise.resolve(), budgetClock = ()
   };
 }
 
-export async function withSteppingNow(run) {
+// Date.now() reads the given clock; every other Date use keeps working on it.
+async function withNow(now, run) {
   const RealDate = Date;
-  let tick = 1790848800000;
   globalThis.Date = class extends RealDate {
-    constructor(...args) { super(...(args.length ? args : [tick])); }
-    static now() { return (tick += 60); }
+    constructor(...args) { super(...(args.length ? args : [now()])); }
+    static now() { return now(); }
   };
   try { return await run(); } finally { globalThis.Date = RealDate; }
+}
+const EPOCH = 1790848800000;
+export function withSteppingNow(run) {
+  let tick = EPOCH;
+  return withNow(() => (tick += 60), run);
+}
+
+// The regex engine reads its budget clock once per 4096 matching steps: each read is one unit of synchronous work.
+// Date.now() moves only with that work, so when a slice is stale depends on the work done, never on the machine.
+const UNIT_MS = 0.25;
+export const unitsIn = (ms) => ms / UNIT_MS;
+export async function countWorkPerTurn(run) {
+  let turn = 0, total = 0, live = true;
+  const perTurn = new Map();
+  const nextTurn = () => { turn++; if (live) setImmediate(nextTurn); };
+  setImmediate(nextTurn);
+  const budgetClock = () => { total++; perTurn.set(turn, (perTurn.get(turn) ?? 0) + 1); return 0; };
+  try {
+    const outcome = await withNow(() => EPOCH + total * UNIT_MS, () => run(budgetClock));
+    return { outcome, total, longest: Math.max(...perTurn.values()) };
+  } finally { live = false; }
 }
