@@ -128,8 +128,8 @@ The spawn prompt must carry:
 2. Repo scope with ABSOLUTE paths — and, when it matters, **which repos/dirs are PUBLIC vs
    private** (a write that lands product artifacts on a public surface is outward-facing; the
    agents treat that as a boundary concern to flag, not a silent commit — see below).
-3. The resolved environment-brief blocks from Step 1, and `PROJECT_FACTS: <absolute path>` of the
-   project's `.claude/pilot-project.md` (`PROJECT_FACTS: none` when it has none, which is normal): an
+3. The resolved environment-brief blocks from Step 1, and `PROJECT_FACTS: <absolute path>` of
+   `<project>/.claude/pilot-project.md` (`PROJECT_FACTS: none` when it has none, which is normal): an
    agent working in another repository cannot find it alone.
 4. Invariants, non-goals, and known traps for the work.
 5. The file-report contract: "write your full report to a file under `REPORT_DIR`, named so
