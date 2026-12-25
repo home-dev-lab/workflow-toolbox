@@ -7,15 +7,15 @@ export { DEFAULT_LANE_MODELS }
 const KNOWN_VARIANTS = Object.freeze(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
 const CLAUDE_MODEL = /^(?:opus|sonnet|haiku|fable|claude-)/i
 
-// Owner decision 2026-09-24 (wt-suite #4039): pilots and implementation run at medium. Hard pilots
-// and orchestrators keep high.
+// Owner decisions: hard pilots run at high, pilots and the harness orchestrator at medium (2026-09-20),
+// implementation at medium (2026-09-24). The SDK orchestrator keeps high.
 // Executor role bases split by model family: openai/* uses the 2026-09-26 GPT table
 // (critic max, code high, review/refutation medium); every non-openai provider gets
 // the Claude bases (critic/review/refutation xhigh, code medium). Pilot bases are unchanged.
 const VARIANT_ROLES = Object.freeze({
   pilot: ['pilot_variant', 'WT_PILOT_VARIANT', 'medium'],
   pilotHard: ['pilot_hard_variant', 'WT_PILOT_HARD_VARIANT', 'high'],
-  orchestrator: ['orchestrator_variant', 'WT_ORCHESTRATOR_VARIANT', 'high'],
+  orchestrator: ['orchestrator_variant', 'WT_ORCHESTRATOR_VARIANT', 'medium'],
   sdkPilot: ['sdk_pilot_variant', 'WT_SDK_PILOT_VARIANT', 'medium'],
   sdkPilotHard: ['sdk_pilot_hard_variant', 'WT_SDK_PILOT_HARD_VARIANT', 'high'],
   sdkOrchestrator: ['sdk_orchestrator_variant', 'WT_SDK_ORCHESTRATOR_VARIANT', 'high'],

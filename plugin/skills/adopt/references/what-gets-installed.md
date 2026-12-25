@@ -30,7 +30,12 @@ This reference belongs to the adopt skill. Its text moved here verbatim from tha
   watchdog pairing; `pilot-orchestrator.md` + `pilot-orchestrator-watchdog.md` are the wave
   pair and sit idle otherwise. Once these copies exist, in one place only (a project copy shadows a user copy of the same
   name), spawn the BARE names
-  (`pilot`, `pilot-orchestrator`) so the watchdog pairing attaches.
+  (`pilot`, `pilot-orchestrator`) so the watchdog pairing attaches. While a project copy differs from
+  the user copy of the same name, the session-start check and every `--check` or `--install` run from
+  that project name both files and both versions.
+- **What belongs to one project stays in that project**, in `<project>/.claude/pilot-project.md`: paths,
+  tracker, branch and publication rules, gates, machine limits. Both agents read it when it exists;
+  a project without one needs nothing. The installer never creates, reads or changes it.
 
 The rule set is the plugin's shipped, project-agnostic guardrails (pure directives — no
 environment-specific narrative); the workflow-authoring doctrine lives in the

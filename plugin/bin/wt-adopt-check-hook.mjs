@@ -49,7 +49,7 @@ import { splitFrontmatter } from './lib/frontmatter.mjs'
 import { quoteRemedyWord } from './lib/remedy-quote.mjs'
 import { isCompactSource } from './lib/session-start-source.mjs'
 import { pluginRootState } from './lib/plugin-root-state.mjs'
-import { adoptRefreshHost, isOnDemandDir, placementRoots } from './lib/host/adopt-placement.mjs'
+import { adoptRefreshHost, hiddenAgentCopiesMessage, isOnDemandDir, placementRoots } from './lib/host/adopt-placement.mjs'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -686,6 +686,8 @@ function emitAdoptionOutput(context) {
   const refreshed = []
   appendAdoptionSections({ ...context, sections, skipped, refreshed })
   appendRefreshSummary(refreshed, sections)
+  // A project copy that is itself up to date, or edited on purpose, is "ok" above and still hides the profile's.
+  if (event === 'SessionStart') sections.push(hiddenAgentCopiesMessage({ cwd: root, configDir }))
 
   const scriptsMessage = scriptDriftMessage(configDir, root, INSTALL_RULES, rootState, skipped, dependencies)
   if (scriptsMessage) sections.push(scriptsMessage)

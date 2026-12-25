@@ -9,8 +9,10 @@ node <plugin-root>/bin/wt-pilot-models.mjs
 ```
 
 It resolves `WT_PILOT_MODEL`, `WT_PILOT_HARD_MODEL`, and `WT_ORCHESTRATOR_MODEL` in that order
-from the process environment, the active `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`
-`env` block, or the shipped default `sonnet`. The CLI prints each resolved value and its source.
+from the plugin option, the process environment, the active `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`
+`env` block, or the shipped default (`opus`). The CLI prints each resolved value and its source, then one effort
+line per role (`pilotEffort`, `pilotHardEffort`, `orchestratorEffort`) from `WT_PILOT_VARIANT`,
+`WT_PILOT_HARD_VARIANT` and `WT_ORCHESTRATOR_VARIANT`.
 Use `model=<value>` from that output on the corresponding spawn: `pilot` for an ordinary card,
 `pilotHard` when the card is classified hard by the stated criteria, and `orchestrator` for a
 wave. The prompt must name the same `model=<value> (source=<env|settings|default>[, effective=<model> via ANTHROPIC_DEFAULT_<ALIAS>_MODEL (<env|settings>)])` — a GPT pilot is the same alias under a profile that remaps it, never a separate runner; never let an
@@ -59,8 +61,9 @@ model already running this session. A PINNED `model:`, by contrast, could name a
 user's account cannot access, and that hard-fails the spawn. Omitting the pin is therefore what
 makes the definition portable; YOU, the spawner, still SHOULD elevate explicitly here — the
 Agent tool's `model` parameter overrides the frontmatter, so pin the strongest model you can
-reliably call, falling back down the tiers if the top one is not available. Effort is pinned in
-the definitions and is universal — leave it unless you have a reason.
+reliably call, falling back down the tiers if the top one is not available. **Pass the effort the
+resolver printed** (`effort=<value>`) on the same call: the definitions carry one only as the fallback
+of a spawn that names none.
 
 One pairing fact behind why adoption is required at all: current Claude Code versions do not
 honor the `observer:` frontmatter for plugin-REGISTERED agents — a pilot spawned that way
@@ -86,51 +89,5 @@ staleness detection). Then spawn the bare names. If the user declines the adopti
 skill cannot proceed — say so plainly rather than falling back to something that no longer
 exists.
 
-The spawn prompt must carry:
-
-1. The card id(s) + a digest of each card's comments (the design is often arbitrated there); put one `PILOT-CARD: <id>` line per assigned card at column 0, outside code fences, for the duplicate-pilot guard to read.
-2. Repo scope with ABSOLUTE paths — and, when it matters, **which repos/dirs are PUBLIC vs
-   private** (a write that lands product artifacts on a public surface is outward-facing; the
-   agents treat that as a boundary concern to flag, not a silent commit — see below).
-3. The resolved environment-brief blocks from Step 1.
-4. Invariants, non-goals, and known traps for the work.
-5. The file-report contract: "write your full report to a file under `REPORT_DIR`, named so
-   its basename does NOT start with `report`/`summary`/`findings`/`analysis` (e.g.
-   `<cardId>-report.md`); your final message is ONE line: REPORT WRITTEN: <verdict>".
-6. "Address escalations to <the spawning agent> via SendMessage."
-7. `LIVENESS_AGENT_ID` is deliberately NOT in this list's prompt text — the raw agent id does
-   not exist until the spawn call returns, one step after the prompt is composed. See the
-   subsection right below for how it actually reaches the delegate.
-
-If the spawn prompt overrides `STOP_GATE_INTERVAL_MIN`, name it explicitly. Otherwise the
-orchestrator uses its default 10-minute close gate: when declaring a tier or mission COMPLETE it
-must do two live re-queries separated by at least that much real elapsed time, and both reads must
-come back empty/resolved.
-
-### LIVENESS_AGENT_ID — sent as the first follow-up message, never inside the composed brief
-
-The `Agent` tool hands you the raw agent id only in its RETURN value, after the spawn call has
-already gone out with the prompt text you composed. So the id cannot literally be a field
-inside that prompt — treating it as one is the actual trap here (see the knowledge-base fiche
-`delegate-cannot-name-itself`: a constraint written before the mechanism it serves is tested
-can read as reasonable and still be unsatisfiable).
-
-**The resolved shape**: the moment the `Agent` call returns, before doing anything else,
-`SendMessage` the newly-spawned agent one line:
-
-```
-LIVENESS_AGENT_ID: <raw id from the Agent tool's return value>
-```
-
-Queued messages are delivered at the delegate's next tool round, so this reaches it before its
-own first tool call in the overwhelming majority of cases — early enough for the intake-time
-liveness write `pilot.md`'s tier-1 cascade step expects. Do this for EVERY spawn this skill
-composes — named, anonymous, isolated — not only the lane-delegating case that motivates it;
-singling out one spawn shape is how the discipline gets forgotten on the others.
-
-This is the SENDING half of the cascade `pilot.md` and `pilot-orchestrator.md` already document
-on the RECEIVING side (`agentIdSource: "brief" | "name" | "none"`). Skip this message and every
-delegate spawned through this skill falls back to tier 2 (its own declared name) or tier 3
-(`UNCORRELATABLE`) — silently losing exactly the correlation coverage the mechanism exists to
-provide for anonymous, lane-delegating pilots.
-
+What the spawn prompt must carry, and how the agent id reaches the delegate, is written once: in SKILL.md,
+Step 3, "The spawn prompt must carry".
