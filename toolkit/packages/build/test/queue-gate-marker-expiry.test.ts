@@ -43,6 +43,15 @@ function invokeHelper(action: 'scan' | 'one', args: Record<string, unknown>, thr
   return { ...result, error: result.error?.message }
 }
 
+it('rereads the marker contents before deciding whether to remove it', () => {
+  const { dir } = stateDir()
+  const file = marker(dir, 'queue-reread.json', { at: 100_000_000, open: 1, next: 'first' })
+  expect(invokeHelper('one', { kind: 'queue', file, now: 107_200_000 }).expired).toBe(false)
+  writeFileSync(file, JSON.stringify({ at: 99_999_999, open: 1, next: 'second' }))
+  expect(invokeHelper('one', { kind: 'queue', file, now: 107_200_000 })).toEqual({ expired: true, removed: true, error: undefined })
+  expect(existsSync(file)).toBe(false)
+})
+
 describe('wt-queue-gate marker expiry', () => {
   it('removes every recognized expired kind in one bounded pass while preserving fresh and unknown records', () => {
     const { dir, sessions } = stateDir()
