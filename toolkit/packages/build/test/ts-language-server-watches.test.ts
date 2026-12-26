@@ -94,6 +94,17 @@ it('uses the named 25 percent default and validates the environment override', (
   expect(counts.watchWarningThreshold('12.5')).toBe(12.5)
   expect(counts.watchWarningThreshold('0')).toBe(0)
 })
+it('counts the other descriptors when one closes between the listing and its read', () => {
+  const gone = (path: string) => { throw Object.assign(new Error(path), { code: 'ENOENT' }) }
+  const read = (path: string) => path.endsWith('max_user_watches') ? '1000\n' : path.endsWith('/7') ? gone(path) : 'inotify wd:1\ninotify wd:2\n'
+  expect(counts.readTsserverWatchCount(123, { platform: 'linux', read, list: () => ['5', '7', '9'] })).toEqual({ status: 'measured', watches: 4, max: 1000 })
+})
+it('stays unavailable when a descriptor is refused or the process is gone', () => {
+  const fail = (code: string) => () => { throw Object.assign(new Error(code), { code }) }
+  const read = (path: string) => path.endsWith('max_user_watches') ? '1000\n' : fail('EACCES')()
+  expect(counts.readTsserverWatchCount(123, { platform: 'linux', read, list: () => ['5'] })).toEqual({ status: 'unavailable' })
+  expect(counts.readTsserverWatchCount(123, { platform: 'linux', read, list: fail('ENOENT') })).toEqual({ status: 'unavailable' })
+})
 it('rejects an invalid kernel budget rather than returning a plausible measured value', () => {
   for (const max of [0, -1, 0.5, NaN]) expect(counts.readTsserverWatchCount(123, proc(1, max))).toEqual({ status: 'unavailable' })
 })
