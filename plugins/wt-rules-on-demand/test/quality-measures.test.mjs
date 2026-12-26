@@ -1,10 +1,10 @@
+import { runCommand } from './memory-host.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { measureDependencies, measureRules, ruleId } from '../scripts/quality-measures.mjs';
 import { scanTranscripts } from '../scripts/transcript-verdicts.mjs';
@@ -15,8 +15,6 @@ import { runScript } from './script-run.mjs';
 
 const time = Date.parse('2026-09-20T12:00:00Z');
 beforeEach((t) => {
-  // This untouched oversized callback still launches a real process; its clock must agree with that child.
-  if (t.name === 'quality-check archives measure rows and enforces strict incomplete/problem exit codes') return;
   t.mock.timers.enable({ apis: ['Date'], now: time });
 });
 const migrateRule = (root, name, spec, proof) => migrate(root, name, spec, proof, { configDir: join(root, 'private-config') });
@@ -327,56 +325,73 @@ test('host hook records daily calls, bounded errors and slow calls on the store'
    assert.equal(stored.get('health').lastErrors.length, 0);
 });
 
-test('quality-check archives measure rows and enforces strict incomplete/problem exit codes', async (t) => {
+const healthStore = (day) => JSON.stringify({ health: { days: { [new Date().toISOString().slice(0, 10)]: day } } });
+
+// One project with a migrated rule and one transcript that serves it, seen by the real quality-check command line.
+async function migratedProjectCli(t) {
   const root = await mkdtemp(join(tmpdir(), 'rod-quality-cli-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   // Reproduce a temp path spelled differently from its real path (e.g. /var vs /private/var).
   const alias = process.platform === 'win32' ? root : join(root, 'alias');
   if (alias !== root) await symlink(root, alias, 'dir');
   const project = join(alias, 'project'), config = join(alias, 'config'), projects = join(config, 'projects'), data = join(alias, 'quality');
+  const store = join(config, 'plugins', 'store');
   await mkdir(join(project, '.claude', 'rules'), { recursive: true }); await mkdir(projects, { recursive: true });
   await writeFile(join(project, '.claude', 'rules', 'a.md'), 'Follow.\n');
   const spec = { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'tool-input', tool: '^Agent$', 'require-input-regex': 'yes', window: 1, 'on-close': 'not applicable' } };
   await migrateRule(project, 'a.md', spec, {});
-  const migrateEntry = JSON.parse((await readFile(join(project, '.claude', 'rules-on-demand-ledger.jsonl'), 'utf8')).trim());
-  assert.equal(migrateEntry.bodyHash, createHash('sha256').update('Follow.\n').digest('hex'));
   const now = new Date().toISOString();
   const records = [{ type: 'attachment', cwd: project, timestamp: now, attachment: { type: 'hook_additional_context', content: '<rule name="a.md">Follow.</rule>', toolUseID: 'call-context' } },
     { type: 'assistant', cwd: project, timestamp: now, message: { content: [{ type: 'tool_use', id: 'call', name: 'Agent', input: { prompt: 'yes' } }] } }];
   await writeFile(join(projects, 'session.jsonl'), records.map(JSON.stringify).join('\n') + '\n');
-  const args = [fileURLToPath(new URL('../scripts/quality-check.mjs', import.meta.url)), '--config-dir', config, '--projects-dir', projects, '--project', project, '--data-dir', data, '--strict-measures'];
-  const run = () => spawnSync(process.execPath, args, { encoding: 'utf8', env: cleanEnv({ HOME: root, CLAUDE_CONFIG_DIR: config, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }) });
-  const incomplete = run();
+  const script = fileURLToPath(new URL('../scripts/quality-check.mjs', import.meta.url));
+  const run = (...extra) => runCommand(process.execPath, [script, '--config-dir', config, '--projects-dir', projects, '--project', project, '--data-dir', data, ...extra],
+    { encoding: 'utf8', env: cleanEnv({ HOME: root, CLAUDE_CONFIG_DIR: config, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }) });
+  const recordHealth = async (day) => {
+    await mkdir(store, { recursive: true });
+    await writeFile(join(store, 'wt-rules-on-demand_test.json'), healthStore(day));
+  };
+  return { root, project, config, data, recordHealth, day: now.slice(0, 10), run };
+}
+
+test('quality-check archives measure rows and enforces strict incomplete/problem exit codes', async (t) => {
+  const f = await migratedProjectCli(t);
+  const migrateEntry = JSON.parse((await readFile(join(f.project, '.claude', 'rules-on-demand-ledger.jsonl'), 'utf8')).trim());
+  assert.equal(migrateEntry.bodyHash, createHash('sha256').update('Follow.\n').digest('hex'));
+  const incomplete = await f.run('--strict-measures');
   assert.equal(incomplete.status, 3, incomplete.stderr);
   assert.ok(JSON.parse(incomplete.stdout).measures.rules);
-  const archived = await readFile(join(data, `measure-rows-${now.slice(0, 10)}.jsonl`), 'utf8');
+  const archived = await readFile(join(f.data, `measure-rows-${f.day}.jsonl`), 'utf8');
   assert.match(archived, /"type":"delivery"/);
-  const store = join(config, 'plugins', 'store'); await mkdir(store, { recursive: true });
-  await writeFile(join(store, 'wt-rules-on-demand_test.json'), JSON.stringify({ health: { days: { [now.slice(0, 10)]: { calls: 1, errors: 1, slow: 0, totalMs: 1, maxMs: 1 } } } }));
-  const problem = run();
+  await f.recordHealth({ calls: 1, errors: 1, slow: 0, totalMs: 1, maxMs: 1 });
+  const problem = await f.run('--strict-measures');
   assert.equal(problem.status, 4, problem.stderr);
   assert.equal(JSON.parse(problem.stdout).measures.health.status, 'problem');
-  assert.ok((await readFile(join(data, 'measures-state.json'), 'utf8')).includes('lastRunAt'));
-  const second = join(root, 'second-config');
-  const firstInstall = join(root, 'first-install'), secondInstall = join(root, 'second-install');
-  await mkdir(join(firstInstall, 'rules'), { recursive: true });
-  await mkdir(join(secondInstall, 'rules'), { recursive: true });
-  await mkdir(join(second, 'plugins'), { recursive: true });
-  await mkdir(join(config, 'plugins'), { recursive: true });
-  await writeFile(join(firstInstall, 'rules', 'a.md'), 'Follow.\n');
-  await writeFile(join(secondInstall, 'rules', 'a.md'), 'Other.\n');
-  await writeFile(join(config, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'workflow-toolbox@test': [{ installPath: firstInstall, version: 'v1' }] } }));
-  await writeFile(join(second, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'workflow-toolbox@test': [{ installPath: secondInstall, version: 'v2' }] } }));
+  assert.ok((await readFile(join(f.data, 'measures-state.json'), 'utf8')).includes('lastRunAt'));
+});
+
+// A profile whose installed plugin ships `body` as its text of the rule.
+async function installSource(f, configDir, name, body, version) {
+  const installPath = join(f.root, name);
+  await mkdir(join(installPath, 'rules'), { recursive: true });
+  await mkdir(join(configDir, 'plugins'), { recursive: true });
+  await writeFile(join(installPath, 'rules', 'a.md'), body);
+  await writeFile(join(configDir, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'workflow-toolbox@test': [{ installPath, version }] } }));
+}
+
+test('quality-check reports an ambiguous shipped source and an unrecorded profile across two profiles', async (t) => {
+  const f = await migratedProjectCli(t), second = join(f.root, 'second-config');
+  await installSource(f, f.config, 'first-install', 'Follow.\n', 'v1');
+  await installSource(f, second, 'second-install', 'Other.\n', 'v2');
   const fp = createHash('sha256').update('Follow.\n').digest('hex').slice(0, 12);
-  const rulePath = join(project, '.claude', 'rules-on-demand', 'a.md');
+  const rulePath = join(f.project, '.claude', 'rules-on-demand', 'a.md');
   await writeFile(rulePath, (await readFile(rulePath, 'utf8')).replace('Follow.\n', () => `<!-- installed from workflow-toolbox v1 · content sha256:${fp} by the adopt skill -->\n\nFollow.\n`));
-  await writeFile(join(store, 'wt-rules-on-demand_test.json'), JSON.stringify({ health: { days: { [now.slice(0, 10)]: { calls: 1, errors: 0 } } } }));
-  const cross = spawnSync(process.execPath, [args[0], '--config-dir', config, '--config-dir', second, ...args.slice(3).filter((arg) => arg !== '--strict-measures')],
-    { encoding: 'utf8', env: cleanEnv({ HOME: root, CLAUDE_CONFIG_DIR: config, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }) });
+  await f.recordHealth({ calls: 1, errors: 0 });
+  const cross = await f.run('--config-dir', second);
   assert.equal(cross.status, 0, cross.stderr);
   const result = JSON.parse(cross.stdout);
   // Scope identity is the physical rules directory, even when the CLI was passed an alias.
-  const ruleKey = `project:${await realpath(join(project, '.claude', 'rules-on-demand'))}:a.md`;
+  const ruleKey = `project:${await realpath(join(f.project, '.claude', 'rules-on-demand'))}:a.md`;
   assert.deepEqual(result.scopes.map((scope) => scope.scope), ['project']);
   assert.equal(result.measures.rules[ruleKey].measures.driftAdopted.value, 'ambiguous shipped source');
   assert.equal(result.measures.rules[ruleKey].measures.driftAdopted.versions.length, 2);

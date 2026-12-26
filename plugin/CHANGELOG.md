@@ -7,6 +7,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The count of files watched by the TypeScript language server no longer fails as a whole when the server
+  closes one of its handles while the count is running: that handle counts for nothing, the others are kept.
 - `wt-rules-on-demand`: sub-agents that start together share one reading of the rule files instead of each reading all of them, and version-control folders inside a rules folder are no longer searched. An edited rule still reaches the next sub-agent, unless the edit keeps both the size and the time of the file: `touch` it then.
 - `wt-rules-on-demand`: a tool call no longer runs without its rules because it waited for another call. All such waits of one call now share one limit of 6 seconds, below the time the host gives a hook, and the call then goes on alone. A rule sent with a call that was interrupted no longer counts as served: the next matching call gets it.
 - The second-opinion command no longer refuses `--out and --request name the same file` for two
@@ -68,6 +70,14 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Changed
 
+- The act-bound half of the ground-truth rule is now seven files, one per act (reading a gate,
+  merging, measuring a running process, delegating, editing, reading a hosted platform, shipping).
+  Where an on-demand engine serves the rules, an ordinary edit is no longer refused once to deliver
+  all nine subjects: it receives one short text beside its result. A merge, a publish and a release
+  are now refused once, so that their text is read before the act. No sentence was removed. After the
+  update, `adopt --install` refreshes the unedited copies and writes the six new files.
+- The act-bound half of `wt-sdlc` now arrives beside the first edit instead of refusing it. It still
+  refuses once before an agent spawn, a review skill, a review file or an external lane.
 - A pilot orchestrator wakes itself with its own bounded background wait on the reports it expects, instead of asking the main session to watch and ping it, and the pilot-wave skill no longer tells the main session to watch too: whoever started the work waits for it. Each round of a card has its own report name, so an old report cannot end a wait. Both definitions also carry the duties they need when no rule file is loaded, the message sent after a session restart, and an order to report a guard refusal instead of working around it.
 
 ## [0.206.0] - 2026-12-15

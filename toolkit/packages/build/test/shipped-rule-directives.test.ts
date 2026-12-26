@@ -20,7 +20,7 @@ describe('shipped rule directives', () => {
   })
 
   it('requires the third review at a parallel-branch seam and gates on the merged tree', () => {
-    const text = rule('wt-verify-by-ground-truth-at-act.md').replaceAll('\n', ' ')
+    const text = rule('wt-seam-review-at-act.md').replaceAll('\n', ' ')
 
     expect(text).toContain('Merging parallel branches requires THREE reviews: each branch, then their seam.')
     expect(text).toContain('Hold sibling branches and merge them together.')
@@ -36,7 +36,7 @@ describe('shipped rule directives', () => {
   })
 
   it('requires gate logs to use run-specific paths and terminal completion markers', () => {
-    const text = rule('wt-verify-by-ground-truth-at-act.md').replaceAll('\n', ' ')
+    const text = rule('wt-delegate-report-at-act.md').replaceAll('\n', ' ')
 
     expect(text).toContain('A gate log at a FIXED path is evidence for nobody')
     expect(text).toContain('A brief names a STAMPED path')

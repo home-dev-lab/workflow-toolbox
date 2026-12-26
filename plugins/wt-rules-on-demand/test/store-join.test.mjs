@@ -2,14 +2,15 @@
 // (J2), readers read the store before listing archives (J3), unreadable archives are skipped and named (J4), archive
 // parts respect the host file limit (J5), a failing archive cannot feed health flushes without end (J6), and archive
 // names and segment ids stay distinct between module instances under one pid (J7).
+import './memory-host.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostStore, hookFixture, atLimitStore, settleHostOps, realFs, HOST_FILE_LIMIT, HOST_STORE_LIMIT, sandboxRoot } from './store-host-fake.mjs';
+import { hostStore, hookFixture, atLimitStore, settleHostOps, realFs, HOST_FILE_LIMIT, HOST_STORE_LIMIT, sandboxRoot } from './memory-store-host.mjs';
 import { readerTotals, readerEnv } from './store-budget-readers.mjs';
-import { runScript } from './in-process-cli.mjs';
+import { runScript } from './memory-cli.mjs';
 import { fakeDateForTests } from './fake-date.mjs';
 import { STORE_BUDGETS, STORE_ARCHIVE, ARCHIVE_PART_BYTES, archiveTexts, jsonLength } from '../hooks/store-budget.js';
 import { sumSessions, sumServed, mergeSessions, archivedSegments } from '../scripts/delivery-join.mjs';
@@ -33,9 +34,9 @@ async function actDelta(t) {
   if (measuredDelta) return measuredDelta;
   const store = hostStore();
   const f = await hookFixture(await sandbox(t, 'rod-join-delta-'), store);
-  const before = await readerTotals(f, store.snapshot());
+  const before = await readerTotals(f, store.snapshot(), { runScript });
   await act(f);
-  measuredDelta = minus(await readerTotals(f, store.snapshot()), before);
+  measuredDelta = minus(await readerTotals(f, store.snapshot(), { runScript }), before);
   return measuredDelta;
 }
 
@@ -257,13 +258,13 @@ test('J5: one context larger than an archive part is split into parts of one seg
   assert.ok(Buffer.byteLength(JSON.stringify(big.sessions['sample-session'].contexts['agent:big'])) > HOST_FILE_LIMIT, 'the context alone is over 4 MiB of UTF-8');
   const store = hostStore(big);
   const f = await hookFixture(root, store);
-  const before = await readerTotals(f, store.snapshot());
+  const before = await readerTotals(f, store.snapshot(), { runScript });
   await act(f);
   assert.deepEqual(failures(f.logs), []);
   const names = (await readdir(f.quality)).filter((name) => name.startsWith(STORE_ARCHIVE.prefix));
   assert.ok(names.length >= 2);
   for (const name of names) assert.ok((await stat(join(f.quality, name))).size <= ARCHIVE_PART_BYTES, name);
-  assert.deepEqual(await readerTotals(f, store.snapshot()), plus(before, delta));
+  assert.deepEqual(await readerTotals(f, store.snapshot(), { runScript }), plus(before, delta));
 });
 
 // J6 -------------------------------------------------------------------------------------------------------------------

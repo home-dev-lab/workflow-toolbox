@@ -1,4 +1,5 @@
-import { test } from 'node:test';
+import './memory-host.mjs';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, mkdtemp, mkdir, writeFile, rm, stat } from 'node:fs/promises';
 import { closeSync, constants, openSync } from 'node:fs';
@@ -13,6 +14,10 @@ import { runScript } from './script-run.mjs';
 import { assertOwned, guardOwnedWrites } from './round-six-owned-paths.mjs';
 
 const NOW = '2026-01-01T00:00:00.000Z';
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(NOW) });
+  t.mock.method(performance, 'now', () => 0);
+});
 const fixedNow = () => new Date(NOW);
 const stampedLedger = (root, entry, scope) => ledger(root, entry, scope, fixedNow);
 function lockHost(wait = async () => {}) {

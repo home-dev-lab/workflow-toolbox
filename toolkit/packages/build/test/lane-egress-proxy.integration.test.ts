@@ -1,7 +1,8 @@
-// Kernel FIFO nonblocking opens, real TLS ClientHello bytes, and parent-death cleanup require native I/O.
+// Kernel FIFO nonblocking opens, real TLS ClientHello bytes, parent-death cleanup, and the log writer's symlink and inode
+// guarantees require native I/O.
 import { spawn, spawnSync, HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync, watch } from 'node:fs'
+import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +10,7 @@ import tls from 'node:tls'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 // @ts-expect-error shipped JavaScript host module
-import { createEgressProxy, readClientHello } from '../../../../plugin/bin/lib/host/lane-egress-proxy.mjs'
+import { createEgressProxy, egressLogWriter, readClientHello } from '../../../../plugin/bin/lib/host/lane-egress-proxy.mjs'
 
 const PROXY = fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-egress-proxy.mjs', import.meta.url))
 
@@ -126,3 +127,79 @@ it.skipIf(process.platform !== 'linux')('does not outlive its parent when the pa
     rmSync(root, { recursive: true, force: true })
   }
 }, HOOK_SPAWN_TIMEOUT_MS + 5000)
+
+// The log writer's guarantees are the kernel's: symlink following, renamed parents and the open inode.
+const instant = () => new Date('2026-01-15T12:00:00.000Z')
+
+it.skipIf(!constants.O_NOFOLLOW)('accepts a canonical parent reached through a directory alias without following a linked log leaf', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wt-egress-alias-'))
+  try {
+    const actual = join(root, 'actual'); mkdirSync(actual)
+    const alias = join(root, 'alias'); symlinkSync(actual, alias, 'dir')
+    // The launcher passes the canonical path established during validation, even when the
+    // operator supplied an alias such as macOS /var -> /private/var.
+    const file = join(realpathSync.native(alias), 'egress.jsonl')
+    egressLogWriter(file, { now: instant })({ host: 'alias.example', decision: 'denied' })
+    expect(readFileSync(join(actual, 'egress.jsonl'), 'utf8')).toContain('alias.example')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+it.skipIf(!constants.O_NOFOLLOW)('refuses to append when a validated log parent is replaced before open', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wt-egress-before-open-'))
+  try {
+    const parent = join(root, 'validated'); const redirect = join(root, 'redirect')
+    mkdirSync(parent); mkdirSync(redirect)
+    const file = join(realpathSync.native(parent), 'egress.jsonl') // launch validation
+    renameSync(parent, join(root, 'moved'))
+    symlinkSync(redirect, parent, 'dir')
+    const target = join(redirect, 'egress.jsonl')
+    writeFileSync(target, 'fixture untouched\n') // only a disposable fixture can be reached
+    egressLogWriter(file, { now: instant })({ host: 'blocked.example', decision: 'denied' })
+    expect(readFileSync(target, 'utf8')).toBe('fixture untouched\n')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+it.skipIf(!constants.O_NOFOLLOW)('keeps writing to its original inode after its parent is swapped', () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-egress-parent-')))
+  try {
+    const original = join(root, 'original'); const replacement = join(root, 'replacement')
+    mkdirSync(original); mkdirSync(replacement)
+    const file = join(original, 'egress.jsonl')
+    const write = egressLogWriter(file, { now: instant })
+    write({ host: 'one.example', decision: 'denied' })
+    renameSync(original, join(root, 'moved'))
+    symlinkSync(replacement, original)
+    write({ host: 'two.example', decision: 'denied' })
+    expect(readFileSync(join(root, 'moved', 'egress.jsonl'), 'utf8')).toContain('two.example')
+    expect(existsSync(join(replacement, 'egress.jsonl'))).toBe(false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+// Runs on every host: the no-follow guarantee holds everywhere (Windows has no O_NOFOLLOW, so the
+// writer writes nothing there rather than following the link).
+it('never follows a symlink planted at the log path', () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-egress-log-')))
+  try {
+    const victim = join(root, 'victim'); writeFileSync(victim, 'original\n')
+    const link = join(root, 'egress.jsonl'); symlinkSync(victim, link)
+    egressLogWriter(link, { now: instant })({ host: 'example.com', port: 443, decision: 'denied', reason: 'x' })
+    expect(readFileSync(victim, 'utf8')).toBe('original\n')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it.skipIf(!constants.O_NOFOLLOW)('writes DNS names only and stops at its size cap (skipped where O_NOFOLLOW does not exist, e.g. Windows: the writer writes nothing there)', () => {
+  // Canonical, as the launcher passes it: the writer refuses a non-canonical path (macOS temp is /var -> /private/var).
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-egress-log-')))
+  try {
+    const file = join(root, 'real.jsonl')
+    const write = egressLogWriter(file, { limit: 400, now: instant })
+    write({ host: '$(touch /tmp/pwned)`id`<x', port: 443, decision: 'denied', reason: 'x' })
+    write({ host: 'chatgpt.com', port: 443, decision: 'allowed', reason: 'allowed' })
+    for (let i = 0; i < 20; i += 1) write({ host: 'example.com', port: 443, decision: 'denied', reason: 'x' })
+    const text = readFileSync(file, 'utf8')
+    expect(text).not.toContain("$(")
+    expect(text).not.toContain("`")
+    expect(text).not.toContain("touch")
+    expect(text).toContain('"host":"<non-dns host>"')
+    expect(text).toContain('"host":"chatgpt.com"')
+    expect(text).toContain('"decision":"log-capped"')
+    expect(text.length).toBeLessThan(600)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})

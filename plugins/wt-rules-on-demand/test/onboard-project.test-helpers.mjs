@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { runScript } from './script-run.mjs';
 import { runRulesCli } from '../test-support/rules-run.mjs';
 
-// Only the host clock carries this instant: the global Date stays real, so a command that bypasses its host shows.
+// Only the host clock carries this instant: the cases fix the global Date at another one, so a command that bypasses its host shows.
 const instant = Date.UTC(2026, 2, 14, 12);
 
 export function engine(args, { root, env }) {

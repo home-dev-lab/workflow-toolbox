@@ -2,7 +2,7 @@
 // @ts-expect-error runtime module
 import { pluginContext } from '../../../test-support/in-process-plugin.mjs'
 import * as fs from 'node:fs'
-import { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,8 +18,6 @@ function spawnSync(binary: string, args: string[], options: { cwd: string; env: 
   expect(binary).toBe('/fixture/node')
   expect(options.encoding).toBe('utf8')
   const context = pluginContext({ ...options, realFilesystem: true, fs, entry: args[0], args: args.slice(1) })
-  Object.assign(context.fs, fs, { readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) =>
-    file === 0 ? options.input || '' : Reflect.apply(readFileSync, fs, [file, ...rest]) })
   try { context.load(args[0]) } catch (error) {
     if (!(error && typeof error === 'object' && 'virtualExit' in error)) throw error
     context.process.exitCode = error.virtualExit
@@ -109,5 +107,26 @@ describe('wt-config — SessionStart context', () => {
     const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext
     expect(context).toContain('orchestrator_model=haiku (env)')
     expect(context).not.toContain('orchestrator_model= (plugin option)')
+  })
+})
+
+describe('wt-config entry defaults', () => {
+  it.each([undefined, '', 'explicit'])('uses the configuration directory override %j with || fallback', (override) => {
+    const f = fixture()
+    const config = join(f.root, '.claude')
+    mkdirSync(join(config, 'plugins'), { recursive: true })
+    writeFileSync(join(config, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'workflow-toolbox@market': [{}] } }))
+    writeFileSync(join(config, 'settings.json'), JSON.stringify({ pluginConfigs: {
+      'workflow-toolbox@market': { options: { lane_skills: 'authoring' } },
+      'wt-what-is-running@inline': { options: { lane_skills: 'orphaned' } },
+    } }))
+    const env = { ...f.env, CLAUDE_CONFIG_DIR: override === 'explicit' ? f.config : override }
+    const result = spawnSync('/fixture/node', [CLI, '--json'], { cwd: f.project, env, encoding: 'utf8' })
+    expect(result.status).toBe(0)
+    const output = JSON.parse(result.stdout)
+    // The orphan report reads the settings on its own: both readers must fall back to the same directory.
+    expect(output.orphanedPluginConfigs[0].moves.map((move: { option: string }) => move.option)).toEqual([override ? 'linkBase' : 'lane_skills'])
+    const row = output.options.find((value: { option: string }) => value.option === 'lane_skills')
+    expect(row).toMatchObject({ effective: override ? 'reviewing' : 'authoring', source: 'plugin option' })
   })
 })

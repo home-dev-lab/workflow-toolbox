@@ -46,11 +46,19 @@ const { register, resetForSelftest } = sandbox.load(engine('hooks/hooks.js')) as
   resetForSelftest: () => void,
 }
 const VERIFY = 'wt-verify-by-ground-truth-at-act'
+const SEAM = 'wt-seam-review-at-act'
+const SUBJECT = 'wt-loaded-subject-at-act'
+const REPORT = 'wt-delegate-report-at-act'
+const CLAIMS = 'wt-claims-match-code-at-act'
+const PLATFORM = 'wt-hosted-platform-at-act'
+const SHIPPING = 'wt-shipping-verdict-at-act'
+const VERIFY_FAMILY = [VERIFY, SEAM, SUBJECT, REPORT, CLAIMS, PLATFORM, SHIPPING]
 const WORKTREE = 'wt-concurrent-sessions-worktree-at-act'
 const DELEGATION = ['wt-delegation-ladder-at-act', 'wt-delegation-routing-at-act', 'wt-delegation-addressing-at-act']
-const CHANGED = [VERIFY, WORKTREE, ...DELEGATION, 'wt-proportionate-verification-at-act']
+const CHANGED = [...VERIFY_FAMILY, WORKTREE, ...DELEGATION, 'wt-proportionate-verification-at-act']
 const BEFORE_FIRST_ACT: Record<string, boolean[]> = {
-  [VERIFY]: [true, false, false, false], [WORKTREE]: [true, true],
+  [VERIFY]: [false], [SEAM]: [true], [SUBJECT]: [false], [REPORT]: [false, false], [CLAIMS]: [false],
+  [PLATFORM]: [false], [SHIPPING]: [true, false], [WORKTREE]: [true, true],
   'wt-delegation-ladder-at-act': [true, true, true, true],
   'wt-delegation-routing-at-act': [true, true, true, true],
   'wt-delegation-addressing-at-act': [true, true, true, true],
@@ -89,8 +97,8 @@ async function deliveryFixture(name = VERIFY, body = 'Read the result.\n') {
   return (event: Input, next: () => Promise<Input>) => handlers.get('tool.call')!(host, { cwd: '/synthetic-project', ...event }, next)
 }
 
-it.each(['Bash', 'Agent'])('delivers verify guidance beside the actual %s result without refusing', async (tool) => {
-  const call = await deliveryFixture()
+it.each([['Bash', VERIFY], ['Agent', REPORT], ['Edit', CLAIMS]])('delivers verify guidance beside the actual %s result without refusing', async (tool, name) => {
+  const call = await deliveryFixture(name)
   let executed = false
   const result = await call({ tool, command: 'pnpm test', input: { command: 'pnpm test' } }, async () => {
     executed = true
@@ -103,9 +111,8 @@ it.each(['Bash', 'Agent'])('delivers verify guidance beside the actual %s result
 })
 
 const GATES = [
-  'pnpm test', 'tsc --noEmit', 'eslint .', 'curl http://localhost:5174/x', 'node --test x.test.mjs',
-  'vitest run', 'jest', 'pytest', 'bun test', 'make test', 'mypy src', 'ruff check .', 'ps aux > processes.log',
-  'curl -s http://127.0.0.1:5174/', 'node plugin/bin/wt-observe.mjs start', 'go test ./...',
+  'pnpm test', 'tsc --noEmit', 'eslint .', 'node --test x.test.mjs',
+  'vitest run', 'jest', 'pytest', 'bun test', 'make test', 'mypy src', 'ruff check .', 'go test ./...',
   'cargo test', 'cargo clippy', 'pnpm build', 'npm run check', 'git merge topic',
 ]
 it.each(GATES)('verify rides alongside Bash %s', async (command) => {
@@ -117,26 +124,50 @@ it.each(GATES)('verify rides alongside Bash %s', async (command) => {
   for (const trigger of rule.triggers.filter((entry) => entry.kind === 'bash')) expect(trigger.beforeFirstAct).toBe(false)
 })
 
+const SUBJECT_ACTS = ['curl http://localhost:5174/x', 'ps aux > processes.log', 'curl -s http://127.0.0.1:5174/', 'node plugin/bin/wt-observe.mjs start']
+it.each(SUBJECT_ACTS)('the loaded-subject guidance rides alongside Bash %s', async (command) => {
+  const rule = await load(SUBJECT)
+  expect(matching(rule, 'Bash', { command }).length, command).toBeGreaterThan(0)
+  expect(refuses(rule, 'Bash', { command }), command).toBe(false)
+  for (const read of ['ps aux', 'pnpm test']) expect(matching(rule, 'Bash', { command: read }), read).toEqual([])
+})
+
+// Acts that are hard to undo are refused once, so their text is read before them.
+const REFUSED_ACTS: Array<[string, string]> = [
+  [SEAM, 'git merge topic'], [SEAM, 'gh pr merge 12 --squash'], [SEAM, 'glab mr merge 3'],
+  [SHIPPING, 'gh pr merge 12 --squash'], [SHIPPING, 'pnpm publish'], [SHIPPING, 'npm --prefix toolkit publish'],
+  [SHIPPING, 'gh release create v1.0.0'], [SHIPPING, 'npx changeset publish'],
+]
+it.each(REFUSED_ACTS)('%s refuses %s once', async (name, command) => {
+  expect(refuses(await load(name), 'Bash', { command }), command).toBe(true)
+})
+
 // Hosted-platform and shipping acts, matched through the engine's own read-only masking.
-const PLATFORM_ACTS = ['gh run view 19 --json jobs', 'gh pr status', 'glab ci status', 'git push origin card/x', 'pnpm publish', 'cd toolkit && gh workflow run cross-os.yml']
+const PLATFORM_ACTS: Array<[string, string]> = [
+  [PLATFORM, 'gh run view 19 --json jobs'], [PLATFORM, 'gh pr status'], [PLATFORM, 'glab ci status'],
+  [PLATFORM, 'cd toolkit && gh workflow run cross-os.yml'], [SHIPPING, 'git push origin card/x'],
+]
 const PLATFORM_MENTIONS = ['grep "gh run view" notes.md', 'echo git push origin main', 'git log --grep push', 'gh pr checkout 12', 'gh issue close 1']
-it.each(PLATFORM_ACTS)('verify rides alongside the platform or shipping act %s', async (command) => {
-  const rule = await load(VERIFY)
+it.each(PLATFORM_ACTS)('%s rides alongside the platform or shipping act %s', async (name, command) => {
+  const rule = await load(name)
   expect(matching(rule, 'Bash', { command }).length, command).toBeGreaterThan(0)
   expect(refuses(rule, 'Bash', { command }), command).toBe(false)
 })
 it.each(PLATFORM_MENTIONS)('verify stays silent on the mention or near miss %s', async (command) => {
-  expect(matching(await load(VERIFY), 'Bash', { command }), command).toEqual([])
+  for (const name of [PLATFORM, SHIPPING, SEAM]) expect(matching(await load(name), 'Bash', { command }), `${name}: ${command}`).toEqual([])
 })
 
-it('verify rides alongside Agent but still refuses source edits', async () => {
-  const rule = await load(VERIFY)
+it('verify guidance rides alongside spawns, briefs and source edits, one file each', async () => {
+  const [claims, report] = await Promise.all([load(CLAIMS), load(REPORT)])
   for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
-    expect(refuses(rule, tool, { file_path: 'src/example.ts' }), tool).toBe(true)
+    expect(matching(claims, tool, { file_path: 'src/example.ts' }).length, tool).toBeGreaterThan(0)
+    expect(refuses(claims, tool, { file_path: 'src/example.ts' }), tool).toBe(false)
   }
-  expect(matching(rule, 'Read', { file_path: 'src/example.ts' })).toEqual([])
-  expect(matching(rule, 'Agent', { prompt: 'Inspect source' }).length).toBeGreaterThan(0)
-  expect(refuses(rule, 'Agent', { prompt: 'Inspect source' })).toBe(false)
+  expect(matching(claims, 'Read', { file_path: 'src/example.ts' })).toEqual([])
+  expect(matching(report, 'Agent', { prompt: 'Inspect source' }).length).toBeGreaterThan(0)
+  expect(refuses(report, 'Agent', { prompt: 'Inspect source' })).toBe(false)
+  expect(matching(report, 'Write', { file_path: '.lane/brief.md' }).length).toBeGreaterThan(0)
+  expect(matching(report, 'Write', { file_path: 'src/example.ts' })).toEqual([])
 })
 
 const NAMED = [
@@ -211,6 +242,7 @@ it('classifies refusing and riding rules across the shipped family', async () =>
   for (const command of GATES.filter((command) => command !== 'git merge topic')) {
     expect(classify(rules, 'Bash', { command }), command).toEqual({ refuses: [], rides: [VERIFY] })
   }
+  expect(classify(rules, 'Bash', { command: 'git merge topic' })).toEqual({ refuses: [WORKTREE, SEAM], rides: [VERIFY] })
   for (const command of ['git worktree list', 'git worktree prune']) {
     expect(classify(rules, 'Bash', { command }), command).toEqual({ refuses: [], rides: [] })
   }
@@ -219,10 +251,12 @@ it('classifies refusing and riding rules across the shipped family', async () =>
   }
   expect(classify(rules, 'SendMessage', { to: 'a0123456789abcdef' })).toEqual({ refuses: [], rides: [] })
   const spawn = classify(rules, 'Agent')
-  expect(spawn.rides).toEqual([VERIFY])
+  expect(spawn.rides).toEqual([REPORT])
   expect(spawn.refuses).toEqual(expect.arrayContaining([WORKTREE, ...DELEGATION]))
   expect(classify(rules, 'Workflow').refuses).toEqual(expect.arrayContaining(DELEGATION))
-  expect(classify(rules, 'Edit', { file_path: 'src/example.ts' }).refuses).toContain(VERIFY)
+  const edited = classify(rules, 'Edit', { file_path: 'src/example.ts' })
+  expect(edited.rides).toEqual([CLAIMS, SDLC])
+  expect(edited.refuses.filter((name) => VERIFY_FAMILY.includes(name))).toEqual([])
   expect(classify(rules, 'SendMessage', { to: 'alice' }).refuses).toEqual(expect.arrayContaining(DELEGATION))
 })
 
@@ -234,7 +268,7 @@ it.each(CHANGED)('keeps the revised contract through CRLF JSON and frontmatter: 
     expect(spec.triggers.map((trigger) => trigger['before-first-act'])).toEqual(BEFORE_FIRST_ACT[name])
     const rule = parseRuntimeRule(name, frontmatter(spec).replace(/\n/g, '\r\n') + 'body\r\n')
     expect(rule.triggers.map((trigger) => trigger.beforeFirstAct)).toEqual(spec.triggers.map((trigger) => trigger['before-first-act']))
-    if (name === VERIFY) expect(refuses(rule, 'Bash', { command: 'pnpm test' })).toBe(false)
+    if (VERIFY_FAMILY.includes(name)) expect(refuses(rule, 'Bash', { command: 'pnpm test' })).toBe(false)
     else if (name === WORKTREE) expect(matching(rule, 'Bash', { command: 'git worktree list' })).toEqual([])
     else expect(matching(rule, 'SendMessage', { to: 'a0123456789abcdef' })).toEqual([])
   } finally { specTexts.delete(path) }
@@ -242,9 +276,17 @@ it.each(CHANGED)('keeps the revised contract through CRLF JSON and frontmatter: 
 
 const SDLC = 'wt-sdlc-at-act'
 const SDLC_MOVED = ['## Revise only blocking critic findings', '## Proportionality']
-const SDLC_ACTS: Array<[string, Input]> = [
+const SDLC_EDITS: Array<[string, Input]> = [
   ['Write', { file_path: 'src/example.ts' }], ['Edit', { file_path: 'src/example.ts' }],
   ['MultiEdit', { file_path: 'src/example.ts' }], ['NotebookEdit', { notebook_path: 'notes.ipynb' }],
+]
+it.each(SDLC_EDITS)('wt-sdlc rides beside %s without refusing it', async (tool, input) => {
+  const rule = await load(SDLC)
+  expect(matching(rule, tool, input).length, tool).toBeGreaterThan(0)
+  expect(refuses(rule, tool, input), tool).toBe(false)
+  expect(refuses(rule, tool, { file_path: '.lane/review-1.md' }), `${tool} on a review file`).toBe(tool !== 'NotebookEdit')
+})
+const SDLC_ACTS: Array<[string, Input]> = [
   ['Agent', { prompt: 'Review the diff' }], ['Task', { prompt: 'Review the diff' }], ['Workflow', {}],
   ['Skill', { skill: 'workflow-toolbox:second-opinion' }], ['Skill', { skill: 'workflow-toolbox:independent-analysis' }],
 ]

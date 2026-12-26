@@ -337,7 +337,7 @@ export function createArtifactTailnetAdmission(service, options = {}) {
 }
 
 export class ArtifactService {
-  constructor() {
+  constructor({ now = Date.now, pidStatus = registrationPidStatus } = {}) {
     ensureSecureStateDir()
     this.requestedPort = configuredArtifactPort()
     this.startToken = process.env.WT_ARTIFACT_SERVER_START_TOKEN ?? randomUUID()
@@ -348,7 +348,9 @@ export class ArtifactService {
     this.discovery = undefined
     this.pollTimer = undefined
     this.ownershipMisses = 0
-    this.noLiveSince = Date.now()
+    this.now = now
+    this.pidStatus = pidStatus
+    this.noLiveSince = this.now()
     this.servers = []
     this.diagnosticFile = process.env.WT_ARTIFACT_SERVER_TEST_MODE === '1'
       ? process.env.WT_ARTIFACT_SERVER_TEST_SWEEP_DIAGNOSTIC
@@ -436,14 +438,14 @@ export class ArtifactService {
   async scanRegistrations() {
     if (this.shuttingDown) return
     const cleanRemoval = this.syncRegistrationFiles()
-    const now = Date.now()
+    const now = this.now()
     let liveCount = 0
     let nextDeadline = Infinity
     for (const [file, registration] of this.registrations) {
       registration.live = false
       const evidence = this.registrationEvidence(file)
       try {
-        const status = registrationPidStatus(registration.pid, {
+        const status = this.pidStatus(registration.pid, {
           expectedIdentity: registration.identity,
           diagnostic: (value) => { evidence.classifier = value },
         })

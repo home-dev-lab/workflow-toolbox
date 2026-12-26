@@ -1,15 +1,13 @@
 import { EventEmitter } from 'node:events'
-import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import * as http from 'node:http'
 import * as stream from 'node:stream'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { privateModule } from '../../../test-support/private-module.mjs'
 
-// The host-side proxy uses event-driven socket doubles and a private log directory.
+// The host-side proxy uses event-driven socket doubles; the log writer's file-system guarantees are in the integration twin.
 
 const LIB = join(fileURLToPath(new URL('../../../..', import.meta.url)), 'plugin/bin/lib/host')
 interface Decision { ok: boolean, host: string | null, port: number | null, reason: string }
@@ -18,14 +16,12 @@ interface ProxyModule {
   isForbiddenDestination: (address: string) => boolean
   createEgressProxy: (options: Record<string, unknown>) => net.Server
   readClientHello: (buffer: Buffer) => { need?: true, ok?: boolean, sni?: string, reason?: string, bytes?: number }
-  egressLogWriter: (file: string, options?: Record<string, unknown>) => (record: Record<string, unknown>) => void
   loggableHost: (host: string | null) => string | null
   parentAlive: (pid: number, startTicks: number | null, deps?: Record<string, unknown>) => boolean
   processStartTicks: (pid: number) => number | null
   createEndpointRelay: (options: { host: string, port: number, connections?: Set<net.Socket> }) => net.Server
 }
 const proxy = (await import(pathToFileURL(join(LIB, 'lane-egress-proxy.mjs')).href)) as ProxyModule
-const instant = () => new Date('2026-01-15T12:00:00.000Z')
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 const allow = new Set(['chatgpt.com', 'auth.openai.com'])
@@ -234,84 +230,12 @@ describe('egress proxy server (socket doubles)', () => {
   registerEgressLoopbackCase()
 })
 
-  it.skipIf(!constants.O_NOFOLLOW)('accepts a canonical parent reached through a directory alias without following a linked log leaf', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-egress-alias-'))
-    try {
-      const actual = join(root, 'actual'); mkdirSync(actual)
-      const alias = join(root, 'alias'); symlinkSync(actual, alias, 'dir')
-      // The launcher passes the canonical path established during validation, even when the
-      // operator supplied an alias such as macOS /var -> /private/var.
-      const file = join(realpathSync.native(alias), 'egress.jsonl')
-      proxy.egressLogWriter(file, { now: instant })({ host: 'alias.example', decision: 'denied' })
-      expect(readFileSync(join(actual, 'egress.jsonl'), 'utf8')).toContain('alias.example')
-    } finally { rmSync(root, { recursive: true, force: true }) }
-  })
-  it.skipIf(!constants.O_NOFOLLOW)('refuses to append when a validated log parent is replaced before open', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-egress-before-open-'))
-    try {
-      const parent = join(root, 'validated'); const redirect = join(root, 'redirect')
-      mkdirSync(parent); mkdirSync(redirect)
-      const file = join(realpathSync.native(parent), 'egress.jsonl') // launch validation
-      renameSync(parent, join(root, 'moved'))
-      symlinkSync(redirect, parent, 'dir')
-      const target = join(redirect, 'egress.jsonl')
-      writeFileSync(target, 'fixture untouched\n') // only a disposable fixture can be reached
-      proxy.egressLogWriter(file, { now: instant })({ host: 'blocked.example', decision: 'denied' })
-      expect(readFileSync(target, 'utf8')).toBe('fixture untouched\n')
-    } finally { rmSync(root, { recursive: true, force: true }) }
-  })
-  it.skipIf(!constants.O_NOFOLLOW)('keeps writing to its original inode after its parent is swapped', () => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-egress-parent-')))
-    try {
-      const original = join(root, 'original'); const replacement = join(root, 'replacement')
-      mkdirSync(original); mkdirSync(replacement)
-      const file = join(original, 'egress.jsonl')
-      const write = proxy.egressLogWriter(file, { now: instant })
-      write({ host: 'one.example', decision: 'denied' })
-      renameSync(original, join(root, 'moved'))
-      symlinkSync(replacement, original)
-      write({ host: 'two.example', decision: 'denied' })
-      expect(readFileSync(join(root, 'moved', 'egress.jsonl'), 'utf8')).toContain('two.example')
-      expect(existsSync(join(replacement, 'egress.jsonl'))).toBe(false)
-    } finally { rmSync(root, { recursive: true, force: true }) }
-  })
-  // Runs on every host: the no-follow guarantee holds everywhere (Windows has no O_NOFOLLOW, so the
-  // writer writes nothing there rather than following the link).
-  it('never follows a symlink planted at the log path', () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-egress-log-')))
-    try {
-      const victim = join(root, 'victim'); writeFileSync(victim, 'original\n')
-      const link = join(root, 'egress.jsonl'); symlinkSync(victim, link)
-      proxy.egressLogWriter(link, { now: instant })({ host: 'example.com', port: 443, decision: 'denied', reason: 'x' })
-      expect(readFileSync(victim, 'utf8')).toBe('original\n')
-    } finally { rmSync(root, { recursive: true, force: true }) }
-  })
-
   it('reduces any non-DNS host to a placeholder (pure, every host)', () => {
     expect(proxy.loggableHost('chatgpt.com')).toBe('chatgpt.com')
     expect(proxy.loggableHost('$(touch /tmp/pwned)`id`<x')).toBe('<non-dns host>')
     expect(proxy.loggableHost(null)).toBe(null)
   })
 
-  it.skipIf(!constants.O_NOFOLLOW)('writes DNS names only and stops at its size cap (skipped where O_NOFOLLOW does not exist, e.g. Windows: the writer writes nothing there)', () => {
-    // Canonical, as the launcher passes it: the writer refuses a non-canonical path (macOS temp is /var -> /private/var).
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-egress-log-')))
-    try {
-      const file = join(root, 'real.jsonl')
-      const write = proxy.egressLogWriter(file, { limit: 400, now: instant })
-      write({ host: '$(touch /tmp/pwned)`id`<x', port: 443, decision: 'denied', reason: 'x' })
-      write({ host: 'chatgpt.com', port: 443, decision: 'allowed', reason: 'allowed' })
-      for (let i = 0; i < 20; i += 1) write({ host: 'example.com', port: 443, decision: 'denied', reason: 'x' })
-      const text = readFileSync(file, 'utf8')
-      expect(text).not.toContain("$(")
-      expect(text).not.toContain("`")
-      expect(text).not.toContain("touch")
-      expect(text).toContain('"host":"<non-dns host>"')
-      expect(text).toContain('"host":"chatgpt.com"')
-      expect(text).toContain('"decision":"log-capped"')
-      expect(text.length).toBeLessThan(600)
-    } finally { rmSync(root, { recursive: true, force: true }) }
-  })
 function registerProxyParentIdentityCases() {
   it('treats a reused parent pid (different start time) as dead', () => {
     expect(proxy.parentAlive(123, 500, { kill: () => true, readStart: () => 500, readState: () => 'S' })).toBe(true)

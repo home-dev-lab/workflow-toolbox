@@ -13,8 +13,8 @@ export function test(title, callback) {
   });
 }
 
-// These cases start a real quality or rollback process, which reads the machine's clock: the case must share it.
-export const childProcessTest = nodeTest;
+// These cases launch a quality or rollback command, evaluated in this process on the clock the case holds.
+export const childProcessTest = test;
 
 export function migrateRule(root, rule, spec, proof, options = {}) {
   return migrate(root, rule, spec, proof, { configDir: join(root, 'config'), ...options });

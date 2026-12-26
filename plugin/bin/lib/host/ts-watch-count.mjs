@@ -4,12 +4,20 @@ export const DEFAULT_WATCH_WARN_PCT = 25
 export const WATCH_SAMPLE_INTERVAL_MS = 5000
 const readText = (file) => readFileSync(file, 'utf8')
 
+// A descriptor closed since the listing holds no watch: only its own count is zero, the sample stays measured.
+function watchesOf(file, read) {
+  try { return (read(file).match(/^inotify\b/gm) ?? []).length } catch (error) {
+    if (error?.code === 'ENOENT') return 0
+    throw error
+  }
+}
+
 export function readTsserverWatchCount(pid, { platform = process.platform, read = readText, list = readdirSync } = {}) {
   if (platform !== 'linux') return { status: 'skipped', reason: 'non-linux' }
   try {
     const max = Number(read('/proc/sys/fs/inotify/max_user_watches').trim())
     if (!Number.isSafeInteger(max) || max <= 0) return { status: 'unavailable' }
-    const counts = list(`/proc/${pid}/fdinfo`).map((fd) => (read(`/proc/${pid}/fdinfo/${fd}`).match(/^inotify\b/gm) ?? []).length)
+    const counts = list(`/proc/${pid}/fdinfo`).map((fd) => watchesOf(`/proc/${pid}/fdinfo/${fd}`, read))
     return { status: 'measured', watches: counts.reduce((sum, count) => sum + count, 0), max }
   } catch { return { status: 'unavailable' } }
 }

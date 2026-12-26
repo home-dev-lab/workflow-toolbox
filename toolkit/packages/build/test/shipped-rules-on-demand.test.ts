@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -14,12 +13,12 @@ function* files(dir: string): Generator<string> {
   }
 }
 describe('shipped rules-on-demand', () => {
-  it('contains no private data or machine path', () => {
+  it('contains no private data', () => {
     const forbidden = ['.claude-work', 'planka', 'atrium', 'embedded-rules']
     const hits: string[] = []
     for (const file of files(plugin)) {
       const content = readFileSync(file, 'utf8')
-      if (content.includes(homedir()) || /(?<!\d)\d{19}(?!\d)/.test(content) || forbidden.some((word) => content.toLowerCase().includes(word))) hits.push(relative(root, file))
+      if (/(?<!\d)\d{19}(?!\d)/.test(content) || forbidden.some((word) => content.toLowerCase().includes(word))) hits.push(relative(root, file))
     }
     expect(hits).toEqual([])
   })

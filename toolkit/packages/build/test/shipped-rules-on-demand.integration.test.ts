@@ -1,10 +1,11 @@
 // Integration: the plugin's own `node --test` run, the exit code of a real failed test process and the temp path's
-// real physical identity are what these three cases check, so a child process and real symlinks are their purpose.
+// real physical identity are what the first three cases check, so a child process and real symlinks are their purpose.
+// The last case reads this machine's real home directory, because that exact path is what must never ship.
 import { describe, expect, it } from 'vitest'
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 
@@ -41,6 +42,14 @@ function nodeTestOutcome(run: SpawnSyncReturns<string>): string {
     '--- stderr ---', run.stderr ?? '', '--- stdout ---', run.stdout ?? ''].join('\n')
 }
 
+function* files(dir: string): Generator<string> {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) yield* files(path)
+    else if (entry.isFile()) yield path
+  }
+}
+
 describe('shipped rules-on-demand (real Node processes)', () => {
   it('runs dependency-free Node tests', () => {
     const temp = aliasedTempEnv()
@@ -67,5 +76,9 @@ describe('shipped rules-on-demand (real Node processes)', () => {
       const dir = temp.env.TMPDIR ?? tmpdir()
       expect(realpathSync(dir)).not.toBe(dir)
     } finally { temp.cleanup() }
+  })
+  it('contains no path under the home directory of this machine', () => {
+    const hits = [...files(plugin)].filter((file) => readFileSync(file, 'utf8').includes(homedir())).map((file) => relative(root, file))
+    expect(hits).toEqual([])
   })
 })

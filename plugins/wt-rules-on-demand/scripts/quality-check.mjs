@@ -198,7 +198,7 @@ function* qualityReport({ initial, configDirs, target, latest, days, since, volu
   const verdictPath = privateVerdictPath ?? join(target, `verdicts-${date}.jsonl`);
   if (privateVerdictPath && (resolve(privateVerdictPath) !== resolve(target, 'daily', privateVerdictPath.split(/[\\/]/).at(-1)))) throw new Error('private verdict path must be inside the daily quality directory');
   yield writeFile(verdictPath, rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : ''));
-  const { rollback, rollbackNotes } = dryRunRollbacks(initial, configDirs, verdictPath, windowHours);
+  const { rollback, rollbackNotes } = yield* dryRunRollbacks(initial, configDirs, verdictPath, windowHours);
   const { latestMigration, malformedLedgerLines } = yield* latestMigrations(initial.scopes);
   const unproven = [...latestMigration.entries()].filter(([, row]) => row.unproven).map(([key, row]) => ({ scope: key.split(':')[0], rule: row.rule, reason: row.noProofReason }));
   const applicableSamples = rows.filter((row) => ['followed', 'not followed'].includes(row.verdict)).length;
@@ -215,14 +215,14 @@ function* qualityReport({ initial, configDirs, target, latest, days, since, volu
   return report;
 }
 
-function dryRunRollbacks(initial, configDirs, verdictPath, windowHours) {
+function* dryRunRollbacks(initial, configDirs, verdictPath, windowHours) {
   const rollback = [], rollbackNotes = [];
   for (const scope of initial.scopes) {
     // The only rollback-check invocation is ALWAYS dry-run, including all project scopes and errors.
     const args = [fileURLToPath(new URL('./rollback-check.mjs', import.meta.url)), '--dry-run', '--json', '--verdicts', verdictPath,
       ...(scope.scope === 'user' ? ['--user', '--config-dir', resolve(scope.rulesDir, '..')] : ['--project', scope.projectRoot, ...configDirs.flatMap((dir) => ['--profile-dir', dir])]),
       ...rollbackWindowArgs({ serveWindowHours: windowHours })];
-    const run = spawnSync(process.execPath, args, { encoding: 'utf8' });
+    const run = yield spawnSync(process.execPath, args, { encoding: 'utf8' });
     if (run.status !== 0) throw new Error(`rollback-check ${scope.rulesDir}: ${run.stderr || run.stdout}`);
     for (const outcome of JSON.parse(run.stdout)) rollback.push(outcome);
     for (const line of run.stderr.split('\n').filter((line) => line.startsWith('rollback-check:'))) rollbackNotes.push(line);

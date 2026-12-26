@@ -10,7 +10,8 @@ import { snapshotBoundsFixture } from './helpers/snapshot-bounds-fixture.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } = snapshotFiles
-const PLUGIN = process.env.WT_ADMISSION_SNAPSHOT_TEST_PLUGIN ?? join(ROOT, 'plugin')
+// The plugin under test is the checkout's own tree; no environment value can redirect it.
+const PLUGIN = join(ROOT, 'plugin')
 const roots: string[] = []
 const kinds = ['second-opinion', 'opencode-envelope', 'opencode-verify'] as const
 type Kind = typeof kinds[number]

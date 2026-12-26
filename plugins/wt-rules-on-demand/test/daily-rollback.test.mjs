@@ -65,3 +65,18 @@ test('daily rollback fails closed when a distinct project rules directory cannot
   assert.equal(code, 1);
   assert.match(result.error, /ELOOP/);
 });
+
+// The nightly run reads each scope check's exit code at once, as the process spawn gives it: it decides the run's own.
+for (const [status, ok, code] of [[0, true, 0], [3, false, 3]]) {
+  test(`daily rollback takes the exit code of a scope check that answers ${status}`, async (t) => {
+    freezeRunStart(t);
+    const dir = await mkdtemp(join(tmpdir(), 'rod-daily-scope-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const calls = [];
+    const runner = (_command, args) => { calls.push(args); return { status: args.includes('--mechanical-only') ? status : 0, stdout: '[]', stderr: '' }; };
+    const checkQuality = async () => ({ ...await completeQuality(), verdictPath: '/verdicts.jsonl', scopes: [{ scope: 'user', rulesDir: join(dir, 'rules-on-demand') }] });
+    const run = await dailyRollback({ configDirs: [dir], projectsDirs: [], project: dir, dataDir: join(dir, 'quality'), apply: true, runner, checkQuality });
+    assert.equal(calls.filter((args) => args.includes('--mechanical-only')).length, 1);
+    assert.deepEqual({ ok: run.result.ok, code: run.code }, { ok, code });
+  });
+}
