@@ -1,10 +1,9 @@
-import { spawnSync } from 'node:child_process'
+import { privateAdoptCli as spawnSync, privateAdoptEnv as sealedPluginCliEnv } from './helpers/private-adopt-cli.js'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, symlinkSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')
@@ -14,7 +13,7 @@ afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, 
 function mkDir(): string { const r = mkdtempSync(join(tmpdir(), 'wt-audit-')); roots.push(r); return r }
 function run(userDir: string, extraArgs: string[] = [], script = SCRIPT) {
   const res = spawnSync(process.execPath, [script, '--audit-overlap', '--user-dir', userDir, ...extraArgs], { encoding: 'utf8', env: sealedPluginCliEnv(userDir) })
-  return { ...res, stdout: (res.stdout ?? '') + (res.stderr ?? ''), error: res.error }
+  return { ...res, stdout: (res.stdout ?? '') + (res.stderr ?? '') }
 }
 
 describe('adopt audit-overlap', () => {

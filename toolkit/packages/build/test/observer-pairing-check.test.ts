@@ -1,22 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { execFileSync, scheduleScriptEvent as setTimeout } from '../../../test-support/synchronous-script.js'
+import { scheduleScriptEvent as setTimeout } from '../../../test-support/synchronous-script.js'
+// The script runs in-process (node:vm) against this file's filesystem adapter; nothing is spawned.
+import * as script from '../../../test-support/synchronous-script.js'
+import * as filesystem from 'node:fs'
 import {
   chmodSync,
-  existsSync,
   mkdtempSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
   rmSync,
   symlinkSync,
-  unlinkSync,
   utimesSync,
-  writeFileSync,
-  tmpdir,
-} from '../../../test-support/memory-files.js'
-import { join as nativeJoin } from 'node:path'
-import { virtualPath } from '../../../test-support/virtual-path.mjs'
-const { join } = virtualPath()
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, join as nativeJoin, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -46,14 +41,43 @@ type Verdict = {
   }
 }
 
-function withTempSubagentsDir(run: (dir: string) => void): void {
+// Roots made by withTempSubagentsDir(Async) while their case runs. Every fixture path this file writes or
+// reads, and every directory the script asks its adapter to create, is proven to lie inside one of them and is
+// rebuilt from it: a path outside them fails the case instead of touching the machine's files.
+const ownedRoots: string[] = []
+function owned(file: filesystem.PathLike): string {
+  for (const root of ownedRoots) {
+    const rest = relative(root, String(file))
+    if (rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest)) return join(root, rest)
+  }
+  throw Object.assign(new Error(`fixture path outside the test-owned temp roots: ${String(file)}`), { code: 'ERR_FIXTURE_OUTSIDE_TEMP' })
+}
+const writeFileSync = (file: string, data: string) => filesystem.writeFileSync(owned(file), data)
+const mkdirSync = (file: string, options?: filesystem.MakeDirectoryOptions) => filesystem.mkdirSync(owned(file), options)
+const unlinkSync = (file: string) => filesystem.unlinkSync(owned(file))
+const existsSync = (file: string) => filesystem.existsSync(owned(file))
+const readdirSync = (directory: string) => filesystem.readdirSync(owned(directory))
+const readFileSync = (file: string, encoding: 'utf8') => filesystem.readFileSync(owned(file), encoding)
+
+function ownedRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'wt-observer-pairing-'))
+  ownedRoots.push(root)
+  return root
+}
+
+function releaseRoot(root: string): void {
+  ownedRoots.splice(ownedRoots.indexOf(root), 1)
+  rmSync(root, { recursive: true, force: true })
+}
+
+function withTempSubagentsDir(run: (dir: string) => void): void {
+  const root = ownedRoot()
   const dir = join(root, 'project', 'session-current', 'subagents')
   mkdirSync(dir, { recursive: true })
   try {
     run(dir)
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    releaseRoot(root)
   }
 }
 
@@ -114,19 +138,28 @@ function runCheck(subagentsDir: string, options: RunOptions): Verdict {
   }
 }
 
+const captureFilesystem = { ...filesystem, mkdirSync: (...args: Parameters<typeof filesystem.mkdirSync>) => {
+  if (String(args[0]).split(/[\\/]/).includes('readonly')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+  return filesystem.mkdirSync(owned(args[0]), args[1])
+} }
+
+function execFileSync(binary: string, args: string[], options: { encoding: string }) {
+  return script.execFileSync(binary, args, { ...options, filesystem: captureFilesystem })
+}
+
 // Preserve the asynchronous caller shape; the synthetic sleep advances scheduled fixture events.
 function runCheckAsync(subagentsDir: string, options: RunOptions): Promise<Verdict> {
   return Promise.resolve(runCheck(subagentsDir, options))
 }
 
 async function withTempSubagentsDirAsync(run: (dir: string) => Promise<void>): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), 'wt-observer-pairing-'))
+  const root = ownedRoot()
   const dir = join(root, 'project', 'session-current', 'subagents')
   mkdirSync(dir, { recursive: true })
   try {
     await run(dir)
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    releaseRoot(root)
   }
 }
 

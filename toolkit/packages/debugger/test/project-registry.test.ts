@@ -9,6 +9,12 @@ import { readProjectRegistry, readRegistryFile, resolveProjectSlug } from '../sr
 // reader here is TOLERANT (never throws), like the rest of this package's fs layer.
 
 let tmp: string
+// Only the reader cases need disk fixtures; slug resolution remains pure.
+it.each([null, [], 'registry', 7])('rejects a non-object registry root: %j', (body) => {
+  const path = join(tmp, 'invalid-root.json')
+  writeRegistry(path, body)
+  expect(readRegistryFile(path)).toEqual([])
+})
 
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'wt-registry-'))
@@ -60,7 +66,9 @@ describe('readRegistryFile', () => {
     writeRegistry(path, { projects: ['/home/u/proj-a'] })
     expect(readRegistryFile(path)).toEqual([])
   })
+})
 
+describe('readRegistryFile', () => {
   it('returns [] when `projects` is null', () => {
     const path = join(tmp, 'reg.json')
     writeRegistry(path, { projects: null })
@@ -75,8 +83,8 @@ describe('readRegistryFile', () => {
 
   it('keeps Windows drive-letter keys', () => {
     const path = join(tmp, 'reg.json')
-    writeRegistry(path, { projects: { 'C:\\Users\\fred\\proj': {}, 'D:/dev/proj2': {} } })
-    expect(readRegistryFile(path)).toEqual(['C:\\Users\\fred\\proj', 'D:/dev/proj2'])
+    writeRegistry(path, { projects: { 'C:\\Users\\alice\\proj': {}, 'D:/dev/proj2': {} } })
+    expect(readRegistryFile(path)).toEqual(['C:\\Users\\alice\\proj', 'D:/dev/proj2'])
   })
 })
 
@@ -147,4 +155,20 @@ describe('resolveProjectSlug', () => {
   it('returns null for an empty registry', () => {
     expect(resolveProjectSlug('-home-u-dwt', [])).toBeNull()
   })
+})
+
+it('keeps an unrelated registry present when a sibling registry is missing', () => {
+  const present = join(tmp, 'present.json')
+  writeRegistry(present, { projects: { '/synthetic/project': {} } })
+  expect(readRegistryFile(join(tmp, 'missing.json'))).toEqual([])
+  expect(readRegistryFile(present)).toEqual(['/synthetic/project'])
+})
+
+it.each(['projects', 0, false])('rejects a scalar projects value without dropping a valid sibling: %j', (projects) => {
+  const invalid = join(tmp, 'invalid.json')
+  const valid = join(tmp, 'valid.json')
+  writeRegistry(invalid, { projects })
+  writeRegistry(valid, { projects: { '/synthetic/sibling': {} } })
+  expect(readRegistryFile(invalid)).toEqual([])
+  expect(readRegistryFile(valid)).toEqual(['/synthetic/sibling'])
 })

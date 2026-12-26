@@ -1,0 +1,34 @@
+import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+const repo = import.meta.dirname
+const temps: string[] = []
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'scan-'))
+  temps.push(root)
+  mkdirSync(join(root, 'plugin'))
+  writeFileSync(join(root, 'plugin', 'entry.js'), 'source')
+  return root
+}
+function roots(root: string) {
+  const result = [join(root, 'plugin')]
+  const plugins = join(root, 'plugins')
+  if (existsSync(plugins)) {
+    for (const name of readdirSync(plugins)) result.push(join(plugins, name))
+  }
+  return result
+}
+function files(dir: string, found: string[] = []) {
+  for (const name of readdirSync(dir)) {
+    const file = join(dir, name)
+    if (name.endsWith('.js')) found.push(file)
+    else files(file, found)
+  }
+  return found
+}
+function scan(root: string) {
+  return roots(root).flatMap((dir) => files(dir)).filter((file) => readFileSync(file, 'utf8'))
+}
+scan(repo)
+scan(fixture())
+for (const directory of temps.splice(0)) rmSync(directory, { recursive: true })

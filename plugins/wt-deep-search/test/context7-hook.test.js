@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { beforeEach, afterEach, mock } from 'node:test'
 
 import { register } from '../hooks/hooks.js'
+
+beforeEach(() => mock.timers.enable({ apis: ['Date'], now: 1800000000000 }))
+afterEach(() => mock.timers.reset())
 
 const context7Tools = [
   { name: 'mcp__plugin_context7_context7__resolve-library-id', mcp: true },
@@ -35,6 +38,7 @@ test('a third-party library question uses context7 resolve then docs before web 
     mcp: {
       call: async (server, tool, args) => {
         calls.push({ server, tool, args })
+        mock.timers.tick(tool === 'resolve-library-id' ? 7 : 18)
         return tool === 'resolve-library-id'
           ? { isError: false, content: [{ type: 'text', text: '- Context7-compatible library ID: /facebook/react' }] }
           : { isError: false, content: [{ type: 'text', text: 'Use the cleanup returned by useEffect.' }] }
@@ -63,10 +67,15 @@ test('a third-party library question uses context7 resolve then docs before web 
   assert.match(result.result.results[0], /Answered from React's documentation through context7/)
   assert.match(result.result.results[0], /Use the cleanup returned by useEffect/)
   assert.equal(result.result.searchCount, 0)
+  assert.equal(result.result.durationSeconds, 0.025)
 })
 
 test('a resolve slower than the old 1.5 second limit still reaches context7 docs', async () => {
   const calls = []
+  let release
+  const resolved = new Promise((resolve) => { release = resolve })
+  let resolving
+  const started = new Promise((resolve) => { resolving = resolve })
   const $ = engine({
     clock: {
       now: () => 0,
@@ -76,7 +85,8 @@ test('a resolve slower than the old 1.5 second limit still reaches context7 docs
       call: async (_server, tool) => {
         calls.push(tool)
         if (tool === 'resolve-library-id') {
-          await new Promise((resolve) => setTimeout(resolve, 10))
+          resolving()
+          await resolved
         }
         return tool === 'resolve-library-id'
           ? { isError: false, content: [{ type: 'text', text: '- Context7-compatible library ID: /vitest-dev/vitest' }] }
@@ -85,9 +95,13 @@ test('a resolve slower than the old 1.5 second limit still reaches context7 docs
     },
   })
 
-  const result = await hookHandler()($, { query: 'Vitest how to configure test timeout' }, () => {
+  const pending = hookHandler()($, { query: 'Vitest how to configure test timeout' }, () => {
     throw new Error('web search should not run')
   })
+  await started
+  assert.deepEqual(calls, ['resolve-library-id'])
+  release()
+  const result = await pending
 
   assert.deepEqual(calls, ['resolve-library-id', 'query-docs'])
   assert.match(result.result.results[0], /Set testTimeout/)

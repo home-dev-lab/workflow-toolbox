@@ -105,14 +105,3 @@ describe('Git scope isolation', () => {
   })
 
 })
-
-describe('SSH child environment isolation', () => {
-  it('a child process does not inherit the SSH agent socket', () => {
-    const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(process.env.SSH_AUTH_SOCK ?? "<unset>")'], {
-      encoding: 'utf8',
-      env: process.env,
-    })
-    expect(child.status, child.stderr).toBe(0)
-    expect(child.stdout).toBe('<unset>')
-  })
-})

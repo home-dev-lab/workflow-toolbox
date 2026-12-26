@@ -1,17 +1,14 @@
 // integration: proves worker environment sealing and child config writes cannot alter a private developer fixture.
 import { describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { CREDENTIAL_ENV_KEYS, sealedClaudeEnv } from '../../../test-support/claude-config-isolation'
-import { unsealedClaudeSpawns } from './helpers/claude-spawn-scanner.js'
 
 // Locks card 1884998532654433637: a suite run from a developer's session started the real `claude` on that
 // session's config dir and its login file lost its tokens. See test-support/claude-config-isolation.ts.
 
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 
 // A stand-in for `claude` that rewrites the login file of the config dir it resolves and reports which credential
 // variables reached it (names compared case-insensitively, as a Windows child would see them). 'config' resolves
@@ -72,21 +69,4 @@ describe('a test worker never hands the developer\'s Claude config dir to a chil
       }
     })
   }
-})
-
-// Warn-only scanner (guard probation): lists every line that starts the REAL claude binary from a test or a test
-// fixture without an env built by sealedClaudeEnv. Promotion: after ten suite runs in which the list holds only the
-// routed real-host fixtures (card named in the warning), the whole list becomes blocking. Already-sealed files are
-// blocking now, so a fixed file cannot regress.
-const SEALED_FILES = ['toolkit/packages/build/test/plugin-host-validate.integration.test.ts']
-describe('real claude spawns in tests carry a sealed config env', () => {
-  const hits = unsealedClaudeSpawns(REPO_ROOT)
-  it('blocks on files already sealed', () => {
-    for (const file of SEALED_FILES) expect(existsSync(join(REPO_ROOT, file)), file).toBe(true)
-    expect(hits.filter((hit) => SEALED_FILES.some((file) => hit.startsWith(`${file}:`)))).toEqual([])
-  })
-  it('warns on the rest (probation; real-host fixtures routed to a tracker card)', () => {
-    if (hits.length) console.warn(`claude-config-isolation: ${hits.length} unsealed real-claude spawn(s), card 1885002539112334716; promotion to blocking after 10 clean runs:\n  ${hits.join('\n  ')}`)
-    expect(Array.isArray(hits)).toBe(true)
-  })
 })

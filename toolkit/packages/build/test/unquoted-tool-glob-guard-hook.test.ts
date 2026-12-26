@@ -1,28 +1,35 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-unquoted-tool-glob-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
 function run(command: string) {
-  const res = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({
+  const res = invoke(JSON.stringify({
       hook_event_name: 'PreToolUse',
       tool_name: 'Bash',
       tool_input: { command },
-    }),
-    encoding: 'utf8',
-  })
+    }))
   return {
     denied: res.stdout.includes('"deny"'),
     stdout: res.stdout,
     stderr: res.stderr,
     status: res.status,
   }
+}
+
+function invoke(input: string) {
+  const journal: unknown[] = []
+  const res = inProcessCli(new URL(`file://${HOOK}`), { modules: {
+    'node:fs': { readFileSync: (fd: number, encoding: string) => { expect([fd, encoding]).toEqual([0, 'utf8']); return input } },
+    './lib/fail-open-trace.mjs': { runFailOpenHook: (name: string, main: () => void) => { expect(name).toBe('wt-unquoted-tool-glob-guard-hook.mjs'); main() } },
+    './lib/guard-journal.mjs': { recordGuardEvent: (event: unknown) => journal.push(event) },
+  } })
+  return { ...res, journal }
 }
 
 describe('wt-unquoted-tool-glob-guard-hook', () => {
@@ -104,4 +111,28 @@ describe('wt-unquoted-tool-glob-guard-hook', () => {
       .some((h: { command?: string }) => h.command?.includes('wt-unquoted-tool-glob-guard-hook.mjs'))
     expect(wired).toBe(true)
   })
+})
+
+it.each([
+  {}, { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'find . -name *.ts' } },
+  { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { command: 'find . -name *.ts' } },
+  { hook_event_name: 'PreToolUse', tool_name: 'Bash' },
+  { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: '' } },
+  { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 7 } },
+])('silences non-command envelopes %#', input => {
+  expect(invoke(JSON.stringify(input))).toMatchObject({ stdout: '', stderr: '', status: 0, journal: [] })
+})
+
+it.each(['--include', '--exclude', '--include-dir', '--exclude-dir'])('records the complete deny envelope and journal for %s', flag => {
+  const result = invoke(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 'session', agent_id: 'agent', tool_input: { command: `grep ${flag}=*.ts .` } }))
+  const payload = JSON.parse(result.stdout).hookSpecificOutput
+  expect(payload).toEqual({ hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining(`Quote it: \`${flag}='*.ts'\`.`) })
+  expect(result.journal).toEqual([{ guard: 'wt-unquoted-tool-glob-guard-hook.mjs', decision: 'blocked', session: 'session', agent: 'agent', class: 'unquoted-glob', reason: `${flag}=*.ts` }])
+  expect(result.status).toBe(0)
+  expect(result.stderr).toBe('')
+})
+
+it.each(['name', 'iname', 'path', 'ipath', 'wholename'])('denies the %s alternative after a separator', flag => {
+  expect(run(`true; find . -${flag} a?b`).denied).toBe(true)
+  expect(run(`find . -${flag} '[ab]'`).stdout).toBe('')
 })

@@ -1,6 +1,8 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { register, resetForSelftest } from '../hooks/hooks.js';
+mock.timers.enable({ apis: ['Date'], now: 1800000000000 });
+const { register, resetForSelftest } = await import('../hooks/hooks.js');
+mock.timers.reset();
 
 const rule = `---
 on-demand:
@@ -16,19 +18,20 @@ on-demand:
 Synthetic instruction for the acting agent.
 `;
 
-let savedAgentTypes;
+let realEnvironment;
 beforeEach(() => {
-  savedAgentTypes = process.env.WT_ROD_NO_REFUSE_AGENT_TYPES;
-  delete process.env.WT_ROD_NO_REFUSE_AGENT_TYPES;
+  mock.timers.enable({ apis: ['Date'], now: 1800000000000 });
+  realEnvironment = Object.getOwnPropertyDescriptor(process, 'env');
+  Object.defineProperty(process, 'env', { configurable: true, writable: true, value: {} });
 });
 afterEach(() => {
-  if (savedAgentTypes === undefined) delete process.env.WT_ROD_NO_REFUSE_AGENT_TYPES;
-  else process.env.WT_ROD_NO_REFUSE_AGENT_TYPES = savedAgentTypes;
+  mock.timers.reset();
+  Object.defineProperty(process, 'env', realEnvironment);
 });
 
 // The host runs the hooks module without Node.js globals, so the project setting reaches it only
 // through $.env.get(). A decoy in process.env proves the module never reads it from there.
-function fixture(config = 'my-agent', enabled = true, options = {}, decoy = 'decoy-type', clock = Date.now, lookupClock = Date.now) {
+function fixture(config = 'my-agent', enabled = true, options = {}, decoy = 'decoy-type', clock = () => 0, lookupClock = () => 0) {
   resetForSelftest();
   process.env.WT_ROD_NO_REFUSE_AGENT_TYPES = decoy;
   const handlers = new Map(), store = new Map(), logs = [], envReads = [];
@@ -66,6 +69,22 @@ function deferred() {
   let resolve;
   const promise = new Promise((done) => { resolve = done; });
   return { promise, resolve };
+}
+
+function lookupDeadline(f) {
+  const waiting = deferred(), elapsed = deferred();
+  const list = f.$.agent.list;
+  let armed = false;
+  f.$.agent.list = () => { armed = true; return list(); };
+  f.$.clock = { sleep: (ms, { signal }) => {
+    if (!armed) return new Promise(() => {});
+    armed = false;
+    assert.equal(ms, 2000, 'agent lookup uses the host deadline');
+    assert.equal(signal.aborted, false);
+    waiting.resolve(signal);
+    return elapsed.promise;
+  } };
+  return { waiting: waiting.promise, expire: () => elapsed.resolve() };
 }
 
 function setting(f, read) {
@@ -110,7 +129,7 @@ for (const failure of ['throw', 'miss', 'timeout']) {
   test(`a ${failure} lookup retries and accepts healthy evidence`, async () => {
     let now = 0;
     const f = fixture('my-agent', true, {}, 'decoy', Date.now, () => now), hung = deferred();
-    if (failure === 'timeout') f.$.clock = { sleep: () => new Promise((resolve) => setTimeout(resolve, 10)) };
+    if (failure === 'timeout') f.$.clock = { sleep: async () => {} };
     f.$.agent.list = () => {
       if (failure === 'throw') throw new Error('unavailable');
       return failure === 'miss' ? [] : hung.promise;
@@ -412,14 +431,18 @@ test('a waived rule is delivered once per context, not on every call', async () 
 
 test('an agent list that never answers is cut off by the host deadline and refused', { timeout: 5000 }, async () => {
   const f = fixture();
-  f.$.clock = { sleep: (ms, options) => new Promise((resolve) => {
-    const timer = setTimeout(resolve, 20);
-    options?.signal?.addEventListener('abort', () => clearTimeout(timer));
-  }) };
   const hung = deferred();
   f.$.agent.list = () => hung.promise;
-  assert.ok((await f.call({ agentId: 'worker' })).deny);
-  hung.resolve([]);
+  const deadline = lookupDeadline(f);
+  let settled = false;
+  const call = f.call({ agentId: 'worker' }).then((result) => { settled = true; return result; });
+  const signal = await deadline.waiting;
+  assert.equal(settled, false, 'lookup remains pending until the host clock expires');
+  deadline.expire();
+  try {
+    assert.ok((await call).deny);
+    assert.equal(signal.aborted, true, 'the completed deadline is cancelled');
+  } finally { hung.resolve([]); }
 });
 
 test('registration clears previously learned types', async () => {
@@ -730,7 +753,7 @@ test('a completion the floor cannot order forgets a looked-up type so a lookup r
 
 test('a timed-out lookup keeps its host slot until the request settles', async () => {
   const f = fixture(), pending = [];
-  f.$.clock = { sleep: () => new Promise((resolve) => setTimeout(resolve, 2)) };
+  f.$.clock = { sleep: async () => {} };
   f.$.agent.list = () => { const request = deferred(); pending.push(request); return request.promise; };
   try {
     for (let i = 0; i < 32; i++) assert.ok((await f.call({ agentId: `hung-${i}` })).deny);

@@ -65,14 +65,15 @@ function served(record, line, cwd) {
 }
 
 // Commit history supplies a candidate trigger; it cannot prove the active dirty-tree version.
-async function historicalRule(rule, delivery) {
+// `run` is execFile's promise form; extractCases passes options.git, and undefined keeps the real git.
+async function historicalRule(rule, delivery, run = git) {
   if (!delivery.at || !Number.isFinite(Date.parse(delivery.at))) return { reason: 'serve timestamp unavailable for historical trigger' };
   try {
-    const { stdout } = await git('git', ['-C', dirname(rule.path), 'log', '-1', `--until=${delivery.at}`, '--format=%H', '--', basename(rule.path)]);
+    const { stdout } = await run('git', ['-C', dirname(rule.path), 'log', '-1', `--until=${delivery.at}`, '--format=%H', '--', basename(rule.path)]);
     const commit = stdout.trim();
     if (!commit) return { reason: 'historical trigger unavailable (no rule version before serve)' };
-    const { stdout: prefix } = await git('git', ['-C', dirname(rule.path), 'rev-parse', '--show-prefix']);
-    const { stdout: source } = await git('git', ['-C', dirname(rule.path), 'show', `${commit}:${prefix.trim()}${basename(rule.path)}`]);
+    const { stdout: prefix } = await run('git', ['-C', dirname(rule.path), 'rev-parse', '--show-prefix']);
+    const { stdout: source } = await run('git', ['-C', dirname(rule.path), 'show', `${commit}:${prefix.trim()}${basename(rule.path)}`]);
     return { definition: parseRuntimeRule(basename(rule.path), source), source: `git ${commit}` };
   } catch { return { reason: 'historical trigger unavailable (rule directory has no readable git history)' }; }
 }
@@ -123,7 +124,24 @@ function represented(record, index, selectedCalls, selectedResults, cut = () => 
   return `line ${index + 1} ${description}`;
 }
 
-function excerpt(records, serve, end, acts, scopeStart) {
+function precedingContext(records, act, scopeStart, add) {
+  for (let i = act.index - 1; i >= Math.max(0, scopeStart - 1); i--) {
+    if (promptText(records[i]) !== null) { add(i); break; }
+  }
+  for (let i = act.index - 1; i >= Math.max(0, scopeStart - 1); i--) {
+    if (records[i].type === 'assistant' && textOf(records[i].message?.content)) { add(i); break; }
+  }
+}
+
+function matchingResult(records, act, end, selection) {
+  const { add, results } = selection;
+  if (act.id) for (let i = act.index; i < end; i++) {
+    const found = records[i].results?.find((item) => item.tool_use_id === act.id);
+    if (found) { add(i); results.set(i, [...results.get(i) ?? [], found]); break; }
+  }
+}
+
+function excerptSelection(records, serve, end, acts, scopeStart) {
   const selected = new Set();
   const calls = new Map(), results = new Map();
   const add = (i) => { if (i >= 0 && i < end) selected.add(i); };
@@ -131,18 +149,15 @@ function excerpt(records, serve, end, acts, scopeStart) {
   for (const act of acts) {
     add(act.index);
     if (act.use) calls.set(act.index, [...calls.get(act.index) ?? [], act.use]);
-    for (let i = act.index - 1; i >= Math.max(0, scopeStart - 1); i--) {
-      if (promptText(records[i]) !== null) { add(i); break; }
-    }
-    for (let i = act.index - 1; i >= Math.max(0, scopeStart - 1); i--) {
-      if (records[i].type === 'assistant' && textOf(records[i].message?.content)) { add(i); break; }
-    }
-     if (act.id) for (let i = act.index; i < end; i++) {
-      const found = records[i].results?.find((item) => item.tool_use_id === act.id);
-      if (found) { add(i); results.set(i, [...results.get(i) ?? [], found]); break; }
-    }
+    precedingContext(records, act, scopeStart, add);
+    matchingResult(records, act, end, { add, results });
     for (const answerIndex of act.answerIndices ?? []) add(answerIndex);
   }
+  return { selected, calls, results };
+}
+
+function excerpt(records, serve, end, acts, scopeStart) {
+  const { selected, calls, results } = excerptSelection(records, serve, end, acts, scopeStart);
   // Two different losses: the whole excerpt hitting its budget (later lines are gone) and one item cut at ITEM_CHARS
   // (its head is still shown). Cases record both; `truncated` keeps meaning "something was cut", and stays the only
   // loss the prompt shows, because a prompt reporting them separately did not judge more precisely when measured.
@@ -167,45 +182,59 @@ function excerpt(records, serve, end, acts, scopeStart) {
   return { excerpt: output, truncated: budgetHit || itemsCut > 0, excerptBudgetHit: budgetHit, itemsCut, droppedActs: dropped };
 }
 
+function blockTools(lines, index, bare) {
+  const following = [];
+  for (const line of lines.slice(index + 1)) {
+    if (!line.trim()) continue;
+    if (!line.startsWith('  - ')) break;
+    following.push(line.slice(4).trim());
+  }
+  if (following.length && following.every(bare)) return following;
+}
+
+function declaredTools(declaration, lines, index) {
+  const bare = (value) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(value);
+  if (declaration === '') return blockTools(lines, index, bare);
+  if (declaration?.startsWith('[') && declaration.endsWith(']')) {
+    const entries = declaration.slice(1, -1).split(',').map((value) => value.trim());
+    if (entries.length && entries.every(bare)) return entries;
+  } else if (declaration) {
+    const entries = declaration.split(',').map((value) => value.trim());
+    if (entries.every(bare)) return entries;
+  }
+}
+
+function sourceTools(source) {
+  const normalized = source.replaceAll('\r\n', '\n');
+  const front = normalized.startsWith('---\n') ? normalized.slice(4).split('\n---')[0] : '';
+  const lines = front.split(/\r?\n/);
+  const index = lines.findIndex((line) => line.startsWith('tools:'));
+  const declaration = index >= 0 ? lines[index].slice(6).trim() : undefined;
+  return declaredTools(declaration, lines, index);
+}
+
+function agentType(act) {
+  return act.use.input?.subagent_type ?? act.use.input?.agent_type ?? act.use.input?.type;
+}
+
+async function agentFact(act, roots) {
+  const type = agentType(act);
+  const pathsTried = type && !/[\\/]/.test(type) ? roots.map((root) => join(root, `${type}.md`)) : [];
+  for (const path of pathsTried) {
+    const source = await readOptional(path);
+    if (source === null) continue;
+    const tools = sourceTools(source);
+    return { type, tools: tools ?? 'unknown', source: path, ...(tools ? {} : { reason: 'tools declaration absent or unrecognised' }) };
+  }
+  return { type: type ?? 'unknown', tools: 'unknown', pathsTried };
+}
+
 async function agentFacts(acts, cwd, options) {
   const installed = await readOptional(join(options.configDir ?? '', 'plugins', 'installed_plugins.json'));
   const plugins = installed ? Object.values(JSON.parse(installed).plugins ?? {}).flat().map((item) => item.installPath).filter(Boolean) : [];
   const roots = [...(cwd ? [join(cwd, '.claude', 'agents')] : []), ...(options.configDir ? [join(options.configDir, 'agents')] : []),
     ...plugins.flatMap((path) => [join(path, 'agents'), join(path, 'plugin', 'agents')])];
-  return Promise.all(acts.filter((act) => act.use).map(async (act) => {
-    const type = act.use.input?.subagent_type ?? act.use.input?.agent_type ?? act.use.input?.type;
-    const pathsTried = type && !/[\\/]/.test(type) ? roots.map((root) => join(root, `${type}.md`)) : [];
-    for (const path of pathsTried) {
-      const source = await readOptional(path);
-       if (source === null) {
-         continue;
-       }
-       const normalized = source.replaceAll('\r\n', '\n');
-       const front = normalized.startsWith('---\n') ? normalized.slice(4).split('\n---')[0] : '';
-       const lines = front.split(/\r?\n/);
-       const index = lines.findIndex((line) => line.startsWith('tools:'));
-       const declaration = index >= 0 ? lines[index].slice(6).trim() : undefined;
-       let tools;
-        const bare = (value) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(value);
-        if (declaration === '') {
-          const following = [];
-          for (const line of lines.slice(index + 1)) {
-            if (!line.trim()) continue;
-            if (!line.startsWith('  - ')) break;
-            following.push(line.slice(4).trim());
-          }
-          if (following.length && following.every(bare)) tools = following;
-        } else if (declaration?.startsWith('[') && declaration.endsWith(']')) {
-          const entries = declaration.slice(1, -1).split(',').map((value) => value.trim());
-          if (entries.length && entries.every(bare)) tools = entries;
-        } else if (declaration) {
-          const entries = declaration.split(',').map((value) => value.trim());
-          if (entries.every(bare)) tools = entries;
-        }
-       return { type, tools: tools ?? 'unknown', source: path, ...(tools ? {} : { reason: 'tools declaration absent or unrecognised' }) };
-    }
-    return { type: type ?? 'unknown', tools: 'unknown', pathsTried };
-  }));
+  return Promise.all(acts.filter((act) => act.use).map((act) => agentFact(act, roots)));
 }
 
 async function factsFor(name, acts, records, cwd, options) {
@@ -221,77 +250,130 @@ async function factsFor(name, acts, records, cwd, options) {
     liveGitState: 'unknown' };
 }
 
+function parseRecord(line) {
+  try {
+    const value = JSON.parse(line);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : { malformed: true };
+  } catch { return { malformed: true }; }
+}
+
+function recordTools(record) {
+  if (record.type === 'assistant') record.uses = (Array.isArray(record.message?.content) ? record.message.content : []).filter((item) => item.type === 'tool_use');
+  if (record.type === 'user') record.results = (Array.isArray(record.message?.content) ? record.message.content : []).filter((item) => item.type === 'tool_result');
+}
+
+function adjacentEcho(delivery, prior) {
+  return delivery.source === 'attachment' && prior?.source === 'user' && prior.name === delivery.name && prior.text === delivery.text &&
+    prior.line === delivery.line - 1 && (!delivery.toolUseId || delivery.toolUseId === prior.toolUseId);
+}
+
+function collectDeliveries(records, options, summary) {
+  let cwd = '';
+  const deliveries = [];
+  for (const [index, record] of records.entries()) {
+    cwd = record.cwd ?? cwd;
+    recordTools(record);
+    for (const delivery of served(record, index + 1, cwd)) {
+      if (options.ruleFilter && !delivery.name.includes(options.ruleFilter)) continue;
+      summary.rawServed++;
+      // Only adjacent echoes of the same refusal can be collapsed without guessing.
+      const prior = deliveries.at(-1);
+      if (adjacentEcho(delivery, prior)) continue;
+      deliveries.push(delivery);
+    }
+  }
+  return deliveries;
+}
+
+function deliveryScope(delivery, records) {
+  const callIndex = delivery.toolUseId ? records.findIndex((record, index) => index < delivery.line && record.uses?.some((use) => use.id === delivery.toolUseId)) : -1;
+  if (callIndex >= 0) delivery.scopeStart = callIndex;
+  else {
+    const promptIndex = records.findLastIndex((record, index) => index < delivery.line - 1 && promptText(record) !== null);
+    delivery.scopeStart = promptIndex >= 0 && delivery.evaluated.triggers.some((trigger) => trigger.kind === 'prompt') ? promptIndex : delivery.line - 1;
+  }
+}
+
+function promptAnswers(records, i, end) {
+  const answerIndices = [];
+  for (let j = i + 1; j < end && promptText(records[j]) === null; j++)
+    if (records[j].type === 'assistant' && textOf(records[j].message?.content)) answerIndices.push(j);
+  return answerIndices;
+}
+
+function governedActs(records, scopeStart, end, evaluated, errors) {
+  const acts = [];
+  for (let i = scopeStart; i < end; i++) {
+    const record = records[i];
+    for (const use of record.uses ?? []) if (matches(evaluated, { ...record, use }, 'tool', errors)) acts.push({ index: i, id: use.id, use });
+    if (promptText(record) !== null && matches(evaluated, record, 'prompt', errors)) {
+      const answerIndices = promptAnswers(records, i, end);
+      if (answerIndices.length) acts.push({ index: i, answerIndices });
+    }
+  }
+  return acts;
+}
+
+function scopeUncertainty(deliveries, delivery, acts, records, end, scopeStart) {
+  const ambiguous = deliveries.some((other) => other !== delivery && other.name === delivery.name &&
+    (other.line === delivery.line || other.scopeStart === delivery.scopeStart));
+  const missingResult = acts.some((act) => act.id && !records.slice(act.index, end).some((record) => record.results?.some((result) => result.tool_use_id === act.id)) &&
+    records.slice(end).some((record) => record.results?.some((result) => result.tool_use_id === act.id)));
+  const malformed = records.slice(scopeStart, end).some((record) => record.malformed);
+  return { ambiguous, missingResult, malformed };
+}
+
+function caseRow(path, delivery, records, state, facts, triggerReason) {
+  const { rule, history, context, acts } = state;
+  return { caseId: digest(`${path}\0${delivery.line}\0${delivery.blockIndex}\0${delivery.name}\0${delivery.toolUseId}`), rule: delivery.name, ruleText: delivery.text,
+    currentRuleHash: rule.hash, triggerSource: history.source ?? 'unavailable', transcriptPath: path, serveLine: delivery.line, timestamp: delivery.at,
+    sessionId: records.find((record) => record.sessionId)?.sessionId ?? basename(path, '.jsonl'), agentId: delivery.agentId === 'main' && path.split(/[\\/]/).includes('subagents') ? basename(path, '.jsonl') : delivery.agentId,
+    excerpt: context.excerpt, facts, truncated: context.truncated, excerptBudgetHit: context.excerptBudgetHit, itemsCut: context.itemsCut, droppedActs: context.droppedActs,
+    governedActs: acts.length, ...(triggerReason ? { triggerState: 'unknown', triggerReason } : { triggerState: 'known' }) };
+}
+
+function caseContext(delivery, deliveries, records) {
+  const { rule, history, evaluated } = delivery;
+  const next = deliveries.find((item) => item.name === delivery.name && item.line > delivery.line);
+  const end = next ? Math.max(scopeBoundary(next, delivery), delivery.scopeStart + 1) : records.length;
+  // A hook result/attachment is written after the call which caused it; that call belongs to this serve.
+  const scopeStart = delivery.scopeStart;
+  const errors = [];
+  const acts = governedActs(records, scopeStart, end, evaluated, errors);
+  const context = excerpt(records, delivery, end, acts, scopeStart);
+  return { rule, history, evaluated, end, scopeStart, errors, acts, context };
+}
+
+function deliveryCase(path, delivery, deliveries, records, state, facts) {
+  const { history, evaluated, end, scopeStart, errors, acts, context } = state;
+  const drift = deliveryDrift(evaluated.content, delivery.text);
+  const { ambiguous, missingResult, malformed } = scopeUncertainty(deliveries, delivery, acts, records, end, scopeStart);
+  const triggerReason = uncertainty({ ambiguous, missingResult, malformed, delivery, errors, context, drift, history });
+  return caseRow(path, delivery, records, state, facts, triggerReason);
+}
+
 export async function extractCases(options) {
-  const cases = [];
-  let rawServed = 0;
+  const cases = [], summary = { rawServed: 0 };
   const paths = await transcriptFiles([...(options.projectsDirs ?? []), ...(options.transcripts ?? [])]);
   for (const path of paths) {
     const raw = (await readFile(path, 'utf8')).split(/\r?\n/);
     if (raw.at(-1) === '') raw.pop();
-    const records = raw.map((line) => { try { const value = JSON.parse(line); return value && typeof value === 'object' && !Array.isArray(value) ? value : { malformed: true }; } catch { return { malformed: true }; } });
-    let cwd = '';
-    const deliveries = [];
-    for (const [index, record] of records.entries()) {
-      cwd = record.cwd ?? cwd;
-      if (record.type === 'assistant') record.uses = (Array.isArray(record.message?.content) ? record.message.content : []).filter((item) => item.type === 'tool_use');
-      if (record.type === 'user') record.results = (Array.isArray(record.message?.content) ? record.message.content : []).filter((item) => item.type === 'tool_result');
-      for (const delivery of served(record, index + 1, cwd)) {
-        if (options.ruleFilter && !delivery.name.includes(options.ruleFilter)) continue;
-        rawServed++;
-        // Only adjacent echoes of the same refusal can be collapsed without guessing.
-        const prior = deliveries.at(-1);
-        if (delivery.source === 'attachment' && prior?.source === 'user' && prior.name === delivery.name && prior.text === delivery.text &&
-          prior.line === delivery.line - 1 && (!delivery.toolUseId || delivery.toolUseId === prior.toolUseId)) continue;
-        deliveries.push(delivery);
-      }
-    }
+    const records = raw.map(parseRecord);
+    const deliveries = collectDeliveries(records, options, summary);
     for (const delivery of deliveries) {
       try { delivery.rule = await currentRule(delivery.name, delivery.cwd, options); }
       catch { delivery.rule = { content: '', triggers: [], hash: null }; delivery.missingRule = true; }
-      delivery.history = delivery.missingRule ? { reason: 'current rule definition not found' } : await historicalRule(delivery.rule, delivery);
+      delivery.history = delivery.missingRule ? { reason: 'current rule definition not found' } : await historicalRule(delivery.rule, delivery, options.git);
       delivery.evaluated = delivery.history.definition ?? delivery.rule;
-      const callIndex = delivery.toolUseId ? records.findIndex((record, index) => index < delivery.line && record.uses?.some((use) => use.id === delivery.toolUseId)) : -1;
-      if (callIndex >= 0) delivery.scopeStart = callIndex;
-      else {
-        const promptIndex = records.findLastIndex((record, index) => index < delivery.line - 1 && promptText(record) !== null);
-        delivery.scopeStart = promptIndex >= 0 && delivery.evaluated.triggers.some((trigger) => trigger.kind === 'prompt') ? promptIndex : delivery.line - 1;
-      }
+      deliveryScope(delivery, records);
     }
     for (const delivery of deliveries) {
-      const { rule, history, evaluated } = delivery;
-      const next = deliveries.find((item) => item.name === delivery.name && item.line > delivery.line);
-      const end = next ? Math.max(scopeBoundary(next, delivery), delivery.scopeStart + 1) : records.length;
-      // A hook result/attachment is written after the call which caused it; that call belongs to this serve.
-      const scopeStart = delivery.scopeStart;
-      const acts = [];
-      const errors = [];
-       for (let i = scopeStart; i < end; i++) {
-        const record = records[i];
-        for (const use of record.uses ?? []) if (matches(evaluated, { ...record, use }, 'tool', errors)) acts.push({ index: i, id: use.id, use });
-        if (promptText(record) !== null && matches(evaluated, record, 'prompt', errors)) {
-          const answerIndices = [];
-           for (let j = i + 1; j < end && promptText(records[j]) === null; j++)
-             if (records[j].type === 'assistant' && textOf(records[j].message?.content)) answerIndices.push(j);
-          if (answerIndices.length) acts.push({ index: i, answerIndices });
-        }
-      }
-       const context = excerpt(records, delivery, end, acts, scopeStart);
-      const facts = await factsFor(delivery.name, acts, records.slice(scopeStart, end), delivery.cwd, options);
-      const drift = deliveryDrift(evaluated.content, delivery.text);
-       const ambiguous = deliveries.some((other) => other !== delivery && other.name === delivery.name &&
-         (other.line === delivery.line || other.scopeStart === delivery.scopeStart));
-       const missingResult = acts.some((act) => act.id && !records.slice(act.index, end).some((record) => record.results?.some((result) => result.tool_use_id === act.id)) &&
-         records.slice(end).some((record) => record.results?.some((result) => result.tool_use_id === act.id)));
-       const malformed = records.slice(scopeStart, end).some((record) => record.malformed);
-       const triggerReason = uncertainty({ ambiguous, missingResult, malformed, delivery, errors, context, drift, history });
-       cases.push({ caseId: digest(`${path}\0${delivery.line}\0${delivery.blockIndex}\0${delivery.name}\0${delivery.toolUseId}`), rule: delivery.name, ruleText: delivery.text,
-        currentRuleHash: rule.hash, triggerSource: history.source ?? 'unavailable', transcriptPath: path, serveLine: delivery.line, timestamp: delivery.at,
-        sessionId: records.find((record) => record.sessionId)?.sessionId ?? basename(path, '.jsonl'), agentId: delivery.agentId === 'main' && path.split(/[\\/]/).includes('subagents') ? basename(path, '.jsonl') : delivery.agentId,
-        excerpt: context.excerpt, facts, truncated: context.truncated, excerptBudgetHit: context.excerptBudgetHit, itemsCut: context.itemsCut, droppedActs: context.droppedActs,
-        governedActs: acts.length, ...(triggerReason ? { triggerState: 'unknown', triggerReason } : { triggerState: 'known' }) });
+      const state = caseContext(delivery, deliveries, records);
+      const facts = await factsFor(delivery.name, state.acts, records.slice(state.scopeStart, state.end), delivery.cwd, options);
+      cases.push(deliveryCase(path, delivery, deliveries, records, state, facts));
     }
   }
-  cases.summary = { rawServed };
+  cases.summary = summary;
   return cases;
 }
 
@@ -312,6 +394,10 @@ function uncertainty({ ambiguous, missingResult, malformed, delivery, errors, co
   if (errors.length) return errors[0];
   if (!context.excerpt.trim()) return 'excerpt empty or truncated to empty';
   if (drift) return 'historical rule body differs from served text';
+  return triggerUncertainty(delivery, history);
+}
+
+function triggerUncertainty(delivery, history) {
   if (!delivery.toolUseId && delivery.source === 'attachment') return 'id-less attachment owner ambiguous';
   if (history.reason) return history.reason;
   return 'committed history does not establish active trigger';

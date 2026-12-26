@@ -1,12 +1,9 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { quotaCli } from './helpers/private-quota-cli.js'
 
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const SCRIPT = join(REPO_ROOT, 'plugin/bin/wt-report-findings-check.mjs')
 const roots: string[] = []
 
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -16,11 +13,9 @@ function run(markdown: string, env: Record<string, string> = {}, args: string[] 
   roots.push(root)
   const report = join(root, 'report.md')
   writeFileSync(report, markdown)
-  const childEnv = { ...process.env }
-  delete childEnv.WT_FINDINGS_DISPOSITION_MODE
-  const result = spawnSync(process.execPath, [SCRIPT, ...args, report], {
-    encoding: 'utf8',
-    env: { ...childEnv, WT_FINDINGS_DISPOSITION_NOW: '2026-09-13', ...env },
+  const result = quotaCli('wt-report-findings-check.mjs', {
+    home: root, args: [...args, report],
+    env: { WT_FINDINGS_DISPOSITION_NOW: '2026-09-13', ...env },
   })
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }

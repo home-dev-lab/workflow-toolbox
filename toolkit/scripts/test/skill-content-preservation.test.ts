@@ -2,6 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { inProcessCli } from '../../packages/build/test/helpers/in-process-cli.mjs'
 import { findDanglingReferences, findMissingLines, findUnlinkedReferences, frontmatterOf, main, normalizeLine } from '../skill-content-preservation.mjs'
 
 describe('skill content preservation', () => {
@@ -207,5 +210,23 @@ describe('preservation CLI without child processes', () => {
     expect(main(args, (line: string) => output.push(line))).toBe(1)
     expect(output[0]).toContain('ERROR:')
     expect(output.at(-1)).toBe('RESULT: fail')
+  })
+})
+
+describe('preservation entry wiring in a private directory', () => {
+  it('passes argv through the real entry and uses the omitted default writer', () => {
+    const { args } = fixture()
+    const output: string[] = []
+    const result = inProcessCli(new URL('../skill-content-preservation.mjs', import.meta.url), {
+      args,
+      modules: { 'node:fs': fs, 'node:path': path,
+        '../../plugin/bin/lib/host/entry-guard.mjs': { isInvokedDirectly: () => true } },
+      globals: { console: { log: (line: string) => output.push(line) } },
+    })
+    expect(result.status).toBe(0)
+    expect(output).toEqual([
+      'PRESERVATION: ok (0 missing non-blank lines)', 'FRONTMATTER: ok', 'LINKS: ok (1 references)',
+      'SIZE: ok (47/15000 UTF-16 code units)', 'RESULT: ok',
+    ])
   })
 })

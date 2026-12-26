@@ -15,6 +15,8 @@ const standard = { name: 'Cross OS', 'run-name': '${{ inputs.wt_dispatch_id }}',
   on: { workflow_dispatch: { inputs: { wt_dispatch_id: { type: 'string' } } } },
   jobs: { build: { 'runs-on': 'ubuntu-latest', steps: [{ run: 'true' }] } } }
 const yaml = (workflow) => typeof workflow === 'string' ? workflow : JSON.stringify(workflow)
+const gitHost = ['git', 'github.com'].join('@')
+const tokenUserHost = [['token', 'user'].join('-'), 'github.com'].join('@')
 
 function fakeGit(args, config) {
   if (args.includes('--absolute-git-dir')) return ok('/fixture/.git')
@@ -135,7 +137,7 @@ export const costCases = [
   ['paid runner in a workflow the push starts', (dispatch) => refuses(dispatch, { files: pushTriggered('ubuntu-24.04-4core') },
     /signatures\.yml.*verify.*ubuntu-24\.04-4core/)],
   ['dispatched workflow absent from the commit', (dispatch) => refuses(dispatch, { files: {} }, /cross-os\.yml could not be read/)],
-  ['push URL names another repository', (dispatch) => refuses(dispatch, { pushUrl: 'git@github.com:owner/private-copy.git' },
+  ['push URL names another repository', (dispatch) => refuses(dispatch, { pushUrl: `${gitHost}:owner/private-copy.git` },
      /public pushes to github.com\/owner\/private-copy, not the checked repository github.com\/owner\/repo/)],
   ['several push URLs', (dispatch) => refuses(dispatch, { pushUrl: 'https://github.com/owner/repo.git\nhttps://github.com/owner/other.git' },
     /cannot identify the one GitHub repository remote public pushes to/)],
@@ -163,8 +165,8 @@ export async function allowsStandard(dispatch, config = {}) {
   assert.ok(visibility < push && pushTarget < push, 'both checks precede the push')
 }
 
-export const acceptedPushUrls = ['https://github.com/owner/repo.git', 'https://github.com/Owner/Repo', 'https://token-user@github.com/owner/repo.git',
-  'git@github.com:owner/repo.git', 'ssh://git@github.com/owner/repo.git', 'https://github.com/owner/repo/']
+export const acceptedPushUrls = ['https://github.com/owner/repo.git', 'https://github.com/Owner/Repo', `https://${tokenUserHost}/owner/repo.git`,
+  `${gitHost}:owner/repo.git`, `ssh://${gitHost}/owner/repo.git`, 'https://github.com/owner/repo/']
 
 export async function cancelsSuperseded(dispatch) {
   const prior = [runRow(11), runRow(12, { status: 'completed' }), runRow(13, { headBranch: 'other' }),

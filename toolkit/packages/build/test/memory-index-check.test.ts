@@ -17,12 +17,23 @@
 //   4. fiches on disk reachable by NO path           → FLAGGED, exit 1,
 //      even when the line count is low
 //   5. a store with no index at all                  → silent, exit 0
-import { execFileSync, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execPrivateCli as execFileSync, runPrivateCli as spawnSync, mkdtempSync, privateRuntime, type FilesystemDecorator } from './helpers/private-fs-cli.js'
+import { mkdirSync, rmSync, writeFileSync, type PathOrFileDescriptor } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { vi } from 'vitest'
+
+vi.mock('node:fs', async () => {
+  const native = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
+  return lotFilesystem(native)
+})
+vi.mock('node:os', async () => {
+  const { hostDirectory } = await import('../../../test-support/host-volume.mjs')
+  return { tmpdir: () => hostDirectory('/fixture/tmp') }
+})
 // @ts-expect-error — plain runtime .mjs helper, no .d.ts (matches the other
 // plugin/bin/lib/*.mjs modules this suite drives, e.g. stale-date-guard-core.mjs)
 import { checkStore } from '../../../../plugin/bin/lib/memory-index-check-core.mjs'
@@ -30,6 +41,8 @@ import { checkStore } from '../../../../plugin/bin/lib/memory-index-check-core.m
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(REPO_ROOT, 'plugin/bin/wt-memory-index-check.mjs')
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-memory-index-check-hook.mjs')
+const CORE = join(REPO_ROOT, 'plugin/bin/lib/memory-index-check-core.mjs')
+const process = { execPath: 'node', env: {}, platform: 'linux' }
 
 let tmpDirs: string[] = []
 function makeStore() {
@@ -44,6 +57,28 @@ afterEach(() => {
 
 function fiche(dir: string, slug: string, body: string) {
   writeFileSync(join(dir, `${slug}.md`), body)
+}
+
+// A fiche the probe cannot read. chmod 000 does that on Linux and macOS only (Windows ignores mode
+// bits), so the failure comes through the filesystem seam, in the shape each OS reports it.
+const readFailures = [
+  ['Linux or macOS permission bits', 'EACCES'],
+  ['Windows access denied', 'EPERM'],
+  ['Windows file locked by another process', 'EBUSY'],
+] as const
+
+function unreadable(name: string, code: string): FilesystemDecorator {
+  return (files) => ({ ...files, readFileSync: ((file: PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (typeof file === 'string' && basename(file) === name) {
+      throw Object.assign(new Error(`${code}: cannot read ${file}`), { code, syscall: 'open', path: file })
+    }
+    return Reflect.apply(files.readFileSync, files, [file, ...rest])
+  }) as typeof files.readFileSync })
+}
+
+function checkStoreWith(filesystem: FilesystemDecorator, dir: string, opts: { threshold: number }) {
+  const core = privateRuntime(dir, {}, '', [], filesystem).load(CORE) as { checkStore: (dir: string, opts: object) => Report }
+  return core.checkStore(dir, opts)
 }
 
 function indexWithBytes(bytes: number, entries = 1) {
@@ -90,11 +125,11 @@ interface ExecError {
   status?: number | null
 }
 
-function runCli(dir: string, extraArgs: string[] = []) {
+function runCli(dir: string, extraArgs: string[] = [], filesystem?: FilesystemDecorator) {
   let stdout = ''
   let status = 0
   try {
-    stdout = execFileSync('node', [CLI, '--store', dir, '--json', ...extraArgs], { encoding: 'utf8' })
+    stdout = execFileSync('node', [CLI, '--store', dir, '--json', ...extraArgs], { encoding: 'utf8', ...(filesystem ? { filesystem } : {}) })
   } catch (e) {
     const err = e as ExecError
     stdout = err.stdout ?? ''
@@ -137,7 +172,9 @@ describe('memory-index-check-core: reachability', () => {
     expect(report.flagged).toBe(true)
     expect(report.reasons.join(' ')).toContain('6 entry line(s), over threshold 5')
   })
+})
 
+describe('memory-index-check-core: reachability', () => {
   it('case 3 — index compressed by a hub, under threshold, all fiches reachable → not flagged', () => {
     const dir = makeStore()
     const memberSlugs = Array.from({ length: 20 }, (_, i) => `member-${i}`)
@@ -168,7 +205,9 @@ describe('memory-index-check-core: reachability', () => {
     expect(report.flagged).toBe(true)
     expect(report.reasons).toContain(`index is ${report.indexBytes} byte(s), over threshold 50`)
   })
+})
 
+describe('memory-index-check-core: reachability', () => {
   it('case 3d — under both thresholds reports indexBytes and stays silent', () => {
     const dir = makeStore()
     fiche(dir, 'fact-a', 'Fact.\n')
@@ -207,9 +246,10 @@ describe('memory-index-check-core: reachability', () => {
       { line: 1, target: 'narrative-fact.md', behindCount: 0, complete: true, blockedBy: [] },
     ])
   })
+})
 
-  it('per-entry measurement is independent of hub classification and distinguishes zero from unmeasured', () => {
-    if (process.platform === 'win32') return
+describe('memory-index-check-core: reachability', () => {
+  it.each(readFailures)('per-entry measurement is independent of hub classification and distinguishes zero from unmeasured (%s)', (_shape, code) => {
     const dir = makeStore()
     for (const slug of ['member-a', 'member-b', 'member-c']) fiche(dir, slug, `${slug} body.\n`)
     fiche(
@@ -238,16 +278,16 @@ describe('memory-index-check-core: reachability', () => {
         '- [Leaf](leaf.md) — no members\n' +
         '- [Locked](locked.md) — unreadable\n',
     )
-    chmodSync(join(dir, 'locked.md'), 0o000)
-    const report = checkStore(dir, { threshold: 200 })
-    chmodSync(join(dir, 'locked.md'), 0o644)
+    const report = checkStoreWith(unreadable('locked.md', code), dir, { threshold: 200 })
     expect(report.indexEntries).toEqual([
       { line: 1, target: 'below-ratio.md', behindCount: 3, complete: true, blockedBy: [] },
       { line: 2, target: 'leaf.md', behindCount: 0, complete: true, blockedBy: [] },
       { line: 3, target: 'locked.md', behindCount: null, complete: false, blockedBy: ['locked.md'] },
     ])
   })
+})
 
+describe('memory-index-check-core: reachability', () => {
   it('a [[slug]] containing a space resolves — cross-model review finding: an earlier version enumerated a filename character class and dropped it', () => {
     const dir = makeStore()
     fiche(dir, 'topic 1', 'A fiche whose filename has a space.\n')
@@ -271,15 +311,14 @@ describe('memory-index-check-core: reachability', () => {
     expect(report.flagged).toBe(true) // decided by reachability, not line count
     expect(report.reasons.join(' ')).toContain('1 fiche(s)')
   })
+})
 
-  it('a reachable fiche that cannot be read is named as not fully measured, never reported as clean', () => {
-    if (process.platform === 'win32') return
+describe('memory-index-check-core: reachability', () => {
+  it.each(readFailures)('a reachable fiche that cannot be read is named as not fully measured, never reported as clean (%s)', (_shape, code) => {
     const dir = makeStore()
     fiche(dir, 'locked-fact', 'Reachable but unreadable for expansion.\n')
     writeFileSync(join(dir, 'MEMORY.md'), '- [Locked](locked-fact.md) — reachable fact\n')
-    chmodSync(join(dir, 'locked-fact.md'), 0o000)
-    const report = checkStore(dir, { threshold: 200 })
-    chmodSync(join(dir, 'locked-fact.md'), 0o644)
+    const report = checkStoreWith(unreadable('locked-fact.md', code), dir, { threshold: 200 })
     expect(report.unreachableFiches).toEqual([])
     expect(report.unreadableFiches).toEqual(['locked-fact.md'])
     expect(report.indexEntries).toEqual([
@@ -311,7 +350,9 @@ describe('memory-index-check-core: reachability', () => {
     expect(report.hasIndex).toBe(false)
     expect(report.flagged).toBe(false)
   })
+})
 
+describe('memory-index-check-core: reachability', () => {
   it('archived fiches (a subdirectory) are excluded from the reachability graph, not flagged as invisible', () => {
     const dir = makeStore()
     fiche(dir, 'live-fact', 'Still active.\n')
@@ -342,7 +383,9 @@ describe('memory-index-check-core: reachability', () => {
     expect(report.hasIndex).toBe(true)
     expect(report.reachableFiches).toBe(1)
   })
+})
 
+describe('memory-index-check-core: reachability', () => {
   it('an index link to a missing file is named as dangling with the index as its source', () => {
     const dir = makeStore()
     writeFileSync(join(dir, 'MEMORY.md'), '- [Missing](missing.md) — broken pointer\n')
@@ -365,7 +408,9 @@ describe('memory-index-check-core: reachability', () => {
     expect(report.reasons.join(' ')).toContain('missing.md')
     expect(report.flagged).toBe(true)
   })
+})
 
+describe('memory-index-check-core: reachability', () => {
   it('a member-shaped missing [[slug]] inside a long ordinary fiche is informational, not a finding', () => {
     const dir = makeStore()
     const proseLines = Array.from(
@@ -393,7 +438,9 @@ describe('memory-index-check-core: reachability', () => {
     expect(report.danglingRefs).toEqual([])
     expect(report.flagged).toBe(false)
   })
+})
 
+describe('memory-index-check-core: reachability', () => {
   it('a hub declaring a matching member_count is silent', () => {
     const dir = makeStore()
     hubWithMembers(dir, 'hub-topic', ['member-a', 'member-b'], '---\nmember_count: 2\n---\n')
@@ -423,7 +470,9 @@ describe('memory-index-check-core: reachability', () => {
     expect(report.hubCountMismatches).toEqual([{ file: 'hub-topic.md', declared: 3, actual: 2 }])
     expect(report.flagged).toBe(true)
   })
+})
 
+describe('memory-index-check-core: reachability', () => {
   it('a hub declaring a mismatched member_count is named with both numbers', () => {
     const dir = makeStore()
     hubWithMembers(dir, 'hub-topic', ['member-a', 'member-b'], '---\nmember_count: 3\n---\n')
@@ -804,7 +853,9 @@ describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes an
     expect(status).toBe(2)
     expect(stderr).toContain('--size-threshold must be a positive number')
   })
+})
 
+describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes and output', () => {
   it('a flat store under threshold, comfortably clear of the band, exits 0 and includes the unresolved-cross-reference count in the summary', () => {
     const dir = makeStore()
     fiche(dir, 'fact-a', 'Fact.\n')
@@ -831,7 +882,9 @@ describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes an
     expect(stdout).toContain('REACHABILITY')
     expect(stdout).toContain('DISCOVERABILITY')
   })
+})
 
+describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes and output', () => {
   it('CARD (bound-naming): an unhealthy store (unreachable fiche) is UNCHANGED — the existing FLAG/unreachable reporting still fires, and the scope line is additive, not a replacement', () => {
     const dir = makeStore()
     fiche(dir, 'orphan', 'Nobody points at this.\n')
@@ -864,23 +917,21 @@ describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes an
     expect(stdout).toContain('index entry line 1: hub-topic.md fronts 3 fiche(s) behind it')
     expect(stdout).not.toContain('warning')
   })
+})
 
-  it('a store the probe could not fully read prints a visibly different line and exits 1, never a clean-looking result', () => {
-    if (process.platform === 'win32') return
+describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes and output', () => {
+  it.each(readFailures)('a store the probe could not fully read prints a visibly different line and exits 1, never a clean-looking result (%s)', (_shape, code) => {
     const dir = makeStore()
     fiche(dir, 'locked-fact', 'Reachable but unreadable for expansion.\n')
     writeFileSync(join(dir, 'MEMORY.md'), '- [Locked](locked-fact.md) — reachable fact\n')
-    chmodSync(join(dir, 'locked-fact.md'), 0o000)
     let status = 0
     let stdout = ''
     try {
-      stdout = execFileSync('node', [CLI, '--store', dir], { encoding: 'utf8' })
+      stdout = execFileSync('node', [CLI, '--store', dir], { encoding: 'utf8', filesystem: unreadable('locked-fact.md', code) })
     } catch (e) {
       const err = e as ExecError
       stdout = err.stdout ?? ''
       status = err.status ?? 1
-    } finally {
-      chmodSync(join(dir, 'locked-fact.md'), 0o644)
     }
     expect(status).toBe(1)
     expect(stdout).toContain('FLAG: could not fully read 1 reachable fiche(s); reachability was verified only where those files could be read')
@@ -889,19 +940,18 @@ describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes an
     )
   })
 
-  it('JSON output serializes an unmeasurable entry as null, never zero', () => {
-    if (process.platform === 'win32') return
+  it.each(readFailures)('JSON output serializes an unmeasurable entry as null, never zero (%s)', (_shape, code) => {
     const dir = makeStore()
     fiche(dir, 'locked-fact', 'Reachable but unreadable for expansion.\n')
     writeFileSync(join(dir, 'MEMORY.md'), '- [Locked](locked-fact.md) — reachable fact\n')
-    chmodSync(join(dir, 'locked-fact.md'), 0o000)
-    const { report } = runCli(dir)
-    chmodSync(join(dir, 'locked-fact.md'), 0o644)
+    const { report } = runCli(dir, [], unreadable('locked-fact.md', code))
     expect(report.indexEntries).toEqual([
       { line: 1, target: 'locked-fact.md', behindCount: null, complete: false, blockedBy: ['locked-fact.md'] },
     ])
   })
+})
 
+describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes and output', () => {
   it('nothing dangling: exits 0 and the summary states both emptiness conditions explicitly', () => {
     const dir = makeStore()
     fiche(dir, 'fact-a', 'Fact.\n')
@@ -929,7 +979,9 @@ describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes an
     expect(stdout).toContain('0 invisible; 1 dangling')
     expect(stdout).toContain('FLAG: dangling reference from hub-topic.md to missing.md')
   })
+})
 
+describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes and output', () => {
   it('an unresolved cross-reference in a non-hub body stays exit 0, appears in the summary count, and prints only an informational pointer', () => {
     const dir = makeStore()
     const proseLines = Array.from(
@@ -963,7 +1015,9 @@ describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes an
     expect(status).toBe(1)
     expect(stdout).toContain('FLAG: hub hub-topic.md declared 3 member(s); actual 2')
   })
+})
 
+describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes and output', () => {
   it('inside the band: exits 0, prints a countdown line, JSON carries inWarningBand + notices', () => {
     const dir = makeStore()
     const lines = ['# Memory index']
@@ -1002,7 +1056,9 @@ describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes an
     expect(stdout).toContain('largest hub: hub-topic.md (5 member(s), hubMax 3)')
     expect(stdout).toContain('FLAG: hub hub-topic.md has 5 member(s), over hubMax 3')
   })
+})
 
+describe('wt-memory-index-check.mjs CLI: warning band + hub sizing exit codes and output', () => {
   it('a hub over --hub-max exits 1 (thrown form) and the JSON names the largest hub', () => {
     const dir = makeStore()
     const memberSlugs = Array.from({ length: 5 }, (_, i) => `member-${i}`)

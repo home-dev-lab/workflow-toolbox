@@ -1,13 +1,41 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+// @ts-expect-error shared JavaScript module loader has no declaration
+import { runVirtualCommand } from '../../../test-support/in-process-plugin.mjs'
+import { files as fs } from '../../../test-support/virtual-file-operations.mjs'
+// @ts-expect-error shared virtual filesystem has no declaration
+import { resetFiles } from '../../../test-support/virtual-files.mjs'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+import { pathModels, type PathModule } from './helpers/windows-path-model.js'
 import { join } from 'node:path'
+import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = fs
+const tmpdir = () => '/virtual/tmp'
+beforeEach(() => resetFiles())
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PRODUCER_HOOK = join(REPO_ROOT, 'plugin/bin/wt-actionable-snapshot-producer-hook.mjs')
 const CORE = join(REPO_ROOT, 'plugin/bin/lib/prior-art-index-core.mjs')
+const PLUGIN_ROOT = join(REPO_ROOT, 'plugin')
+const process = { execPath: '/virtual/node', env: {} }
+
+// The fixture project lives on the POSIX virtual volume whatever the host OS: the hook sees it through the virtual path
+// module (host semantics only for the plugin's own sources), so a Windows host never puts a drive on the project cwd.
+// The fixture root (the parent of HOME) is its own parent, so no ancestor outside the fixture is walked.
+function fixturePath(home: string | undefined, hostPath: PathModule = path): PathModule {
+  const virtual = virtualPath(() => '/virtual', PLUGIN_ROOT, hostPath) as PathModule
+  const root = home && virtual.dirname(home)
+  return { ...virtual, dirname: (value: string) => value === root ? value : virtual.dirname(value) }
+}
+
+function spawnSync(command: string, args: string[], options: { input?: string; encoding: string; env?: NodeJS.ProcessEnv }) {
+  expect(command).toBe('/virtual/node')
+  expect(options.encoding).toBe('utf8')
+  return runVirtualCommand(command, args, { ...options,
+    path: fixturePath(options.env?.HOME),
+    env: { ...options.env, WT_GUARD_JOURNAL_DIR: options.env?.HOME } })
+}
 
 const roots: string[] = []
 afterEach(() => {
@@ -97,6 +125,15 @@ describe('prior-art-index-core', () => {
   })
 })
 
+// The hook resolves the session cwd with the host's path module; on Windows that puts a drive on every resolved path,
+// and the index file name (the slug of the resolved cwd) then differs from the one the fixture reads.
+it.each(pathModels)('the producer resolves the fixture project to the same index key on a $name host', (model) => {
+  const home = '/virtual/tmp/wt-prior-art-index-key-1/home', cwd = '/virtual/tmp/wt-prior-art-index-key-1/project'
+  const hosted = fixturePath(home, model.path)
+  expect(slug(hosted.resolve(cwd))).toBe(slug(cwd))
+  expect(hosted.dirname('/virtual/tmp/wt-prior-art-index-key-1')).toBe('/virtual/tmp/wt-prior-art-index-key-1')
+})
+
 describe('wt-actionable-snapshot-producer-hook — prior-art index side effect (integration)', () => {
   it('a successful board read writes the title index, independent of the depends-on parser', () => {
     // Deliberately NO depends-on parser scaffolded (withParser is not even an option here) — the
@@ -168,4 +205,17 @@ describe('wt-actionable-snapshot-producer-hook — prior-art index side effect (
     expect(index).not.toBeNull()
     expect((index!.cards as Array<{ id: string }>).map((c) => c.id)).toEqual(['1'])
   })
+})
+
+it('uses the literal 500-card ceiling at equality and on either side', () => {
+  for (const count of [499, 500, 501]) {
+    const script = `import { buildCardIndex } from ${JSON.stringify(pathToFileURL(CORE).href)};
+      process.stdout.write(JSON.stringify(buildCardIndex(Array.from({length: ${count}}, (_, i) => ({id: String(i), name: 'é', listName: 'Next'})), 1234)))`
+    const result = JSON.parse(spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }).stdout)
+    expect(result.at).toBe(1234)
+    expect(result.scanned).toBe(count)
+    expect(result.cap).toBe(500)
+    expect(result.cards).toHaveLength(count === 501 ? 500 : count)
+    expect(result.truncated).toBe(count === 501)
+  }
 })

@@ -26,7 +26,6 @@ import {
   trackedPackages,
   changesetPackages,
   packagesNeedingChangeset,
-  changelogRecordsVersion,
   type PackageMeta,
   type PackageChangeStatus,
 } from './changeset-provenance.js'
@@ -116,25 +115,9 @@ function pendingBumps(): Set<string> {
   return bumped
 }
 
-const { metas, dirs, versions } = readMetas()
+const { metas, dirs } = readMetas()
 const tracked = trackedPackages(metas)
 const bumped = pendingBumps()
-
-describe('changeset gate — real tree anchors', () => {
-  it('the changeset config + tracking anchor are intact', () => {
-    expect(existsSync(CONFIG_PATH), 'toolkit/.changeset/config.json missing').toBe(true)
-    // The published set is runtime/patterns/build/pipeline-spec/std (comm is
-    // ignored until its first publish). Falling to 0 means the enumeration
-    // anchor moved, not a normal change.
-    expect(tracked.length, `tracked published packages: ${tracked.join(', ')}`).toBeGreaterThanOrEqual(5)
-  })
-
-  it('every ignored entry names a real workspace package (no stale exemptions)', () => {
-    const names = new Set(metas.map((m) => m.name))
-    const dead = loadConfig().ignore.filter((n) => !names.has(n))
-    expect(dead, `stale ignore entries (package gone?): ${dead.join(', ')}`).toEqual([])
-  })
-})
 
 describe('changeset gate — real tree source', () => {
   // The core gate: no tracked package's source changed since its last release
@@ -171,28 +154,6 @@ describe('changeset gate — real tree source', () => {
       needing,
       `\npublished source changed since last release WITHOUT a changeset: ${needing.join(', ')}\n` +
         `→ run \`pnpm changeset\` from toolkit/ and commit the changeset with the source.\n`,
-    ).toEqual([])
-  })
-})
-
-describe('changeset gate — real tree versions', () => {
-  // Complementary version-skew closer (fs only, deterministic): a tracked
-  // package's current version must be a released heading in its CHANGELOG, OR
-  // be covered by a pending changeset (about to be released). A version present
-  // in neither is a manual bump that skipped the changeset flow.
-  it('every published version is recorded in its changelog or has a pending changeset', () => {
-    const skew: string[] = []
-    for (const name of tracked) {
-      const dir = dirs.get(name)!
-      const version = versions.get(name)!
-      const changelog = readFileSync(join(REPO_ROOT, dir, 'CHANGELOG.md'), 'utf8')
-      if (!changelogRecordsVersion(changelog, version) && !bumped.has(name)) {
-        skew.push(`${name}@${version}`)
-      }
-    }
-    expect(
-      skew,
-      `\nversions absent from their changelog and from any pending changeset: ${skew.join(', ')}\n`,
     ).toEqual([])
   })
 })

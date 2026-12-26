@@ -1,14 +1,13 @@
-// verdict-cap-check.test.ts — behavior gates for the hand-written CLI
-// plugin/bin/wt-verdict-cap-check.mjs. Like plugin-hooks.test.ts, each case
-// drives the REAL script as a child process against a crafted report fixture
-// and asserts stdout/exit code — the "closest to real" option.
+// Execute the complete CLI in process over reports in a case-owned directory.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/bin/wt-verdict-cap-check.mjs')
@@ -29,7 +28,8 @@ interface Run {
   json: Record<string, unknown> | null
 }
 function runCheck(reportPath: string): Run {
-  const res = spawnSync(process.execPath, [SCRIPT, reportPath], { encoding: 'utf8' })
+  const help = moduleSandbox({}, {}).load(join(REPO_ROOT, 'plugin/bin/lib/cli-help.mjs'))
+  const res = inProcessCli(new URL(`file://${SCRIPT}`), { args: [reportPath], modules: { 'node:fs': fs, './lib/cli-help.mjs': help } })
   const stdout = (res.stdout ?? '').trim()
   let json: Record<string, unknown> | null = null
   try {

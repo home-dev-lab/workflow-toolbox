@@ -1,8 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import ts from 'typescript'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+// Repository input enumeration is not a Git integration: ignored fixture paths are explicit.
+vi.mock('../../../scripts/git-ignored-inputs.mjs', async (original) => ({
+  ...await original<object>(), listGitIgnoredPaths: () => ({ status: 'listed', paths: [] }),
+}))
 // @ts-expect-error ESM census module
 import { loadHostPrimitiveAllowList, sourceFiles } from '../../../scripts/host-primitive-census.mjs'
 // @ts-expect-error Function-hook collector ships as JavaScript source text
@@ -11,6 +15,14 @@ import { SNAPSHOT_PROGRAM } from '../../../../plugin/hooks/snapshot-program.js'
 const ROOT = resolve(import.meta.dirname, '../../../../plugin')
 const PROC_SEGMENTS = new Set(['stat', 'cmdline', 'status', 'cwd', 'environ', 'fd', 'fdinfo', 'uptime', 'loadavg'])
 const temporaryDirectories: string[] = []
+
+// The census lists files under the real plugin root; each is read back through ROOT, so every read is a
+// committed repository input, and a listed file outside the plugin root fails the test instead of being read.
+function pluginFile(file: string): string {
+  const rest = relative(realpathSync(ROOT), file)
+  if (rest === '..' || rest.startsWith(`..${sep}`) || isAbsolute(rest)) throw new Error(`census listed a file outside the plugin root: ${file}`)
+  return join(ROOT, rest)
+}
 
 function procfsDeclarations(root?: string): string[] {
   return [...loadHostPrimitiveAllowList(root).keys()].filter((key: string) => key.endsWith(':literal /proc'))
@@ -53,13 +65,13 @@ function parsedViolations(file: string, source: string, descriptorsOnly = false)
 
 describe('procfs host perimeter', () => {
   it('keeps every census procfs literal inside the host boundary', () => {
-    const findings = procfsDeclarations()
+    const findings = procfsDeclarations(resolve(import.meta.dirname, '../../../scripts/host-primitive-allow-list'))
     // The census test "pins each declared file and primitive to the tree that ships" catches undeclared access.
     expect(findings, 'procfs root literals belong only to plugin/bin/lib/host').toEqual([])
   })
 
   it('also keeps template roots and embedded collector paths inside the host boundary', () => {
-    const files: string[] = [...sourceFiles(ROOT), join(ROOT, 'hooks', 'snapshot-cli')]
+    const files: string[] = [...sourceFiles(ROOT).map(pluginFile), join(ROOT, 'hooks', 'snapshot-cli')]
     const violations = files.flatMap((file) => parsedViolations(relative(ROOT, file), readFileSync(file, 'utf8')))
     violations.push(...parsedViolations('hooks/snapshot-program.js:collector', SNAPSHOT_PROGRAM))
     expect(violations, 'procfs reads and path construction belong only to the host boundary').toEqual([])

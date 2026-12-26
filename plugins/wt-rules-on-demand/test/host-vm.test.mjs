@@ -1,14 +1,56 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
-import { cleanEnv } from './clean-env.mjs';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
+class FixtureDate extends Date {
+  constructor(...args) { super(...(args.length ? args : [2_051_222_400_000])); }
+  static now() { return 2_051_222_400_000; }
+}
+
+// The host only imports relative named exports. Evaluate that committed graph in an
+// isolated realm without requiring Node's experimental VM-module process flag.
+class HostModule {
+  constructor(source, { context, identifier }) {
+    this.source = source; this.context = context; this.identifier = identifier; this.dependencies = [];
+  }
+  async link(linker) {
+    if (this.linked) return;
+    this.linked = true;
+    for (const match of this.source.matchAll(/^import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"];?/gm)) {
+      const dependency = await linker(match[2], this);
+      this.dependencies.push({ bindings: match[1].split(',').map(binding => binding.trim().split(/\s+as\s+/)), dependency });
+      await dependency.link(linker);
+    }
+  }
+  async evaluate() {
+    if (this.namespace) return;
+    this.namespace = {};
+    for (const { dependency } of this.dependencies) await dependency.evaluate();
+    const exported = [...this.source.matchAll(/^export\s+(?:(?:async\s+)?function\*?\s+|const\s+)(\w+)/gm)].map(match => match[1]);
+    for (const match of this.source.matchAll(/^export\s*\{([^}]+)\};?/gm)) exported.push(...match[1].split(',').map(name => name.trim()));
+    const imports = {};
+    for (const { bindings, dependency } of this.dependencies) {
+      for (const [name, alias = name] of bindings) Object.defineProperty(imports, alias, { get: () => dependency.namespace[name], enumerable: true });
+    }
+    const source = this.source.replace(/^import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?/gm, '')
+      .replace(/^export\s*\{[^}]+\};?/gm, '').replace(/^export\s+/gm, '')
+      .replaceAll('import.meta.url', () => JSON.stringify(this.identifier));
+    const evaluate = runInContext(`(imports) => { with (imports) { ${source}\nreturn {${exported.join(',')}}; } }`, this.context);
+    Object.assign(this.namespace, evaluate(imports));
+  }
+}
+
 test('Function Hooks imports and three event channels run without process, with and without cwd', async () => {
-  const script = await readFile(new URL('./fixtures/host-vm.txt', import.meta.url), 'utf8');
-   const run = spawnSync(process.execPath, ['--experimental-vm-modules', '--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('./fixtures/', import.meta.url)), env: cleanEnv() });
-  assert.equal(run.status, 0, run.stderr);
+  const fixture = new URL('./fixtures/host-vm.txt', import.meta.url);
+  const script = (await readFile(fixture, 'utf8')).replace(/^import .*;\n/gm, '')
+    .replaceAll('import.meta.url', () => JSON.stringify(fixture.href));
+  await runInNewContext(`(async () => {\n${script}\n})()`, {
+    SourceTextModule: HostModule, readFile, assert, URL, TextEncoder, console,
+    createContext: (globals) => createContext({ ...globals, Date: FixtureDate,
+      Math: Object.assign(Object.create(Math), { random: () => 0.25 }) }),
+  });
 });
 
 // Node's global `process`, however reached; the host's `$.process` noun is another object, always present where it is called.

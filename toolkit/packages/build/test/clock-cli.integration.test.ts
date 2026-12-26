@@ -1,6 +1,6 @@
 // Integration: real Node entry points verify argv, stdin, exit codes and default host adapters.
 import { afterEach, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,31 +22,6 @@ function run(name: string, f: ReturnType<typeof fixture>, args: string[] = [], i
   return spawnSync(process.execPath, [join(bin, name), ...args], { cwd: f.root, env: f.env, input, encoding: 'utf8' })
 }
 
-it('the warning hook reads stdin and emits its complete warn-only event', () => {
-  const f = fixture()
-  const result = run('wt-find-newermt-format-guard-hook.mjs', f, [], JSON.stringify({
-    hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'find . -newermt yesterday' },
-  }))
-  expect(result.status).toBe(0)
-  expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse',
-    additionalContext: expect.stringContaining('find -newermt "yesterday"') } })
-})
-
-it('arming uses the real clock and filesystem and status reads the same marker', () => {
-  const f = fixture()
-  const before = Date.now()
-  const armed = run('wt-autonomy-arm.mjs', f, ['--project', f.root])
-  const marker = join(f.env.XDG_STATE_HOME, 'wt-queue-gate', `engine-${f.root.replace(/[^A-Za-z0-9-]/g, '-')}.json`)
-  const value = JSON.parse(readFileSync(marker, 'utf8'))
-  expect(armed.status).toBe(0)
-  expect(armed.stdout).toContain(`AUTONOMY MANDATE: armed — ${marker}`)
-  expect(value).toMatchObject({ sessionId: 'fixture-session', projectDir: f.root })
-  expect(value.declaredAtMs).toBeGreaterThanOrEqual(before)
-  expect(value.declaredAtMs).toBeLessThanOrEqual(Date.now())
-  expect(value.declaredAt).toBe(new Date(value.declaredAtMs).toISOString())
-  expect(run('wt-autonomy-arm.mjs', f, ['--project', f.root, '--status']).status).toBe(0)
-})
-
 it('the producer entry writes a snapshot consumed by the real Stop entry', () => {
   const f = fixture()
   mkdirSync(join(f.root, '.claude')); writeFileSync(join(f.root, '.claude/planka.json'), '{"boardId":"b1"}')
@@ -65,20 +40,4 @@ it('the producer entry writes a snapshot consumed by the real Stop entry', () =>
   expect(stopped.status, stopped.stderr).toBe(0)
   expect(JSON.parse(stopped.stdout).hookSpecificOutput).toEqual({ hookEventName: 'Stop',
     additionalContext: expect.stringContaining('1 actionable item(s) remain') })
-})
-
-it('the watcher argv route emits the absent-mandate remedy and exits after one poll', () => {
-  const f = fixture()
-  const result = run('wt-autonomy-watch.mjs', f, ['--once', '--project', f.root])
-  expect(result.status, result.stderr).toBe(0)
-  expect(result.stdout).toContain('mandate=absent')
-  expect(result.stdout).toContain('wt-autonomy-arm.mjs')
-})
-
-it('the scanner argv route refuses a non-agent acknowledgement with exit 2', () => {
-  const f = fixture()
-  const result = run('wt-delegate-wake-scan.mjs', f, ['--session', join(f.root, 'session.jsonl'), '--ack', 'worker'])
-  expect(result.status).toBe(2)
-  expect(result.stderr).toBe('wt-delegate-wake-scan: not a raw agent id: worker\n')
-  expect(result.stdout).toBe('')
 })

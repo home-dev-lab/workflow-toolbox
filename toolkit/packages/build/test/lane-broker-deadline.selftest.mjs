@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { harness } from './fixtures/broker-deadline-harness.mjs'
+import { harness, WALL_START } from './fixtures/broker-deadline-harness.mjs'
 import { fork } from 'node:child_process'
 import net from 'node:net'
 import { once } from 'node:events'
@@ -11,6 +11,9 @@ import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { acquireSuiteLock, releaseSuiteLock } from '../../../../plugin/bin/lib/suite-lock.mjs'
 import { queryBrokerQueue } from '../../../../plugin/bin/lib/host/lane-suite-queue.mjs'
+
+// A real socket answers on the host's own time, whatever clock the test under way drives.
+const hostNow = performance.now.bind(performance), hostTimeout = globalThis.setTimeout
 
 const base = new URL('../../../../plugin/bin/lib/host/', import.meta.url)
 const { createSuiteLockBroker } = await import(process.env.WT_LANE_BROKER_MODULE ?? new URL('lane-suite-lock-broker.mjs', base))
@@ -257,7 +260,7 @@ test('native-aggregate: provisional mutex ownership never pauses through a publi
     if (broker?.listening) await new Promise((resolve) => broker.close(resolve))
     await new Promise((resolve) => setImmediate(resolve))
   })
-  const h = harness(t, { realTime: true, timeout: 0.2, decisionGrace: 0, idleWindow: 0.05 })
+  const h = harness(t, { timeout: 0.2, decisionGrace: 0, idleWindow: 0.05 })
   broker = createSuiteLockBroker({ runId: '1-1', env: { WT_SUITE_LOCK_DIR: h.lock, WT_SUITE_LOCK_STATIC_LANE: '0' } })
   const socket = join(h.root, 'broker.sock'), lockDir = join(h.lock, 'lock.d')
   broker.listen(socket); await once(broker, 'listening')
@@ -305,7 +308,7 @@ test('renewal: resumed acquisition cannot backdate evidence over an unobserved s
   const request = broker.trackQueueRequest()
   request.waiting()
   await h.tick(1000)
-  t.mock.timers.setTime(106_000)
+  t.mock.timers.setTime(WALL_START + 6000)
   request.waiting()
   h.evidence(() => broker.queueState('1-1'))
   await h.tick(100)
@@ -317,10 +320,10 @@ test('renewal: resumed acquisition cannot backdate evidence over an unobserved s
 })
 
 async function until(predicate) {
-  const end = performance.now() + 10_000
+  const end = hostNow() + 10_000
   while (!predicate()) {
-    assert.ok(performance.now() < end, 'private broker did not reach expected state')
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.ok(hostNow() < end, 'private broker did not reach expected state')
+    await new Promise((resolve) => hostTimeout(resolve, 10))
   }
 }
 
@@ -497,7 +500,7 @@ for (const order of replyOrders) test(`verdict: serial idle and extension replie
   assert.equal(f.signals[0].outcome.terminal.decisionSource, 'idle', 'termination must consume idle intent independently of the timeout budget')
   assert.deepEqual(f.signals[0].outcome.receiptLines, ['TERMINATION=idle'])
   assert.equal(f.signals[0].code, 126)
-  assert.ok(f.signals[0].fenced && f.signals[0].at <= 102_125, 'idle termination must hold admission fenced at its own deadline')
+  assert.ok(f.signals[0].fenced && f.signals[0].at <= WALL_START + 2125, 'idle termination must hold admission fenced at its own deadline')
   assert.equal(f.peak(), 1)
 })
 
@@ -506,8 +509,8 @@ test('pause: delayed queue replies credit cumulative time rather than receipt in
   relay.connected = true
   const h = harness(t, { child: { pid: 4, laneSandbox: { suiteBroker: relay } } })
   relay.send = (message) => {
-    const elapsed = Date.now() - 100_000
-    const reply = { requestId: message.requestId, queue: { runId: '1-1', status: elapsed < 400 ? 'queued' : 'running', since: elapsed < 400 ? 100_000 : 100_400, observedAt: Date.now(), queuedMs: Math.min(elapsed, 400) } }
+    const elapsed = Date.now() - WALL_START
+    const reply = { requestId: message.requestId, queue: { runId: '1-1', status: elapsed < 400 ? 'queued' : 'running', since: elapsed < 400 ? WALL_START : WALL_START + 400, observedAt: Date.now(), queuedMs: Math.min(elapsed, 400) } }
     if (elapsed === 100) setTimeout(() => relay.emit('message', reply), 200)
     else relay.emit('message', reply)
   }
@@ -521,16 +524,16 @@ test('pause: delayed queue replies credit cumulative time rather than receipt in
 
 test('pause: cumulative queue credit cannot exceed monotonic time since arming', async (t) => {
   const h = harness(t, { monotonic: true })
-  h.evidence(() => ({ runId: '1-1', status: 'queued', since: 100_000, observedAt: Date.now(), queuedMs: 10_000 }))
+  h.evidence(() => ({ runId: '1-1', status: 'queued', since: WALL_START, observedAt: Date.now(), queuedMs: 10_000 }))
   await h.tick(100)
   assert.equal(h.current().remainingTimeoutMs, 2000, 'a counter ahead of elapsed time must not credit more than 100 monotonic milliseconds')
-  assert.equal(h.current().timeoutAt, new Date(102_100).toISOString())
+  assert.equal(h.current().timeoutAt, new Date(WALL_START + 2100).toISOString())
 })
 
 test('pause: an extension during missing observations cannot credit historical queue time again', async (t) => {
   const terminatedAt = []
   const { laneHardBoundAt } = await import(new URL('lane-supervisor-core.mjs', new URL('../', base)))
-  const h = harness(t, { monotonic: true, maxExtensions: 1, terminalHandler: () => terminatedAt.push(Date.now() - 100_000) })
+  const h = harness(t, { monotonic: true, maxExtensions: 1, terminalHandler: () => terminatedAt.push(Date.now() - WALL_START) })
   const broker = createSuiteLockBroker({ runId: '1-1', env: { WT_SUITE_LOCK_DIR: h.lock } })
   t.after(() => broker.close())
   h.writeState({ timeoutSeconds: 2, decisionGraceSeconds: 1, maxExtensions: 1 })
@@ -545,8 +548,8 @@ test('pause: an extension during missing observations cannot credit historical q
   h.publish({ requestId: 'nonqueued-extension', preemptive: true, extendSeconds: 2 })
   await h.tick(1)
   assert.equal(h.current().extensionCount, 1)
-  assert.equal(h.current().timeoutAt, new Date(114_000).toISOString())
-  const bound = laneHardBoundAt(h.current()) - 100_000
+  assert.equal(h.current().timeoutAt, new Date(WALL_START + 14_000).toISOString())
+  const bound = laneHardBoundAt(h.current()) - WALL_START
   assert.equal(bound, 15_000, 'the committed nonqueued extension must publish a finite timeout-plus-grace bound')
   h.evidence(() => broker.queueState('1-1'))
   await h.tick(13_000)
@@ -629,7 +632,7 @@ test('verdict: repeated idle callbacks share one in-flight broker decision', asy
   assert.equal(peak, 1, 'idle and deadline callbacks must serialize broker termination reservations')
   assert.equal(h.terminal[0][1].terminal.decisionSource, 'idle')
   assert.deepEqual(h.terminal[0][1].receiptLines, ['TERMINATION=idle'])
-  assert.ok(terminatedAt[0] <= 100_500, 'delayed broker authorization must still honor the idle deadline')
+  assert.ok(terminatedAt[0] <= WALL_START + 500, 'delayed broker authorization must still honor the idle deadline')
 })
 
 test('verdict: grant after protected grace keeps the published hard bound queue-dependent', async (t) => {

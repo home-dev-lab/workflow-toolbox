@@ -1,22 +1,23 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { readFileSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+// @ts-expect-error isolated JavaScript entry loader
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-var-colon-modifier-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
-function run(command: string) {
-  const res = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({
+function run(command: string, overrides: Record<string, unknown> = {}) {
+  const input = {
       hook_event_name: 'PreToolUse',
       tool_name: 'Bash',
       tool_input: { command },
-    }),
-    encoding: 'utf8',
-  })
+      ...overrides,
+    }
+  const res = runEntry(input)
   return {
     warned: res.stdout.includes('additionalContext'),
     stdout: res.stdout,
@@ -24,6 +25,26 @@ function run(command: string) {
     status: res.status,
   }
 }
+
+function runEntry(input: unknown) {
+  const root = mkdtempSync(join(tmpdir(), 'var-colon-'))
+  try {
+    return runPlugin(new URL('../../../../plugin/bin/wt-var-colon-modifier-guard-hook.mjs', import.meta.url), {
+      realFilesystem: true, fs, cwd: root, input: JSON.stringify(input),
+      env: { HOME: root, CLAUDE_CONFIG_DIR: root, CLAUDE_PLUGIN_DATA: '', XDG_STATE_HOME: root,
+        WT_GUARD_JOURNAL_DIR: join(root, 'journal'), WT_GUARD_JOURNAL_NOW: '2026-01-15T12:00:00.000Z' },
+    })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+describe('var-colon entry routing', () => {
+  it.each([{ hook_event_name: 'PostToolUse' }, { tool_name: 'Read' }, { tool_input: {} }, { tool_input: { command: 42 } }])('ignores a nonmatching route %j', (overrides) => {
+    expect(run('git show "$s:src/file.ts"', overrides).stdout).toBe('')
+  })
+  it.each('aAcehlPqQrstu'.split(''))('warns for modifier %s after a separator', (letter) => {
+    expect(run(`true; git show "$rev:${letter}path"`).warned).toBe(true)
+  })
+})
 
 describe('wt-var-colon-modifier-guard-hook', () => {
   it('RED: warns on a real modifier hazard', () => {

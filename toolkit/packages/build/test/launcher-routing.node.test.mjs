@@ -1,3 +1,4 @@
+// Unit: real filesystem operations are confined to a case-owned temporary root.
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { test } from 'node:test'

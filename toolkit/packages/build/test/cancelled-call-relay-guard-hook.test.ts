@@ -4,16 +4,19 @@
 // The hook exists because a delegate whose tool call the harness cancels receives the generic
 // cancellation text ("The user doesn't want to take this action right now. STOP …"), reads it as
 // a person's order, and stops in silence while nobody is waiting on the other side. Each case
-// below drives the REAL script as a child process with a SubagentStop payload and a transcript
+// below drives the real script in-process with a SubagentStop payload and a transcript
 // written in the exact record shape the harness produces (assistant tool_use, `hook_cancelled`
 // attachment, user tool_result with `toolDenialKind`), and asserts exit code and stderr.
 
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import './helpers/lot-memory-host.js'
+import fs from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-cancelled-call-relay-guard-hook.mjs')
@@ -25,6 +28,13 @@ const AGENT_ID = 'a8c92c84057233881'
 const SESSION_ID = 'e242f5fd-0000-4000-8000-000000000001'
 
 const roots: string[] = []
+const deniedReads = new Set<string>()
+const process = { platform: 'linux', getuid: () => 1000 }
+// Model permission transitions without relying on the runner's uid or OS permission bits.
+function chmodSync(file: string, mode: number) {
+  if (mode === 0) deniedReads.add(file)
+  else deniedReads.delete(file)
+}
 afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
 })
@@ -53,7 +63,6 @@ function fixture(tag: string): Fixture {
   const home = join(root, 'home')
   mkdirSync(home, { recursive: true })
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
     HOME: home,
     CLAUDE_CONFIG_DIR: join(root, 'config'),
     XDG_STATE_HOME: join(root, 'xdg'),
@@ -159,20 +168,65 @@ interface Run {
   stderr: string
   stdout: string
 }
-function run(f: Fixture, p: Record<string, unknown>): Run {
-  const res = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(p), encoding: 'utf8', env: f.env })
-  return { code: res.status, stderr: (res.stderr ?? '').trim(), stdout: (res.stdout ?? '').trim() }
+type Decorate = (files: typeof fs) => typeof fs
+function fixtureFiles(root: string): typeof fs {
+  const files = { ...fs }
+  for (const method of ['readFileSync', 'statSync', 'existsSync', 'readdirSync', 'mkdirSync', 'openSync', 'appendFileSync'] as const) {
+    Object.assign(files, { [method]: (file: unknown, ...args: unknown[]) => {
+      if (typeof file === 'string' && file !== root && !file.startsWith(`${root}${path.sep}`)) {
+        if (method === 'existsSync') return false
+        throw Object.assign(new Error('outside private fixture'), { code: 'ENOENT' })
+      }
+      if (['readFileSync', 'openSync'].includes(method) && deniedReads.has(String(file))) throw Object.assign(new Error('injected read denial'), { code: 'EACCES' })
+      return Reflect.apply(fs[method], fs, [file, ...args])
+    } })
+  }
+  return files
 }
+function run(f: Fixture, p: Record<string, unknown>, decorate: Decorate = (files) => files): Run {
+  const result = { code: 0, stderr: '', stdout: '' }
+  let instant = Date.UTC(2026, 0, 15, 12)
+  const host = { env: f.env, argv: ['/fixture/node', HOOK], pid: 41, ppid: 7, platform: 'linux',
+    cwd: () => f.root, exitCode: 0,
+    stdout: { write: (text: string) => { result.stdout += text } },
+    stderr: { write: (text: string) => { result.stderr += text } } }
+  const clock = class extends Date {
+    constructor(value?: string | number) { super(value ?? instant++) }
+    static now() { return instant++ }
+  }
+  const files = decorate(fixtureFiles(f.root))
+  const adapter = { ...files, readFileSync: (file: fs.PathOrFileDescriptor, ...args: unknown[]) =>
+    file === 0 ? JSON.stringify(p) : Reflect.apply(files.readFileSync, files, [file, ...args]),
+    writeSync: (fd: number, text: string) => { result[fd === 1 ? 'stdout' : 'stderr'] += text; return Buffer.byteLength(text) } }
+  moduleSandbox({ 'node:fs': adapter, 'node:path': { ...path, dirname: (file: string) => file === f.root ? f.root : path.dirname(file) },
+    'node:os': { homedir: () => f.env.HOME, tmpdir },
+    './agent-definitions.mjs': { resolveAgentDefinition: () => null },
+    'node:child_process': { spawnSync: () => { throw new Error('unexpected child') } } }, { process: host, Date: clock }).load(HOOK)
+  return { code: host.exitCode, stderr: result.stderr.trim(), stdout: result.stdout.trim() }
+}
+type Registration = { f: Fixture; p: Record<string, unknown>; resolve: (result: Run) => void }
+let registrations: Registration[] = []
 function runAsync(f: Fixture, p: Record<string, unknown>): Promise<Run> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [HOOK], { env: f.env })
-    let stderr = ''
-    let stdout = ''
-    child.stderr.on('data', (d) => (stderr += d))
-    child.stdout.on('data', (d) => (stdout += d))
-    child.on('close', (code) => resolve({ code, stderr: stderr.trim(), stdout: stdout.trim() }))
-    child.stdin.end(JSON.stringify(p))
+    if (!registrations.length) queueMicrotask(runRegistrations)
+    registrations.push({ f, p, resolve })
   })
+}
+// Every racer reads the unclaimed state before the next racer wins its exclusive open.
+function runRegistrations() {
+  const batch = registrations
+  registrations = []
+  const results: Run[] = []
+  const register = (index: number): Run => {
+    let overtaken = index + 1 >= batch.length
+    const { f, p } = batch[index]!
+    return results[index] = run(f, p, (files) => ({ ...files, openSync: ((file: fs.PathLike, flags: fs.OpenMode, ...rest: unknown[]) => {
+      if (flags === 'wx' && !overtaken) { overtaken = true; register(index + 1) }
+      return Reflect.apply(files.openSync, files, [file, flags, ...rest])
+    }) as typeof fs.openSync }))
+  }
+  register(0)
+  batch.forEach((item, index) => item.resolve(results[index]!))
 }
 function journal(f: Fixture): Array<Record<string, unknown>> {
   if (!existsSync(f.journalDir)) return []

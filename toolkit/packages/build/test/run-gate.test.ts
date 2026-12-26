@@ -19,10 +19,12 @@
 import { spawnSync, treeSignature, Date } from './helpers/gate-runner-fixture.js'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, realpathSync, writeFileSync, chmodSync, symlinkSync, unlinkSync, openSync, closeSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir } from './helpers/lot-two-memory.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+
+vi.mock('node:fs', async () => (await import('./helpers/lot-two-memory.js')).files)
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/bin/wt-run-gate.mjs')
@@ -32,8 +34,10 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
 })
 function mkDir(): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), 'wt-run-gate-')))
-  dirs.push(d)
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-run-gate-')))
+  dirs.push(root)
+  const d = join(root, 'fixture')
+  mkdirSync(d)
   return d
 }
 function run(args: string[], options: { cwd?: string, env?: NodeJS.ProcessEnv } = {}) {

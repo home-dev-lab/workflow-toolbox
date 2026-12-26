@@ -15,14 +15,21 @@ const hookNames = ['prompt.context', 'prompt.submit', 'tool.call', 'turn.complet
 const never = () => new Promise(() => {});
 const tick = () => new Promise(setImmediate);
 function signalled(next, signal) { next.signal = signal; return next; }
+// A failure-only bound counted in event-loop turns, never in wall time: the fixture host has no $.clock, so no hook path
+// here waits on a timer. A hook that does not wait on its stalled operation settles within a few turns; one that does
+// never settles, whatever the machine load.
+const SETTLE_TURNS = 50;
+async function settledWithinTurns(pending) {
+  let state = { settled: false };
+  pending.then((value) => { state = { settled: true, value }; }, (error) => { state = { settled: true, error }; });
+  for (let turn = 0; turn < SETTLE_TURNS && !state.settled; turn++) await tick();
+  if (state.error) throw state.error;
+  return state;
+}
 async function settles(pending, message) {
-  let timer;
-  try {
-    const result = await Promise.race([pending.then((value) => ({ settled: true, value })),
-      new Promise((resolve) => { timer = setTimeout(() => resolve({ settled: false }), 200); })]);
-    assert.equal(result.settled, true, message);
-    return result.value;
-  } finally { clearTimeout(timer); }
+  const result = await settledWithinTurns(pending);
+  assert.equal(result.settled, true, message);
+  return result.value;
 }
 class CountingSignal extends EventTarget {
   aborted = false;
@@ -250,7 +257,7 @@ for (const throws of [false, true]) {
       assert.equal(row.agentId, 'helper');
       assert.equal(row.sessionId, 'fixture/session');
       assert.ok(row.loadToken);
-      assert.equal(row.startedAt, new Date().toISOString());
+      assert.equal(row.startedAt, '2026-01-10T12:00:00.000Z', 'the entry carries the frozen clock instant');
       time.advance(60_001);
       if (throws) throw failure;
       return { answer: 42 };
@@ -471,7 +478,7 @@ test('full recorder histories and existing counter/error histories fit the uncha
   const s = fixture({ session: row.sessionId, files: old.files });
   s.stored.set('health', { days: Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`2025-12-${String(i + 1).padStart(2, '0')}`,
     { calls: 100, errors: 20, totalMs: 99999, maxMs: 1000, slow: 10 }])),
-  lastErrors: Array.from({ length: 20 }, () => ({ at: new Date().toISOString(), message: '"'.repeat(160) })) });
+  lastErrors: Array.from({ length: 20 }, () => ({ at: '2026-01-10T12:00:00.000Z', message: '"'.repeat(160) })) });
   for (let index = 0; index < 10; index++) await s.event('tool.call', { tool: '"'.repeat(160) });
   await s.event('turn.complete');
   const health = s.stored.get('health');
@@ -509,11 +516,22 @@ test('harvested slots cannot be reported again on later reloads', async () => {
   assert.deepEqual(nextLoad.logs, [], 'a successfully marked slot must not be reported again');
 });
 
-test('slowest calls are capped at exactly ten even in a single large batch', () => {
-  const health = {}, at = new Date().toISOString();
+test('slowest calls are capped at exactly ten even in a single large batch', (t) => {
+  // The rows are as old as the frozen clock: the age window keeps them all, so only the cap can drop one.
+  clock(t);
+  const health = {}, at = '2026-01-10T12:00:00.000Z';
   mergeFlightHealth(health, { slowestCalls: Array.from({ length: 11 }, (_, ms) => ({ work: 'tool.call', tool: 'Bash', ms, inputChars: 1, at })) });
   assert.equal(health.slowestCalls.length, 10, 'slowest calls must retain exactly ten rows');
   assert.deepEqual(health.slowestCalls.map((row) => row.ms), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+});
+
+test('slowest calls keep only rows of the clock\'s current UTC day, both edges included', (t) => {
+  clock(t);
+  const health = {}, row = (at, ms) => ({ work: 'tool.call', tool: 'Bash', ms, inputChars: 1, at });
+  mergeFlightHealth(health, { slowestCalls: [row('2026-01-09T23:59:59.999Z', 30), row('2026-01-10T00:00:00.000Z', 20),
+    row('2026-01-10T23:59:59.999Z', 10), row('2026-01-11T00:00:00.000Z', 40)] });
+  assert.deepEqual(health.slowestCalls.map(({ at }) => at), ['2026-01-10T00:00:00.000Z', '2026-01-10T23:59:59.999Z'],
+    'a row one millisecond outside the frozen day is dropped on either side');
 });
 
 test('slot file count stays bounded across many completed events and reloads', async () => {
@@ -625,13 +643,11 @@ const deferred = () => {
   const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
   return { promise, resolve, reject };
 };
-async function within(promise, ms, message) {
-  let timer;
-  try {
-    return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
-    })]);
-  } finally { clearTimeout(timer); }
+// `boundMs` is the case's documented serving bound; the check itself is the turn bound of settledWithinTurns.
+async function within(promise, boundMs, message) {
+  const result = await settledWithinTurns(promise);
+  if (!result.settled) throw new Error(`${message} (unsettled after ${SETTLE_TURNS} event-loop turns; serving bound ${boundMs} ms)`);
+  return result.value;
 }
 
 test('never resolving filesystem calls cannot stall a hook', async () => {

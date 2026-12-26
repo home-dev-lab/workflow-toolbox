@@ -1,22 +1,16 @@
-// dev-implement-plugin-root-resolution.test.ts — ground-truth verification that the cleanup
-// prompt's plugin-root fallback expression (emitted when no pluginRoot input is supplied)
-// actually RESOLVES in a real shell, not just that its text looks right.
+// dev-implement-plugin-root-resolution.test.ts — the cleanup prompt's plugin-root fallback expression
+// (emitted when no pluginRoot input is supplied) is exactly the text whose real-shell resolution
+// dev-implement-plugin-root-resolution.integration.test.ts proves; this unit file runs no process.
 //
-// Split out of dev-implement.test.ts (card 1866211551, refutation R2): these are the only
-// tests in that suite that spawn real subprocesses (bash / node), which is why they belong in
-// the `process-spawning` vitest project (see toolkit/scripts/spawning-test-files.mjs) rather
-// than in the ~1800-line FakeRuntime suite whose remaining tests assert prompt content only and
-// need none of that project's reduced-concurrency protection.
+// Split out of dev-implement.test.ts (card 1866211551, refutation R2). The real Bash run moved to the
+// .integration twin, so this file runs only the FakeRuntime workflow and compares prompt text.
 //
 // TDD: written before the implementation (RED step).
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-import { spawnSync } from 'node:child_process'
+import { describe, it, expect } from 'vitest'
 import { FakeRuntime } from '@workflow-toolbox/runtime'
 import wf from '../dev-implement.workflow.js'
+import { EMITTED_CLEANUP_EXPRESSION, extractExprFromPrompt } from './dev-implement-cleanup-fixture.js'
 
 // ---------------------------------------------------------------------------
 // Fixtures — duplicated (not imported) from dev-implement.test.ts on purpose:
@@ -161,67 +155,12 @@ function makeWtRuntime(overrides?: {
   })
 }
 
-describe('cleanup prompt plugin-root resolution — ground truth, not a string match', () => {
-  if (process.platform === 'win32') {
-    it.skip('bash-execution lock skipped on win32 (POSIX-only Bash-tool shell)', () => {})
-    return
-  }
-
-  let fixtureRoot: string
-  let configDir: string
-  let pluginContentRoot: string
-
-  beforeAll(() => {
-    fixtureRoot = mkdtempSync(join(tmpdir(), 'wt-dev-implement-plugin-root-'))
-    configDir = join(fixtureRoot, 'home', '.claude')
-    pluginContentRoot = join(fixtureRoot, 'cache', 'workflow-toolbox', 'workflow-toolbox', '9.9.9')
-    mkdirSync(join(configDir, 'plugins'), { recursive: true })
-    mkdirSync(join(pluginContentRoot, 'bin'), { recursive: true })
-    writeFileSync(join(pluginContentRoot, 'bin', 'wt-worktree-remove.mjs'), '// fixture\n')
-    writeFileSync(
-      join(configDir, 'plugins', 'installed_plugins.json'),
-      JSON.stringify({
-        version: 2,
-        plugins: {
-          'workflow-toolbox@workflow-toolbox': [
-            { scope: 'user', installPath: pluginContentRoot, version: '9.9.9' },
-          ],
-        },
-      }),
-    )
-  })
-
-  afterAll(() => {
-    rmSync(fixtureRoot, { recursive: true, force: true })
-  })
-
-  // EXTRACTS the resolution expression from the PROMPT THE WORKFLOW ACTUALLY
-  // EMITS (not from a copy-pasted constant) — a string match on "the
-  // expansion looks right" is not evidence the expansion RESOLVES with
-  // both variables unset (see opencode-plugin-root-resolution.test.ts).
-  function extractExprFromPrompt(prompt: string): string {
-    const m = /node "(\$\{CLAUDE_PLUGIN_ROOT:-[^]*?)\/bin\/wt-worktree-remove\.mjs"/.exec(prompt)
-    if (!m) throw new Error('resolution expression not found in the emitted cleanup prompt')
-    return m[1]!
-  }
-
-  it('the fallback expression the workflow actually emits resolves to the fixture installPath with CLAUDE_PLUGIN_ROOT, WT_PLUGIN_ROOT and HOME all unset (the Workflow-tool case)', async () => {
+describe('cleanup prompt plugin-root resolution — emitted text', () => {
+  it('the workflow emits the fallback expression the integration twin resolves, when no pluginRoot is supplied', async () => {
     const rt = makeWtRuntime()
     await wf.run(rt, JSON.stringify(WT_INPUT))
     const cleanup = rt.calls.find((c) => c.opts?.label === 'dev-implement:cleanup')!
-    const expr = extractExprFromPrompt(cleanup.prompt)
-    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: configDir }
-    delete env.CLAUDE_PLUGIN_ROOT
-    delete env.WT_PLUGIN_ROOT
-    delete env.HOME
-    // `set -e` makes the exit status below load-bearing: without it, a
-    // failing command substitution inside the resolution expression still
-    // exits 0 (bash does not abort on a failed substitution by default), so
-    // `expect(res.status).toBe(0)` would pass even when resolution is broken.
-    const script = `set -e\nRESOLVED="${expr}"\nprintf '%s' "$RESOLVED"`
-    const res = spawnSync('bash', ['-c', script], { env, encoding: 'utf8' })
-    expect(res.status).toBe(0)
-    expect(res.stdout.trim()).toBe(pluginContentRoot)
+    expect(extractExprFromPrompt(cleanup.prompt)).toBe(EMITTED_CLEANUP_EXPRESSION)
   })
 
   it('still prefers pluginRoot when supplied — the fallback expression is never emitted at all', async () => {

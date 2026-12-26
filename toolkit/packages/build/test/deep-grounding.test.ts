@@ -61,6 +61,50 @@ const tool = (name: string, input: unknown = {}) => ({
   type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name, input }] },
 })
 
+function entryFixture() {
+  const f = fixture()
+  writeFileSync(f.env.CLAUDE_PLUGIN_OPTION_GROUNDING_SOURCES!, JSON.stringify([
+    { family: 'native-fixture', query: 'missing-fixture {{query}}', holds: 'fixture', stale_after_days: 1 },
+  ]))
+  f.env.WT_GROUNDING_DEFAULT_REGISTRY = f.env.CLAUDE_PLUGIN_OPTION_GROUNDING_SOURCES
+  return f
+}
+
+it('prompt entry emits guidance and persists the complete prompt state', () => {
+  const f = entryFixture()
+  const result = runHook(PROMPT_HOOK, { hook_event_name: 'UserPromptSubmit', session_id: 'entry', cwd: f.projectDir, prompt: 'check the fixture' }, f.env)
+  expect(result.code).toBe(0)
+  expect(result.stderr).toBe('')
+  expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit',
+    additionalContext: 'Before settling checkable facts: state your prediction; ask which sources could confirm or refute it; treat any departure in either direction as a finding to explain. Applicable source families: native-fixture.' } })
+  expect(readdirSync(f.stateDir)).toEqual(['entry--prompt.json'])
+  expect(JSON.parse(readFileSync(join(f.stateDir, 'entry--prompt.json'), 'utf8'))).toEqual({ contextKey: 'initial', promptNumber: 1, lastPromptFired: 1 })
+})
+
+it('pre-send entry writes the complete refusal envelope, notice and journal', () => {
+  const f = entryFixture(), session = join(f.root, 'session.jsonl')
+  transcript(session, [user('prepare')])
+  const result = runHook(SEND_HOOK, { hook_event_name: 'PreToolUse', session_id: 'entry', cwd: f.projectDir, transcript_path: session,
+    tool_name: 'mcp__plugin_atrium_atrium__speak', tool_input: { message: 'claim' } }, { ...f.env, CLAUDE_PLUGIN_OPTION_GROUNDING_PRE_SEND: 'refuse' })
+  expect(result.code).toBe(0)
+  expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+    permissionDecisionReason: 'Ground the outbound claim first: what is your prediction, which sources could confirm or refute it, and what departure in either direction needs explaining? Countable families: built-in Read/Grep/Glob/LSP; registered MCP reads; registered shell recipes; native-fixture. No grounding query appears since the last human message. This exact retry will pass.' } })
+  const journal = readdirSync(f.env.WT_GUARD_JOURNAL_DIR!)
+  expect(journal).toHaveLength(1)
+  expect(JSON.parse(readFileSync(join(f.env.WT_GUARD_JOURNAL_DIR!, journal[0]!), 'utf8'))).toMatchObject({
+    guard: 'wt-grounding-pre-send-hook.mjs', decision: 'blocked', class: 'refused', origin: 'test', session: 'entry' })
+  expect(JSON.parse(readFileSync(join(f.stateDir, 'entry--main.json'), 'utf8')).refusedKeys).toHaveLength(1)
+})
+
+it('sources CLI lists the complete public registry JSON', () => {
+  const f = entryFixture()
+  const result = spawnSync(process.execPath, [SOURCES_CLI, 'list', '--json'], { cwd: f.projectDir, env: f.env, encoding: 'utf8' })
+  expect(result.status).toBe(0)
+  expect(result.stderr).toBe('')
+  expect(JSON.parse(result.stdout)).toEqual([{ family: 'native-fixture', query: 'missing-fixture {{query}}',
+    holds: 'fixture', stale_after_days: 1, layer: 'user', source: f.env.CLAUDE_PLUGIN_OPTION_GROUNDING_SOURCES, missing: true }])
+})
+
 describe('grounding dependency boundary', () => {
   it('executes the public registry and full prompt entry with forbidden native processes and clocks', () => {
     withoutRealDeps(() => {

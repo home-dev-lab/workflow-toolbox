@@ -1,63 +1,39 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+// @ts-expect-error test-only in-process adapter
+import { fixedDate, runPlugin, runVirtualCommand as spawnSync, sandboxEnv } from '../../../test-support/in-process-plugin.mjs'
+import { files } from '../../../test-support/virtual-file-operations.mjs'
+import { virtualPath } from '../../../test-support/virtual-path.mjs'
+import { readFileSync as readRepositoryFile } from 'node:fs'
+import { join as nativeJoin } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error runtime module
 import { collectCompleteCards } from '../../../../plugin/bin/lib/actionability-board-collect.mjs'
 
-const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const BIN = join(ROOT, 'plugin/bin')
-const PRODUCER = process.env.WT_ACTIONABLE_TEST_PRODUCER || join(BIN, 'wt-actionable-snapshot-producer-hook.mjs')
-const REFRESH = join(BIN, 'wt-actionable-snapshot-refresh.mjs')
-const GATE = join(BIN, 'wt-actionable-gate-hook.mjs')
-const roots: string[] = []
-// One shared deadline per hook run covers every pid wait and exit wait; a kill adds only a short grace.
-// Worst case with one root: CLEANUP_BUDGET_MS + KILL_GRACE_MS + RM_RETRY_MS = 10.5 s, under the 15 s config hookTimeout
-// and under the explicit CLEANUP_HOOK_TIMEOUT_MS passed to afterEach.
-const CLEANUP_BUDGET_MS = 8_000
-const KILL_GRACE_MS = 2_000
-const RM_RETRY_MS = 5 * 100
-const CLEANUP_HOOK_TIMEOUT_MS = 20_000
-const pidsFile = (root: string) => join(root, 'children.pids')
-const stubPath = (root: string) => join(root, 'refresh-stub.mjs')
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
-function alive(pid: number) {
-  try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
-}
-function recordedPids(root: string) {
-  return existsSync(pidsFile(root)) ? readFileSync(pidsFile(root), 'utf8').split('\n').filter(Boolean).map(Number) : []
-}
-// A launch was recorded and its stub still exists, so a detached child is expected to report its pid.
-function childExpected(root: string) {
-  const dir = join(root, 'state/wt-actionable')
-  return existsSync(stubPath(root)) && existsSync(dir) && readdirSync(dir).some((name) => name.endsWith('.auto-refresh.json'))
-}
-async function until(condition: () => boolean, ms: number) {
-  for (const end = Date.now() + ms; Date.now() < end && !condition();) await sleep(50)
-  return condition()
-}
-// Cleanup never races a live child: a live process holding its cwd inside the temp dir makes Windows refuse the removal (EPERM).
-// Waits for each recorded child to exit within the shared deadline, then kills the exact pid that outlived it.
-async function settleChildren(root: string, deadline = Date.now() + CLEANUP_BUDGET_MS) {
-  const left = () => Math.max(0, deadline - Date.now())
-  if (childExpected(root)) await until(() => recordedPids(root).length > 0, left())
-  for (const pid of recordedPids(root)) {
-    if (await until(() => !alive(pid), left())) continue
-    try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
-    await until(() => !alive(pid), KILL_GRACE_MS)
-  }
-}
-afterEach(async () => {
-  const deadline = Date.now() + CLEANUP_BUDGET_MS
-  for (const root of roots.splice(0)) {
-    await settleChildren(root, deadline)
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-  }
-}, CLEANUP_HOOK_TIMEOUT_MS)
+// Every hook, producer and refresh run below executes in the in-process plugin loader: fixture files live on
+// the virtual filesystem, the clock is the loader's fixed instant (or the instant a case passes), a detached
+// refresh launch reaches the recording spawn double below, and the board endpoint is a fake fetch. The cases
+// whose purpose is a real detached child or a real socket live in actionability-bounded-refresh.integration.test.ts.
+const { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } = files
+const tmpdir = () => '/virtual/tmp'
+const Date = fixedDate()
+const process = { env: sandboxEnv, execPath: '/virtual/node' }
+const { join } = virtualPath()
+const readFileSync = (file: string, encoding: 'utf8') => files.readFileSync(file, encoding) as string
 
+const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+const BIN = nativeJoin(ROOT, 'plugin/bin')
+const PRODUCER = nativeJoin(BIN, 'wt-actionable-snapshot-producer-hook.mjs')
+const REFRESH = nativeJoin(BIN, 'wt-actionable-snapshot-refresh.mjs')
+const GATE = nativeJoin(BIN, 'wt-actionable-gate-hook.mjs')
+const MANIFEST = nativeJoin(ROOT, 'plugin/.claude-plugin/plugin.json')
+const KNOWN_ISSUES = nativeJoin(ROOT, 'docs/public/known-issues.md')
+const CHANGELOG = nativeJoin(ROOT, 'plugin/CHANGELOG.md')
+const roots: string[] = []
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+type Call = unknown[]
 function project() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'wt-actionable-bounded-')))
   roots.push(root)
@@ -78,8 +54,10 @@ function project() {
     WT_ACTIONABLE_REFRESH_TIMEOUT_MS: undefined, WT_ACTIONABLE_AUTO_REFRESH_AFTER_MS: undefined,
     WT_ACTIONABLE_PROPOSAL_MAX_AGE_MS: undefined, WT_ACTIONABLE_STALE_AFTER_MS: undefined,
     WT_ACTIONABLE_BLOCK_MAX: undefined,
-    WT_ACTIONABLE_LANE_FIXTURE_PATH: fixture }
-  return { root, cwd, state, prefix, env, transcript }
+    WT_ACTIONABLE_LANE_FIXTURE_PATH: fixture } as Record<string, string | undefined>
+  // One ordered list of every call the gate makes on the detached-launch double, and what the "child" does.
+  const launches: Call[] = []
+  return { root, cwd, state, prefix, env, transcript, launches, child: (() => {}) as () => void, launchError: null as Error | null }
 }
 type Project = ReturnType<typeof project>
 function json(path: string) { return JSON.parse(readFileSync(path, 'utf8')) }
@@ -91,8 +69,9 @@ function payload(p: Project, extra: Record<string, unknown> = {}) {
     tool_response: { content: [{ type: 'text', text: JSON.stringify([{ id: '100020', name: 'Ready',
       listName: 'Next', listId: 'next', description: 'Depends-on: none' }]) }] }, ...extra }
 }
-function produce(p: Project, extra: Record<string, unknown> = {}, before = '') {
-  return run(`${before}\nconst { produceSnapshot } = await import(${JSON.stringify(pathToFileURL(PRODUCER).href)}); produceSnapshot(${JSON.stringify(payload(p, extra))})`, p)
+// `after` runs once the synchronous producer returns: the simulated process has no exit event.
+function produce(p: Project, extra: Record<string, unknown> = {}, before = '', after = '') {
+  return run(`${before}\nconst { produceSnapshot } = await import(${JSON.stringify(pathToFileURL(PRODUCER).href)}); produceSnapshot(${JSON.stringify(payload(p, extra))})\n${after}`, p)
 }
 function snapshot(p: Project, at = Date.now() - 20 * 60_000) {
   writeFileSync(`${p.prefix}.json`, JSON.stringify({ at, actionable: 2, next: 'Ready', workPossible: true,
@@ -103,11 +82,22 @@ function failure(p: Project, extra: Record<string, unknown> = {}) {
   writeFileSync(`${p.prefix}.project-state.json`, JSON.stringify({ optedIn: true, heartbeatAt: Date.now(),
     lastOutcome: 'unavailable', lastReason: 'refresh-timeout', ...extra }))
 }
-function stop(p: Project, cwd = p.cwd) {
-  const now = Date.now()
-  const clock = `data:text/javascript,Date.now=()=>${now}`
-  const args = (p.env as NodeJS.ProcessEnv).NODE_OPTIONS ? [GATE] : ['--import', clock, GATE]
-  const result = spawnSync(process.execPath, args, { env: p.env, encoding: 'utf8',
+// The double records the exact spawn argv and options, then every listener and unref call, in order.
+function launcher(p: Project) {
+  return (command: string, args: string[], options: Record<string, unknown>) => {
+    p.launches.push(['spawn', command, args, options])
+    p.child()
+    return {
+      once: (event: string, listener: (error: Error) => void) => {
+        p.launches.push(['once', event])
+        if (p.launchError) listener(p.launchError)
+      },
+      unref: () => { p.launches.push(['unref']) },
+    }
+  }
+}
+function stop(p: Project, cwd = p.cwd, now = Date.now()) {
+  const result = runPlugin(GATE, { env: p.env, now, spawn: launcher(p),
     input: JSON.stringify({ hook_event_name: 'Stop', cwd, session_id: 'test', transcript_path: p.transcript }) })
   expect(result.status).toBe(0)
   return result.stdout ? JSON.parse(result.stdout) : {}
@@ -120,12 +110,18 @@ function live(p: Project, cwd = p.cwd) {
 function optIn(p: Project) {
   writeFileSync(join(p.cwd, '.claude/planka.json'), JSON.stringify({ boardId: 'board', actionableAutoRefresh: true }))
 }
-const RECORD_PID = (root: string) => `import { appendFileSync as recordPid } from 'node:fs'; recordPid(${JSON.stringify(pidsFile(root))}, process.pid + '\\n');\n`
-function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(join(p.root, 'marker'))}, process.cwd() + '\\n')`) {
+const stubPath = (root: string) => join(root, 'refresh-stub.mjs')
+// The stub is never executed in a unit case: the launch double stands for the detached child.
+function stub(p: Project) {
   const path = stubPath(p.root)
-  writeFileSync(path, RECORD_PID(p.root) + source)
-  p.env = { ...p.env, WT_ACTIONABLE_REFRESH_BIN: path } as typeof p.env
+  writeFileSync(path, '// launched only through the recording spawn double\n')
+  p.env = { ...p.env, WT_ACTIONABLE_REFRESH_BIN: path }
   return path
+}
+// The exact detached launch the gate must request for this project.
+function launchedOnce(p: Project, cwd = p.cwd) {
+  return [['spawn', '/virtual/node', [stubPath(p.root)], { cwd, detached: true, stdio: 'ignore', windowsHide: true }],
+    ['once', 'error'], ['unref']]
 }
   it('bounded actionability producer: writes a snapshot from a ten MiB spilled board payload', () => {
     const p = project()
@@ -143,15 +139,16 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     const p = project()
     const result = produce(p, {}, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
       const writes = []; const original = fs.writeFileSync; fs.writeFileSync = (path, ...args) => {
-        writes.push(String(path)); return original(path, ...args) }; syncBuiltinESMExports();
-      process.on('exit', () => process.stdout.write(JSON.stringify(writes)))`)
+        writes.push(String(path)); return original(path, ...args) }; syncBuiltinESMExports();`,
+    'process.stdout.write(JSON.stringify(writes))')
     expect(result.status).toBe(0)
     const writes: string[] = JSON.parse(result.stdout)
     expect(writes).not.toContain(`${p.prefix}.json`)
     expect(writes).not.toContain(`${p.prefix}.project-state.json`)
+    expect(writes.filter((path) => path.startsWith(`${p.prefix}.json.`) && path.endsWith('.tmp'))).toHaveLength(1)
     expect(json(`${p.prefix}.json`).actionable).toBe(1)
     expect(json(`${p.prefix}.project-state.json`).lastOutcome).toBe('snapshot-written')
-    expect(readdirSync(p.state).filter((name) => name.endsWith('.tmp'))).toEqual([])
+    expect(readdirSync(p.state).filter((name: string) => name.endsWith('.tmp'))).toEqual([])
   })
 
   it('bounded actionability producer: ordinary hook readings declare their ninety second deadline', () => {
@@ -160,14 +157,14 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
       const write = fs.writeFileSync; let reading;
       fs.writeFileSync = (path, data, ...args) => { if (String(path).includes('.project-state.json')) {
         const state = JSON.parse(String(data)); if (state.lastOutcome === 'reading') reading = state }
-        return write(path, data, ...args) }; syncBuiltinESMExports();
-      process.on('exit', () => process.stdout.write(JSON.stringify(reading)))`)
+        return write(path, data, ...args) }; syncBuiltinESMExports();`,
+    'process.stdout.write(JSON.stringify(reading))')
     expect(result.status).toBe(0)
     expect(JSON.parse(result.stdout).deadlineAt - json(`${p.prefix}.json`).at).toBe(90_000)
   })
 
   it('the hook host allows the producer budget and cleanup time for every producer registration', () => {
-    const manifest = json(join(ROOT, 'plugin/.claude-plugin/plugin.json'))
+    const manifest = JSON.parse(readRepositoryFile(MANIFEST, 'utf8'))
     const hooks = manifest.hooks.PostToolUse.flatMap((group: { hooks?: Array<{ command: string; timeout: number }> }) => group.hooks ?? [])
       .filter((hook: { command: string }) => hook.command.includes('wt-actionable-snapshot-producer-hook.mjs'))
     expect(hooks.length).toBeGreaterThan(0)
@@ -184,7 +181,7 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     expect(result.status).toBe(0)
     expect(json(`${p.prefix}.json`).at).toBe(at)
     expect(json(`${p.prefix}.project-state.json`).lastReason).toBe('snapshot-write-failed')
-    expect(readdirSync(p.state).filter((name) => name.endsWith('.tmp'))).toEqual([])
+    expect(readdirSync(p.state).filter((name: string) => name.endsWith('.tmp'))).toEqual([])
   })
 
   it('bounded actionability producer: keeps a newer acquisition when an older producer completes afterwards', () => {
@@ -203,6 +200,12 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     expect(json(`${p.prefix}.project-state.json`).snapshotAt).toBe(at)
   })
 
+  it('bounded actionability producer: without an acquisition start the snapshot carries the producer clock', () => {
+    const p = project()
+    expect(produce(p).status).toBe(0)
+    expect(json(`${p.prefix}.json`).at).toBe(Date.UTC(2026, 11, 1, 12))
+  })
+
   it('bounded actionability producer: does not spawn a parser or publish after the deadline', () => {
     const p = project()
     const at = snapshot(p)
@@ -214,6 +217,19 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     expect(existsSync(join(p.root, 'parser-ran'))).toBe(false)
     expect(json(`${p.prefix}.json`).at).toBe(at)
     expect(json(`${p.prefix}.project-state.json`).lastReason).toBe('refresh-timeout')
+  })
+
+  it('bounded actionability producer: a deadline one millisecond ahead still runs the parser and publishes', () => {
+    const p = project()
+    snapshot(p)
+    const dir = join(p.cwd, '.claude/scripts/lib')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'depends-on-parser.mjs'), `import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(join(p.root, 'parser-ran'))}, 'yes'); process.stdout.write('{"ids":[],"unparseable":[]}')`)
+    expect(produce(p, { acquisitionStartedAt: Date.now(), deadlineAt: Date.now() + 1 }).status).toBe(0)
+    expect(existsSync(join(p.root, 'parser-ran'))).toBe(true)
+    expect(json(`${p.prefix}.json`).at).toBe(Date.now())
+    expect(json(`${p.prefix}.project-state.json`).lastOutcome).toBe('snapshot-written')
   })
 
   it('bounded actionability producer: kills a parser ignoring SIGTERM within the remaining deadline and never publishes', () => {
@@ -229,8 +245,8 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
         calls.push({ command, args, timeout: options.timeout, killSignal: options.killSignal, input: options.input });
         if (options.killSignal === 'SIGKILL') throw Object.assign(new Error('parser killed'), { code: 'ETIMEDOUT', signal: 'SIGKILL' });
         return '{"ids":[],"unparseable":[]}' };
-      syncBuiltinESMExports(); process.on('exit', () => process.stdout.write(JSON.stringify(calls)))`
-    const result = produce(p, { acquisitionStartedAt: 100000, deadlineAt: 100200 }, before)
+      syncBuiltinESMExports();`
+    const result = produce(p, { acquisitionStartedAt: 100000, deadlineAt: 100200 }, before, 'process.stdout.write(JSON.stringify(calls))')
     expect(result.status, result.stderr).toBe(0)
     expect(JSON.parse(result.stdout)).toEqual([{ command: process.execPath, args: [parser],
       timeout: 200, killSignal: 'SIGKILL', input: 'Depends-on: none' }])
@@ -337,7 +353,7 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
 // Unrefreshable readings and detached refresh.
   it('the pure decision passes an explicitly unrefreshable reading', () => {
     const p = project()
-    const result = run(`import { decide } from ${JSON.stringify(pathToFileURL(join(BIN, 'lib/actionability-core.mjs')).href)};
+    const result = run(`import { decide } from ${JSON.stringify(pathToFileURL(nativeJoin(BIN, 'lib/actionability-core.mjs')).href)};
       process.stdout.write(JSON.stringify(decide({ snapshot: { status: 'missing' }, now: 1000,
         staleAfterMs: 1000, mandateKind: 'live', unrefreshable: true })))`, p)
     expect(result.status).toBe(0)
@@ -408,6 +424,14 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     expect(stop(p)).toMatchObject({ systemMessage: expect.stringContaining('read started and did not finish') })
   })
 
+  it('a reading whose deadline is still ahead is not reported as abandoned', () => {
+    const p = project(); live(p); snapshot(p, Date.now() - 1000)
+    failure(p, { lastOutcome: 'reading', lastReason: '', deadlineAt: Date.now() + 1 })
+    const result = stop(p)
+    expect(result.systemMessage).toBeUndefined()
+    expect(result.hookSpecificOutput?.additionalContext).toContain('2 actionable item(s) remain')
+  })
+
   it('a fresh snapshot still holds after a newer failed refresh', () => {
     const p = project(); live(p); snapshot(p, Date.now() - 1000); failure(p)
     expect(stop(p).hookSpecificOutput?.additionalContext).toContain('2 actionable item(s) remain')
@@ -420,27 +444,28 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     expect(result.hookSpecificOutput?.additionalContext).not.toContain('superseded')
   })
 
-  it('launches once without a mandate and throttles the next Stop', async () => {
+  it('launches once without a mandate and throttles the next Stop', () => {
     const p = project(); snapshot(p); optIn(p); stub(p)
     stop(p)
     expect(existsSync(`${p.prefix}.auto-refresh.json`)).toBe(true)
-    expect(json(`${p.prefix}.auto-refresh.json`).deadlineAt).toBeGreaterThan(Date.now())
-    await expect.poll(() => existsSync(join(p.root, 'marker'))).toBe(true)
+    expect(json(`${p.prefix}.auto-refresh.json`)).toEqual({ launchedAt: Date.now(), deadlineAt: Date.now() + 90_000 })
+    expect(p.launches).toEqual(launchedOnce(p))
     stop(p)
-    expect(readFileSync(join(p.root, 'marker'), 'utf8')).toBe(`${p.cwd}\n`)
+    expect(p.launches).toEqual(launchedOnce(p))
   })
 
   it('without the opt-in field never launches', () => {
     const p = project(); snapshot(p); stub(p)
     stop(p)
     expect(existsSync(`${p.prefix}.auto-refresh.json`)).toBe(false)
-    expect(existsSync(join(p.root, 'marker'))).toBe(false)
+    expect(p.launches).toEqual([])
   })
 
   it('a fresh opted-in snapshot never launches', () => {
     const p = project(); snapshot(p, Date.now()); optIn(p); stub(p)
     stop(p)
     expect(existsSync(`${p.prefix}.auto-refresh.json`)).toBe(false)
+    expect(p.launches).toEqual([])
   })
 
   it('throttles through the recorded deadline even after the age window elapsed', () => {
@@ -448,17 +473,25 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     writeFileSync(`${p.prefix}.auto-refresh.json`, JSON.stringify({ launchedAt: Date.now() - 20 * 60_000,
       deadlineAt: Date.now() + 60_000 }))
     stop(p)
-    expect(existsSync(join(p.root, 'marker'))).toBe(false)
+    expect(p.launches).toEqual([])
     expect(json(`${p.prefix}.auto-refresh.json`).launchedAt).toBeLessThan(Date.now() - 10 * 60_000)
   })
 
-  it('a nested Stop reads and refreshes the pointer-bearing ancestor', async () => {
+  it('a recorded deadline reached exactly is no longer a throttle', () => {
+    const p = project(); optIn(p); stub(p)
+    writeFileSync(`${p.prefix}.auto-refresh.json`, JSON.stringify({ launchedAt: Date.now() - 20 * 60_000,
+      deadlineAt: Date.now() }))
+    stop(p)
+    expect(p.launches).toEqual(launchedOnce(p))
+    expect(json(`${p.prefix}.auto-refresh.json`).launchedAt).toBe(Date.now())
+  })
+
+  it('a nested Stop reads and refreshes the pointer-bearing ancestor', () => {
     const p = project(); snapshot(p); optIn(p); stub(p)
     const nested = join(p.cwd, 'packages/app'); mkdirSync(nested, { recursive: true }); live(p, nested)
     expect(stop(p, nested).hookSpecificOutput?.additionalContext).toContain('2 actionable item(s) remain')
     expect(existsSync(`${p.prefix}.auto-refresh.json`)).toBe(true)
-    await expect.poll(() => existsSync(join(p.root, 'marker'))).toBe(true)
-    expect(readFileSync(join(p.root, 'marker'), 'utf8')).toBe(`${p.cwd}\n`)
+    expect(p.launches).toEqual(launchedOnce(p, p.cwd))
   })
 
   it('missing refresh script records a launch failure and remains fail-open', () => {
@@ -466,6 +499,15 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     stub(p); rmSync(join(p.root, 'refresh-stub.mjs'))
     expect(stop(p).hookSpecificOutput).toBeUndefined()
     expect(json(`${p.prefix}.project-state.json`).lastReason).toBe('auto-refresh-launch-failed')
+    expect(p.launches).toEqual([])
+  })
+
+  it('a launch error reported by the child records a launch failure', () => {
+    const p = project(); optIn(p); stub(p)
+    p.launchError = new Error('spawn EACCES')
+    stop(p)
+    expect(p.launches).toEqual(launchedOnce(p))
+    expect(json(`${p.prefix}.project-state.json`)).toMatchObject({ lastOutcome: 'unavailable', lastReason: 'auto-refresh-launch-failed' })
   })
 
   it('a failed launch-record write launches nothing and an old reading passes immediately', () => {
@@ -474,41 +516,23 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     const result = stop(p)
     expect(result.hookSpecificOutput).toBeUndefined()
     expect(result.systemMessage).toContain('auto-refresh-launch-failed')
-    expect(existsSync(join(p.root, 'marker'))).toBe(false)
+    expect(p.launches).toEqual([])
   })
 
-  it('cleanup waits for the recorded detached child to exit before the temp dir is removed', async () => {
-    const p = project(); optIn(p)
-    stub(p, 'setTimeout(() => {}, 1500)')
+  it('without a refresh override the launch targets the shipped refresh script', () => {
+    const p = project(); snapshot(p); optIn(p)
     stop(p)
-    await settleChildren(p.root)
-    const pids = recordedPids(p.root)
-    expect(pids).toHaveLength(1)
-    expect(alive(pids[0]!)).toBe(false)
+    expect(p.launches).toEqual([['spawn', '/virtual/node', [REFRESH], { cwd: p.cwd, detached: true, stdio: 'ignore', windowsHide: true }],
+      ['once', 'error'], ['unref']])
   })
 
-  it('the cleanup bound fits inside the configured hook timeout with margin', () => {
-    const configured = Number(/hookTimeout:\s*([\d_]+)/.exec(readFileSync(join(ROOT, 'toolkit/vitest.config.mts'), 'utf8'))?.[1]?.replace(/_/g, ''))
-    expect(configured).toBeGreaterThan(0)
-    expect(CLEANUP_BUDGET_MS + KILL_GRACE_MS + RM_RETRY_MS).toBeLessThan(configured)
-    expect(CLEANUP_BUDGET_MS + KILL_GRACE_MS + RM_RETRY_MS).toBeLessThan(CLEANUP_HOOK_TIMEOUT_MS)
-  })
-
-  it('the parent exits before the detached child finishes', async () => {
-    const p = project(); optIn(p)
-    stub(p, `import { writeFileSync } from 'node:fs'; setTimeout(() => writeFileSync(${JSON.stringify(join(p.root, 'finished'))}, 'yes'), 700)`)
-    stop(p)
-    expect(existsSync(`${p.prefix}.auto-refresh.json`)).toBe(true)
-    expect(existsSync(join(p.root, 'finished'))).toBe(false)
-    await expect.poll(() => existsSync(join(p.root, 'finished')), { timeout: 30_000 }).toBe(true)
-  })
-
-  it('a child dying after reading is detected on its next Stop', async () => {
+  it('a child dying after reading is detected on its next Stop', () => {
     const p = project(); optIn(p); live(p)
-    stub(p, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(`${p.prefix}.project-state.json`)},
-      JSON.stringify({ optedIn: true, heartbeatAt: Date.now(), lastOutcome: 'reading', deadlineAt: Date.now() - 1 })); process.exit(1)`)
+    stub(p)
+    p.child = () => writeFileSync(`${p.prefix}.project-state.json`,
+      JSON.stringify({ optedIn: true, heartbeatAt: Date.now(), lastOutcome: 'reading', deadlineAt: Date.now() - 1 }))
     stop(p)
-    await expect.poll(() => existsSync(`${p.prefix}.project-state.json`)).toBe(true)
+    expect(existsSync(`${p.prefix}.project-state.json`)).toBe(true)
     const result = stop(p)
     expect(result.hookSpecificOutput).toBeUndefined()
     expect(result.systemMessage).toContain('read started and did not finish')
@@ -518,16 +542,13 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     const p = project(); optIn(p); live(p); snapshot(p)
     const at = Date.now() - 1000
     failure(p, { heartbeatAt: at, lastOutcome: 'snapshot-written', lastReason: '' })
-    stub(p, 'process.exit(1)')
+    stub(p)
     expect(stop(p).hookSpecificOutput).toBeDefined()
     const launch = json(`${p.prefix}.auto-refresh.json`)
-    const clock = join(p.root, 'after-launch-deadline.mjs')
-    writeFileSync(clock, `Date.now = () => ${launch.deadlineAt + 1}`)
-    Object.assign(p.env, { NODE_OPTIONS: `--import=${pathToFileURL(clock).href}` })
-    const result = stop(p)
+    const result = stop(p, p.cwd, launch.deadlineAt + 1)
     expect(result.hookSpecificOutput).toBeUndefined()
     expect(result.systemMessage).toContain('read started and did not finish')
-    expect(stop(p)).toEqual({})
+    expect(stop(p, p.cwd, launch.deadlineAt + 1)).toEqual({})
     expect(json(`${p.prefix}.project-state.json`).heartbeatAt).toBe(at)
   })
 
@@ -551,11 +572,11 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     const path = join(p.root, 'journal', readdirSync(join(p.root, 'journal'))[0]!)
     const entry = JSON.parse(readFileSync(path, 'utf8').trim())
     expect(entry.evidence).toMatchObject({ producerReason: 'refresh-timeout', autoRefresh: 'off' })
-    expect(Number(entry.evidence.snapshotAgeMs)).toBeGreaterThanOrEqual(1000)
+    expect(Number(entry.evidence.snapshotAgeMs)).toBe(1000)
   })
 
   for (const mode of ['fresh', 'launched', 'throttled', 'failed']) {
-    it(`journals auto-refresh status ${mode}`, async () => {
+    it(`journals auto-refresh status ${mode}`, () => {
       const p = project(); live(p); optIn(p); stub(p)
       snapshot(p, Date.now() - (mode === 'fresh' ? 1000 : 20 * 60_000))
       if (mode === 'failed') rmSync(join(p.root, 'refresh-stub.mjs'))
@@ -565,84 +586,77 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
       const path = join(p.root, 'journal', readdirSync(join(p.root, 'journal'))[0]!)
       const entry = JSON.parse(readFileSync(path, 'utf8').trim())
       expect(entry.evidence.autoRefresh).toBe(mode)
-      if (mode === 'launched') await expect.poll(() => existsSync(join(p.root, 'marker'))).toBe(true)
+      expect(p.launches).toEqual(mode === 'launched' ? launchedOnce(p) : [])
     })
   }
-// Refresh deadline CLI.
+
+// Refresh deadline CLI. The board endpoint is a fake fetch and the deadline signal a fake AbortSignal whose
+// timer is the loader's own queue: firing it advances the clock by the requested interval, then aborts.
+const FAKE_SIGNAL = `let now = Date.now(); Date.now = () => now; const signals = [];
+  globalThis.AbortSignal = { timeout: (ms) => { const listeners = [];
+    const signal = { aborted: false, reason: undefined, addEventListener: (_type, listener) => listeners.push(listener), removeEventListener: () => {} };
+    signals.push(ms);
+    setTimeout(() => { now += ms; signal.aborted = true; signal.reason = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+      for (const listener of listeners) listener() }, ms);
+    return signal } };`
+const EMPTY_BOARD = `const body = JSON.parse(options.body); const result = body.method === 'tools/call'
+  ? { content: [{ type: 'text', text: JSON.stringify({ offset: 0, total: 0, cards: [] }) }] } : {};
+  return { ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ jsonrpc: '2.0', id: body.id, result }) }`
+function refresh(p: Project, preloadSource: string, args: string[] = [], env: Record<string, string | undefined> = {}) {
+  const preload = join(p.root, 'refresh-preload.cjs')
+  writeFileSync(preload, preloadSource)
+  return runPlugin(REFRESH, { preload, args, cwd: p.cwd, env: { ...p.env, ...env } })
+}
+describe('refresh deadline CLI', () => {
   it('a deadline crossed after publication exits one with a published-snapshot diagnostic', () => {
     const p = project()
-    const preload = join(p.root, 'late-publication.mjs')
-    writeFileSync(preload, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
-      let now = 100000; Date.now = () => now; const rename = fs.renameSync;
+    const result = refresh(p, `${FAKE_SIGNAL} const fs = require('node:fs'); const rename = fs.renameSync;
       fs.renameSync = (from, to) => { const result = rename(from, to);
         if (to === ${JSON.stringify(`${p.prefix}.project-state.json`)} &&
           JSON.parse(fs.readFileSync(to, 'utf8')).lastOutcome === 'snapshot-written') now += 2000;
-        return result }; syncBuiltinESMExports();
-      globalThis.fetch = async (_url, options) => { const body = JSON.parse(options.body);
-        const result = body.method === 'tools/call'
-          ? { content: [{ type: 'text', text: JSON.stringify({ offset: 0, total: 0, cards: [] }) }] } : {};
-        return { ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ jsonrpc: '2.0', id: body.id, result }) } }`)
-    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, REFRESH, '--timeout-s', '1'],
-      { cwd: p.cwd, env: p.env, encoding: 'utf8' })
+        return result };
+      globalThis.fetch = async (_url, options) => { ${EMPTY_BOARD} }`, ['--timeout-s', '1'])
     expect(result.status).toBe(1)
     expect(result.stdout).toBe('')
     expect(result.stderr.trim()).toBe('Actionability snapshot refresh finished in 2.00 s, past its 1 s bound (snapshot was published)')
-    expect(json(`${p.prefix}.json`)).toMatchObject({ at: 100000, actionable: 0 })
+    expect(json(`${p.prefix}.json`)).toMatchObject({ at: Date.now(), actionable: 0 })
     expect(json(`${p.prefix}.project-state.json`).lastOutcome).toBe('snapshot-written')
   })
 
   it('uses the default 90 second bound, records reading before requests, and prints elapsed time', () => {
     const p = project()
-    const preload = join(p.root, 'fake-endpoint.mjs')
-    writeFileSync(preload, `import { readFileSync } from 'node:fs'; globalThis.fetch = async (_url, options) => {
+    const result = refresh(p, `${FAKE_SIGNAL} const { readFileSync } = require('node:fs'); globalThis.fetch = async (_url, options) => {
       const state = JSON.parse(readFileSync(${JSON.stringify(`${p.prefix}.project-state.json`)}, 'utf8'));
-      if (state.lastOutcome !== 'reading' || state.deadlineAt - state.heartbeatAt > 90000 || state.deadlineAt - state.heartbeatAt < 89000) throw new Error('reading deadline missing');
-      const body = JSON.parse(options.body); const result = body.method === 'tools/call'
-        ? { content: [{ type: 'text', text: JSON.stringify({ offset: 0, total: 0, cards: [] }) }] } : {};
-      return { ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ jsonrpc: '2.0', id: body.id, result }) } }`)
-    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, REFRESH], { cwd: p.cwd,
-      env: { ...p.env, WT_ACTIONABLE_REFRESH_TIMEOUT_MS: undefined }, encoding: 'utf8' })
+      if (state.lastOutcome !== 'reading' || state.deadlineAt - state.heartbeatAt !== 90000) throw new Error('reading deadline missing');
+      if (signals.at(-1) !== 90000 - (now - state.heartbeatAt)) throw new Error('request signal is not the remaining deadline');
+      now += 125; ${EMPTY_BOARD} }`, [], { WT_ACTIONABLE_REFRESH_TIMEOUT_MS: undefined })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toMatch(/from 0 cards in \d+\.\d{2} s\./)
+    // Captured once: three endpoint requests at 125 ms each on the advancing clock.
+    expect(result.stdout).toBe('Actionability snapshot refreshed: 0 actionable from 0 cards in 0.38 s.\n')
   })
+})
 
+describe('refresh deadline CLI', () => {
   it('an environment deadline aborts a body that never completes', () => {
     const p = project()
-    const preload = join(p.root, 'fake-body.mjs')
-    writeFileSync(preload, `globalThis.fetch = async (_url, options) => ({ ok: true, headers: { get: () => null },
-      text: () => new Promise((_resolve, reject) => { const keepAlive = setInterval(() => {}, 100);
-        options.signal.addEventListener('abort', () => { clearInterval(keepAlive); reject(options.signal.reason) }, { once: true }) }) })`)
-    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, REFRESH], { cwd: p.cwd,
-      env: { ...p.env, WT_ACTIONABLE_REFRESH_TIMEOUT_MS: '100' }, encoding: 'utf8', timeout: 2200 })
+    const intervals = join(p.root, 'signal-intervals.json')
+    const result = refresh(p, `${FAKE_SIGNAL} const { writeFileSync } = require('node:fs');
+      globalThis.fetch = async (_url, options) => ({ ok: true, headers: { get: () => null },
+      text: () => new Promise((_resolve, reject) => { writeFileSync(${JSON.stringify(intervals)}, JSON.stringify(signals));
+        options.signal.addEventListener('abort', () => { reject(options.signal.reason) }, { once: true }) }) })`,
+    [], { WT_ACTIONABLE_REFRESH_TIMEOUT_MS: '100' })
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('did not finish within 0.1 s (board acquisition)')
     expect(json(`${p.prefix}.project-state.json`).lastReason).toBe('refresh-timeout')
-  })
-  it('a fake endpoint that never answers exits within its bound with plain failure and state', async () => {
-    const p = project()
-    const server = createServer(() => {})
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const address = server.address()
-    if (!address || typeof address === 'string') throw new Error('missing server address')
-    const started = Date.now()
-    try {
-      const child = spawn(process.execPath, [REFRESH, '--timeout-s', '0.2'], { cwd: p.cwd,
-        env: { ...p.env, BOARD_LIST_MCP_URL: `http://127.0.0.1:${address.port}/mcp` } })
-      let stderr = ''
-      child.stderr.on('data', chunk => { stderr += String(chunk) })
-      const code = await new Promise<number | null>((resolve) => child.on('close', resolve))
-      expect(code).toBe(1)
-      expect(stderr).toContain('Actionability snapshot refresh did not finish within 0.2 s (board acquisition)')
-      expect(Date.now() - started).toBeLessThan(2200)
-      expect(json(`${p.prefix}.project-state.json`)).toMatchObject({ lastOutcome: 'unavailable', lastReason: 'refresh-timeout' })
-      expect(readFileSync(join(p.state, 'actionable-producer-journal.jsonl'), 'utf8')).toContain('refresh-timeout')
-    } finally { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())) }
+    // The request's abort signal carries the remaining environment deadline, not the 90 s default.
+    expect(json(intervals)).toEqual([100])
   })
 
   it('pointer failures are recorded even before acquisition begins', () => {
     const p = project()
     writeFileSync(join(p.cwd, '.claude/planka.json'), '{}')
-    const result = spawnSync(process.execPath, [REFRESH], { cwd: p.cwd, env: p.env, encoding: 'utf8' })
+    const result = runPlugin(REFRESH, { cwd: p.cwd, env: p.env })
     expect(result.status).toBe(1)
     expect(existsSync(`${p.prefix}.project-state.json`)).toBe(true)
     expect(json(`${p.prefix}.project-state.json`).lastReason).toBe('board-pointer-unreadable')
@@ -651,11 +665,43 @@ function stub(p: Project, source = `import { appendFileSync } from 'node:fs'; ap
     expect(message).toContain('Fix .claude/planka.json')
     expect(message).not.toContain('endpoint answered')
   })
+})
 // Documentation contract.
   it('documents the bound, opt-in, and non-blocking failure policy', () => {
-    const issues = readFileSync(join(ROOT, 'docs/public/known-issues.md'), 'utf8')
+    const issues = readRepositoryFile(KNOWN_ISSUES, 'utf8')
     expect(issues).toContain('actionableAutoRefresh')
     expect(issues).toContain('WT_ACTIONABLE_REFRESH_TIMEOUT_MS')
     expect(issues).toContain('unrefreshable reading passes')
-    expect(readFileSync(join(ROOT, 'plugin/CHANGELOG.md'), 'utf8')).toContain('5000-card')
+    expect(readRepositoryFile(CHANGELOG, 'utf8')).toContain('5000-card')
   })
+
+// `||` fallbacks: an unset and an empty value both take the default; a set value is used as given.
+describe('refresh environment fallbacks', () => {
+  const firstRequest = (p: Project, env: Record<string, string | undefined>) => {
+    const seen = join(p.root, 'first-request.json')
+    const result = refresh(p, `${FAKE_SIGNAL} const { existsSync, writeFileSync } = require('node:fs');
+      globalThis.fetch = async (url, options) => { if (!existsSync(${JSON.stringify(seen)}))
+        writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ url, interval: signals.at(-1) })); ${EMPTY_BOARD} }`, [], env)
+    expect(result.status, result.stderr).toBe(0)
+    return json(seen)
+  }
+  it.each([['unset', undefined, 'http://localhost:25478/mcp'], ['empty', '', 'http://localhost:25478/mcp'],
+    ['set', 'http://127.0.0.1:9/board', 'http://127.0.0.1:9/board']])('BOARD_LIST_MCP_URL %s', (_label, value, url) => {
+    expect(firstRequest(project(), { BOARD_LIST_MCP_URL: value }).url).toBe(url)
+  })
+  it.each([['unset', undefined, 90_000], ['empty', '', 90_000], ['set', '2500', 2500]])('WT_ACTIONABLE_REFRESH_TIMEOUT_MS %s', (_label, value, interval) => {
+    expect(firstRequest(project(), { WT_ACTIONABLE_REFRESH_TIMEOUT_MS: value }).interval).toBe(interval)
+  })
+  it('an empty refresh override falls back to the shipped refresh script', () => {
+    const p = project(); snapshot(p); optIn(p)
+    p.env = { ...p.env, WT_ACTIONABLE_REFRESH_BIN: '' }
+    stop(p)
+    expect(p.launches[0]).toEqual(['spawn', '/virtual/node', [REFRESH], { cwd: p.cwd, detached: true, stdio: 'ignore', windowsHide: true }])
+  })
+  // The auto-refresh window is inclusive: a snapshot exactly ten minutes old is still fresh.
+  it.each([[10 * 60_000, 0], [10 * 60_000 + 1, 1]])('a snapshot %i ms old launches %i refresh(es)', (age, count) => {
+    const p = project(); snapshot(p, Date.now() - age); optIn(p); stub(p)
+    stop(p)
+    expect(p.launches.filter((call) => call[0] === 'spawn')).toHaveLength(count)
+  })
+})

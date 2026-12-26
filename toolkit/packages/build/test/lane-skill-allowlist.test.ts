@@ -18,8 +18,50 @@ const { REFUSED_LANE_SKILLS, resolveLaneSkillAllowlist } = isolated.load(fileURL
 const { materialiseAllowedSkills } = isolated.load(fileURLToPath(new URL('../../../../plugin/bin/lib/opencode-skill-fence.mjs', import.meta.url))) as typeof Fence
 
 const roots: string[] = []
-beforeEach(() => { privateHome = mkdtempSync(path.join(os.tmpdir(), 'wt-skill-config-')); roots.push(privateHome) })
+// A fresh private home per test; the module sandboxes read it through their injected node:os home directory.
+function freshPrivateHome() {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'wt-skill-config-')); roots.push(home)
+  privateHome = home
+  return home
+}
+beforeEach(() => { freshPrivateHome() })
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+
+it.each([undefined, '', 'one'])('uses the isolated default environment for a skill override %j', (value) => {
+  const env = value === undefined ? {} : { WT_LANE_SKILLS: value }
+  const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => privateHome } },
+    { process: { env }, console })
+  const api = sandbox.load(fileURLToPath(new URL('../../../../plugin/bin/lib/lane-skill-allowlist.mjs', import.meta.url))) as typeof Allowlist
+  expect(api.resolveLaneSkillAllowlist()).toEqual({ allowed: value ? ['one'] : [], refusals: [] })
+})
+
+it('uses the private default home and environment when materialising skills', () => {
+  const home = freshPrivateHome()
+  const lane = path.join(home, 'lane')
+  const source = path.join(home, '.claude', 'skills', 'one')
+  mkdirSync(source, { recursive: true })
+  writeFileSync(path.join(source, 'SKILL.md'), '---\nname: one\ndescription: private default home\n---\n')
+  const result = materialiseAllowedSkills({ names: ['one'], laneDir: lane })
+  expect(result.materialised).toEqual(['one'])
+  expect(result.failures).toEqual([])
+  expect(readFileSync(path.join(lane, '.lane', 'opencode-skills', 'one', 'SKILL.md'), 'utf8'))
+    .toBe('---\nname: one\ndescription: private default home\n---\n')
+})
+
+it.each([undefined, '', 'configured'])('keeps the CLAUDE_CONFIG_DIR || private-home fallback for %j', (override) => {
+  const home = freshPrivateHome()
+  const lane = path.join(home, 'lane')
+  const config = override ? path.join(home, override) : path.join(home, '.claude')
+  const source = path.join(config, 'skills', 'one')
+  mkdirSync(source, { recursive: true })
+  writeFileSync(path.join(source, 'SKILL.md'), '---\nname: one\ndescription: selected config\n---\n')
+  const env = override === undefined ? {} : { CLAUDE_CONFIG_DIR: override ? config : '' }
+  const result = materialiseAllowedSkills({ names: ['one'], laneDir: lane, env })
+  expect(result.materialised).toEqual(['one'])
+  expect(result.failures).toEqual([])
+  expect(readFileSync(path.join(lane, '.lane', 'opencode-skills', 'one', 'SKILL.md'), 'utf8'))
+    .toBe('---\nname: one\ndescription: selected config\n---\n')
+})
 
 describe('lane skill allow-list', () => {
   it('parses deterministically and preserves empty-config identity', () => {
@@ -48,13 +90,17 @@ describe('lane skill allow-list', () => {
     writeFileSync(path.join(home, '.claude', 'skills', 'one', 'SKILL.md'), '---\nname: one\ndescription: home\n---\n')
     const result = materialiseAllowedSkills({ names: ['one'], laneDir: lane, homeDir: home, env: {} })
     expect(result.materialised).toEqual(['one']); expect(result.failures).toEqual([])
-    expect(readFileSync(path.join(result.dir, 'one', 'SKILL.md'), 'utf8')).toContain('description: lane')
-    expect(result.dir).toBe(path.join(lane, '.lane', 'opencode-skills'))
+    const materialised = path.join(lane, '.lane', 'opencode-skills')
+    expect(result.dir).toBe(materialised)
+    expect(readFileSync(path.join(materialised, 'one', 'SKILL.md'), 'utf8')).toContain('description: lane')
     expect(materialiseAllowedSkills({ names: ['missing'], laneDir: lane, homeDir: home, env: {} }).failures).toEqual([
       expect.objectContaining({ name: 'missing', reason: 'missing-source' }),
     ])
   })
 
+})
+
+describe('lane skill allow-list source checks', () => {
   it('writes no materialised files outside the lane .lane directory', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-lane-skills-')); roots.push(root)
     const lane = path.join(root, 'lane'); const home = path.join(root, 'home')
@@ -88,6 +134,9 @@ describe('lane skill allow-list', () => {
     ])
   })
 
+})
+
+describe('lane skill allow-list nested and stale trees', () => {
   it('rejects nested SKILL.md files', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-lane-skills-')); roots.push(root)
     const lane = path.join(root, 'lane'); const home = path.join(root, 'home')
@@ -106,10 +155,15 @@ describe('lane skill allow-list', () => {
     mkdirSync(path.join(lane, '.lane', 'opencode-skills', 'stale'), { recursive: true })
     writeFileSync(path.join(lane, '.lane', 'opencode-skills', 'stale', 'SKILL.md'), '---\nname: save-memory\ndescription: stale\n---\n')
     const result = materialiseAllowedSkills({ names: [], laneDir: lane, homeDir: home, env: {} })
-    expect(existsSync(path.join(result.dir, 'stale'))).toBe(false)
-    expect(readdirSync(result.dir)).toEqual([])
+    const materialised = path.join(lane, '.lane', 'opencode-skills')
+    expect(result.dir).toBe(materialised)
+    expect(existsSync(path.join(materialised, 'stale'))).toBe(false)
+    expect(readdirSync(materialised)).toEqual([])
   })
 
+})
+
+describe('lane skill allow-list destination symlinks', () => {
   it('refuses a symlink in every existing destination component without writing through it', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'wt-lane-skills-')); roots.push(root)
     const lane = path.join(root, 'lane'); const home = path.join(root, 'home'); const outside = path.join(root, 'outside')

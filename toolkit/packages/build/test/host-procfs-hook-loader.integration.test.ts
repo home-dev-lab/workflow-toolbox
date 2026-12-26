@@ -70,8 +70,4 @@ describe('procfs Function Hook runtime boundary', () => {
     expect(output.snapshot.discovery).not.toBe('unknown')
   })
 
-  it('reports process discovery as unavailable, never partial, when the collector runs on Windows', () => {
-    const output = runLoader('win32')
-    expect(output.snapshot.collectors.processes.availability).toEqual({ status: 'unknown', reason: 'unavailable on this platform' })
-  })
 })

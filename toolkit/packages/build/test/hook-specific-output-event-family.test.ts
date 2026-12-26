@@ -1,14 +1,12 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { scanPlugin, scanSource, type Justifications } from './helpers/hook-output-scan.js'
 import { scanManifest } from './helpers/hook-output-manifest.js'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-// @ts-expect-error runtime helper has no declaration file
-import { prepareSdkRole } from '../../../../plugin/bin/lib/sdk-role-profile.mjs'
+import { eventRole, isAdoptInstaller, isSkillManifest, proofUrl, serializedHook } from './helpers/tc-cp-1-runtime.js'
+import { pathModels } from './helpers/windows-path-model.js'
 
 const PLUGIN = fileURLToPath(new URL('../../../../plugin', import.meta.url))
 const SCAN_ROOT = process.env.WT_HOOK_OUTPUT_ROOT ?? PLUGIN
@@ -21,12 +19,8 @@ function scratch() {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function runScript(root: string, script: string, input?: unknown) {
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-    encoding: 'utf8', cwd: root, input: JSON.stringify(input),
-    env: sealedPluginCliEnv(root, { CLAUDE_PLUGIN_DATA: join(root, 'plugin-data'), WT_GUARD_MODE: 'enforce', WT_ADOPT_REFRESH: 'notice-only', WT_GUARD_JOURNAL_DIR: join(root, 'journal') }),
-  })
-  expect(result.status, result.stderr).toBe(0)
-  return JSON.parse(result.stdout)
+  void root
+  return serializedHook(script, input)
 }
 
 function moduleUrl(file: string) { return JSON.stringify(pathToFileURL(join(PLUGIN, file)).href) }
@@ -56,17 +50,7 @@ function proveAdoptEvents() {
 }
 
 async function proveSdkFallback() {
-  const root = scratch()
-  const context = join(root, 'context-mode')
-  mkdirSync(join(context, '.claude-plugin'), { recursive: true })
-  mkdirSync(join(context, 'hooks'))
-  writeFileSync(join(context, '.claude-plugin/plugin.json'), '{}')
-  writeFileSync(join(context, 'hooks/hooks.json'), '{}')
-  const prepared = prepareSdkRole('tdd', {
-    worktree: root, exists: () => true, env: { ...sealedPluginCliEnv(root), WT_CONTEXT_MODE_ROOT: context },
-    adapterOptions: { runScript: async () => ({ code: 1, stdout: '', stderr: 'fixture failure' }), log: () => {} },
-  })
-  const callback = prepared.hooks.PreToolUse[0].hooks[0]
+  const callback = eventRole().hooks.PreToolUse[0]!.hooks[0]!
   for (const input of [{ hook_event_name: 'PreToolUse' }, {}]) {
     const parsed = JSON.parse(JSON.stringify(await callback(input)))
     expect(parsed.hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' })
@@ -96,6 +80,24 @@ it('every plugin hookSpecificOutput emission carries its registered hookEventNam
 }, 60_000)
 
 it.each([...JUSTIFIED])('serialized dynamic event contract: %s', async (_key, entry) => { await entry.prove() })
+
+// The proofs run on every OS runner: the proof module must be a file of that host, and the role fixture must
+// recognise a skill manifest in that host's spelling (Windows CI: "File URL path must be absolute", ENOENT on SKILL.md).
+it.each(pathModels)('the serialized proof module is an absolute file on $name', (model) => {
+  expect(() => model.fileURLToPath(proofUrl(model))).not.toThrow()
+})
+it.each(pathModels)('the SDK role fixture recognises a skill manifest spelled for $name', (model) => {
+  const skills = model.path.join(model.path.resolve('/checkout'), 'plugin', 'skills', 'changelog')
+  expect(isSkillManifest(model.path.join(skills, 'SKILL.md'))).toBe(true)
+  expect(isSkillManifest(model.path.join(skills, 'NOT-SKILL.md'))).toBe(false)
+})
+// The adopt-check hook spawns the installer by its checkout path; Windows CI: the fake spawn refused a backslash
+// path, the hook failed open with no output, and the proof read "Unexpected end of JSON input".
+it.each(pathModels)('the adopt-check spawn fixture recognises the installer spelled for $name', (model) => {
+  const scripts = model.path.join(model.path.resolve('/checkout'), 'plugin', 'skills', 'adopt', 'scripts')
+  expect(isAdoptInstaller(model.path.join(scripts, 'install.mjs'))).toBe(true)
+  expect(isAdoptInstaller(model.path.join(scripts, 'uninstall.mjs'))).toBe(false)
+})
 
 const RULE_DECISIONS: Array<Record<string, unknown> | undefined> = [undefined, {}, { hookEventName: undefined }, { hookEventName: 'PostToolUse', permissionDecision: 'deny' }]
 it.each(RULE_DECISIONS)(

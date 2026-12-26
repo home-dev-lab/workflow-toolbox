@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it as vitestIt, vi as vitestVi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { isAbsolute } from 'node:path'
@@ -10,6 +10,56 @@ import { createAccountGate } from '../../../../plugin/bin/lib/sdk-account-check.
 import { pilotDecisionCommand } from '../../../../plugin/bin/lib/host/pilot-decision-store.mjs'
 
 const parent = 'test-parent [abc123]'
+const process = { execPath: '/runtime/node' }
+const vi = { ...vitestVi, waitFor: async (assertion: () => unknown) => {
+  for (let turn = 0; turn < 1_000; turn++) {
+    try { return assertion() } catch (error) {
+      if (turn === 999) throw error
+      await vitestVi.advanceTimersByTimeAsync(0)
+    }
+  }
+} }
+beforeEach(() => vi.useFakeTimers({ now: 1_800_000_000_000 }))
+// Every case runs on Vitest fake timers installed at a fixed instant, and the file never returns to real
+// timers: each beforeEach gives the next case a fresh fake clock.
+
+const clockDrivenCases = [
+  'aborts even a permanently hung iterator at its cap',
+  'drains delayed consumers serially and counts usage after timeout and finish abort',
+  'keeps the timeout outcome when an account verdict arrives during the drain',
+  'queues unique requests serially without retrying and aborts pending work at run end',
+  'lets a held notice during the abort drain supersede earlier transport acceptance',
+  'preserves the correlated outcome across %s then %s',
+  'denies a send during the abort drain on %s',
+]
+
+async function driveClock(test: (...args: unknown[]) => unknown, args: unknown[]) {
+  let settled = false
+  const running = Promise.resolve().then(() => test(...args)).finally(() => { settled = true })
+  void running.catch(() => {})
+  while (!settled) {
+    await vi.advanceTimersByTimeAsync(0)
+    if (!settled) await vi.advanceTimersToNextTimerAsync()
+  }
+  await running
+}
+
+function testRegistrar(register: typeof vitestIt) {
+  return new Proxy(register, {
+    apply(target, receiver, args) {
+      if (clockDrivenCases.includes(args[0])) {
+        const test = args[1]
+        args[1] = (...values: unknown[]) => driveClock(test, values)
+      }
+      return Reflect.apply(target, receiver, args)
+    },
+    get(target, key, receiver) {
+      if (key === 'each') return (...values: unknown[]) => testRegistrar(Reflect.apply(target.each, target, values))
+      return Reflect.get(target, key, receiver)
+    },
+  })
+}
+const it = testRegistrar(vitestIt)
 const request = { runId: '1-1000', requestId: `dodreq-${'a'.repeat(24)}`, criteria: [1, 2], requestFile: '/fixture/.lane/dod-decision-request.md', command: "node runner.mjs decide --run '1-1000' --dod <n> --reading <text>" }
 const body = () => composeWakeBody(request)
 const input = (overrides = {}) => ({ to: parent, message: body(), ...overrides })
@@ -278,20 +328,17 @@ describe('wake failure isolation', () => {
 
 describe('wake bounded drain', () => {
   it('bounds a hung consumer drain at five seconds without launching another consumer', async () => {
-    vi.useFakeTimers()
-    try {
-      let calls = 0
-      const query = () => { calls += 1; return { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) } }
-      const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 5 } })
-      manager.start(request)
-      manager.start({ ...request, requestId: `dodreq-${'b'.repeat(24)}` })
-      await vi.advanceTimersByTimeAsync(5_004)
-      expect(manager.receipts, 'a receipt must wait for settlement or the full drain bound').toHaveLength(0)
-      await vi.advanceTimersByTimeAsync(1)
-      await manager.finish()
-      expect(calls, 'a hung consumer must prevent further launches').toBe(1)
-      expect(manager.receipts.map((r: { outcome: string }) => r.outcome)).toEqual(['not-delivered:timeout', 'not-delivered:prior-waker-stuck'])
-    } finally { vi.useRealTimers() }
+    let calls = 0
+    const query = () => { calls += 1; return { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) } }
+    const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 5 } })
+    manager.start(request)
+    manager.start({ ...request, requestId: `dodreq-${'b'.repeat(24)}` })
+    await vi.advanceTimersByTimeAsync(5_004)
+    expect(manager.receipts, 'a receipt must wait for settlement or the full drain bound').toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await manager.finish()
+    expect(calls, 'a hung consumer must prevent further launches').toBe(1)
+    expect(manager.receipts.map((r: { outcome: string }) => r.outcome)).toEqual(['not-delivered:timeout', 'not-delivered:prior-waker-stuck'])
   })
 })
 
@@ -478,145 +525,127 @@ describe('recipient delivery notices', () => {
 
 describe('wake notice observation window', () => {
   it.each(['denied', 'no-call', 'stream-ended'])('keeps the %s turn outcome when timeout closes the default hold', async (outcome) => {
-    vi.useFakeTimers()
-    try {
-      let inputEnded = false
-      let settled: string | undefined
-      const query = ({ options, prompt }: WakeQuery) => (async function* () {
-        await prompt.next()
-        const ended = prompt.next().then((value) => { inputEnded = value.done === true })
-        if (outcome !== 'no-call') yield* queryFor([assistant([send(outcome === 'denied' ? { to: 'other' } : {})])])({ options })
-        yield { type: 'result', subtype: 'success' }
-        await ended
-      })()
-      const receipt = run(query, { timeoutMs: 1_000 }).then((value: { outcome: string }) => { settled = value.outcome })
-      await vi.advanceTimersByTimeAsync(999)
-      expect(inputEnded).toBe(false)
-      expect(settled).toBeUndefined()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(inputEnded, 'timeout must close input even after the turn ended').toBe(true)
-      await receipt
-      expect(settled).toBe(`${outcome === 'stream-ended' ? 'unconfirmed' : 'not-delivered'}:${outcome}`)
-    } finally { vi.useRealTimers() }
+    let inputEnded = false
+    let settled: string | undefined
+    const query = ({ options, prompt }: WakeQuery) => (async function* () {
+      await prompt.next()
+      const ended = prompt.next().then((value) => { inputEnded = value.done === true })
+      if (outcome !== 'no-call') yield* queryFor([assistant([send(outcome === 'denied' ? { to: 'other' } : {})])])({ options })
+      yield { type: 'result', subtype: 'success' }
+      await ended
+    })()
+    const receipt = run(query, { timeoutMs: 1_000 }).then((value: { outcome: string }) => { settled = value.outcome })
+    await vi.advanceTimersByTimeAsync(999)
+    expect(inputEnded).toBe(false)
+    expect(settled).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(inputEnded, 'timeout must close input even after the turn ended').toBe(true)
+    await receipt
+    expect(settled).toBe(`${outcome === 'stream-ended' ? 'unconfirmed' : 'not-delivered'}:${outcome}`)
   })
 })
 
 describe('wake notice observation window', () => {
   it.each(['denied', 'no-call', 'stream-ended'])('keeps a manager abort distinct after a %s turn result', async (outcome) => {
-    vi.useFakeTimers()
-    try {
-      let inputEnded = false
-      const query = ({ options, prompt }: WakeQuery) => (async function* () {
-        await prompt.next()
-        const ended = prompt.next().then((value) => { inputEnded = value.done === true })
-        if (outcome !== 'no-call') yield* queryFor([assistant([send(outcome === 'denied' ? { to: 'other' } : {})])])({ options })
-        yield { type: 'result', subtype: 'success' }
-        await ended
-      })()
-      const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 1_000 } })
-      manager.start(request)
-      await vi.advanceTimersByTimeAsync(0)
-      expect(inputEnded).toBe(false)
-      await manager.finish()
-      expect(inputEnded).toBe(true)
-      expect(manager.receipts.map((receipt: { outcome: string }) => receipt.outcome)).toEqual([`${outcome === 'stream-ended' ? 'unconfirmed' : 'not-delivered'}:aborted`])
-    } finally { vi.useRealTimers() }
+    let inputEnded = false
+    const query = ({ options, prompt }: WakeQuery) => (async function* () {
+      await prompt.next()
+      const ended = prompt.next().then((value) => { inputEnded = value.done === true })
+      if (outcome !== 'no-call') yield* queryFor([assistant([send(outcome === 'denied' ? { to: 'other' } : {})])])({ options })
+      yield { type: 'result', subtype: 'success' }
+      await ended
+    })()
+    const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 1_000 } })
+    manager.start(request)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputEnded).toBe(false)
+    await manager.finish()
+    expect(inputEnded).toBe(true)
+    expect(manager.receipts.map((receipt: { outcome: string }) => receipt.outcome)).toEqual([`${outcome === 'stream-ended' ? 'unconfirmed' : 'not-delivered'}:aborted`])
   })
 })
 
 describe('wake notice observation window', () => {
   it.each(['denied', 'no-call'])('closes streaming input after a %s turn result within the hold window', async (outcome) => {
-    vi.useFakeTimers()
-    try {
-      let inputEnded = false
-      let settled: string | undefined
-      const query = ({ options, prompt }: WakeQuery) => (async function* () {
-        await prompt.next()
-        const ended = prompt.next().then((value) => { inputEnded = value.done === true })
-        if (outcome === 'denied') yield* queryFor([assistant([send({ to: 'other' })])])({ options })
-        else yield assistant([])
-        yield { type: 'result', subtype: 'success' }
-        await ended
-      })()
-      const receipt = run(query, { timeoutMs: 120_000 }).then((value: { outcome: string }) => { settled = value.outcome })
-      await vi.advanceTimersByTimeAsync(2_999)
-      expect(inputEnded).toBe(false)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(inputEnded, 'turn result must close streaming input within the hold window').toBe(true)
-      expect(settled).toBe(`not-delivered:${outcome}`)
-      await receipt
-    } finally { vi.useRealTimers() }
+    let inputEnded = false
+    let settled: string | undefined
+    const query = ({ options, prompt }: WakeQuery) => (async function* () {
+      await prompt.next()
+      const ended = prompt.next().then((value) => { inputEnded = value.done === true })
+      if (outcome === 'denied') yield* queryFor([assistant([send({ to: 'other' })])])({ options })
+      else yield assistant([])
+      yield { type: 'result', subtype: 'success' }
+      await ended
+    })()
+    const receipt = run(query, { timeoutMs: 120_000 }).then((value: { outcome: string }) => { settled = value.outcome })
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(inputEnded).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(inputEnded, 'turn result must close streaming input within the hold window').toBe(true)
+    expect(settled).toBe(`not-delivered:${outcome}`)
+    await receipt
   })
 })
 
 describe('wake notice observation window', () => {
   it('holds input open past the first result for the default three-second notice window', async () => {
-    vi.useFakeTimers()
-    try {
-      let inputEnded = false
-      const query = ({ options, prompt }: WakeQuery) => (async function* () {
-        await prompt.next()
-        const ended = prompt.next().then((value) => { inputEnded = value.done === true })
-        yield* queryFor([assistant([send()]), result('{"success":true}')])({ options })
-        yield { type: 'result', subtype: 'success' }
-        await new Promise((done) => setTimeout(done, 500))
-        yield informational()
-        await ended
-      })()
-      const receipt = run(query, { timeoutMs: 10_000 })
-      await vi.advanceTimersByTimeAsync(500)
-      expect(inputEnded, 'the first result must not close input before the notice').toBe(false)
-      await vi.advanceTimersByTimeAsync(2_499)
-      expect(inputEnded).toBe(false)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(inputEnded).toBe(true)
-      expect((await receipt).outcome).toBe('not-delivered:held')
-    } finally { vi.useRealTimers() }
+    let inputEnded = false
+    const query = ({ options, prompt }: WakeQuery) => (async function* () {
+      await prompt.next()
+      const ended = prompt.next().then((value) => { inputEnded = value.done === true })
+      yield* queryFor([assistant([send()]), result('{"success":true}')])({ options })
+      yield { type: 'result', subtype: 'success' }
+      await new Promise((done) => setTimeout(done, 500))
+      yield informational()
+      await ended
+    })()
+    const receipt = run(query, { timeoutMs: 10_000 })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(inputEnded, 'the first result must not close input before the notice').toBe(false)
+    await vi.advanceTimersByTimeAsync(2_499)
+    expect(inputEnded).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(inputEnded).toBe(true)
+    expect((await receipt).outcome).toBe('not-delivered:held')
   })
 })
 
 describe('wake notice observation window', () => {
   it.each([25, 5_000])('bounds the configured %i ms hold by the wake timeout through manager options', async (noticeHoldMs) => {
-    vi.useFakeTimers()
-    try {
-      let inputEnded = false
-      const query = ({ options, prompt }: WakeQuery) => (async function* () {
-        await prompt.next()
-        const ended = prompt.next().then((value) => { inputEnded = value.done === true })
-        yield* queryFor([assistant([send()]), result('{"success":true}')])({ options })
-        await ended
-      })()
-      const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 100, noticeHoldMs } })
-      manager.start(request)
-      const bound = Math.min(noticeHoldMs, 100)
-      await vi.advanceTimersByTimeAsync(bound - 1)
-      expect(inputEnded).toBe(false)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(inputEnded).toBe(true)
-      await manager.finish()
-      expect(manager.receipts).toHaveLength(1)
-    } finally { vi.useRealTimers() }
+    let inputEnded = false
+    const query = ({ options, prompt }: WakeQuery) => (async function* () {
+      await prompt.next()
+      const ended = prompt.next().then((value) => { inputEnded = value.done === true })
+      yield* queryFor([assistant([send()]), result('{"success":true}')])({ options })
+      await ended
+    })()
+    const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 100, noticeHoldMs } })
+    manager.start(request)
+    const bound = Math.min(noticeHoldMs, 100)
+    await vi.advanceTimersByTimeAsync(bound - 1)
+    expect(inputEnded).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(inputEnded).toBe(true)
+    await manager.finish()
+    expect(manager.receipts).toHaveLength(1)
   })
 })
 
 describe('wake notice observation window', () => {
   it.each(['timeout', 'run-end'])('ends the input without a SendMessage on %s', async (reason) => {
-    vi.useFakeTimers()
-    try {
-      let inputEnded = false
-      const controller = new AbortController()
-      const query = ({ prompt }: WakeQuery) => (async function* () {
-        await prompt.next()
-        inputEnded = (await prompt.next()).done === true
-      })()
-      const receipt = run(query, { timeoutMs: 100, abortController: controller })
-      await vi.advanceTimersByTimeAsync(0)
-      expect(inputEnded).toBe(false)
-      if (reason === 'run-end') controller.abort(reason)
-      await vi.advanceTimersByTimeAsync(100)
-      expect(inputEnded).toBe(true)
-      expect((await receipt).outcome).toBe(`not-delivered:${reason === 'timeout' ? 'timeout' : 'aborted'}`)
-    } finally { vi.useRealTimers() }
+    let inputEnded = false
+    const controller = new AbortController()
+    const query = ({ prompt }: WakeQuery) => (async function* () {
+      await prompt.next()
+      inputEnded = (await prompt.next()).done === true
+    })()
+    const receipt = run(query, { timeoutMs: 100, abortController: controller })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputEnded).toBe(false)
+    if (reason === 'run-end') controller.abort(reason)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(inputEnded).toBe(true)
+    expect((await receipt).outcome).toBe(`not-delivered:${reason === 'timeout' ? 'timeout' : 'aborted'}`)
   })
   it('does not open a stream for an already aborted wake', async () => {
     const controller = new AbortController(); controller.abort('run-end')
@@ -676,36 +705,30 @@ it.each(['timeout', 'run-end'])('denies a send during the abort drain on %s', as
 })
 
 it('labels requests after a stuck drain distinctly from run-end aborts', async () => {
-  vi.useFakeTimers()
-  try {
-    let calls = 0
-    const query = () => { calls += 1; return { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) } }
-    const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 5 } })
-    manager.start(request)
-    manager.start({ ...request, requestId: `dodreq-${'b'.repeat(24)}` })
-    await vi.advanceTimersByTimeAsync(5_005)
-    expect(manager.receipts.map((receipt: { outcome: string }) => receipt.outcome)).toEqual(['not-delivered:timeout', 'not-delivered:prior-waker-stuck'])
-    await manager.finish()
-    manager.start({ ...request, requestId: `dodreq-${'c'.repeat(24)}` })
-    await manager.finish()
-    expect(manager.receipts[2].outcome).toBe('not-delivered:aborted')
-    expect(calls).toBe(1)
-  } finally { vi.useRealTimers() }
+  let calls = 0
+  const query = () => { calls += 1; return { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) } }
+  const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 5 } })
+  manager.start(request)
+  manager.start({ ...request, requestId: `dodreq-${'b'.repeat(24)}` })
+  await vi.advanceTimersByTimeAsync(5_005)
+  expect(manager.receipts.map((receipt: { outcome: string }) => receipt.outcome)).toEqual(['not-delivered:timeout', 'not-delivered:prior-waker-stuck'])
+  await manager.finish()
+  manager.start({ ...request, requestId: `dodreq-${'c'.repeat(24)}` })
+  await manager.finish()
+  expect(manager.receipts[2].outcome).toBe('not-delivered:aborted')
+  expect(calls).toBe(1)
 })
 
 it('keeps normal run-end abort labels when finish precedes drain expiry', async () => {
-  vi.useFakeTimers()
-  try {
-    const query = () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) })
-    const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 100 } })
-    manager.start(request)
-    manager.start({ ...request, requestId: `dodreq-${'b'.repeat(24)}` })
-    await vi.advanceTimersByTimeAsync(0)
-    const finished = manager.finish()
-    await vi.advanceTimersByTimeAsync(5_000)
-    await finished
-    expect(manager.receipts.map((receipt: { outcome: string }) => receipt.outcome)).toEqual(['not-delivered:aborted', 'not-delivered:aborted'])
-  } finally { vi.useRealTimers() }
+  const query = () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) })
+  const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 100 } })
+  manager.start(request)
+  manager.start({ ...request, requestId: `dodreq-${'b'.repeat(24)}` })
+  await vi.advanceTimersByTimeAsync(0)
+  const finished = manager.finish()
+  await vi.advanceTimersByTimeAsync(5_000)
+  await finished
+  expect(manager.receipts.map((receipt: { outcome: string }) => receipt.outcome)).toEqual(['not-delivered:aborted', 'not-delivered:aborted'])
 })
 
 it('documents the parent log watcher alongside the fast wake path', () => {
@@ -817,21 +840,18 @@ it('never retries an account refusal even without an admitted send', async () =>
 })
 
 it.each([0, 5_000])('does not launch a deferred account callback after finish with %i ms of drain', async (drainMs) => {
-  vi.useFakeTimers()
-  try {
-    const account = deferredAccount()
-    const query = vi.fn(queryFor([assistant([])]))
-    const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate: () => account.gate, env: {}, log: () => {} })
-    manager.start(request)
-    await account.ready
-    const finished = manager.finish()
-    await vi.advanceTimersByTimeAsync(drainMs)
-    account.release()
-    await finished
-    await vi.advanceTimersByTimeAsync(0)
-    expect(query).not.toHaveBeenCalled()
-    expect(manager.receipts).toMatchObject([{ outcome: 'not-delivered:aborted', tool_use_id: null }])
-  } finally { vi.useRealTimers() }
+  const account = deferredAccount()
+  const query = vi.fn(queryFor([assistant([])]))
+  const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate: () => account.gate, env: {}, log: () => {} })
+  manager.start(request)
+  await account.ready
+  const finished = manager.finish()
+  await vi.advanceTimersByTimeAsync(drainMs)
+  account.release()
+  await finished
+  await vi.advanceTimersByTimeAsync(0)
+  expect(query).not.toHaveBeenCalled()
+  expect(manager.receipts).toMatchObject([{ outcome: 'not-delivered:aborted', tool_use_id: null }])
 })
 
 it.each([150, 151, NaN])('does not launch a deferred account callback when the clock reaches %s', async (expiredNow) => {
@@ -868,41 +888,35 @@ it.each([
   ['timeout', 'Cross-session message refused by recipient', 'recipient-notice'],
   ['run-end', 'Cross-session message refused by recipient', 'recipient-notice'],
 ])('records a recipient notice during the drain after %s: %s', async (reason, content, outcome) => {
-  vi.useFakeTimers()
-  try {
-    const controller = new AbortController(); const draining = deferred()
-    const query = ({ options }: WakeQuery) => (async function* () {
-      yield* queryFor([assistant([send()])])({ options })
-      await draining.promise
-      yield informational(content)
-    })()
-    let settled = false
-    const receipt = run(query, { abortController: controller, timeoutMs: 5 }).then((value: { outcome: string }) => { settled = true; return value })
-    await vi.advanceTimersByTimeAsync(0)
-    if (reason === 'run-end') controller.abort(reason)
-    await vi.advanceTimersByTimeAsync(5)
-    expect(settled, 'the receipt must wait for the drain').toBe(false)
-    draining.resolve()
-    expect((await receipt).outcome).toBe(outcome === 'held' ? 'not-delivered:held' : 'unconfirmed:recipient-notice')
-  } finally { vi.useRealTimers() }
+  const controller = new AbortController(); const draining = deferred()
+  const query = ({ options }: WakeQuery) => (async function* () {
+    yield* queryFor([assistant([send()])])({ options })
+    await draining.promise
+    yield informational(content)
+  })()
+  let settled = false
+  const receipt = run(query, { abortController: controller, timeoutMs: 5 }).then((value: { outcome: string }) => { settled = true; return value })
+  await vi.advanceTimersByTimeAsync(0)
+  if (reason === 'run-end') controller.abort(reason)
+  await vi.advanceTimersByTimeAsync(5)
+  expect(settled, 'the receipt must wait for the drain').toBe(false)
+  draining.resolve()
+  expect((await receipt).outcome).toBe(outcome === 'held' ? 'not-delivered:held' : 'unconfirmed:recipient-notice')
 })
 
 it.each(['timeout', 'run-end'])('does not promote a successful correlated result during the drain after %s', async (reason) => {
-  vi.useFakeTimers()
-  try {
-    const controller = new AbortController(); const draining = deferred()
-    const query = ({ options }: WakeQuery) => (async function* () {
-      yield* queryFor([assistant([send()])])({ options })
-      await draining.promise
-      yield result('{"success":true}')
-    })()
-    const receipt = run(query, { abortController: controller, timeoutMs: 5 })
-    await vi.advanceTimersByTimeAsync(0)
-    if (reason === 'run-end') controller.abort(reason)
-    await vi.advanceTimersByTimeAsync(5)
-    draining.resolve()
-    expect((await receipt).outcome).toBe(`unconfirmed:${reason === 'timeout' ? 'timeout' : 'aborted'}`)
-  } finally { vi.useRealTimers() }
+  const controller = new AbortController(); const draining = deferred()
+  const query = ({ options }: WakeQuery) => (async function* () {
+    yield* queryFor([assistant([send()])])({ options })
+    await draining.promise
+    yield result('{"success":true}')
+  })()
+  const receipt = run(query, { abortController: controller, timeoutMs: 5 })
+  await vi.advanceTimersByTimeAsync(0)
+  if (reason === 'run-end') controller.abort(reason)
+  await vi.advanceTimersByTimeAsync(5)
+  draining.resolve()
+  expect((await receipt).outcome).toBe(`unconfirmed:${reason === 'timeout' ? 'timeout' : 'aborted'}`)
 })
 
 const uncorrelatedQuery = (reason: string, admitted = true) => ({ options }: WakeQuery) => (async function* () {
@@ -915,29 +929,23 @@ const uncorrelatedQuery = (reason: string, admitted = true) => ({ options }: Wak
 })()
 
 it.each(['timeout', 'stream-ended', 'aborted', 'error', 'denied'].flatMap((reason) => [true, false].map((admitted) => ({ reason, admitted }))))('classifies an uncorrelated $reason with admitted=$admitted from send evidence', async ({ reason, admitted }) => {
-  vi.useFakeTimers()
-  try {
-    const logs: string[] = []
-    const receipt = run(uncorrelatedQuery(reason, admitted), { timeoutMs: 5, log: (line: string) => logs.push(line) })
-    await vi.advanceTimersByTimeAsync(5)
-    const outcome = `${admitted ? 'unconfirmed' : 'not-delivered'}:${!admitted && reason === 'stream-ended' ? 'no-call' : reason}`
-    expect(await receipt).toMatchObject({ outcome, tool_use_id: admitted ? 'send-1' : null })
-    expect(logs).toEqual([`parent wake: ${outcome} request=${request.requestId} tool_use=${admitted ? 'send-1' : 'none'}${reason === 'denied' ? ' denied=SendMessage' : ''}`])
-  } finally { vi.useRealTimers() }
+  const logs: string[] = []
+  const receipt = run(uncorrelatedQuery(reason, admitted), { timeoutMs: 5, log: (line: string) => logs.push(line) })
+  await vi.advanceTimersByTimeAsync(5)
+  const outcome = `${admitted ? 'unconfirmed' : 'not-delivered'}:${!admitted && reason === 'stream-ended' ? 'no-call' : reason}`
+  expect(await receipt).toMatchObject({ outcome, tool_use_id: admitted ? 'send-1' : null })
+  expect(logs).toEqual([`parent wake: ${outcome} request=${request.requestId} tool_use=${admitted ? 'send-1' : 'none'}${reason === 'denied' ? ' denied=SendMessage' : ''}`])
 })
 
 it.each(['timeout', 'stream-ended', 'aborted', 'error', 'denied'])('never retries an unconfirmed:%s receipt with an admitted send', async (reason) => {
-  vi.useFakeTimers()
-  try {
-    const query = vi.fn(uncorrelatedQuery(reason))
-    const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 5 } })
-    manager.start(request)
-    await vi.advanceTimersByTimeAsync(5)
-    await manager.finish()
-    expect(manager.receipts).toMatchObject([{ outcome: `unconfirmed:${reason}`, tool_use_id: 'send-1', attempt: 1 }])
-    expect(manager.receipts).toHaveLength(1)
-    expect(query).toHaveBeenCalledTimes(1)
-  } finally { vi.useRealTimers() }
+  const query = vi.fn(uncorrelatedQuery(reason))
+  const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, log: () => {}, wakeOptions: { timeoutMs: 5 } })
+  manager.start(request)
+  await vi.advanceTimersByTimeAsync(5)
+  await manager.finish()
+  expect(manager.receipts).toMatchObject([{ outcome: `unconfirmed:${reason}`, tool_use_id: 'send-1', attempt: 1 }])
+  expect(manager.receipts).toHaveLength(1)
+  expect(query).toHaveBeenCalledTimes(1)
 })
 
 it('keeps an admitted send unconfirmed when account error classification itself throws', async () => {

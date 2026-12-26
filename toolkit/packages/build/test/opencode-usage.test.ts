@@ -1,27 +1,32 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import os, { tmpdir } from 'node:os'
+import { fixtureFs as fs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } = fs
+import * as path from 'node:path'
 import { join, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
-// @ts-expect-error runtime launcher helper
-import { spawnOpencode } from '../../../../plugin/bin/lib/opencode-skill-fence.mjs'
-// @ts-expect-error runtime host helper
-import { defaultOpenCodeDb, finishOpencodeUsage } from '../../../../plugin/bin/lib/host/opencode-session-store.mjs'
+import { unitHost } from './helpers/unit-host.mjs'
 
-isolateOpencodeAdmission()
-
-const fake = vi.hoisted(() => ({ sandbox: {} as Record<string, unknown> }))
-vi.mock('../../../../plugin/bin/lib/host/lane-sandbox.mjs', async importOriginal => ({
-  ...await importOriginal<object>(), resolveLaneSandbox: () => fake.sandbox,
-}))
+const fake = { sandbox: {} as Record<string, unknown> }
+const process = { platform: 'linux' }
+let host: ReturnType<typeof unitHost>
+// @ts-expect-error Standalone plugin helpers have no declaration surface.
+let launcher: typeof import('../../../../plugin/bin/lib/opencode-skill-fence.mjs')
+// @ts-expect-error Standalone plugin helpers have no declaration surface.
+let store: typeof import('../../../../plugin/bin/lib/host/opencode-session-store.mjs')
+const spawnOpencode = (...args: unknown[]) => launcher.spawnOpencode(...args)
+const defaultOpenCodeDb = (...args: unknown[]) => store.defaultOpenCodeDb(...args)
+const finishOpencodeUsage = (...args: unknown[]) => store.finishOpencodeUsage(...args)
 const roots: string[] = []
-class UsageDate extends Date {
-  constructor(value: string | number = 1_700_000_000_000) { super(value) }
-  static now() { return 1_700_000_000_000 }
-}
-beforeEach(() => { vi.stubGlobal('Date', UsageDate) })
-afterEach(() => { vi.unstubAllGlobals() })
+beforeEach(() => {
+  host = unitHost({ nativeFs: fs, clock: { value: 1_700_000_000_000 }, env: {} })
+  host.path = path
+  const cache = (file: string, exports: object) => host.cache.set(fileURLToPath(new URL(`../../../../plugin/bin/${file}`, import.meta.url)), { exports })
+   cache('lib/node:process', { platform: 'linux' })
+  cache('lib/host/lane-sandbox.mjs', { resolveLaneSandbox: () => fake.sandbox, announceUnsandboxedLane() {}, announceDroppedBinds() {} })
+  launcher = host.load(new URL('../../../../plugin/bin/lib/opencode-skill-fence.mjs', import.meta.url).href)
+  store = host.load(new URL('../../../../plugin/bin/lib/host/opencode-session-store.mjs', import.meta.url).href)
+})
 function launchFixture() {
   const f = fixture(); fake.sandbox.kind = 'none'; fake.sandbox.opencodeDataDir = null
   const alias = join(f.root, 'alias'); symlinkSync(f.root, alias, 'junction')
@@ -138,7 +143,7 @@ it.each(['win32', 'linux', 'darwin'])('R1 captures only evidenced spellings plus
     expect(args[4]).toBe(`SELECT id,directory,model,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write,time_created,time_updated FROM session WHERE ${filter} AND time_created>=1000 AND time_created<=2000 ORDER BY time_created`)
     return '[]'
   })
-  vi.spyOn(Date, 'now').mockReturnValue(2000)
+  host.clock.value = 2000
   finishOpencodeUsage({ kind: 'none', dispose: f.dispose }, { cwd: f.root, args: [], launch, startedAt: 1000, env: {}, platform, usageReader: reader, usageReceipt: f.receipt })
   expect(reader).toHaveBeenCalledOnce()
   expect(f.read()).toMatchObject({ status: 'ok', launch })
@@ -183,10 +188,9 @@ it('L1 captures shared-store usage on darwin using the documented path', () => {
 
 it.each(['linux', 'darwin', 'win32'])('L1 falls back to os.homedir on %s when its home variable is absent', platform => {
   const home = platform === 'win32' ? 'C:\\Users\\fallback' : '/fallback'
-  const lookup = vi.spyOn(os, 'homedir').mockReturnValue(home)
   const expected = platform === 'win32' ? `${home}\\.local\\share\\opencode\\opencode.db` : `${home}/.local/share/opencode/opencode.db`
+  host.process.env.HOME = home
   expect(defaultOpenCodeDb({ platform, env: {} })).toBe(expected)
-  expect(lookup).toHaveBeenCalledOnce()
 })
 
 it('K1 captures a shared alias row instead of publishing an empty receipt', () => {

@@ -32,14 +32,11 @@ const artifacts = readdirSync(WORKFLOWS_DIR)
   .sort()
 
 describe('committed workflow artifacts — rebuild byte-identity', () => {
-  it('the gate has sources and artifacts to cover', () => {
-    expect(entries.length).toBeGreaterThan(0)
-    expect(artifacts.length).toBeGreaterThan(0)
-  })
-
   it(
     'every toolkit/workflows/*.js is exactly the rebuild of one toolkit/examples/*.workflow.ts',
     async () => {
+      expect(entries.length).toBeGreaterThan(0)
+      expect(artifacts.length).toBeGreaterThan(0)
       // <meta.name>.js → { entry, code } as bundleWorkflow emits it today.
       const rebuilt = new Map<string, { entry: string; code: string }>()
       for (const entry of entries) {

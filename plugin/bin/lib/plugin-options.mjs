@@ -42,7 +42,7 @@ const DEFINITIONS = Object.freeze({
   sdk_orchestrator_model: { envKey: 'WT_SDK_ORCHESTRATOR_MODEL', type: 'string', defaultValue: PILOT_MODEL_DEFAULTS.sdkOrchestrator },
   pilot_variant: { envKey: 'WT_PILOT_VARIANT', type: 'string', defaultValue: 'medium' },
   pilot_hard_variant: { envKey: 'WT_PILOT_HARD_VARIANT', type: 'string', defaultValue: 'high' },
-  orchestrator_variant: { envKey: 'WT_ORCHESTRATOR_VARIANT', type: 'string', defaultValue: 'high' },
+  orchestrator_variant: { envKey: 'WT_ORCHESTRATOR_VARIANT', type: 'string', defaultValue: 'medium' },
   sdk_pilot_variant: { envKey: 'WT_SDK_PILOT_VARIANT', type: 'string', defaultValue: 'medium' },
   sdk_pilot_hard_variant: { envKey: 'WT_SDK_PILOT_HARD_VARIANT', type: 'string', defaultValue: 'high' },
   sdk_orchestrator_variant: { envKey: 'WT_SDK_ORCHESTRATOR_VARIANT', type: 'string', defaultValue: 'high' },

@@ -1,4 +1,6 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
+// @ts-expect-error Existing test-only loader supplies process and clock doubles.
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,10 +30,10 @@ it.each([
 it.each(commands)('lexer uncertainty never hides a fail-then-commit shape: %s', (command) => {
   const journal = mkdtempSync(join(tmpdir(), 'wt-commit-lexer-property-'))
   try {
-    const result = spawnSync(process.execPath, [HOOK], {
+    const result = runPlugin(HOOK, {
+      realFilesystem: true, fs, cwd: journal,
       input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }),
-      encoding: 'utf8',
-      env: { ...process.env, WT_GUARD_MODE: 'enforce', WT_GUARD_JOURNAL_DIR: journal, WT_GUARD_JOURNAL_TEST_ORIGIN: '1' },
+      env: { HOME: join(journal, 'home'), WT_GUARD_MODE: 'enforce', WT_GUARD_JOURNAL_DIR: journal, WT_GUARD_JOURNAL_TEST_ORIGIN: '1' },
     })
     expect(result.status).toBe(0)
     const records = readdirSync(journal).filter((file) => file.endsWith('.ndjson'))

@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import * as url from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CHECK = join(REPO_ROOT, 'plugin/bin/wt-claimed-test-check.mjs')
@@ -28,7 +30,9 @@ function fixture(doc: string, tests: Array<{ name: string; source: string }> = [
 }
 
 function run(root: string) {
-  return spawnSync(process.execPath, [CHECK, '--root', root], { encoding: 'utf8' })
+  return inProcessCli(url.pathToFileURL(CHECK), {
+    args: ['--root', root], modules: { 'node:fs': fs, 'node:path': path, 'node:url': url }, globals: { URL },
+  })
 }
 
 describe('wt-claimed-test-check.mjs', () => {

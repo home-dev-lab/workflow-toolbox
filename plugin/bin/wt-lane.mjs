@@ -13,6 +13,10 @@ import { callerVerifyDeps, laneWorkerEnv, PNPM_VERIFY_DEPS_SPELLINGS } from './l
 export { laneWorkerEnv } from './lib/lane-worker-env.mjs'
 import { createLaneWorkerState } from './lib/lane-worker-state.mjs'
 import path from 'node:path'
+import { windowsImage } from './lib/windows-image.mjs'
+export { windowsImage } from './lib/windows-image.mjs'
+import { briefEvidenceLines, checkGitWorktree as checkWorktree, writeLaneStage as writeStage, fallbackLauncherIdentity as launcherFallback } from './lib/lane-helpers.mjs'
+export { briefEvidenceLines } from './lib/lane-helpers.mjs'
 import { fileURLToPath } from 'node:url'
 import { resolveConsent } from './lib/lane-consent-check-core.mjs'
 import { evaluateConsentGate } from './lib/lane-consent-gate-core.mjs'
@@ -1262,11 +1266,6 @@ function parseBriefReceipt(encoded) {
   }
 }
 
-export function windowsImage(command) {
-  const executable = String(command || '').replace(/^"([^\"]+)".*$/, '$1')
-  return { name: path.win32.basename(executable).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, ''), path: path.win32.isAbsolute(executable) ? executable : null }
-}
-
 export function inspectStartedProcess(inspect, pid, { platform = process.platform, timeoutMs = platform === 'linux' ? 1_000 : 5_000, expectedCommand = null, expectedArgv = null, spawnedAt = Date.now() } = {}) {
   const deadline = Date.now() + timeoutMs
   let candidate = null
@@ -1314,43 +1313,13 @@ function captureTimeoutReason(capture) {
   return `process identity capture timed out (${capture.unavailable}; ${observed})`
 }
 
+export function checkGitWorktree(dir) {
+  return checkWorktree(dir, { spawnSync, process })
+}
+
 function terminateWindowsTree(pid) {
   const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe')
   spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], { timeout: 5_000, windowsHide: true, stdio: 'ignore' })
-}
-
-export function briefEvidenceLines(receipt, upper = false, noGateSectionReason = null) {
-  if (!upper) return [`brief=${receipt.path}`, `brief_age=${receipt.age}`, `brief_heading=${receipt.heading}`, `brief_sha256=${receipt.sha256}`]
-  return [
-    `BRIEF_PATH=${receipt.path}`,
-    `BRIEF_AGE=${receipt.age}`,
-    `BRIEF_HEADING=${receipt.heading}`,
-    `BRIEF_SHA256=${receipt.sha256}`,
-    ...(noGateSectionReason ? [`NO_GATE_SECTION_REASON=${JSON.stringify(noGateSectionReason)}`] : []),
-  ]
-}
-
-// Inlined rather than imported: this file is rewritten by the adopt installer into a standalone
-// launcher whose `./lib/` neighbours are resolved from the installed plugin, so a fresh relative
-// import here would not resolve. The shared home of this constant is lib/host/hardened-git.mjs.
-const HARDENED_GIT_CONFIG = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
-
-export function checkGitWorktree(dir) {
-  const result = spawnSync('git', [...HARDENED_GIT_CONFIG, '-C', dir, 'rev-parse', '--is-inside-work-tree'], {
-    encoding: 'utf8',
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
-  })
-  if (result.error?.code === 'ENOENT') {
-    process.stderr.write(`wt-lane: git is unavailable; cannot verify --dir: ${dir}\n`)
-    return false
-  }
-  if (result.stdout.trim() !== 'true') {
-    process.stderr.write(`wt-lane: --dir is not inside a git work tree: ${dir}\n`)
-    process.stderr.write('wt-lane: expected a directory inside a git work tree.\n')
-    process.stderr.write(`wt-lane: remedy: git worktree add ${dir} <branch>, or pass --allow-no-git for a deliberate non-repo lane.\n`)
-    return false
-  }
-  return true
 }
 
 // The owner keeps custody of the token: a generated one printed here could land in a log the lane reads.
@@ -1480,18 +1449,7 @@ function appendVariantReport(opts, variant) {
 
 export function writeLaneStage(file, stage, { reset = false, runId = null, header = [] } = {}) {
   try {
-    mkdirSync(path.dirname(file), { recursive: true })
-    const line = `${new Date().toISOString()} stage=${stage}\n`
-    if (!reset) { appendFileSync(file, line); return }
-    let receiptPrefix = ''
-    try {
-      const first = readFileSync(file, 'utf8').split(/\r?\n/, 1)[0]
-      if (/^LANE_NONCE=/.test(first)) receiptPrefix = `${first}\n`
-    } catch { receiptPrefix = '' }
-    let initial = receiptPrefix
-    if (runId) initial += `LANE_RUN_ID=${runId}\n`
-    if (header.length) initial += `${header.join('\n')}\n`
-    writeFileSync(file, `${initial}${line}`)
+    return writeStage(file, stage, { reset, runId, header }, { mkdirSync, appendFileSync, readFileSync, writeFileSync, get Date() { return Date } })
   } catch { /* best effort diagnostic */ }
 }
 
@@ -1505,9 +1463,7 @@ function workerLogIsTerminal(log) {
 // The launcher's own identity when the provider cannot read it: on win32 the spawn-time estimate
 // is flagged approximate (sameIdentity allows a bounded skew); elsewhere the start time is unknown.
 export function fallbackLauncherIdentity() {
-  return process.platform === 'win32'
-    ? { argv: process.argv, startTime: PROCESS_STARTED_AT, startTimeApproximate: true, image: windowsImage(process.execPath) }
-    : { argv: process.argv, startTime: null }
+  return launcherFallback(PROCESS_STARTED_AT)
 }
 
 function currentLaneLaunchRefusal(opts, modules, paths, current, inspect) {

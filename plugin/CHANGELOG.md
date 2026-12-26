@@ -5,6 +5,79 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Fixed
+
+- `wt-rules-on-demand`: sub-agents that start together share one reading of the rule files instead of each reading all of them, and version-control folders inside a rules folder are no longer searched. An edited rule still reaches the next sub-agent, unless the edit keeps both the size and the time of the file: `touch` it then.
+- `wt-rules-on-demand`: a tool call no longer runs without its rules because it waited for another call. All such waits of one call now share one limit of 6 seconds, below the time the host gives a hook, and the call then goes on alone. A rule sent with a call that was interrupted no longer counts as served: the next matching call gets it.
+- The second-opinion command no longer refuses `--out and --request name the same file` for two
+  different files. It compared file ids as ordinary numbers, and a Windows file id is 64 bits, so two
+  ids could round to the same value. Ids are now compared in full, and an id of 0, which some Windows
+  file systems report, no longer counts as a match.
+- The model-fallback hook no longer rereads the whole session transcript at every agent stop. The
+  stored progress of a long session outgrew its size limit and was dropped each time, so a session
+  of several gigabytes cost minutes of processor time per stop and the hook was cut off before it
+  could warn. One call now reads for at most 12 seconds, saves how far it got, and the next one
+  continues from there; once caught up, a call reads only the new lines. A very long line is no
+  longer copied once per chunk. While a very large session is still being read for the first time,
+  agents that start or stop are not checked: nothing is shown, and each one adds a `time-limit`
+  line to the guard journal.
+- The model-fallback hook no longer loses its stored progress to one malformed transcript record.
+- The delegated-arc watch no longer wakes the main session for a silence that somebody closer will
+  handle. An agent declared not complete and asleep on its own background command, and a sub-agent
+  whose parent recently took part in a turn or is asleep in that way, go to the skip journal
+  (`own-command-running`, `parent-at-work`) and are judged again at every poll. Neither is kept back
+  for more than two hours; the line sent for a command without news of its end names the agent, the
+  command and its age. Without a proof the line is sent at once, and says which parent is not proven at
+  work when there is one. A service outage or a liveness record that cannot be read for a moment does
+  not lose a silence kept back. A watch that starts judges again its session's silences of the last
+  three hours of activity; the line of an agent that has not finished can appear once more after a
+  restart, and an older silence is not reported.
+  After a restart, an agent whose declaration is missing is still followed when its transcript shows a
+  command still open, and a silent transcript that becomes visible late is treated as part of the start.
+  The two hours limit how long a line is held back, not when it is delivered.
+- A `WAITING-ON-SPAWNER` line refused by the limit of 20 lines per poll, or by a service outage, is
+  sent at a later poll instead of being lost.
+- A silence line refused by the watch's own limit of 20 lines per poll is sent at a later poll
+  instead of being lost.
+- The process-listing guard always detects BSD environment output and rejects full-command
+  formats when another selector widens a one-PID query. Combined `-fp` queries for one literal
+  PID and default-format `ps -p $$` queries stay silent; bare process-word mentions are
+  accounted for separately from full-listing detections.
+- The process-listing guard checks parsed invocations rather than mentions in quoted arguments or
+  data heredocs, follows common wrappers and shell bodies, and distinguishes option values and
+  single-PID queries from full listings. Enforcement requires `WT_PGREP_GUARD_MODE=enforce`;
+  its default remains a warning. Ordinary commands no longer inflate the journal, and tokenizer
+  failures use a journaled warning fallback even for fail-closed SDK callers.
+- The lane launcher's `--dir` check no longer accepts a Git child that printed `true` but then
+  timed out, was killed or exited non-zero: only a clean exit with status 0 confirms a work tree,
+  and the failure prints the usual "not inside a git work tree" remedy.
+
+### Added
+
+- The session-start check, and every agents check or install run from a project, now say when a project copy of a pilot definition is started instead of the copy installed for the whole profile, with both files and both versions. Before, an old project copy could stay in use while the check reported nothing.
+- One copy of the pilot and orchestrator definitions can serve every project of a profile. What belongs to one project goes in `<project>/.claude/pilot-project.md`, which both agents read when it exists; a project without one needs nothing.
+- The effort of a pilot, of a hard pilot and of an orchestrator is now a setting used at spawn, with a default, like their models: `WT_PILOT_VARIANT` (medium), `WT_PILOT_HARD_VARIANT` (high) and `WT_ORCHESTRATOR_VARIANT` (medium). `wt-pilot-models` prints them after the three model lines, and the pilot-wave skill passes them. The orchestrator's default was high in the setting and medium in its definition; both now say medium.
+- Ship an existing-tools-first rule for planning and plan critics, an `## Existing tools`
+  plan section, and a critic truth check without adding a mechanical plan-shape refusal.
+
+- Lane suite-lock brokers support an optional external light admitter with a
+  versioned stdin/stdout protocol, bounded resource holds and per-broker journals;
+  missing configuration and non-admissions retain the existing queue path. A
+  failed journal append disables the light admitter for the rest of the process,
+  and a cancelled pending admission sends the admitter process TERM, then KILL.
+
+### Changed
+
+- The act-bound half of the ground-truth rule is now seven files, one per act (reading a gate,
+  merging, measuring a running process, delegating, editing, reading a hosted platform, shipping).
+  Where an on-demand engine serves the rules, an ordinary edit is no longer refused once to deliver
+  all nine subjects: it receives one short text beside its result. A merge, a publish and a release
+  are now refused once, so that their text is read before the act. No sentence was removed. After the
+  update, `adopt --install` refreshes the unedited copies and writes the six new files.
+- The act-bound half of `wt-sdlc` now arrives beside the first edit instead of refusing it. It still
+  refuses once before an agent spawn, a review skill, a review file or an external lane.
+- A pilot orchestrator wakes itself with its own bounded background wait on the reports it expects, instead of asking the main session to watch and ping it, and the pilot-wave skill no longer tells the main session to watch too: whoever started the work waits for it. Each round of a card has its own report name, so an old report cannot end a wait. Both definitions also carry the duties they need when no rule file is loaded, the message sent after a session restart, and an order to report a guard refusal instead of working around it.
+
 ## [0.206.0] - 2026-12-15
 
 ### Added

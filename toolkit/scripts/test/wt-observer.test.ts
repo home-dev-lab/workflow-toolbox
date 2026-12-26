@@ -1,63 +1,40 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { EventEmitter } from 'node:events'
-import { PassThrough } from 'node:stream'
-import { HOOK_SPAWN_TIMEOUT_MS } from '../../test-support/bounded-hook-spawn.mjs'
 
-import { buildObserverPrompt, observerLaneInputBytes, parseObserverLaneOutput, parseObserverLaneUsage } from '../../../plugin/bin/lib/observer-lane.mjs'
+import { buildObserverPrompt, parseObserverLaneOutput, parseObserverLaneUsage } from '../../../plugin/bin/lib/observer-lane.mjs'
 import { queueSnapshotFileName, resolveQueueSnapshotPath } from '../../../plugin/bin/lib/queue-snapshot-path.mjs'
 import { boundDeltaLines, readTranscriptDelta, summarizeTranscriptRecords } from '../../../plugin/bin/lib/transcript-delta.mjs'
 import { createConfiguredObserverPass, createObserverPass, observerCliPassInputs, observerTimingConfig } from '../../../plugin/bin/lib/host/observer-pass.mjs'
 
+// Recording adapters use the real filesystem exclusively within each owned fixture root.
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync), writeFileSync: vi.fn(actual.writeFileSync),
+    mkdirSync: vi.fn(actual.mkdirSync), readdirSync: vi.fn(actual.readdirSync), rmSync: vi.fn(actual.rmSync),
+    appendFileSync: vi.fn(actual.appendFileSync), statSync: vi.fn(actual.statSync),
+    renameSync: vi.fn(actual.renameSync), utimesSync: vi.fn(actual.utimesSync), existsSync: vi.fn(actual.existsSync) }
+})
+
 // Seal the in-process boundary in the test, independently of the implementation.
-// CLI integration children have their own shell-backed fake and do not inherit mocks.
+// Every pass must provide its own lane result.
 vi.mock('../../../plugin/bin/lib/observer-lane.mjs', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../plugin/bin/lib/observer-lane.mjs')>(),
   runObserverLane: () => { throw new Error('unexpected real observer lane in a unit test') },
 }))
 
-const observerScript = fileURLToPath(new URL('../../../plugin/bin/wt-observer.mjs', import.meta.url))
-const fakeOpencodeScript = fileURLToPath(new URL('../../packages/build/test/fixtures/fake-opencode.mjs', import.meta.url))
-const children: ChildProcessWithoutNullStreams[] = []
 const tempDirs: string[] = []
-const CONTAINMENT_CEILING_MS = HOOK_SPAWN_TIMEOUT_MS
 const OBSERVER_NOW = 1_800_000_000_000
 
-function waitForExit(child: ChildProcessWithoutNullStreams) {
-  if ((child.exitCode !== null || child.signalCode !== null) && child.stdout.closed && child.stderr.closed) return Promise.resolve(true)
-  return new Promise<boolean>((resolve, reject) => {
-    const signal = AbortSignal.timeout(CONTAINMENT_CEILING_MS)
-    const onTimeout = () => reject(new Error(`waiting for observer fixture child ${child.pid} to exit`))
-    signal.addEventListener('abort', onTimeout, { once: true })
-    child.once('close', () => { signal.removeEventListener('abort', onTimeout); resolve(true) })
-  })
-}
-
-afterEach(async () => {
-  const spawned = children.splice(0)
-  await Promise.all(spawned.map(async (child) => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-    await waitForExit(child)
-  }))
+afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
-}, CONTAINMENT_CEILING_MS + 5000)
+})
 
 function tempRoot(prefix: string) {
   const root = mkdtempSync(path.join(tmpdir(), prefix))
   tempDirs.push(root)
   return root
-}
-
-function writeFake(root: string, action: Record<string, unknown>) {
-  const bin = path.join(root, 'fake-opencode')
-  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeOpencodeScript)} opencode "$@"\n`, 'utf8')
-  writeFileSync(`${bin}.cmd`, `@echo off\r\n"${process.execPath}" "${fakeOpencodeScript}" opencode %*\r\n`, 'utf8')
-  chmodSync(bin, 0o755)
-  return { bin: process.platform === 'win32' ? `${bin}.cmd` : bin, action: `observer:${JSON.stringify(action)}` }
 }
 
 function writeTranscript(filePath: string, records: unknown[]) {
@@ -88,37 +65,6 @@ function setupSession(root: string, sessionId = 'sess-1') {
   writeFileSync(path.join(projectDir, 'plugin', 'rules', 'sample.md'), '# sample\nFollow the rule.', 'utf8')
   writeFileSync(lessonIndexPath, 'sample-lesson - Check repository inspection against the recorded lesson.\n', 'utf8')
   return { projectDir, configDir, spoolDir, stateDir, transcriptPath, subagentsDir, sessionRoot, sessionId, lessonIndexPath }
-}
-
-// The switched-off sandbox announces itself on stderr (never silent); these assertions are about everything else.
-const SANDBOX_OFF_NOTICE = 'workflow-toolbox: lane sandbox: none (disabled by WT_LANE_SANDBOX=off); running with the environment allow-list only\n'
-const withoutSandboxNotice = (stderr: string) => stderr.split(SANDBOX_OFF_NOTICE).join('')
-// Launcher mechanics are exercised with a fake opencode the lane sandbox cannot see (by design);
-// the sandbox itself is locked in lane-sandbox.test.ts.
-function spawnObserver(env: Record<string, string>, args: string[] = ['--once']) {
-  const child = spawn(process.execPath, [observerScript, ...args], {
-    env: {
-      ...process.env,
-      WT_EXTERNAL_MODEL_ENV_ALLOW: 'WT_FAKE_OPENCODE_ACTION',
-      WT_LANE_SANDBOX: 'off',
-      WT_OBSERVER_COST_LOG: path.join(path.dirname(env.WT_WAKE_SPOOL), 'lane-cost.jsonl'),
-      WT_OBSERVER_STATE_DIR: path.join(path.dirname(env.WT_WAKE_SPOOL), 'observer-state'),
-      ...env,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  children.push(child)
-  let stdout = ''
-  let stderr = ''
-  child.stdout.setEncoding('utf8')
-  child.stderr.setEncoding('utf8')
-  child.stdout.on('data', (chunk: string) => {
-    stdout += chunk
-  })
-  child.stderr.on('data', (chunk: string) => {
-    stderr += chunk
-  })
-  return { child, stdout: () => stdout, stderr: () => stderr }
 }
 
 function unitObserver(session: ReturnType<typeof setupSession>, outcome = { kind: 'clean' }, maxDeltaBytes = 12_000) {
@@ -280,30 +226,19 @@ function registerObserverIntervalCase() {
 
 }
 function registerObserverSharedIntervalCase() {
-  it('shares the lane interval across observer processes for the same session', async () => {
+  it('shares the durable lane interval across independent observers for the same session', async () => {
     const root = tempRoot('wt-observer-shared-rate-')
     const session = setupSession(root)
-    const calls = path.join(root, 'lane-calls')
-    const fake = writeFake(root, { calls })
+    const first = unitObserver(session)
+    const second = unitObserver(session)
     writeTranscript(session.transcriptPath, [
       { type: 'user', message: { content: [{ type: 'text', text: 'shared interval' }] } },
     ])
-    const env = {
-      CLAUDE_CODE_SESSION_ID: session.sessionId,
-      CLAUDE_CONFIG_DIR: session.configDir,
-      WT_QUEUE_GATE_DIR: session.stateDir,
-      WT_AUTONOMY_WATCH_MANDATE_DIR: session.stateDir,
-      WT_WAKE_SPOOL: session.spoolDir,
-      WT_OBSERVER_BIN: fake.bin,
-      WT_FAKE_OPENCODE_ACTION: fake.action,
-      WT_OBSERVER_LANE_INTERVAL_MINUTES: '30',
-    }
-
-    const first = spawnObserver({ ...env, WT_OBSERVER_COST_LOG: path.join(root, 'cost-a.jsonl') }, ['--project', session.projectDir, '--once'])
-    const second = spawnObserver({ ...env, WT_OBSERVER_COST_LOG: path.join(root, 'cost-b.jsonl') }, ['--project', session.projectDir, '--once'])
-    await Promise.all([waitForExit(first.child), waitForExit(second.child)])
-    expect([first.child.exitCode, second.child.exitCode]).toEqual([0, 0])
-    expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(['call'])
+    await Promise.all([first.pass(), second.pass()])
+    expect([first.calls.length, second.calls.length]).toEqual([1, 0])
+    expect(first.errors).toEqual([])
+    expect(second.errors).toEqual([])
+    expect(JSON.parse(readFileSync(first.config.laneState, 'utf8'))).toEqual({ lastCallAt: OBSERVER_NOW })
   })
 
 }
@@ -378,18 +313,13 @@ function registerObserverDegradedCase() {
       { type: 'user', message: { content: [{ type: 'text', text: 'please review this' }] } },
     ])
 
-    const run = spawnObserver({
-      CLAUDE_CODE_SESSION_ID: session.sessionId,
-      CLAUDE_CONFIG_DIR: session.configDir,
-      WT_QUEUE_GATE_DIR: session.stateDir,
-      WT_AUTONOMY_WATCH_MANDATE_DIR: session.stateDir,
-      WT_WAKE_SPOOL: session.spoolDir,
-      WT_OBSERVER_BIN: path.join(root, 'missing-opencode'),
-    }, ['--project', session.projectDir, '--once'])
-
-    await waitForExit(run.child)
-    expect(run.child.exitCode).toBe(0)
-    expect(run.stderr()).toContain('WT_OBSERVER DEGRADED: wt-observer: Refused: effective OpenCode skill discovery failed')
+    const observer = unitObserver(session)
+    const pass = createObserverPass(observer.config, { now: () => OBSERVER_NOW,
+      runLane: () => ({ outcome: { kind: 'error', reason: 'wt-observer: Refused: effective OpenCode skill discovery failed' } }),
+      writeError: (line: string) => observer.errors.push(line) })
+    await pass('once')
+    expect(observer.errors).toEqual(['WT_OBSERVER DEGRADED: wt-observer: Refused: effective OpenCode skill discovery failed'])
+    expect(readdirSync(session.spoolDir)).toEqual([])
   })
 
 }
@@ -411,32 +341,28 @@ function registerObserverMissingIndexCase() {
 
 }
 function registerObserverFindingCase() {
-  it('transports an attached task and round-trips JSON token events through the CLI', async () => {
+  it('records the exact task byte count and parsed JSON token events for a finding', async () => {
     const root = tempRoot('wt-observer-finding-')
     const session = setupSession(root)
-    const capture = path.join(root, 'task.md')
-    const fake = writeFake(root, { capture, finding: { status: 'finding', observation: 'recorded lesson matched', fiche: 'sample-lesson', evidence: 'assistant: [tool Bash]' } })
-
+    const observer = unitObserver(session, { kind: 'finding', observation: 'recorded lesson matched', fiche: 'sample-lesson', evidence: 'assistant: [tool Bash]' }, 30)
+    let task = ''
+    const stdout = '{"type":"step_finish","part":{"tokens":{"input":100,"output":20,"reasoning":5,"total":125,"cache":{"read":80,"write":10}}}}\n'
+    const pass = createObserverPass(observer.config, { now: () => OBSERVER_NOW, writeError: (line: string) => observer.errors.push(line),
+      runLane: (request: { prompt: string }) => {
+        task = request.prompt
+        return { outcome: parseObserverLaneOutput('{"status":"finding","observation":"recorded lesson matched","fiche":"sample-lesson","evidence":"assistant: [tool Bash]"}\n__WT_OBSERVER_EXIT__=0\n', ''), usage: parseObserverLaneUsage(stdout) }
+      } })
     writeFindingTranscript(session.transcriptPath)
-    const run = spawnObserver({
-      CLAUDE_CODE_SESSION_ID: session.sessionId, CLAUDE_CONFIG_DIR: session.configDir,
-      WT_QUEUE_GATE_DIR: session.stateDir, WT_AUTONOMY_WATCH_MANDATE_DIR: session.stateDir,
-      WT_WAKE_SPOOL: session.spoolDir, WT_OBSERVER_BIN: fake.bin,
-      WT_FAKE_OPENCODE_ACTION: fake.action, WT_OBSERVER_MAX_DELTA_BYTES: '30',
-    }, ['--project', session.projectDir, '--once'])
-
-    await waitForExit(run.child)
-    expect(run.child.exitCode).toBe(0)
-    const task = readFileSync(capture, 'utf8')
+    await pass('once')
     expect(task.length).toBeGreaterThan(0)
     assertCliFindingContent(session.spoolDir, task)
     const cost = JSON.parse(readFileSync(path.join(root, 'lane-cost.jsonl'), 'utf8').trim())
     expect(cost).toMatchObject({
-      inputBytes: observerLaneInputBytes(task),
+      inputBytes: Buffer.byteLength('Read the attached observer task and return its requested JSON verdict.', 'utf8') + Buffer.byteLength(task, 'utf8'),
       tokens: { input: 100, output: 20, reasoning: 5, total: 125, cacheRead: 80, cacheWrite: 10 },
       outcome: 'finding', trigger: 'once',
     })
-    expect(withoutSandboxNotice(run.stderr())).toBe('')
+    expect(observer.errors).toEqual([])
   })
 }
 
@@ -573,23 +499,7 @@ describe('wt-observer synthetic filesystem ages', () => {
   })
 })
 
-describe('observer child completion witness', () => {
-  it('waits for close rather than an exit code while child output is still draining', async () => {
-    const child = Object.assign(new EventEmitter(), { exitCode: 0, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough() })
-    let completed = false
-    const completion = waitForExit(child as unknown as ChildProcessWithoutNullStreams).then(() => { completed = true })
-    child.stdout.emit('data', 'an incidental output event')
-    await Promise.resolve()
-    expect(completed).toBe(false)
-    child.emit('close', 0, null)
-    await completion
-    expect(completed).toBe(true)
-    child.stdout.destroy()
-    child.stderr.destroy()
-  })
-})
-
-describe('wt-observer CLI', { timeout: CONTAINMENT_CEILING_MS + 5000 }, () => {
+describe('wt-observer configured passes', () => {
   registerObserverActiveCase()
   registerObserverIntervalCase()
   registerObserverSharedIntervalCase()
@@ -597,4 +507,27 @@ describe('wt-observer CLI', { timeout: CONTAINMENT_CEILING_MS + 5000 }, () => {
   registerObserverDegradedCase()
   registerObserverMissingIndexCase()
   registerObserverFindingCase()
+})
+
+describe('wt-observer explicit configuration fallbacks', () => {
+  it.each([undefined, ''])('uses || numeric fallbacks for omitted or empty strings: %s', value => {
+    const env = { WT_OBSERVER_MAX_DELTA_BYTES: value, WT_OBSERVER_TIMEOUT_SECONDS: value,
+      WT_AUTONOMY_WATCH_MANDATE_FRESHNESS_MINUTES: value }
+    expect(observerCliPassInputs({ pollSeconds: 60 }, env, { sessionId: 'fixture' })).toEqual({
+      config: { sessionId: 'fixture', maxDeltaBytes: 12_000, timeoutSeconds: 45, mandateFreshnessMinutes: 480 },
+      timing: { env, pollSeconds: 60 },
+    })
+  })
+
+  it('counts UTF-8 bytes rather than UTF-16 characters in a finding cost record', async () => {
+    const session = setupSession(tempRoot('wt-observer-bytes-'))
+    const observer = unitObserver(session)
+    writeTranscript(session.transcriptPath, [{ type: 'user', message: { content: [{ text: 'é🙂' }] } }])
+    await observer.pass()
+    const task = observer.calls[0].prompt
+    const cost = JSON.parse(readFileSync(observer.config.costLog, 'utf8'))
+    expect(cost.inputBytes).toBe(Buffer.byteLength('Read the attached observer task and return its requested JSON verdict.') + Buffer.byteLength(task))
+    expect(cost).toMatchObject({ timestamp: '2027-01-15T08:00:00.000Z', tokens: null, outcome: 'clean', trigger: 'poll' })
+    expect(task).toContain('user: é🙂')
+  })
 })

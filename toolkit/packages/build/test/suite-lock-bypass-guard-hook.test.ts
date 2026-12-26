@@ -1,13 +1,43 @@
-// suite-lock-bypass-guard-hook.test.ts — the warn-only guard that tells an Agent-tool sub-agent
-// it is bypassing the machine suite lock. Every case spawns the real hook with a real-shaped
-// PreToolUse payload and a pinned child environment, then reads BOTH what the hook printed and
-// what it journaled.
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+// Run the hook entry in-process with an isolated environment, clock and private real filesystem.
+import fs from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { withoutRealDeps } from './helpers/no-real-deps.js'
+
+const process = { execPath: '/runtime/node', env: { PATH: '' } }
+
+class HookDate extends Date {
+  constructor(value: string | number = 1_797_120_000_000) { super(value) }
+  static now() { return 1_797_120_000_000 }
+}
+
+// A POSIX temp root passed to win32.relative otherwise asks the real process for its drive.
+const paths = { ...path, win32: { ...path.win32, relative: (from: string, to: string) =>
+  path.win32.relative(/^[\\/]/.test(from) ? `Z:${from}` : from, /^[\\/]/.test(to) ? `Z:${to}` : to) } }
+
+function spawnSync(binary: string, argv: string[], options: { input: string; encoding: string; env: Record<string, string> }) {
+  expect(binary).toBe('/runtime/node')
+  expect(argv).toEqual([HOOK])
+  expect(options.encoding).toBe('utf8')
+  expect(options.env.HOME).toBe(join(scratch, 'home'))
+  let stdout = '', stderr = ''
+  const env: Record<string, string> = { CLAUDE_CONFIG_DIR: join(scratch, 'config'), WT_GUARD_JOURNAL_TEST_ORIGIN: '1', ...options.env }
+  const runtime = { env, argv: [binary, ...argv], pid: 42, platform: 'linux', exitCode: 0,
+    cwd: () => scratch, stdout: { write: (text: string) => { stdout += text } },
+    stderr: { write: (text: string) => { stderr += text } } }
+  const adapter = { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, encoding: unknown) =>
+    file === 0 ? options.input : Reflect.apply(fs.readFileSync, fs, [file, encoding]),
+  writeSync: (fd: number, text: string) => { if (fd === 2) stderr += text; else stdout += text; return Buffer.byteLength(text) } }
+  withoutRealDeps(() => moduleSandbox({ 'node:fs': adapter, 'node:path': paths,
+    'node:os': { homedir: () => env.HOME, tmpdir: () => '/tmp' },
+    'node:child_process': {} }, { process: runtime, Date: HookDate }).load(HOOK))
+  return { status: runtime.exitCode, stdout, stderr }
+}
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-suite-lock-bypass-guard-hook.mjs')
@@ -17,8 +47,9 @@ const BYPASS_TEXT = 'Never bypass the machine suite lock'
 const ISOLATED_TEXT = 'An isolated lock dir is legitimate only for a bounded mutation or red-proof run'
 const GUARD_TAG = '[workflow-toolbox suite-lock bypass guard]'
 
-let scratch: string
-let journalDir: string
+// Each case replaces both in beforeEach with its own mkdtemp directory; the initial values are only the tmpdir they live in.
+let scratch = tmpdir()
+let journalDir = join(scratch, 'journal')
 
 beforeEach(() => {
   scratch = mkdtempSync(join(tmpdir(), 'wt-suite-lock-bypass-guard-'))

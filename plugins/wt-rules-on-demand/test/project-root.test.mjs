@@ -1,6 +1,13 @@
-import { test } from 'node:test';
+import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { register, resetForSelftest } from '../hooks/hooks.js';
+// The engine reads the clock at import and on every call: a frozen synthetic instant replaces the real one.
+const FROZEN_NOW = 1800000000000;
+mock.timers.enable({ apis: ['Date'], now: FROZEN_NOW });
+const { register, resetForSelftest } = await import('../hooks/hooks.js');
+const { nextTurn } = await import('./compaction-clock.mjs');
+mock.timers.reset();
+beforeEach(() => mock.timers.enable({ apis: ['Date'], now: FROZEN_NOW }));
+afterEach(() => mock.timers.reset());
 
 const ruleText = (body = 'Follow this rule.') => `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Agent$'\n      unconditional: 'true'\n      before-first-act: 'true'\n  compliance:\n    kind: 'none'\n    reason: 'no mechanical check'\n---\n${body}\n`;
 
@@ -8,7 +15,19 @@ const servedNames = (result) => [...String(result?.deny ?? '').matchAll(/<rule n
 // Measured at the eight-level root of the cost test below; a change that adds host calls must raise these knowingly.
 // One extra inflight list per hooks module load; each recorded call adds three slot writes.
 const COST = { list: 7, stat: 17, read: 4, write: 3 };
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+// One event-loop turn: every promise chain the fake host started has settled (the host never waits on real IO).
+const tick = nextTurn;
+// `at(n)` settles once the n-th engine load has entered its config read: a signal from the gate, never a poll.
+function loadLatch() {
+  const waiters = [];
+  let seen = 0;
+  const at = (n) => (seen >= n ? Promise.resolve() : new Promise((resolve) => waiters.push({ n, resolve })));
+  const note = (n) => {
+    seen = Math.max(seen, n);
+    for (const waiter of waiters.filter((entry) => entry.n <= seen)) { waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(); }
+  };
+  return { at, note };
+}
 // A linked worktree `wt` of the main checkout `main`, as git writes it: a `.git` file naming a gitdir whose
 // `commondir` leads back to the main `.git` directory.
 const linked = (main, wt, name = 'wt') => ({
@@ -304,12 +323,13 @@ test('F6: a root change that gives a name another identity makes that name serva
 test('F7: a load that finishes after a newer load for another root never publishes into the context', async () => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  const h = host({ root: '/sample-a', gate: async (load) => { if (load === 1) await held; }, files: {
+  const loads = loadLatch();
+  const h = host({ root: '/sample-a', gate: async (load) => { loads.note(load); if (load === 1) await held; }, files: {
     '/sample-a/.claude/rules-on-demand/a.md': ruleText('A.'),
     '/sample-b/.claude/rules-on-demand/b.md': ruleText('B.'),
   } });
   const first = h.call({ cwd: '/sample-a' });
-  while (h.calls.loads < 1) await tick();
+  await loads.at(1);
   h.setRoot('/sample-b');
   assert.deepEqual(servedNames(await h.call({ cwd: '/sample-b' })), ['b.md']);
   release();
@@ -318,7 +338,9 @@ test('F7: a load that finishes after a newer load for another root never publish
   assert.equal(h.calls.loads, 2, 'the late /sample-a load overwrote the /sample-b rules and forced a reload');
 });
 
-test('T11: after compaction, a main context whose cwd drifted into a nested worktree is served from the session root', async () => {
+test('T11: after compaction, a main context whose cwd drifted into a nested worktree is served from the session root', async (t) => {
+  // Compaction reads the monotonic clock: a frozen synthetic reading, never the real one.
+  t.mock.method(performance, 'now', () => 5_000);
   const wt = '/sample-project/.claude/worktrees/wt';
   const h = host({ root: '/sample-project', files: { ...linked('/sample-project', wt), '/sample-project/.claude/rules-on-demand/proj.md': ruleText('Project rule.') } });
   assert.deepEqual(servedNames(await h.call({ cwd: '/sample-project' })), ['proj.md']);
@@ -352,14 +374,15 @@ test('G2: a root change that keeps a rule identity does not serve it again', asy
 test('G3: a cache hit for the published root retires a load still in flight for another root', async () => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  const h = host({ root: '/sample-a', gate: async (load) => { if (load === 2) await held; }, files: {
+  const loads = loadLatch();
+  const h = host({ root: '/sample-a', gate: async (load) => { loads.note(load); if (load === 2) await held; }, files: {
     '/sample-a/.claude/rules-on-demand/a.md': ruleText('A.'),
     '/sample-b/.claude/rules-on-demand/b.md': ruleText('B.'),
   } });
   await h.call({ cwd: '/sample-a' });
   h.setRoot('/sample-b');
   const second = h.call({ cwd: '/sample-b' });
-  while (h.calls.loads < 2) await tick();
+  await loads.at(2);
   h.setRoot('/sample-a');
   await h.call({ cwd: '/sample-a' });
   release();
@@ -383,15 +406,16 @@ test('G4: in fallback, spellings of one absolute cwd share one load', async () =
 test('G1b: a claim made from an overtaken load does not block the same name in the newest set', async () => {
   const gates = [];
   const opened = [new Promise((resolve) => { gates[0] = resolve; }), new Promise((resolve) => { gates[1] = resolve; })];
-  const h = host({ root: '/sample-a', gate: async (load) => { if (load <= 2) await opened[load - 1]; }, files: {
+  const loads = loadLatch();
+  const h = host({ root: '/sample-a', gate: async (load) => { loads.note(load); if (load <= 2) await opened[load - 1]; }, files: {
     '/sample-a/.claude/rules-on-demand/shared.md': ruleText('A body.'),
     '/sample-b/.claude/rules-on-demand/shared.md': ruleText('B body.'),
   } });
   const first = h.call({ cwd: '/sample-a' });
-  while (h.calls.loads < 1) await tick();
+  await loads.at(1);
   h.setRoot('/sample-b');
   const second = h.call({ cwd: '/sample-b' });
-  while (h.calls.loads < 2) await tick();
+  await loads.at(2);
   gates[0]();
   assert.match((await first).deny ?? '', /A body\./);
   gates[1]();

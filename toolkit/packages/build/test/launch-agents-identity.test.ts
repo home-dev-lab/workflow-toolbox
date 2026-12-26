@@ -43,7 +43,9 @@ const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 // moved out of plugin/agents/ because Claude Code silently ignores a plugin-installed
 // agent's `observer:` field — pilots only get their watchdog when adopted as a project
 // copy under a bare name via adopt). The shim mirrors the UNION of both, byte-for-byte.
-const CANONICAL_DIRS = [join(REPO_ROOT, 'plugin/agents'), join(REPO_ROOT, 'plugin/agent-templates')]
+const AGENTS_DIR = join(REPO_ROOT, 'plugin/agents')
+const TEMPLATES_DIR = join(REPO_ROOT, 'plugin/agent-templates')
+const CANONICAL_DIRS = [AGENTS_DIR, TEMPLATES_DIR]
 const SHIM_DIR = join(REPO_ROOT, 'plugin/launch-agents/agents')
 const SHIM_MANIFEST = join(REPO_ROOT, 'plugin/launch-agents/.claude-plugin/plugin.json')
 
@@ -56,7 +58,9 @@ function resolveCanonicalDir(filename: string): string {
       `${filename}: expected exactly one canonical source among ${CANONICAL_DIRS.join(', ')}, found ${hits.length}`,
     )
   }
-  return hits[0]!
+  // Named constants rather than the array element, so the returned dir is visibly one of the committed ones.
+  if (hits[0] === AGENTS_DIR) return AGENTS_DIR
+  return TEMPLATES_DIR
 }
 
 describe('plugin/launch-agents — agents-only shim plugin for delegated launches', () => {

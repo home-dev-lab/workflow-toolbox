@@ -1,15 +1,16 @@
-import { readFileSync as readSource } from 'node:fs'
+import * as files from 'node:fs'
+import { tmpdir } from 'node:os'
 import path, { join, posix, resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { expect } from 'vitest'
-import * as files from '../../../../test-support/memory-hook-files.js'
-import { fixtureKey, fixtureRoot } from './fixture-path.js'
+import { fixtureKey } from './fixture-path.js'
 // @ts-expect-error runtime test-support module
 import { sourceFunctions } from '../../../../test-support/source-functions.mjs'
 // @ts-expect-error runtime module
 import { createBoardClient } from '../../../../../plugin/bin/lib/board-http-client.mjs'
 
 const plugin = new URL('../../../../../plugin/bin/', import.meta.url)
+const readSource = files.readFileSync
 const commandSource = readSource(new URL('wt-worktree-remove.mjs', plugin), 'utf8')
 const reportSource = new URL('lib/lifecycle-report-edge.mjs', plugin)
 const pointerSource = new URL('lib/host/board-pointer.mjs', plugin)
@@ -17,28 +18,45 @@ const usage = 'Usage: node wt-worktree-remove.mjs --dir <absolute-worktree-path>
 const names = ['readWorktreeRetentionMarker', 'sameWorktree', 'assertMarkerTargetsWorktree',
   'assertMarkerUnchanged', 'assertCardOnBoard', 'removeLifecycleWorktree']
 const report = sourceFunctions(reportSource, names, {
-  fs: files.memoryFiles, path, Error,
+  fs: files, path, Error,
   hostPlatform: 'linux', WORKTREE_RETENTION_FILE: '.lane/worktree-retention.json',
   BOARD_REMEDY: 'restore access to the board (the planka_mcp_url plugin option) and rerun',
 })
+let fixtureRoot: string | undefined
+const denied = new Set<string>()
 const pointers = sourceFunctions(pointerSource, ['resolveBoardPointer', 'canonicalPath'], {
-  ...files.memoryFiles, join, dirname: (value: string) => resolve(value, '..'),
-  statSync: (file: string) => {
-    if (files.statSync(resolve(file, '..')).mode === 0) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
-    return files.statSync(file)
-  },
+  ...files, join, dirname: (dir: string) => dir === fixtureRoot ? dir : path.dirname(dir), statSync: pointerStat,
 })
+
+function pointerStat(file: string) {
+  if (denied.has(path.dirname(file))) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+  return files.statSync(file)
+}
 
 export const removeLifecycleWorktree = report.removeLifecycleWorktree
 export const resolveBoardPointer = pointers.resolveBoardPointer
-export const tmpdir = () => fixtureRoot
-export const { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } = files
-export function symlinkSync(target: string, file: string, type: string) {
-  expect(type).toBe('junction'); files.symlinkSync(target, file)
+export { tmpdir }
+export const { existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } = files
+export function mkdtempSync(prefix: string) {
+  // Production canonicalises the tree; macOS spells its temp directory through a link (/var -> /private/var).
+  fixtureRoot = files.realpathSync.native(files.mkdtempSync(prefix))
+  return fixtureRoot
 }
-export function resetFixture() { files.prepareFiles() }
+export function chmodSync(file: string, mode: number) {
+  files.chmodSync(file, mode)
+  if (mode === 0) denied.add(file)
+  else denied.delete(file)
+}
+export function symlinkSync(target: string, file: string, type: string) {
+  expect(type).toBe('junction'); files.symlinkSync(target, file, 'junction')
+}
+export function resetFixture() {
+  if (fixtureRoot) files.rmSync(fixtureRoot, { recursive: true, force: true })
+  fixtureRoot = undefined
+  denied.clear()
+}
 export const isOrchestratorSource = (file: string) => /[\\/]wt-run-orchestrator\.mjs$/.test(file)
-export function readFileSync(file: string, encoding: string) {
+export function readFileSync(file: string, encoding: BufferEncoding) {
   return isOrchestratorSource(file) ? readSource(file, 'utf8') : files.readFileSync(file, encoding)
 }
 
@@ -90,7 +108,8 @@ export function removalGit(project: string) {
     expect(args).toHaveLength(6)
     sameFixturePath(options.cwd, project)
     expect(options.stdio).toBe('inherit')
-    files.rmSync(fixtureKey(root), { recursive: true, force: true })
+    // A host spelling keeps its drive; only a foreign spelling needs the one-volume key.
+    files.rmSync(path.isAbsolute(root) ? root : fixtureKey(root), { recursive: true, force: true })
     return ''
   }
 }

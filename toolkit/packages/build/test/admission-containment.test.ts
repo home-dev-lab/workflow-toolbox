@@ -44,6 +44,20 @@ it('waits for owner exit rather than inherited stdout closure', async () => {
   f.exit(); expect(await pending).toBeNull()
   await vi.advanceTimersByTimeAsync(5000); expect(f.kill).not.toHaveBeenCalled()
 })
+it('allows a closing owner to exit without a late shutdown-error signal', async () => {
+  const f = admissionOwner()
+  f.shutdown.end = (() => {
+    queueMicrotask(() => f.shutdown.emit('error', new Error('peer already closing')))
+    return f.shutdown
+  }) as typeof f.shutdown.end
+  const pending = finishAdmissionContainer(f.child, f.exited)
+  try {
+    await vi.advanceTimersByTimeAsync(200)
+    expect(f.kill, 'a late pipe error must not signal an owner already completing cleanup').not.toHaveBeenCalled()
+    f.exit()
+    expect(await pending, 'a closing owner must not produce a cleanup failure').toBeFalsy()
+  } finally { f.exit(); await pending }
+})
 it.each(['exits', 'hangs', 'denied'])('bounds TERM and KILL escalation exactly (%s)', async mode => {
   const f = admissionOwner()
   f.kill.mockImplementation(signal => {

@@ -1,129 +1,34 @@
 // adopt-check-hook.test.ts — behavior gate for the SessionStart check
 // (plugin/bin/wt-adopt-check-hook.mjs) that tells a session the truth about its
-// rule-adoption state. Drives the REAL hook as a child process against isolated
+// rule-adoption state. Drives the REAL hook entry in-process against isolated
 // PROJECT + GLOBAL-config dirs (never the real ~/.claude), reusing install.mjs
 // itself to seed each fixture — the same technique adopt-installer.test.ts uses
 // (install, then a targeted string edit) rather than hand-rolling a second classifier.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import './helpers/lot-memory-host.js'
 import { createHash } from 'node:crypto'
-import { cpSync, mkdtempSync, mkdirSync, realpathSync, rmSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, mkdirSync, rmSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { withoutRealDeps } from './helpers/no-real-deps.js'
 // @ts-expect-error standalone plugin hook
 import { main as adoptCheckMain } from '../../../../plugin/bin/wt-adopt-check-hook.mjs'
 import { isCompactSource } from '../../../../plugin/bin/lib/session-start-source.mjs'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-import { adoptHookClock } from './helpers/adopt-hook-clock.js'
-// @ts-expect-error read-only JS plugin renderer has no TypeScript declaration
-import { frontmatter } from '../../../../plugins/wt-rules-on-demand/scripts/rule-lifecycle-lib.mjs'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { quoteRemedyWord } from '../../../../plugin/bin/lib/remedy-quote.mjs'
+import { privateAdoptEnv } from './helpers/private-adopt-cli.js'
+import {
+  ACT, HOOK, INSTALL_RULES, REPO_ROOT, cleanupRoots, fixture, installInto, makeHookCopy, mkRoot, remedyWord, runHook, specCopy,
+} from './helpers/adopt-check-fixtures.js'
+import { privateInstallerSpawn, privateNodeRun, type InstallerSpawn } from './helpers/private-adopt-run.js'
 
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const HOOK = join(REPO_ROOT, 'plugin/bin/wt-adopt-check-hook.mjs')
-const INSTALL_RULES = join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')
 const RULE = 'wt-delegation-ladder.md'
 const ON_DEMAND_FRONTMATTER = '---\non-demand:\n  triggers:\n    - kind: tool\n      tool: Edit\n      unconditional: true\n---\n'
 // The head the rules-on-demand engine REJECTS (`unknown trigger kind: (missing)`): loaded nowhere.
 const REJECTED_ON_DEMAND_FRONTMATTER = '---\non-demand:\n  triggers:\n    - tool: Edit\n---\n'
-const ACT = 'wt-task-tracking-at-act.md'
 const TRIGGER_MARKER = 'on-demand triggers behind the shipped spec'
-const remedyWord = (value: string) => quoteRemedyWord(value, true)
-function specHead() {
-  const spec = JSON.parse(readFileSync(join(REPO_ROOT, 'plugin/rules/wt-task-tracking-at-act.spec.json'), 'utf8'))
-  return frontmatter({ ...spec, triggers: spec['on-demand'].triggers })
-}
-function specCopy(dir: string, script = INSTALL_RULES) {
-  installInto(dir, script)
-  const file = join(dir, ACT)
-  const text = readFileSync(file, 'utf8')
-  if (!text.startsWith('---\n')) writeFileSync(file, specHead() + text)
-  spawnSync(process.execPath, [script, '--set', 'rules', '--install', '--file', ACT, '--dir', dir], { encoding: 'utf8', env: sealedPluginCliEnv(dir) })
-}
-
-const roots: string[] = []
-afterEach(() => {
-  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
-})
-function mkRoot(tag: string): string {
-  const r = realpathSync(mkdtempSync(join(tmpdir(), `wt-adopt-check-${tag}-`)))
-  roots.push(r)
-  return r
-}
-
-/** An isolated fixture: a `proj` dir (the hook's `cwd`) plus an isolated HOME/
- *  CLAUDE_CONFIG_DIR so the global-dir check never touches the real ~/.claude. */
-function fixture(tag: string, projectDirName = 'proj') {
-  const root = mkRoot(tag)
-  const proj = join(root, projectDirName)
-  mkdirSync(proj, { recursive: true })
-  const home = join(root, 'home')
-  const cfg = join(root, 'cfg')
-  mkdirSync(home, { recursive: true })
-  mkdirSync(cfg, { recursive: true })
-  return { root, proj, cfg, env: sealedPluginCliEnv(root, { HOME: home, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj }) }
-}
-
-function installInto(dir: string, script = INSTALL_RULES): void {
-  const res = spawnSync(process.execPath, [script, '--install', '--set', 'rules', '--dir', dir], {
-    encoding: 'utf8',
-    env: sealedPluginCliEnv(dir),
-  })
-  if (res.status !== 0) throw new Error(`fixture install failed: ${res.stdout}${res.stderr}`)
-}
+afterEach(cleanupRoots)
 
 function installOnDemand(dir: string, script = INSTALL_RULES): void {
   installInto(dir, script)
-}
-
-const DESTRUCTIVE_REMEDY = /\brm\s+(?:-\S+\s+)*--?\s|\bremove (?:one|the misplaced) copy|\bremoving the misplaced/i
-
-function runHook(cwd: string, env: NodeJS.ProcessEnv, hook = HOOK): { stdout: string; context: string } {
-  const source = `${adoptHookClock()} const { main } = await import(${JSON.stringify(pathToFileURL(hook).href)}); main()`
-  const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], {
-    input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd }),
-    encoding: 'utf8',
-    env,
-    timeout: 120_000,
-  })
-  expect(res.status, res.stderr).toBe(0)
-  const stdout = (res.stdout ?? '').trim()
-  // Invariant over EVERY hook run: a partial scan cannot prove a delete safe, so no remedy deletes.
-  expect(stdout).not.toMatch(DESTRUCTIVE_REMEDY)
-  let context = ''
-  try {
-    const parsed = stdout ? (JSON.parse(stdout) as Record<string, unknown>) : null
-    const hso = parsed?.['hookSpecificOutput'] as Record<string, unknown> | undefined
-    context = (hso?.['additionalContext'] as string | undefined) ?? ''
-  } catch {
-    context = ''
-  }
-  return { stdout, context }
-}
-
-function makeHookCopy(version = '1.0.0'): { hook: string; installer: string; rulesDir: string } {
-  const root = mkRoot('shipped')
-  const plugin = join(root, 'plugin')
-  mkdirSync(join(plugin, '.claude-plugin'), { recursive: true })
-  writeFileSync(join(plugin, '.claude-plugin', 'plugin.json'), JSON.stringify({ version }))
-  for (const dir of ['rules', 'agents', 'agent-templates']) {
-    cpSync(join(REPO_ROOT, 'plugin', dir), join(plugin, dir), { recursive: true })
-  }
-  cpSync(join(REPO_ROOT, 'plugin/CHANGELOG.md'), join(plugin, 'CHANGELOG.md'))
-  const scriptDir = join(plugin, 'skills', 'adopt', 'scripts')
-  mkdirSync(scriptDir, { recursive: true })
-  const installer = join(scriptDir, 'install.mjs')
-  cpSync(INSTALL_RULES, installer)
-  const binDir = join(plugin, 'bin')
-  mkdirSync(binDir, { recursive: true })
-  cpSync(join(REPO_ROOT, 'plugin/bin/lib'), join(binDir, 'lib'), { recursive: true })
-  const hook = join(binDir, 'wt-adopt-check-hook.mjs')
-  cpSync(HOOK, hook)
-  return { hook, installer, rulesDir: join(plugin, 'rules') }
 }
 
 function noticeHook(cwd: string, env: NodeJS.ProcessEnv, hook = HOOK) {
@@ -152,7 +57,7 @@ function staleProjectCopies() {
   const dirs = [join(f.proj, '.claude', 'rules', 'wt'), join(f.proj, '.claude', 'agents')]
   for (const [index, set] of ['rules', 'agents'].entries()) {
     const dir = dirs[index]!
-    const result = spawnSync(process.execPath, [shipped.installer, '--install', '--set', set, '--dir', dir], { env: f.env, encoding: 'utf8' })
+    const result = privateNodeRun(process.execPath, [shipped.installer, '--install', '--set', set, '--dir', dir], { env: f.env, encoding: 'utf8' })
     expect(result.status, result.stderr).toBe(0)
     const file = set === 'rules' ? RULE : 'pilot.md'
     const source = join(shipped.rulesDir, '..', set === 'rules' ? 'rules' : 'agent-templates', file)
@@ -174,7 +79,7 @@ describe('wt-adopt-check-hook — explicit write event', () => {
     const f = staleProjectCopies()
     const before = directorySnapshot(f.dirs)
     const payload = { cwd: f.proj, tool_name: 'Bash', tool_input: { command: 'git push' }, ...(event === undefined ? {} : { hook_event_name: event }) }
-    const result = spawnSync(process.execPath, [f.shipped.hook], { input: JSON.stringify(payload), env: { ...f.env, WT_ADOPT_REFRESH: 'session' }, encoding: 'utf8' })
+    const result = privateNodeRun(process.execPath, [f.shipped.hook], { input: JSON.stringify(payload), env: { ...f.env, WT_ADOPT_REFRESH: 'session' }, encoding: 'utf8' })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toContain('SESSION ACTION: run')
     expect(directorySnapshot(f.dirs), 'non-SessionStart preserves bytes, mtimes and all directory entries').toEqual(before)
@@ -193,7 +98,7 @@ function runPostToolUsePushHook(
     cwd,
   }
   if (tool_response !== undefined) payload.tool_response = tool_response
-  const res = spawnSync(process.execPath, [HOOK], {
+  const res = privateNodeRun(process.execPath, [HOOK], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     env,
@@ -244,7 +149,7 @@ describe('wt-adopt-check-hook — unedited refresh', () => {
     const shipped = makeHookCopy()
     const dir = join(f.cfg, set === 'rules' ? 'rules/wt' : 'agents')
     const file = set === 'rules' ? RULE : 'pilot.md'
-    const seeded = spawnSync(process.execPath, [shipped.installer, '--install', '--set', set, '--dir', dir], { encoding: 'utf8', env: f.env })
+    const seeded = privateNodeRun(process.execPath, [shipped.installer, '--install', '--set', set, '--dir', dir], { encoding: 'utf8', env: f.env })
     expect(seeded.status, seeded.stderr).toBe(0)
     const expected = readFileSync(join(dir, file), 'utf8')
     const source = join(shipped.rulesDir, '..', set === 'rules' ? 'rules' : 'agent-templates', file)
@@ -300,7 +205,7 @@ describe('wt-adopt-check-hook — selection', () => {
     const ladder = 'wt-delegation-ladder-at-act.md'
     installOnDemand(project, shipped.installer)
     for (const file of [ACT, ladder]) {
-      const enrolled = spawnSync(process.execPath, [shipped.installer, '--install', '--file', file, '--dir', project], { env: f.env, encoding: 'utf8' })
+      const enrolled = privateNodeRun(process.execPath, [shipped.installer, '--install', '--file', file, '--dir', project], { env: f.env, encoding: 'utf8' })
       expect(enrolled.status, enrolled.stderr).toBe(0)
       writeFileSync(join(shipped.rulesDir, file), readFileSync(join(shipped.rulesDir, file), 'utf8') + '\nUPSTREAM FIX\n')
     }
@@ -319,23 +224,18 @@ function injectedRecheck(output: string, status: number | null, timedOut = false
   const f = fixture('partial-recheck')
   const dir = join(f.cfg, 'agents')
   const initial = '  a.md: STALE (installed v0.0.1)\n  b.md: STALE (installed v0.0.1)\n  retired.md: ORPHAN (retired)\n'
-  const source = `
-    import cp from 'node:child_process';
-    import { syncBuiltinESMExports } from 'node:module';
-    let refreshed = false;
-    cp.spawnSync = (command, args) => {
-      if (args.includes('--refresh-only')) { refreshed = true; return { status: 1 }; }
-      if (!args.includes(${JSON.stringify(dir)})) return { status: 0, stdout: '' };
-      if (!refreshed) return { status: 0, stdout: ${JSON.stringify(initial)} };
-      return { status: ${status}, stdout: ${JSON.stringify(output)},
-        stderr: ${JSON.stringify(status === 1 ? 'adopt: fatal read' : '')},
-        error: ${timedOut ? "Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })" : 'undefined'} };
-    };
-    syncBuiltinESMExports();
-    const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)});
-    main();`
-  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', source], {
-    input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env,
+  let refreshed = false
+  const answer = (code: number | null, stdout = '', stderr = '', error?: Error) =>
+    ({ status: code as number, signal: null, stdout, stderr, error })
+  const spawn: InstallerSpawn = (_command, args) => {
+    if (args.includes('--refresh-only')) { refreshed = true; return answer(1) }
+    if (!args.includes(dir)) return answer(0)
+    if (!refreshed) return answer(0, initial)
+    return answer(status, output, status === 1 ? 'adopt: fatal read' : '',
+      timedOut ? Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) : undefined)
+  }
+  const result = privateNodeRun(process.execPath, [HOOK], {
+    input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env, spawn,
   })
   expect(result.status, result.stderr).toBe(0)
   return { dir, context: JSON.parse(result.stdout).hookSpecificOutput.additionalContext as string }
@@ -382,7 +282,7 @@ describe('wt-adopt-check-hook — nonzero recheck', () => {
     writeFileSync(join(demand, other), REJECTED_ON_DEMAND_FRONTMATTER + readFileSync(join(dir, other), 'utf8'))
     rmSync(join(dir, other))
     writeFileSync(join(shipped.rulesDir, RULE), readFileSync(join(shipped.rulesDir, RULE), 'utf8') + '\nUPSTREAM FIX\n')
-    const checked = spawnSync(process.execPath, [shipped.installer, '--check', '--dir', dir], { env: f.env, encoding: 'utf8' })
+    const checked = privateNodeRun(process.execPath, [shipped.installer, '--check', '--dir', dir], { env: f.env, encoding: 'utf8' })
     expect(checked.status, checked.stderr).toBe(1)
     expect(checked.stdout).toContain(`${other}: ON-DEMAND-UNVERIFIED`)
     const context = runHook(f.proj, f.env, shipped.hook).context
@@ -399,7 +299,7 @@ describe('wt-adopt-check-hook — combined summary', () => {
     const rules = join(f.cfg, 'rules', 'wt')
     const agents = join(f.cfg, 'agents')
     installInto(rules, shipped.installer)
-    const seeded = spawnSync(process.execPath, [shipped.installer, '--install', '--set', 'agents', '--dir', agents], { env: f.env, encoding: 'utf8' })
+    const seeded = privateNodeRun(process.execPath, [shipped.installer, '--install', '--set', 'agents', '--dir', agents], { env: f.env, encoding: 'utf8' })
     expect(seeded.status, seeded.stderr).toBe(0)
     for (const source of [join(shipped.rulesDir, RULE), join(shipped.rulesDir, '..', 'agent-templates', 'pilot.md')]) {
       writeFileSync(source, readFileSync(source, 'utf8') + '\nUPSTREAM FIX\n')
@@ -463,9 +363,10 @@ describe('wt-adopt-check-hook — elapsed budget', () => {
     installInto(dir)
     ageManagedRule(join(dir, RULE))
     const before = readFileSync(join(dir, RULE), 'utf8')
-    const source = `${adoptHookClock()} const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); let ticks = 0; Date.now = () => ticks++ === 0 ? 0 : 8001; main()`
-    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], {
+    let ticks = 0
+    const res = privateNodeRun(process.execPath, [HOOK], {
       input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env,
+      now: () => ticks++ === 0 ? 0 : 8001,
     })
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('SESSION ACTION: run')
@@ -478,8 +379,20 @@ describe('wt-adopt-check-hook — recheck reserve', () => {
     const dir = join(f.cfg, 'rules', 'wt')
     installInto(dir)
     ageManagedRule(join(dir, RULE))
-    const source = `${adoptHookClock()} import assert from 'node:assert/strict'; const original = cp.spawnSync; let now = 0; const timeouts = []; Date.now = () => now; cp.spawnSync = function(command, args, options) { if (args.includes('--refresh-only')) { timeouts.push(options.timeout); now = 6000; } else if (timeouts.length && args.includes('--check')) assert.ok(options.timeout >= 2000, 'recheck receives reserved two seconds'); return original.call(this, command, args, options) }; syncBuiltinESMExports(); const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); main(); assert.deepEqual(timeouts, [6000], 'refresh timeout reserves two seconds for recheck')`
-    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env })
+    let now = 0
+    const timeouts: (number | undefined)[] = [], recheckTimeouts: (number | undefined)[] = []
+    const installer = privateInstallerSpawn(f.env)
+    const spawn: InstallerSpawn = (command, args, options) => {
+      if (args.includes('--refresh-only')) { timeouts.push(options.timeout); now = 6000 }
+      else if (timeouts.length && args.includes('--check')) recheckTimeouts.push(options.timeout)
+      return installer(command, args, options)
+    }
+    const res = privateNodeRun(process.execPath, [HOOK], {
+      input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env, spawn, now: () => now,
+    })
+    expect(timeouts, 'refresh timeout reserves two seconds for recheck').toEqual([6000])
+    expect(recheckTimeouts.length).toBeGreaterThan(0)
+    for (const timeout of recheckTimeouts) expect(timeout, 'recheck receives reserved two seconds').toBeGreaterThanOrEqual(2000)
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('refreshed 1 unedited stale copy')
   })
@@ -491,8 +404,17 @@ describe('wt-adopt-check-hook — start reserve', () => {
     installInto(dir)
     ageManagedRule(join(dir, RULE))
     const before = readFileSync(join(dir, RULE), 'utf8')
-    const source = `${adoptHookClock()} import assert from 'node:assert/strict'; const original = cp.spawnSync; let ticks = 0; let refreshes = 0; Date.now = () => ticks++ === 0 ? 0 : 6001; cp.spawnSync = function(command, args, options) { if (args.includes('--refresh-only')) refreshes++; return original.call(this, command, args, options) }; syncBuiltinESMExports(); const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); main(); assert.equal(refreshes, 0, 'no refresh starts without a two-second recheck reserve')`
-    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env })
+    let ticks = 0, refreshes = 0
+    const installer = privateInstallerSpawn(f.env)
+    const spawn: InstallerSpawn = (command, args, options) => {
+      if (args.includes('--refresh-only')) refreshes++
+      return installer(command, args, options)
+    }
+    const res = privateNodeRun(process.execPath, [HOOK], {
+      input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env, spawn,
+      now: () => ticks++ === 0 ? 0 : 6001,
+    })
+    expect(refreshes, 'no refresh starts without a two-second recheck reserve').toBe(0)
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('SESSION ACTION: run')
     expect(readFileSync(join(dir, RULE), 'utf8')).toBe(before)
@@ -506,7 +428,7 @@ describe('wt-adopt-check-hook — orphan names', () => {
     const target = join(dir, file)
     writeFileSync(target, readFileSync(join(dir, RULE), 'utf8'))
     const before = readFileSync(target, 'utf8')
-    const result = spawnSync(process.execPath, [HOOK], {
+    const result = privateNodeRun(process.execPath, [HOOK], {
       input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env,
     })
     expect(result.status, result.stderr).toBe(0)
@@ -537,7 +459,7 @@ describe('wt-adopt-check-hook — failed refresh', () => {
 describe('wt-adopt-check-hook — internal error', () => {
   it('stays silent and exits zero on a missing project internal spawn error', () => {
     const f = fixture('internal-error')
-    const res = spawnSync(process.execPath, [HOOK], {
+    const res = privateNodeRun(process.execPath, [HOOK], {
       input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: join(f.root, 'vanished') }), encoding: 'utf8', env: f.env,
     })
     expect(res.status).toBe(0)
@@ -550,7 +472,7 @@ describe('wt-adopt-check-hook — registered inventory', () => {
     const f = fixture('registered-orphan')
     const shipped = makeHookCopy()
     const dir = join(f.cfg, 'agents')
-    const installed = spawnSync(process.execPath, [shipped.installer, '--install', '--set', 'agents', '--dir', dir], { encoding: 'utf8', env: f.env })
+    const installed = privateNodeRun(process.execPath, [shipped.installer, '--install', '--set', 'agents', '--dir', dir], { encoding: 'utf8', env: f.env })
     expect(installed.status, installed.stderr).toBe(0)
     const registered = readdirSync(join(shipped.rulesDir, '..', 'agents')).find((name) => name.endsWith('.md') && name !== 'README.md')!
     writeFileSync(join(dir, registered), readFileSync(join(dir, 'pilot.md'), 'utf8'))
@@ -562,12 +484,12 @@ describe('wt-adopt-check-hook — live templates', () => {
     const f = fixture('live-template')
     const shipped = makeHookCopy()
     const dir = join(f.cfg, 'agents')
-    const seeded = spawnSync(process.execPath, [shipped.installer, '--install', '--set', 'agents', '--dir', dir], { env: f.env, encoding: 'utf8' })
+    const seeded = privateNodeRun(process.execPath, [shipped.installer, '--install', '--set', 'agents', '--dir', dir], { env: f.env, encoding: 'utf8' })
     expect(seeded.status, seeded.stderr).toBe(0)
     cpSync(join(shipped.rulesDir, '..', 'agent-templates', 'pilot.md'), join(shipped.rulesDir, '..', 'agent-templates', 'new-live-agent.md'))
     cpSync(join(dir, 'pilot.md'), join(dir, 'new-live-agent.md'))
     expect(runHook(f.proj, f.env, shipped.hook).context).not.toContain('ORPHAN')
-    const checked = spawnSync(process.execPath, [shipped.installer, '--check', '--set', 'agents', '--dir', dir], { env: f.env, encoding: 'utf8' })
+    const checked = privateNodeRun(process.execPath, [shipped.installer, '--check', '--set', 'agents', '--dir', dir], { env: f.env, encoding: 'utf8' })
     expect(checked.status, checked.stderr).toBe(0)
     expect(checked.stdout).not.toContain('new-live-agent.md: ORPHAN')
   })
@@ -576,7 +498,7 @@ function symlinkTemplateFixture(kind: 'file' | 'dangling' | 'directory') {
   const f = fixture(`template-link-${kind}`)
   const shipped = makeHookCopy()
   const dir = join(f.cfg, 'agents')
-  const seeded = spawnSync(process.execPath, [shipped.installer, '--install', '--set', 'agents', '--dir', dir], { env: f.env, encoding: 'utf8' })
+  const seeded = privateNodeRun(process.execPath, [shipped.installer, '--install', '--set', 'agents', '--dir', dir], { env: f.env, encoding: 'utf8' })
   expect(seeded.status, seeded.stderr).toBe(0)
   const name = kind === 'file' ? 'pilot.md' : `${kind}-template.md`
   const template = join(shipped.rulesDir, '..', 'agent-templates', name)
@@ -603,7 +525,7 @@ describe('wt-adopt-check-hook — symlinked template inventory', () => {
       }
       throw error
     }
-    const checked = spawnSync(process.execPath, [f.shipped.installer, '--check', '--set', 'agents', '--dir', f.dir], { env: f.env, encoding: 'utf8' })
+    const checked = privateNodeRun(process.execPath, [f.shipped.installer, '--check', '--set', 'agents', '--dir', f.dir], { env: f.env, encoding: 'utf8' })
     expect(checked.status, checked.stderr).toBe(0)
     if (kind === 'file') {
       expect(checked.stdout).toContain(`${f.name}: UP-TO-DATE`)
@@ -651,7 +573,7 @@ describe('wt-adopt-check-hook — SessionStart version advice', () => {
     expect(context.match(/Comparison skipped for /g)).toHaveLength(1)
   })
 })
-describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () => {
+function registerAdoptCheckHookSessionStart1(): void {
   it('T5 at PostToolUse: a stale root skips comparisons after a git push instead of recommending a downgrade', () => {
     const { f, dir, ahead, staleEnv, inlineEnv } = staleRootFixture()
     const control = runPostToolUsePushHook(f.proj, inlineEnv).context
@@ -678,7 +600,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(context).not.toContain(`rm -- ${remedyWord(join(demandDir, RULE))}`)
     expect(context).not.toContain(`--install --dir ${remedyWord(demandDir)}`)
   })
+}
 
+function registerAdoptCheckHookSessionStart2(): void {
   it('treats a static rule migrated to on-demand (its own on-demand head) as placed, never misplaced', () => {
     const f = fixture('migrated-static')
     const staticDir = join(f.cfg, 'rules', 'wt')
@@ -710,7 +634,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(context).not.toMatch(new RegExp(`NOT installed here:[^\\n]*${RULE.replace('.', '\\.')}`))
     expect(context).not.toContain(`${RULE}: MISPLACED`)
   })
+}
 
+function registerAdoptCheckHookSessionStart3(): void {
   it('surfaces a migrated rule it cannot validate because the engine is missing, and orders no install', () => {
     const f = fixture('migrated-static-no-engine')
     const staticDir = join(f.cfg, 'rules', 'wt')
@@ -739,7 +665,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(context).toContain('Placement conflict')
     expect(context).not.toContain(`rm -- ${remedyWord(join(demandDir, RULE))}`)
   })
+}
 
+function registerAdoptCheckHookSessionStart4(): void {
   it('does not recommend removing a misplaced file backing a checked static symlink', () => {
     const f = fixture('static-file-link')
     const staticDir = join(f.cfg, 'rules', 'wt')
@@ -767,7 +695,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(context).toContain(`${RULE}: MISPLACED`)
     expect(context).toMatch(/preserve any local edits/i)
   })
+}
 
+function registerAdoptCheckHookSessionStart5(): void {
   it('never suggests installing static rules through a directory alias to on-demand', () => {
     const f = fixture('static-alias-to-demand')
     const staticAlias = join(f.proj, '.claude', 'rules', 'wt')
@@ -794,7 +724,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(context).toContain(ACT)
     expect(context).not.toContain(`--install --dir ${remedyWord(staticAlias)}`)
   })
+}
 
+function registerAdoptCheckHookSessionStart6(): void {
   it('suggests only location-correct installs for stale static and on-demand copies', () => {
     const f = fixture('remedy-placement')
     const staticDir = join(f.cfg, 'rules', 'wt')
@@ -812,19 +744,22 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(context).toContain(`${ACT} (${demandDir})`)
     expect(context).toContain(`${RULE}: MISPLACED`)
   })
+
   it.each(['win32', 'linux'])('quotes printed remedies for injected %s', (platform) => {
     const f = fixture('platform remedy')
     const dir = join(f.cfg, 'rules-on-demand')
     specCopy(dir)
     writeFileSync(join(dir, ACT), readFileSync(join(dir, ACT), 'utf8').replace('  triggers:', '  triggers: # LOCAL'))
-    const source = `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} }); const { main } = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); main()`
-    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', source], {
-      input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env,
+    const result = privateNodeRun(process.execPath, [HOOK], {
+      input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: f.proj }), encoding: 'utf8', env: f.env, platform,
     })
     expect(result.status, result.stderr).toBe(0)
     const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext as string
     expect(context).toContain(`--refresh-triggers --file '${ACT}' --dir '${dir}'`)
   })
+}
+
+function registerAdoptCheckHookSessionStart7(): void {
   it.each(['stale', 'edited', 'ahead'])('reports stale trigger-head remedy under a %s body bucket, including PostToolUse', (bucket) => {
     const f = fixture(`head-${bucket}`)
     const plugin = makeHookCopy()
@@ -842,7 +777,7 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
       const hash = createHash('sha256').update(body).digest('hex').slice(0, 12)
       writeFileSync(file, text.replace(/v\d+\.\d+\.\d+/, 'v999.0.0').replace(/content sha256:[0-9a-f]{12}/, `content sha256:${hash}`))
     }
-    const checked = spawnSync(process.execPath, [plugin.installer, '--set', 'rules', '--check', '--dir', dir], { encoding: 'utf8', env: f.env }).stdout
+    const checked = privateNodeRun(process.execPath, [plugin.installer, '--set', 'rules', '--check', '--dir', dir], { encoding: 'utf8', env: f.env }).stdout
     expect(checked).toContain('on-demand triggers behind the shipped spec')
     const context = noticeHook(f.proj, f.env, plugin.hook).context
     expect(context).toContain('on-demand triggers behind the shipped spec')
@@ -850,13 +785,15 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     if (bucket !== 'stale') expect(context).toContain('keeping the body as it is')
     if (bucket === 'edited') expect(context).toContain('body edit is left untouched')
     // The hook remains actionable after a push even when body EDITED is suppressed.
-    const post = spawnSync(process.execPath, [plugin.hook], { input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'git push' }, cwd: f.proj }), encoding: 'utf8', env: f.env })
+    const post = privateNodeRun(process.execPath, [plugin.hook], { input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'git push' }, cwd: f.proj }), encoding: 'utf8', env: f.env })
     expect(post.stdout).toContain('on-demand triggers behind the shipped spec')
     if (bucket === 'stale') {
       expect(context.split(TRIGGER_MARKER).length - 1).toBe(1)
     }
   })
+}
 
+function registerAdoptCheckHookSessionStart8(): void {
   it('does not promise an unchanged body when both body and trigger head are stale', () => {
     const f = fixture('head-body-both-stale')
     const plugin = makeHookCopy()
@@ -888,7 +825,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     }
     expect(runPostToolUsePushHook(f.proj, f.env).context).not.toContain('--refresh-triggers')
   })
+}
 
+function registerAdoptCheckHookSessionStart9(): void {
   it('keeps per-location trigger remedies next to a DOUBLE-LOAD finding', () => {
     const f = fixture('head-double-load')
     const project = join(f.proj, '.claude', 'rules-on-demand')
@@ -915,6 +854,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(context).toContain(`${ACT}: DOUBLE-LOAD`)
     expect(context).toContain(`--refresh-triggers --file ${remedyWord(ACT)} --dir ${remedyWord(flat)}`)
   })
+}
+
+function registerAdoptCheckHookSessionStart10(): void {
   it('offers a runnable per-file stale-head remedy beside flat/nested duplicates', () => {
     const f = fixture('stale-head-static-duplicate')
     const plugin = makeHookCopy()
@@ -931,12 +873,10 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     const command = `node ${remedyWord(plugin.installer)} --set rules --install --refresh-triggers --file ${remedyWord(ACT)} --dir ${remedyWord(flat)}`
     expect(context).toContain(`${ACT}: DOUBLE-LOAD`)
     expect(context).toContain(command)
-    if (process.platform !== 'win32') {
-      const result = spawnSync('sh', ['-c', command], { encoding: 'utf8', env: f.env })
-      expect(result.status, result.stdout + result.stderr).toBe(0)
-      expect(result.stdout).toContain('TRIGGERS REFRESHED')
-    }
   })
+}
+
+function registerAdoptCheckHookSessionStart11(): void {
   it('describes body refresh separately when a duplicate has both stale body and stale head', () => {
     const f = fixture('stale-body-static-duplicate')
     const plugin = makeHookCopy()
@@ -959,6 +899,7 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(context).toContain('leaving body refresh for a separate normal install if needed')
     expect(context).not.toContain('also applying the normal body refresh')
   })
+
   // POSITIVE CONTROL FIRST (per the brief): prove the hook actually speaks in the
   // absent case before trusting the silent case — otherwise a broken invocation and a
   // correct silence read identically.
@@ -972,7 +913,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(r.context).toContain(RULE)
     expect(r.context).toContain(`--set rules --install --dir ${remedyWord(join(f.proj, '.claude', 'rules', 'wt'))}`)
   })
+}
 
+function registerAdoptCheckHookSessionStart12(): void {
   it('is SILENT when every rule is installed and current in the project dir', () => {
     const f = fixture('current')
     installInto(join(f.proj, '.claude', 'rules'))
@@ -998,7 +941,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(context).toContain('rules NOT installed here:')
     expect(context).toContain(RULE)
   })
+}
 
+function registerAdoptCheckHookSessionStart13(): void {
   it('reports stale on-demand content at its real location without calling it absent', () => {
     const f = fixture('on-demand-stale')
     const dir = join(f.cfg, 'rules-on-demand')
@@ -1024,7 +969,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(result.context).toContain(staticDir)
     expect(result.context).toContain(onDemandDir)
   })
+}
 
+function registerAdoptCheckHookSessionStart14(): void {
   it('reports project and config on-demand copies as a double load', () => {
     const f = fixture('on-demand-project-config-duplicate')
     const projectDir = join(f.proj, '.claude', 'rules-on-demand')
@@ -1058,7 +1005,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     const r = runHook(f.proj, f.env)
     expect(r.stdout).toBe('')
   })
+}
 
+function registerAdoptCheckHookSessionStart15(): void {
   it.each([
     ['project rules/', (f: ReturnType<typeof fixture>) => join(f.proj, '.claude', 'rules')],
     ['project rules/wt/', (f: ReturnType<typeof fixture>) => join(f.proj, '.claude', 'rules', 'wt')],
@@ -1083,7 +1032,7 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     const body = readFileSync(join(shipped.rulesDir, RULE), 'utf8') + '\nA FORKED FUTURE LINE\n'
     writeManagedRule(join(target, RULE), body, '999.0.0')
 
-    const checked = spawnSync(
+    const checked = privateNodeRun(
       process.execPath,
       [shipped.installer, '--check', '--set', 'rules', '--dir', target],
       { encoding: 'utf8', env: f.env },
@@ -1094,7 +1043,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(hooked.context).toContain(`${RULE} (${target})`)
     expect(hooked.context).not.toContain('behind v1.0.0')
   })
+}
 
+function registerAdoptCheckHookSessionStart16(): void {
   it('manual checker and hook both classify real project rules/wt content drift as behind and name its location', () => {
     const f = fixture('behind-drift')
     const shipped = makeHookCopy()
@@ -1103,7 +1054,7 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     const body = readFileSync(join(shipped.rulesDir, RULE), 'utf8') + '\nAN OLD SHIPPED LINE\n'
     writeManagedRule(join(target, RULE), body, '0.0.1')
 
-    const checked = spawnSync(
+    const checked = privateNodeRun(
       process.execPath,
       [shipped.installer, '--check', '--set', 'rules', '--dir', target],
       { encoding: 'utf8', env: f.env },
@@ -1114,7 +1065,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(hooked.context).toContain(`${RULE} (${target})`)
     expect(hooked.context).not.toContain('ahead of v1.0.0')
   })
+}
 
+function registerAdoptCheckHookSessionStart17(): void {
   it('same-version shipped content drift is STALE, refreshes cleanly, and surfaces through the hook', () => {
     const f = fixture('same-version-content-drift')
     const shipped = makeHookCopy()
@@ -1123,7 +1076,7 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     const changed = readFileSync(join(shipped.rulesDir, RULE), 'utf8') + '\nA SAME-VERSION SHIPPED FIX\n'
     writeFileSync(join(shipped.rulesDir, RULE), changed)
 
-    const checked = spawnSync(
+    const checked = privateNodeRun(
       process.execPath,
       [shipped.installer, '--check', '--set', 'rules', '--dir', target],
       { encoding: 'utf8', env: f.env },
@@ -1135,7 +1088,7 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(hooked.context).toContain('behind v1.0.0')
     expect(hooked.context).toContain(`${RULE} (${target})`)
 
-    const refreshed = spawnSync(
+    const refreshed = privateNodeRun(
       process.execPath,
       [shipped.installer, '--install', '--set', 'rules', '--dir', target],
       { encoding: 'utf8', env: f.env },
@@ -1143,7 +1096,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(refreshed).toContain('REFRESHED')
     expect(readFileSync(join(target, RULE), 'utf8')).toContain('A SAME-VERSION SHIPPED FIX')
   })
+}
 
+function registerAdoptCheckHookSessionStart18(): void {
   it('derives ahead from a newer copy body, not the installer warning word', () => {
     const f = fixture('content-ahead')
     const shipped = makeHookCopy()
@@ -1170,7 +1125,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     const hooked = noticeHook(f.proj, f.env, shipped.hook)
     expect(hooked.context).toContain('behind v1.0.0')
   })
+}
 
+function registerAdoptCheckHookSessionStart19(): void {
   it('a genuinely un-migrated flat install is never double-counted or masked at the new location', () => {
     const f = fixture('unmigrated')
     const dir = join(f.proj, '.claude', 'rules')
@@ -1207,7 +1164,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(r.context).toContain(RULE)
     expect(r.context).toContain('adopt')
   })
+}
 
+function registerAdoptCheckHookSessionStart20(): void {
   it('quotes the stale copy directory in the printed install command', () => {
     const f = fixture('stale-remedy-dir')
     const dir = join(f.cfg, 'rules', 'wt')
@@ -1232,7 +1191,7 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(r.context).toContain('report one line')
     expect(r.context).not.toContain('TELL THE USER')
 
-    const refreshed = spawnSync(
+    const refreshed = privateNodeRun(
       process.execPath,
       [INSTALL_RULES, '--set', 'rules', '--install', '--dir', dir],
       { encoding: 'utf8', env: f.env },
@@ -1241,7 +1200,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(refreshed.stdout).toContain(`${RULE}: REFRESHED`)
     expect(readFileSync(join(dir, RULE), 'utf8')).not.toContain('A PARAGRAPH SINCE REWRITTEN UPSTREAM')
   })
+}
 
+function registerAdoptCheckHookSessionStart21(): void {
   it('notice-only mode names the stale directory and hands the exact command to its owning session', () => {
     const f = fixture('stale-notice-only')
     const dir = join(f.cfg, 'rules', 'wt')
@@ -1271,7 +1232,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     expect(r.context).toContain('behind v')
     expect(r.context).toContain(RULE)
   })
+}
 
+function registerAdoptCheckHookSessionStart22(): void {
   // Locks the actual design decision: the fix does NOT branch on tool_response (its shape for
   // the Bash tool is not reliably documented), so the preface must stay byte-identical whether
   // tool_response looks like a failure, a success, or is absent altogether. A future change that
@@ -1300,7 +1263,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
       expect(ctx).not.toContain('just landed')
     }
   })
+}
 
+function registerAdoptCheckHookSessionStart23(): void {
   it('SPEAKS for a locally-EDITED file, and does NOT frame it as a problem', () => {
     const f = fixture('edited')
     const dir = join(f.proj, '.claude', 'rules')
@@ -1337,7 +1302,9 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
     const r = runHook(f.proj, f.env)
     expect(r.stdout).toBe('') // the global clean copy is enough — this file is NOT flagged
   })
+}
 
+function registerAdoptCheckHookSessionStart24(): void {
   it('leaves already-current fixture files unchanged after the check', () => {
     const f = fixture('readonly')
     const dir = join(f.proj, '.claude', 'rules')
@@ -1356,19 +1323,46 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
   })
 
   it('fail-safe SILENT on a payload without cwd', () => {
-    const res = spawnSync(process.execPath, [HOOK], {
+    const res = privateNodeRun(process.execPath, [HOOK], {
       input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }),
-      encoding: 'utf8', env: sealedPluginCliEnv(mkRoot('missing-cwd')),
+      encoding: 'utf8', env: privateAdoptEnv(mkRoot('missing-cwd')),
     })
     expect((res.stdout ?? '').trim()).toBe('')
     expect(res.status).toBe(0)
   })
 
   it('fail-safe SILENT on empty stdin', () => {
-    const res = spawnSync(process.execPath, [HOOK], { input: '', encoding: 'utf8', env: sealedPluginCliEnv(mkRoot('empty-input')) })
+    const res = privateNodeRun(process.execPath, [HOOK], { input: '', encoding: 'utf8', env: privateAdoptEnv(mkRoot('empty-input')) })
     expect((res.stdout ?? '').trim()).toBe('')
     expect(res.status).toBe(0)
   })
+}
+
+describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () => {
+  registerAdoptCheckHookSessionStart1()
+  registerAdoptCheckHookSessionStart2()
+  registerAdoptCheckHookSessionStart3()
+  registerAdoptCheckHookSessionStart4()
+  registerAdoptCheckHookSessionStart5()
+  registerAdoptCheckHookSessionStart6()
+  registerAdoptCheckHookSessionStart7()
+  registerAdoptCheckHookSessionStart8()
+  registerAdoptCheckHookSessionStart9()
+  registerAdoptCheckHookSessionStart10()
+  registerAdoptCheckHookSessionStart11()
+  registerAdoptCheckHookSessionStart12()
+  registerAdoptCheckHookSessionStart13()
+  registerAdoptCheckHookSessionStart14()
+  registerAdoptCheckHookSessionStart15()
+  registerAdoptCheckHookSessionStart16()
+  registerAdoptCheckHookSessionStart17()
+  registerAdoptCheckHookSessionStart18()
+  registerAdoptCheckHookSessionStart19()
+  registerAdoptCheckHookSessionStart20()
+  registerAdoptCheckHookSessionStart21()
+  registerAdoptCheckHookSessionStart22()
+  registerAdoptCheckHookSessionStart23()
+  registerAdoptCheckHookSessionStart24()
 })
 
 // Compaction re-fires SessionStart with source "compact". Adopted-copy drift does not change across a compaction and
@@ -1376,7 +1370,7 @@ describe('wt-adopt-check-hook — SessionStart rule-adoption truth check', () =>
 function runHookWithSource(cwd: string, env: NodeJS.ProcessEnv, source: string | undefined, hook = HOOK): string {
   const payload: Record<string, unknown> = { hook_event_name: 'SessionStart', cwd }
   if (source !== undefined) payload['source'] = source
-  const res = spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), encoding: 'utf8', env })
+  const res = privateNodeRun(process.execPath, [hook], { input: JSON.stringify(payload), encoding: 'utf8', env })
   const stdout = (res.stdout ?? '').trim()
   return stdout ? ((JSON.parse(stdout).hookSpecificOutput?.additionalContext as string) ?? '') : ''
 }

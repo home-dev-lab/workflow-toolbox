@@ -1,7 +1,14 @@
 import * as realFs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const inRepository = (root, file) => typeof file === 'string' && file.startsWith(`${root}${path.sep}`)
+
+// The repository root for repositoryReads, without a trailing separator, so `${root}${sep}` prefixes every file under it.
+// fileURLToPath keeps a directory URL's trailing separator: `/` on POSIX, a backslash on Windows.
+export function repositoryRoot(directoryUrl, toPath = fileURLToPath) {
+  return toPath(directoryUrl).replace(/[\\/]+$/, '')
+}
 
 // Only committed fixture/source reads escape memory. Every write stays in the memory filesystem.
 export function repositoryReads(fs, root) {

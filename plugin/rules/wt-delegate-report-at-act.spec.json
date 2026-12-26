@@ -1,0 +1,22 @@
+{
+  "on-demand": {
+    "triggers": [
+      {
+        "kind": "tool",
+        "tool": "^Agent$",
+        "unconditional": true,
+        "before-first-act": false
+      },
+      {
+        "kind": "path",
+        "tool": "^(?:Write|Edit|MultiEdit)$",
+        "regex": "(?:(?:^|/)\\.lane/brief[^/]*\\.md$|(?:^|/)briefs/[^/]+\\.md$)",
+        "before-first-act": false
+      }
+    ]
+  },
+  "compliance": {
+    "kind": "none",
+    "reason": "How a report is checked is judged after the delegate returns."
+  }
+}

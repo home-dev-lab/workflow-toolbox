@@ -1,17 +1,71 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import fs, { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { memoryFiles } from './helpers/unit-memory-files.mjs'
 import { moduleSandbox } from './helpers/module-sandbox.ts'
-import { hostProcessFields, runnerHost } from './helpers/host-model.mjs'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test, launcherGateIntegrationMode } from './helpers/launcher-gates-population.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { artifact, assertState, command, events, gateArgs, gateFixture, plugin, runCli } from './helpers/launcher-gate-fixtures.mjs'
 import { eventPaths } from '../../../../plugin/bin/lib/host/launcher-maildir.mjs'
 import { acquireJournalWriter, releaseJournalWriter } from '../../../../plugin/bin/lib/host/launcher-reader.mjs'
 import { createLaneExitNotices } from '../../../../plugin/bin/lib/lane-exit-notices.mjs'
 import { currentPidNamespace, processStartTime } from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
 import { launcherGateUnit } from './helpers/launcher-gate-unit.mjs'
+import { assertSuiteImportIdentity } from './launcher-gates.node.test-import.mjs'
+import { suiteEntrypointUnit } from './launcher-gates-suite-unit.mjs'
+import { launcherRoutingUnit } from './launcher-gates-routing.mjs'
+
+const plugin = fileURLToPath(new URL('../../../../plugin/', import.meta.url))
+const { artifact, assertState, command, events, gateArgs, gateFixture, runCli } = launcherGateIntegrationMode()
+  ? await import('./helpers/launcher-gate-fixtures.mjs') : {}
+
+const unitGateArgs = ['--name', 'probe', '--out-dir', '/fixture/out', '--', 'fixture-command', 'argument']
+
+async function suiteResult(routing, env, status = 0) {
+  const unit = suiteEntrypointUnit({ routing, env })
+  await unit.loaded.evaluated
+  const call = unit.loaded.runSuiteLockCliEntrypoint(['run', '--', 'fixture-command'])
+  unit.finish(0, status)
+  assert.equal(await call, status)
+  assert.equal(Object.hasOwn(unit.children[0].options.env, 'WT_LAUNCHER_AGENT'), false)
+  assert.equal(unit.process.listenerCount('SIGTERM'), 0, 'command signal handlers must be cleaned up')
+  return { status, ...unit.output }
+}
+
+async function enterUnit(unit, identity) {
+  if (identity === null) delete unit.process.env.WT_LAUNCHER_AGENT
+  else unit.process.env.WT_LAUNCHER_AGENT = identity
+  const call = unit.loaded.runSuiteLockCliEntrypoint(['run', '--', 'fixture-command'])
+  assert.equal(Object.hasOwn(unit.process.env, 'WT_LAUNCHER_AGENT'), false, 'each entry must clear caller identity')
+  assert.equal(Object.hasOwn(unit.children.at(-1).options.env, 'WT_LAUNCHER_AGENT'), false, 'children must omit identity')
+  return { call }
+}
+
+async function overlapUnit(identities, order, finalIdentity, status = 23) {
+  const unit = suiteEntrypointUnit()
+  await unit.loaded.evaluated
+  const calls = []
+  for (const identity of identities) calls.push((await enterUnit(unit, identity)).call)
+  for (const index of order) {
+    unit.finish(index, status)
+    assert.equal(await calls[index], status)
+    if (index !== order.at(-1)) assert.equal(Object.hasOwn(unit.process.env, 'WT_LAUNCHER_AGENT'), false,
+      'identity must remain absent while another call is active')
+  }
+  assert.equal(unit.process.env.WT_LAUNCHER_AGENT, finalIdentity, 'last leave must restore the newest caller identity')
+  assert.equal(Object.hasOwn(unit.process.env, 'WT_LAUNCHER_AGENT'), finalIdentity !== undefined)
+  return unit
+}
+
+function failArtifact(suffix) {
+  return files => {
+    const write = files.writeFileSync
+    files.writeFileSync = (file, text) => {
+      if (file.endsWith(suffix)) throw Object.assign(new Error(`EISDIR: ${file}`), { code: 'EISDIR' })
+      return write(file, text)
+    }
+  }
+}
 
 test('run-gate publishes the final mismatch exit after writing both exit artifacts', () => {
   const result = launcherGateUnit(['--name', 'probe', '--out-dir', '/fixture/out', '--fail-pattern', 'CHILD_ID', '--', 'fixture-command', 'argument'])
@@ -25,14 +79,15 @@ test('run-gate publishes the final mismatch exit after writing both exit artifac
   assert.match(result.files.readFileSync('/fixture/out/probe.log', 'utf8'), /CHILD_ID=none/)
 })
 
-test('run-gate without identity keeps its output and exit and creates no completion', (t) => {
-  const f = gateFixture(t), args = gateArgs(f)
-  const absent = runCli(f, 'wt-run-gate.mjs', args, { WT_LAUNCHER_AGENT: undefined })
-  assertState(f, absent)
-  const empty = runCli(f, 'wt-run-gate.mjs', args, { WT_LAUNCHER_AGENT: '' })
+test('run-gate without identity keeps its output and exit and creates no completion', () => {
+  const routing = launcherRoutingUnit()
+  const absent = launcherGateUnit(unitGateArgs, { routing, env: {} })
+  assert.match(absent.files.readFileSync('/fixture/out/probe.log', 'utf8'), /STATE=fixture/)
+  assert.equal(absent.files.readFileSync('/fixture/out/probe.exit', 'utf8'), '0\n')
+  const empty = launcherGateUnit(unitGateArgs, { routing, env: { WT_LAUNCHER_AGENT: '' } })
   assert.deepEqual([empty.status, empty.stdout, empty.stderr], [absent.status, absent.stdout, absent.stderr])
   assert.equal(absent.status, 0)
-  assert.deepEqual(events(f), [])
+  assert.deepEqual(routing.events, [])
 })
 
 test('run-gate bad usage publishes exit 2 with no stale result', () => {
@@ -49,27 +104,28 @@ test('run-gate check mode does not publish even on invalid check usage', () => {
   assert.deepEqual(result.completed, [])
 })
 
-test('run-gate post-child write failures publish final failure without claiming stale results', (t) => {
-  const f = gateFixture(t)
-  assertState(f, runCli(f, 'wt-suite-lock.mjs', ['run', '--', ...command()], { WT_LAUNCHER_AGENT: undefined }))
-  mkdirSync(path.join(f.root, 'probe.exit'))
-  const result = runCli(f, 'wt-run-gate.mjs', gateArgs(f))
+test('run-gate post-child write failures publish final failure without claiming stale results', () => {
+  const routing = launcherRoutingUnit()
+  const result = launcherGateUnit(unitGateArgs, { routing, prepareFiles: failArtifact('probe.exit') })
   assert.equal(result.status, 1)
-  assert.equal(events(f).length, 1)
-  assert.match(events(f)[0].line, /exit=1/)
-  assert.equal(artifact(f, 'final-exit'), '1\n')
+  assert.equal(routing.events.length, 1)
+  assert.match(routing.events[0].line, /exit=1/)
+  assert.equal(result.files.readFileSync('/fixture/out/probe.final-exit', 'utf8'), '1\n')
 })
 
 for (const name of ['wt-run-gate.mjs', 'wt-suite-lock.mjs']) {
-  test(`${name} routing failure preserves command exit and cleanup`, (t) => {
-    const f = gateFixture(t)
-    writeFileSync(path.join(path.dirname(f.stateRoot), 'wt-launcher-events'), 'not a directory')
-    const args = name === 'wt-run-gate.mjs' ? gateArgs(f, [], 'process.exit(7)') : ['run', '--', ...command('process.exit(7)')]
-    const result = runCli(f, name, args)
-    assertState(f, result)
+  test(`${name} routing failure preserves command exit and cleanup`, async () => {
+    const routing = launcherRoutingUnit({ fail: true })
+    const result = name === 'wt-run-gate.mjs'
+      ? launcherGateUnit(unitGateArgs, { status: 7, routing }) : await suiteResult(routing, {}, 7)
     assert.equal(result.status, 7)
     assert.equal(result.stderr.trim().split('\n').filter((line) => /launcher-/.test(line)).length, 1, 'one routing diagnostic')
-    if (name === 'wt-run-gate.mjs') { assert.equal(artifact(f, 'exit'), '7\n'); assert.match(artifact(f, 'log'), /STATE=/) }
+    assert.equal(routing.attempts.length, 3)
+    assert.deepEqual(routing.waits, [200, 200])
+    if (name === 'wt-run-gate.mjs') {
+      assert.equal(result.files.readFileSync('/fixture/out/probe.exit', 'utf8'), '7\n')
+      assert.match(result.files.readFileSync('/fixture/out/probe.log', 'utf8'), /STATE=/)
+    }
   })
 }
 
@@ -89,12 +145,12 @@ test('one-shot completion publishes while the reader journal is locked; same cwd
 })
 
 for (const name of ['wt-run-gate.mjs', 'wt-suite-lock.mjs']) {
-  test(`${name} lane context never publishes`, (t) => {
-    const f = gateFixture(t), args = name === 'wt-run-gate.mjs' ? gateArgs(f) : ['run', '--', ...command()]
-    const result = runCli(f, name, args, { WT_SUITE_LOCK_CONTEXT: 'lane' })
-    assertState(f, result)
+  test(`${name} lane context never publishes`, async () => {
+    const routing = launcherRoutingUnit(), env = { WT_LAUNCHER_AGENT: 'fixture', WT_SUITE_LOCK_CONTEXT: 'lane' }
+    const result = name === 'wt-run-gate.mjs'
+      ? launcherGateUnit(unitGateArgs, { routing, env }) : await suiteResult(routing, env)
     assert.equal(result.status, 0)
-    assert.deepEqual(events(f), [])
+    assert.deepEqual(routing.events, [])
   })
 }
 
@@ -108,12 +164,14 @@ test('suite-lock publishes a child exit 75 and strips nested run-gate identity',
   assert.match(artifact(f, 'log'), /CHILD_ID=none/)
 })
 
-test('suite-lock replacement never publishes even when refused', (t) => {
-  const f = gateFixture(t)
-  assertState(f, runCli(f, 'wt-suite-lock.mjs', ['run', '--', ...command()], { WT_LAUNCHER_AGENT: undefined }))
-  const result = runCli(f, 'wt-suite-lock.mjs', ['run', '--replace', '999', '--', ...command()])
-  assert.notEqual(result.status, 0)
-  assert.deepEqual(events(f), [])
+test('suite-lock replacement never publishes even when refused', async () => {
+  const unit = suiteEntrypointUnit()
+  await unit.loaded.evaluated
+  const exit = await unit.loaded.runSuiteLockCliEntrypoint(['run', '--replace', '999', '--', 'fixture-command'])
+  assert.notEqual(exit, 0)
+  assert.deepEqual(unit.completed, [])
+  assert.deepEqual(unit.children, [])
+  assert.equal(unit.process.env.WT_LAUNCHER_AGENT, 'fixture')
 })
 
 test('suite-lock actual park yields do not publish completions', (t) => {
@@ -131,7 +189,8 @@ test('suite-lock actual park yields do not publish completions', (t) => {
   assert.equal(first.status, 17, first.stderr)
   assert.match(readFileSync(path.join(f.root, 'park-a/outcome'), 'utf8'), /^parked /)
   const queue = path.join(f.root, 'queue/queue.d')
-  const parkedFile = path.join(queue, readdirSync(queue).find((name) => name.endsWith('.parked')))
+  const parkedName = readdirSync(queue).find((name) => name.endsWith('.parked'))
+  const parkedFile = path.join(queue, parkedName)
   const parked = JSON.parse(readFileSync(parkedFile, 'utf8'))
   parked.record.pid = process.pid
   parked.record.startTime = processStartTime(process.pid)
@@ -167,17 +226,15 @@ test('completed launcher gate events fall back to main through the existing orph
   assert.ok(lines.some((line) => line.includes(`orphaned-launcher=${f.id}`)))
 })
 
-test('run-gate routing artifact failure preserves exit 7 and both command artifacts', (t) => {
-  const f = gateFixture(t)
-  mkdirSync(path.join(f.root, 'probe.final-exit'))
-  const result = runCli(f, 'wt-run-gate.mjs', gateArgs(f, [], 'process.exit(7)'))
+test('run-gate routing artifact failure preserves exit 7 and both command artifacts', () => {
+  const routing = launcherRoutingUnit()
+  const result = launcherGateUnit(unitGateArgs, { status: 7, routing, prepareFiles: failArtifact('probe.final-exit') })
   assert.equal(result.status, 7, 'routing-only artifact failure must preserve child exit 7')
-  assert.equal(artifact(f, 'exit'), '7\n')
-  assert.match(artifact(f, 'log'), /CHILD_ID=none/)
-  assertState(f, result)
+  assert.equal(result.files.readFileSync('/fixture/out/probe.exit', 'utf8'), '7\n')
+  assert.match(result.files.readFileSync('/fixture/out/probe.log', 'utf8'), /CHILD_ID=none/)
   assert.match(result.stderr, /wt-run-gate: .*EISDIR.*probe\.final-exit/)
-  assert.equal(events(f).length, 1)
-  assert.match(events(f)[0].line, /exit=7 .*result=none/)
+  assert.equal(routing.events.length, 1)
+  assert.match(routing.events[0].line, /exit=7 .*result=none/)
 })
 
 test('run-gate fail-pattern value --check still publishes one completion', () => {
@@ -206,97 +263,73 @@ function runSuiteEntrypoint(f, body, before = '') {
   })
 }
 
-test('suite-lock import preserves the caller launcher identity', (t) => {
-  const f = gateFixture(t)
-  const result = runSuiteEntrypoint(f, `
-    const assert=await import('node:assert/strict');
-    assert.equal(process.env.WT_LAUNCHER_AGENT,${JSON.stringify(f.id)},'import must preserve the caller launcher identity');`)
-  assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(events(f), [])
+test('suite-lock import preserves the caller launcher identity', async () => {
+  await assertSuiteImportIdentity()
 })
 
-test('suite-lock repeated entrypoint calls publish distinct completion keys', (t) => {
-  const f = gateFixture(t)
-  const result = runSuiteEntrypoint(f, `
-    Date.now=()=>42;
-    const args=${JSON.stringify(['run', '--', ...command()])};
-    for(let i=0;i<2;i++) { const exit=await m.runSuiteLockCliEntrypoint(args);if(exit)process.exit(exit); }`)
-  assert.equal(result.status, 0, result.stderr)
-  assert.equal(events(f).length, 2, 'each entrypoint call must publish its own completion')
-  assert.equal(new Set(events(f).map((event) => event.key)).size, 2, 'entrypoint completion keys must be distinct')
+test('suite-lock repeated entrypoint calls publish distinct completion keys', async () => {
+  const unit = suiteEntrypointUnit()
+  await unit.loaded.evaluated
+  for (let index = 0; index < 2; index++) {
+    const call = unit.loaded.runSuiteLockCliEntrypoint(['run', '--', 'fixture-command'])
+    unit.finish(index)
+    assert.equal(await call, 0)
+  }
+  assert.equal(unit.completed.length, 2, 'each entrypoint call must publish its own completion')
+  assert.equal(new Set(unit.completed.map(({ completion }) => completion.nonce)).size, 2, 'entrypoint completion keys must be distinct')
 })
 
-test('suite-lock entrypoint captures a late identity and restores it after completion', (t) => {
-  const f = gateFixture(t)
-  const result = runSuiteEntrypoint(f, `
-    const assert=await import('node:assert/strict');
-    const previous=process.env.WT_LAUNCHER_AGENT;
-    try {
-      process.env.WT_LAUNCHER_AGENT=${JSON.stringify(f.id)};
-      const exit=await m.runSuiteLockCliEntrypoint(${JSON.stringify(['run', '--', ...command()])});
-      assert.equal(exit,0);
-      assert.equal(process.env.WT_LAUNCHER_AGENT,${JSON.stringify(f.id)},'entrypoint must restore the late caller identity');
-    } finally {
-      if(previous===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=previous;
-    }`, 'delete process.env.WT_LAUNCHER_AGENT;')
-  assert.equal(result.status, 0, result.stderr)
-  assertState(f, result)
-  assert.match(result.stdout, /CHILD_ID=none/)
-  assert.equal(events(f).length, 1, 'late caller identity must receive one completion')
+test('suite-lock entrypoint captures a late identity and restores it after completion', async () => {
+  const unit = suiteEntrypointUnit({ env: { WT_LAUNCHER_AGENT: undefined } })
+  await unit.loaded.evaluated
+  unit.process.env.WT_LAUNCHER_AGENT = 'late'
+  const call = unit.loaded.runSuiteLockCliEntrypoint(['run', '--', 'fixture-command'])
+  assert.equal(Object.hasOwn(unit.children[0].options.env, 'WT_LAUNCHER_AGENT'), false)
+  unit.finish(0)
+  assert.equal(await call, 0)
+  assert.equal(unit.process.env.WT_LAUNCHER_AGENT, 'late', 'entrypoint must restore the late caller identity')
+  assert.equal(unit.completed.length, 1, 'late caller identity must receive one completion')
+  assert.equal(unit.completed[0].env.WT_LAUNCHER_AGENT, 'late')
 })
 
-test('suite-lock entrypoint restores identity or absence even when it throws', (t) => {
-  const f = gateFixture(t)
-  const result = runSuiteEntrypoint(f, `
-    const assert=await import('node:assert/strict');
-    const previous=process.env.WT_LAUNCHER_AGENT;
-    try {
-      for(const identity of [${JSON.stringify(f.id)},undefined]) {
-        if(identity===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=identity;
-        const sentinel=new Error('synthetic failure while reporting');
-        const failure=Object.defineProperty(new Error('synthetic CLI failure'),'code',{get(){throw sentinel}});
-        const argv={[Symbol.iterator](){throw failure}};
-        await assert.rejects(()=>m.runSuiteLockCliEntrypoint(argv),error=>error===sentinel);
-        assert.equal(process.env.WT_LAUNCHER_AGENT,identity,'throwing entrypoint must restore caller identity or absence');
-        assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),identity!==undefined);
-      }
-    } finally {
-      if(previous===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=previous;
-    }`)
-  assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(events(f), [])
+test('suite-lock entrypoint restores identity or absence even when it throws', async () => {
+  const unit = suiteEntrypointUnit()
+  await unit.loaded.evaluated
+  for (const identity of ['fixture', undefined]) {
+    if (identity === undefined) delete unit.process.env.WT_LAUNCHER_AGENT
+    else unit.process.env.WT_LAUNCHER_AGENT = identity
+    const sentinel = new Error('synthetic failure while reporting')
+    const failure = Object.defineProperty(new Error('synthetic CLI failure'), 'code', { get() { throw sentinel } })
+    const argv = { [Symbol.iterator]() { throw failure } }
+    await assert.rejects(() => unit.loaded.runSuiteLockCliEntrypoint(argv), error => error === sentinel)
+    assert.equal(unit.process.env.WT_LAUNCHER_AGENT, identity, 'throwing entrypoint must restore caller identity or absence')
+    assert.equal(Object.hasOwn(unit.process.env, 'WT_LAUNCHER_AGENT'), identity !== undefined)
+  }
+  assert.deepEqual(unit.completed, [])
 })
 
-test('suite-lock entrypoint clears identity during execution and restores an empty value', (t) => {
-  const f = gateFixture(t)
-  const result = runSuiteEntrypoint(f, `
-    const assert=await import('node:assert/strict');
-    const previous=process.env.WT_LAUNCHER_AGENT;
-    try {
-      process.env.WT_LAUNCHER_AGENT='';
-      let cleared=false;
-      const argv=['bad'];
-      argv[Symbol.iterator]=function*(){cleared=!Object.hasOwn(process.env,'WT_LAUNCHER_AGENT');yield 'bad'};
-      assert.equal(await m.runSuiteLockCliEntrypoint(argv),2);
-      assert.equal(cleared,true,'entrypoint must clear identity during execution');
-      assert.equal(process.env.WT_LAUNCHER_AGENT,'','entrypoint must restore an empty caller identity');
-    } finally {
-      if(previous===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=previous;
-    }`)
-  assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(events(f), [])
+test('suite-lock entrypoint clears identity during execution and restores an empty value', async () => {
+  const unit = suiteEntrypointUnit({ env: { WT_LAUNCHER_AGENT: '' } })
+  await unit.loaded.evaluated
+  let cleared = false
+  const argv = ['bad']
+  argv[Symbol.iterator] = function* () { cleared = !Object.hasOwn(unit.process.env, 'WT_LAUNCHER_AGENT'); yield 'bad' }
+  assert.equal(await unit.loaded.runSuiteLockCliEntrypoint(argv), 2)
+  assert.equal(cleared, true, 'entrypoint must clear identity during execution')
+  assert.equal(unit.process.env.WT_LAUNCHER_AGENT, '', 'entrypoint must restore an empty caller identity')
+  assert.deepEqual(unit.completed, [])
 })
 
-test('reservation watchdog spawn explicitly strips identity without mutating its parent', (t) => {
-  const f = gateFixture(t), root = path.join(f.root, 'queue')
-  mkdirSync(root)
-  writeFileSync(path.join(root, 'reservations.json'), JSON.stringify({ version: 1, generation: 'synthetic', holders: [], createdAt: 1000 }))
+test('reservation watchdog spawn explicitly strips identity without mutating its parent', () => {
+  const fs = memoryFiles(() => 1000), f = { root: '/fixture', id: 'fixture', env: { WT_LAUNCHER_AGENT: 'fixture' } }, root = '/fixture/queue'
+  fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(path.join(root, 'reservations.json'), JSON.stringify({ version: 1, generation: 'synthetic', holders: [], createdAt: 1000 }))
   const url = pathToFileURL(path.join(plugin, 'bin/lib/host/suite-lock-reservations.mjs')).href
   let captured
-  const runtime = { env: { ...f.env, WT_SUITE_LEASE: 'synthetic-parent-lease' }, pid: 41, execPath: '/fixture/node',
-    ...hostProcessFields(runnerHost(), () => fs.statSync(root).uid), cwd: () => f.root, stderr: { on() {}, write() {} } }
+  const runtime = { env: { ...f.env, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: 'synthetic-parent-lease' }, pid: 41, execPath: '/fixture/node',
+    platform: 'linux', getuid: () => 1000, cwd: () => f.root, stderr: { on() {}, write() {} } }
   const cp = { spawn(exe, args, options) { captured = { exe, args, env: options.env }; return { pid: 41, on() {}, unref() {} } } }
-  const loaded = moduleSandbox({ 'node:fs': fs, 'node:child_process': cp },
+  const loaded = moduleSandbox({ 'node:fs': fs, 'node:child_process': cp, '../artifact-server.mjs': {} },
     { process: runtime, Date: class extends Date { static now() { return 1000 } } }).load(fileURLToPath(url))
   loaded.maintainReservationWatchdog({ root })
   const parent = runtime.env.WT_LAUNCHER_AGENT
@@ -315,49 +348,20 @@ test('run-gate check without a value exits 2 without publishing', () => {
   assert.deepEqual(result.completed, [], 'missing check value must not publish a completion')
 })
 
-function overlappingEntrypointBody(identity, order) {
-  const child = `const fs=await import('node:fs');const release=process.argv[1];
-    const watcher=fs.watch('.',()=>{if(fs.existsSync(release)){watcher.close();process.exit(0)}});
-    fs.writeFileSync(release+'.ready','');`
-  const args = [0, 1].map((index) => ['run', '--', ...command(child), `release-${index}`])
-  return `const assert=await import('node:assert/strict'),fs=await import('node:fs');
-    const previous=process.env.WT_LAUNCHER_AGENT,identity=${JSON.stringify(identity) ?? 'undefined'};
-    const args=${JSON.stringify(args)},order=${JSON.stringify(order)};let calls=[];
-    function ready(file,call){return new Promise((resolve,reject)=>{
-      const watcher=fs.watch('.',check);
-      function check(){if(fs.existsSync(file)){watcher.close();resolve()}}check();
-      Promise.resolve(call).then((code)=>{watcher.close();
-        if(fs.existsSync(file))resolve();else reject(new Error('child exited before ready: '+code))},
-      (error)=>{watcher.close();reject(error)});
-    })}
-    try {
-      if(identity===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=identity;
-      calls=args.map(argv=>m.runSuiteLockCliEntrypoint(argv));
-      await Promise.all([0,1].map(index=>ready('release-'+index+'.ready',calls[index])));
-      assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),false,'overlapping calls must keep identity cleared');
-      fs.writeFileSync('release-'+order[0],'');assert.equal(await calls[order[0]],0);
-      assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),false,'identity must stay cleared until the last overlapping call exits');
-      fs.writeFileSync('release-'+order[1],'');assert.equal(await calls[order[1]],0);
-      assert.equal(process.env.WT_LAUNCHER_AGENT,identity,'overlapping calls must restore the original caller identity or absence');
-      assert.equal(Object.hasOwn(process.env,'WT_LAUNCHER_AGENT'),identity!==undefined);
-    } finally {
-      for(const index of [0,1])fs.writeFileSync('release-'+index,'');await Promise.allSettled(calls);
-      if(previous===undefined)delete process.env.WT_LAUNCHER_AGENT;else process.env.WT_LAUNCHER_AGENT=previous;
-    }`
-}
-
 for (const withIdentity of [true, false]) {
   for (const order of [[0, 1], [1, 0]]) {
-    test(`suite-lock overlapping entrypoint calls restore ${withIdentity ? 'identity' : 'absence'} in finish order ${order}`, (t) => {
-      const f = gateFixture(t), identity = withIdentity ? f.id : undefined
-      const result = runSuiteEntrypoint(f, overlappingEntrypointBody(identity, order))
-      assert.equal(result.status, 0, result.stderr)
-      assertState(f, result)
-      assert.equal(result.stdout.match(/CHILD_ID=none/g)?.length, 2, 'both overlapping children must omit identity')
-      const completed = events(f)
+    test(`suite-lock overlapping entrypoint calls restore ${withIdentity ? 'identity' : 'absence'} in finish order ${order}`, async () => {
+      const identity = withIdentity ? 'fixture' : undefined
+      const unit = await overlapUnit([identity ?? null, null], order, identity, 0)
+      assert.equal(unit.children.length, 2, 'both overlapping children must omit identity')
+      const completed = unit.completed
       assert.equal(completed.length, withIdentity ? 2 : 0, 'both overlapping calls must publish to the original caller only')
-      assert.equal(new Set(completed.map((event) => event.key)).size, completed.length, 'overlapping completion keys must be distinct')
-      for (const event of completed) assert.match(event.line, /emitter=wt-suite-lock exit=0/)
+      assert.equal(new Set(completed.map(({ completion }) => completion.nonce)).size, completed.length, 'overlapping completion keys must be distinct')
+      for (const event of completed) {
+        assert.equal(event.completion.emitter, 'wt-suite-lock')
+        assert.equal(event.completion.exit, 0)
+        assert.equal(event.env.WT_LAUNCHER_AGENT, identity)
+      }
     })
   }
 }
@@ -431,56 +435,43 @@ for (const parked of [0, 1]) {
 
 for (const initialIdentity of [true, false]) {
   for (const order of [[0, 1], [1, 0]]) {
-    test(`suite-lock overlapping distinct identities with initial ${initialIdentity} in finish order ${order}`, (t) => {
-      const f = gateFixture(t), second = `${f.id}_second`
-      const args = [0, 1].map((index) => isolatedOverlapArgs(f, index, false))
-      const result = runSuiteEntrypoint(f, controlledOverlapBody(f, args, [initialIdentity ? f.id : null, second], order, second))
-      assert.equal(result.status, 0, result.stderr)
-      assert.equal(result.stdout.match(/CHILD_ID=none/g)?.length, 2, 'both children must omit their caller identities')
-      assert.equal(events(f).length, initialIdentity ? 1 : 0, 'first completion must use its own identity or absence')
-      const completed = events({ ...f, id: second })
+    test(`suite-lock overlapping distinct identities with initial ${initialIdentity} in finish order ${order}`, async () => {
+      const unit = await overlapUnit([initialIdentity ? 'fixture' : null, 'second'], order, 'second')
+      assert.equal(unit.children.length, 2, 'both children must omit their caller identities')
+      assert.equal(unit.completed.filter(event => event.env.WT_LAUNCHER_AGENT === 'fixture').length,
+        initialIdentity ? 1 : 0, 'first completion must use its own identity or absence')
+      const completed = unit.completed.filter(event => event.env.WT_LAUNCHER_AGENT === 'second')
       assert.equal(completed.length, 1, 'second completion must use the newly supplied identity')
-      assert.match(completed[0].line, /emitter=wt-suite-lock exit=23 /)
+      assert.equal(completed[0].completion.emitter, 'wt-suite-lock')
+      assert.equal(completed[0].completion.exit, 23)
     })
   }
 }
 
-test('suite-lock overlapping entry inherits the innermost active identity', (t) => {
-  const f = gateFixture(t), second = `${f.id}_second`
-  const args = [0, 1, 2].map((index) => isolatedOverlapArgs(f, index, false))
-  const result = runSuiteEntrypoint(f, controlledOverlapBody(f, args, [f.id, second, null], [1, 0, 2], second))
-  assert.equal(result.status, 0, result.stderr)
-  assert.equal(result.stdout.match(/CHILD_ID=none/g)?.length, 3)
-  assert.equal(events(f).length, 1)
-  assert.equal(events({ ...f, id: second }).length, 2, 'inherited completion must route to the innermost identity')
+test('suite-lock overlapping entry inherits the innermost active identity', async () => {
+  const unit = await overlapUnit(['fixture', 'second', null], [1, 0, 2], 'second')
+  assert.equal(unit.children.length, 3)
+  assert.equal(unit.completed.filter(event => event.env.WT_LAUNCHER_AGENT === 'fixture').length, 1)
+  assert.equal(unit.completed.filter(event => event.env.WT_LAUNCHER_AGENT === 'second').length, 2,
+    'inherited completion must route to the innermost identity')
 })
 
-// The newest identity seen and the innermost active identity differ once the newer call has left.
-function leftInnerOverlapBody(f, args, identities) {
-  return `${overlapHandshake()}
-    const args=${JSON.stringify(args)},identities=${JSON.stringify(identities)},calls=[];
-    const enter=async(index)=>{
-      if(identities[index]===null)delete process.env.WT_LAUNCHER_AGENT;
-      else process.env.WT_LAUNCHER_AGENT=identities[index];
-      process.env.WT_SUITE_LOCK_DIR=${JSON.stringify(f.root)}+'/queue-'+index;
-      calls[index]=m.runSuiteLockCliEntrypoint(args[index]);await ready('release-'+index+'.ready',calls[index]);
-    };
-    const leave=async(index)=>{fs.writeFileSync('release-'+index,'');assert.equal(await calls[index],23)};
-    try {
-      await enter(0);await enter(1);await leave(1);await enter(2);await leave(0);await leave(2);
-      assert.equal(process.env.WT_LAUNCHER_AGENT,identities[1],'last leave must restore the newest caller identity');
-    } finally {
-      for(let index=0;index<args.length;index++)fs.writeFileSync('release-'+index,'');
-      await Promise.allSettled(calls);
-    }`
-}
-
-test('suite-lock entry inherits the active identity, not a newer one whose call has left', (t) => {
-  const f = gateFixture(t), second = `${f.id}_second`
-  const args = [0, 1, 2].map((index) => isolatedOverlapArgs(f, index, false))
-  const result = runSuiteEntrypoint(f, leftInnerOverlapBody(f, args, [f.id, second, null]))
-  assert.equal(result.status, 0, result.stderr)
-  assert.equal(result.stdout.match(/CHILD_ID=none/g)?.length, 3)
-  assert.equal(events({ ...f, id: second }).length, 1, 'only the call that supplied the newer identity routes there')
-  assert.equal(events(f).length, 2, 'an entry with no identity must inherit the still-active outer identity')
+test('suite-lock entry inherits the active identity, not a newer one whose call has left', async () => {
+  const unit = suiteEntrypointUnit()
+  await unit.loaded.evaluated
+  const outer = (await enterUnit(unit, 'fixture')).call
+  const inner = (await enterUnit(unit, 'second')).call
+  unit.finish(1, 23)
+  assert.equal(await inner, 23)
+  const inherited = (await enterUnit(unit, null)).call
+  unit.finish(0, 23)
+  assert.equal(await outer, 23)
+  unit.finish(2, 23)
+  assert.equal(await inherited, 23)
+  assert.equal(unit.process.env.WT_LAUNCHER_AGENT, 'second', 'last leave must restore the newest caller identity')
+  assert.equal(unit.children.length, 3)
+  assert.equal(unit.completed.filter(event => event.env.WT_LAUNCHER_AGENT === 'second').length, 1,
+    'only the call that supplied the newer identity routes there')
+  assert.equal(unit.completed.filter(event => event.env.WT_LAUNCHER_AGENT === 'fixture').length, 2,
+    'an entry with no identity must inherit the still-active outer identity')
 })

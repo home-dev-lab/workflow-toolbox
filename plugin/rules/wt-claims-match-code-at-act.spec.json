@@ -1,0 +1,16 @@
+{
+  "on-demand": {
+    "triggers": [
+      {
+        "kind": "tool",
+        "tool": "^(?:Write|Edit|MultiEdit|NotebookEdit)$",
+        "unconditional": true,
+        "before-first-act": false
+      }
+    ]
+  },
+  "compliance": {
+    "kind": "none",
+    "reason": "Whether a comment tells the truth about its code needs judgment."
+  }
+}

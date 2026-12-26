@@ -222,6 +222,15 @@ How the two agent-type variables combine for one agent type:
 
 ## Delivery and lifecycle
 
+Every session and every sub-agent lists the rule directories when it starts, and
+keeps the rules it loaded until it ends or is compacted: an edited, added or
+removed rule applies to the next sub-agent. The rule files themselves are read
+once per version and shared by all agents of the session, whose listings must
+agree on every path, size and modification time. An edit that keeps both the size
+and the time of a file is therefore not seen; `touch` the rule file to have it
+read again by the next sub-agent. Directories named `.git`, `.hg`,
+`.svn`, `.jj`, `.bzr` or `.sl` under a rules directory are not searched.
+
 A separate command hook announces when the host unloads the rules-on-demand
 engine because its hooks worker was terminated: no at-act rule is then served
 or refused. It announces on the next user prompt, session start, or Agent, Task
@@ -239,7 +248,25 @@ outside those bounds are not observed. This hook only announces the loss.
 Each event hook settles when the host aborts `next.signal`; a signal already
 aborted on entry starts no work. A running body continues detached, with its
 rejections observed and its recorder slot held until that body actually ends.
-Without an abort, the downstream answer or error is preserved.
+Without an abort, the downstream answer or error is preserved. An aborted
+event's answer reaches nobody, so no rule counts as served by it: the next
+matching call is refused, or carries the rule, again.
+
+The host skips a hook that outruns its time budget, and the call then runs
+without its rules. All the waits of one event on work that another call started
+(a rule reading, a first load, the compaction checks, the language-server scan, an
+agent-type lookup, another prompt's rules) and on its own bookkeeping therefore share one
+allowance: 6 seconds, the last 2 of them kept for the agent-type lookup, and
+never more than the host says is left of the budget, less 2 seconds. When it is
+spent, the event goes on alone: it reads the rules itself, and serves them again
+when it cannot know whether a compaction erased them. Journal and
+verdict writes that are late are finished afterwards, one at a time, each filed
+under the moment and the conversation it belongs to. The verdicts of
+one turn, and those due in one call, are judged side by side, each written as
+soon as it is judged; one that takes longer than the wait is written later, unless
+the session ends first. The rules read by a call the host interrupted are never
+kept for the agent: its next call reads them again. Without a host clock these
+waits have no end, except that no call waits for another agent's reading.
 
 While enabled, the engine writes small event breadcrumbs under
 `<config dir>/plugins/data/wt-rules-on-demand/inflight/`, reusing at most 32 slots

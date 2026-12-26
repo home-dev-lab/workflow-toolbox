@@ -8,6 +8,21 @@ const done = (exit: string, report = 'none', cause = '') => `LANE DONE exit=${ex
 const gone = { status: 'gone', worker: 'gone', child: 'gone' }
 const terminal = (exit: number) => ({ ...runningLane, state: 'exited', exit })
 
+it('decodes a terminal publication without a worker or log', () => {
+  const record = JSON.parse('{"runId":"42-1","state":"exited","workerPid":42,"exit":7,"worktree":"/fixture"}')
+  const result = runWaitScenario({ snapshots: [{ record }] })
+  expect(result).toMatchObject({ status: 7, stdout: done('7'), stderr: '' })
+  expect(result.calls).toContainEqual(['records', '/fixture', 0])
+  expect(result.calls.some((call: unknown[]) => call[0] === 'classify')).toBe(false)
+})
+it('slices CLI argv and prints help without inspecting the host', () => {
+  const result = runWaitScenario({ args: ['--help'] })
+  expect(result.status).toBe(0)
+  expect(result.stdout).toContain('--timeout bounds this waiter only; it does not stop the lane.\n')
+  expect(result.stderr).toBe('')
+  expect(result.calls).toEqual([])
+})
+
 function completed(exit = 7, extra: Record<string, unknown> = {}) {
   return runWaitScenario({ snapshots: [{ record: runningLane }, { record: { ...terminal(exit), ...extra } }] })
 }

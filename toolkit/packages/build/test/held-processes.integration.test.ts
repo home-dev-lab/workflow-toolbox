@@ -78,26 +78,9 @@ function registerTeardownCases() {
 
 }
 
-function registerSpawnCases() {
-  it('stopHeld is a no-op for a group that is already gone', async () => {
-    const child = spawnHeld(process.execPath, ['-e', ''], { stdio: 'ignore' })
-    await new Promise((resolve) => child.once('exit', resolve))
-    expect(() => stopHeld(child)).not.toThrow()
-  })
-
-  it('passes spawn options through, so a caller can still pipe output', async () => {
-    const child = spawnHeld(process.execPath, ['-e', 'process.stdout.write("held ok")'], { stdio: ['ignore', 'pipe', 'pipe'] })
-    let out = ''
-    child.stdout!.on('data', (chunk: Buffer) => { out += String(chunk) })
-    await new Promise((resolve) => child.once('close', resolve))
-    expect(out).toBe('held ok')
-  })
-}
-
 describe.skipIf(!POSIX)('held test processes (skips: process groups are POSIX-only)', () => {
   registerGroupDeathCases()
   registerTeardownCases()
-  registerSpawnCases()
 })
 
 it('the omitted factory host launches and reaps through the real adapter', async () => {

@@ -13,6 +13,9 @@ import { describe, it, expect } from 'vitest'
 // serializeMeta is exported from bundle.ts (Node-side only)
 import { serializeMeta } from '../src/bundle.js'
 
+// Only the Date instance's type matters; an invalid Date never samples the clock.
+const Date = class extends globalThis.Date { constructor() { super(NaN) } }
+
 // ---------------------------------------------------------------------------
 // Happy path
 // ---------------------------------------------------------------------------

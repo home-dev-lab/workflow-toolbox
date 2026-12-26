@@ -12,6 +12,8 @@ for (const method of methods) {
         args = args.map((argument) => {
           if (!argument || Array.isArray(argument) || typeof argument !== 'object' || !Object.hasOwn(argument, 'env')) return argument
           const options = argument as { env?: NodeJS.ProcessEnv }
+          // An own value (including '' to disable coverage) is the caller's decision.
+          if (options.env && Object.hasOwn(options.env, 'NODE_V8_COVERAGE')) return argument
           return { ...options, env: { ...options.env, NODE_V8_COVERAGE: directory } }
         })
       }

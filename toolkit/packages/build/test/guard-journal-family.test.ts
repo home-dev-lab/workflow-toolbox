@@ -4,26 +4,21 @@
 // — this test globs plugin/bin/*guard*.mjs itself, so a new file is covered automatically.
 // The notice-delivery scan covers every *-hook.mjs recording a warned decision. It cannot
 // see multi-line if conditions or silencing hidden in a helper; library tests carry behaviour.
-import { existsSync as committedExists, readdirSync as committedDirectory, readFileSync as committedRead } from 'node:fs'
-import { join } from 'node:path'
+import * as fs from 'node:fs'
+import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { journalFamilyFixture } from './helpers/journal-family-fixture.js'
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
+// @ts-expect-error isolated runtime host
+import { runPlugin, runProgram } from '../../../test-support/in-process-plugin.mjs'
+import { pathToFileURL } from 'node:url'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BIN_DIR = join(REPO_ROOT, 'plugin/bin')
 const GUARD_JOURNAL_LIB = join(BIN_DIR, 'lib/guard-journal.mjs')
-let fixture = journalFamilyFixture()
-const process = { env: {} }
-const tmpdir = () => '/fixture'
-const mkdirSync = (...args: Parameters<typeof fixture.mkdirSync>) => fixture.mkdirSync(...args)
-const mkdtempSync = (prefix: string) => fixture.mkdtempSync(prefix)
-const rmSync = (...args: Parameters<typeof fixture.rmSync>) => fixture.rmSync(...args)
-const writeFileSync = (...args: Parameters<typeof fixture.writeFileSync>) => fixture.writeFileSync(...args)
-const sealRuleNarrative = (root: string, env: NodeJS.ProcessEnv) => fixture.sealRuleNarrative(root, env)
-const readdirSync = (path: string) => path === BIN_DIR ? committedDirectory(path) : fixture.readdirSync(path)
-const readFileSync = (path: string, encoding: 'utf8') => path.startsWith(BIN_DIR) ? committedRead(path, encoding) : fixture.readFileSync(path, encoding)
-const existsSync = (path: string) => path === GUARD_JOURNAL_LIB ? committedExists(path) : fixture.existsSync(path)
+const sealRuleNarrative = (root: string, env: NodeJS.ProcessEnv) => ({ ...env,
+  CLAUDE_CONFIG_DIR: join(root, 'config'), WT_RULE_NARRATIVE_SPLIT: 'off' })
 
 // Files that legitimately do NOT call the shared journal, and WHY — never a silent exclusion.
 // Both are `plugin/bin/*guard*.mjs` matches, so without this list the family scan below would
@@ -130,8 +125,8 @@ describe('guard-journal family invariant — every guard-hook file is wired', ()
 })
 
 // ---------------------------------------------------------------------------------------------
-// LIVE behavioural proof, for a representative spread of the wired guards: trigger the REAL
-// hook process with a payload that its own decision logic accepts, and assert a journal entry
+// Behavioural proof, for a representative spread of the wired guards: execute the real
+// hook entry with a doubled process and a private filesystem, and assert a journal entry
 // with the RIGHT guard name and decision lands on disk. This is not the same claim as the
 // static test above (which only proves the source TEXT references the library) — this proves
 // the WIRING actually fires end-to-end, for guards spanning every code shape in this family:
@@ -139,11 +134,12 @@ describe('guard-journal family invariant — every guard-hook file is wired', ()
 // (agent_id) guard.
 // ---------------------------------------------------------------------------------------------
 
-let journalDir: string
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'wt-guard-journal-live-'))
+let journalDir = fixtureRoot
+afterAll(() => { rmSync(fixtureRoot, { recursive: true, force: true }) })
 
 beforeEach(() => {
-  fixture = journalFamilyFixture()
-  journalDir = mkdtempSync(join(tmpdir(), 'wt-guard-journal-live-'))
+  journalDir = mkdtempSync(join(fixtureRoot, 'case-'))
 })
 
 afterEach(() => {
@@ -151,9 +147,25 @@ afterEach(() => {
 })
 
 function runHook(hookFile: string, payload: Record<string, unknown>, extraEnv: NodeJS.ProcessEnv = {}) {
-  const env: NodeJS.ProcessEnv = { ...process.env, WT_GUARD_JOURNAL_DIR: journalDir, ...extraEnv }
-  for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key]
-  return fixture.run(hookFile, payload, env)
+  const env: NodeJS.ProcessEnv = { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir,
+    XDG_STATE_HOME: journalDir, WT_RULE_NARRATIVE_SPLIT: 'off', WT_GUARD_JOURNAL_DIR: journalDir, ...extraEnv }
+  if (hookFile === 'wt-rule-convention-guard-hook.mjs') return runRule(payload, env)
+  return runPlugin(join(BIN_DIR, hookFile), { input: JSON.stringify(payload), env, realFilesystem: true,
+    fs: { ...fs, statSync: (file: fs.PathLike) => {
+      if (String(file).endsWith('/.git') && !String(file).startsWith(`${payload.cwd}/`)) {
+        throw Object.assign(new Error('fixture ancestor has no repository'), { code: 'ENOENT' })
+      }
+      return fs.statSync(resolve(fixtureRoot, String(file)))
+    } },
+    cwd: journalDir })
+}
+
+function runRule(payload: Record<string, unknown>, env: NodeJS.ProcessEnv) {
+  const entry = join(BIN_DIR, 'wt-rule-convention-guard-hook.mjs')
+  const source = readFileSync(entry, 'utf8').replace(/^#![^\n]*\n/, '')
+    .replaceAll('import.meta.url', JSON.stringify(pathToFileURL(entry).href))
+  return runProgram(`await Promise.resolve();\nglobalThis.AbortController = class { signal = {}; abort() {} };\n${source}`,
+    { entry, input: JSON.stringify(payload), env, realFilesystem: true, fs, cwd: journalDir })
 }
 
 function journalEntries(): Array<Record<string, unknown>> {
@@ -170,8 +182,27 @@ function journalEntries(): Array<Record<string, unknown>> {
 
 function initGitRepo(dir: string, branch = 'main') {
   expect(branch).toBe('main')
-  fixture.initGitRepo(dir)
+  mkdirSync(join(dir, '.git'))
 }
+
+it('observe hook journals a silent event that the shipped scan counts in-process', () => {
+  const store = join(journalDir, 'plugins/store')
+  mkdirSync(store, { recursive: true })
+  writeFileSync(join(store, 'wt-secret-guard.json'), '{"salt":"fixture","detections":{"entries":[]}}')
+  const result = runHook('wt-stray-tool-markup-guard-hook.mjs', {
+    hook_event_name: 'PreToolUse', tool_name: 'Write',
+    tool_input: { file_path: 'note.md', content: 'body\n</content>\n' },
+  }, { WT_GUARD_MODE: 'observe' })
+  expect(result).toMatchObject({ status: 0, stdout: '', stderr: '' })
+  expect(journalEntries()).toEqual([expect.objectContaining({ guard: 'wt-stray-tool-markup-guard-hook.mjs',
+    decision: 'silent', mode: 'observe' })])
+  const scan = runPlugin(join(BIN_DIR, 'wt-guard-journal-scan.mjs'), { realFilesystem: true, fs,
+    env: { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir, WT_GUARD_JOURNAL_DIR: journalDir }, args: ['--all', '--json'] })
+  expect(scan.status).toBe(0)
+  expect(JSON.parse(scan.stdout).guards).toEqual([expect.objectContaining({
+    guard: 'wt-stray-tool-markup-guard-hook.mjs', silent: 1, total: 1,
+  })])
+})
 
 describe('guard-journal — live wiring proof across the code-shape spread', () => {
   it('WARN shape (additionalContext): wt-git-commit-backtick-guard-hook.mjs journals a warned event', () => {

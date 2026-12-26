@@ -1,4 +1,6 @@
-import { execFileSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as url from 'node:url'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { FakeRuntime } from '@workflow-toolbox/runtime'
@@ -6,6 +8,19 @@ import wf, { isTestFile } from '../../../examples/pr-review.workflow.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PROBE = new URL('../../../scripts/lens-enumeration-probe.mjs', import.meta.url)
+
+// Preserve the CLI assertion below while executing the real entry with explicit dependencies.
+function execFileSync(command: string, args: string[], options: { cwd: string; encoding: string }): string {
+  expect(command).toBe(process.execPath)
+  expect(args[0]).toBe(fileURLToPath(PROBE))
+  expect(options).toEqual({ cwd: REPO_ROOT, encoding: 'utf8' })
+  const result = inProcessCli(PROBE, {
+    args: args.slice(1), modules: { 'node:fs': fs, 'node:url': url }, globals: { URL },
+  })
+  expect(result.status).toBe(0)
+  expect(result.stderr).toBe('')
+  return result.stdout
+}
 
 function runtimeFor(changedFiles: string[]): FakeRuntime {
   return new FakeRuntime({

@@ -1,9 +1,8 @@
 // env-prerequisite-drift-hook.test.ts — behaviour lock for the SessionStart warning
 // light that notices an environment prerequisite which drifted AFTER adoption
-// (plugin/bin/wt-env-prerequisite-drift-hook.mjs, card 1833979134787716505).
+// (plugin/bin/wt-env-prerequisite-drift-hook.mjs).
 //
-// Drives the REAL hook as a child process against isolated project + config dirs,
-// never the real ~/.claude — same technique as adopt-check-hook.test.ts.
+// Executes the complete hook entry in process against test-owned project/config dirs.
 //
 // What each case is FOR, since a list of assertions does not say it: this hook runs at
 // every session start, the noisiest surface there is. One false positive per session and
@@ -11,15 +10,29 @@
 // padding — they are the ones that decide whether the mechanism survives, and the
 // nothing-adopted case is the sharpest of them.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as filesystem from 'node:fs'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import path, { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, it, expect } from 'vitest'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { vi } from 'vitest'
+
+vi.mock('node:fs', async () => {
+  const native = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const { lotFilesystem } = await import('./helpers/lot-filesystem.js')
+  return lotFilesystem(native)
+})
+vi.mock('node:os', async () => {
+  const { hostDirectory } = await import('../../../test-support/host-volume.mjs')
+  return { tmpdir: () => hostDirectory('/fixture/tmp') }
+})
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-env-prerequisite-drift-hook.mjs')
+const prerequisites = moduleSandbox({}, {}).load(join(REPO_ROOT, 'plugin/bin/lib/env-prerequisites.mjs'))
 
 const DEPTH_KEY = 'CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH'
 const OBSERVER_KEY = 'CLAUDE_CODE_EXPERIMENTAL_OBSERVER_AGENTS'
@@ -75,12 +88,19 @@ function envJson(keys: Record<string, string>): string {
 }
 
 function run(fx: Fixture, agentId?: string): { out: string; code: number | null } {
-  const res = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({ cwd: fx.proj, ...(agentId ? { agent_id: agentId } : {}) }),
-    encoding: 'utf8',
-    env: { ...process.env, CLAUDE_CONFIG_DIR: fx.cfg },
-  })
-  return { out: `${res.stdout ?? ''}${res.stderr ?? ''}`, code: res.status }
+  return runEntry(fx, { cwd: fx.proj, ...(agentId ? { agent_id: agentId } : {}) }, { CLAUDE_CONFIG_DIR: fx.cfg })
+}
+
+function runEntry(fx: Fixture, payload: unknown, env: Record<string, string> = {}) {
+  let out = ''
+  const nativeRead = filesystem.readFileSync
+  const fs = { ...filesystem, readFileSync: (file: filesystem.PathOrFileDescriptor, encoding: BufferEncoding) =>
+    file === 0 ? JSON.stringify(payload) : nativeRead(file, encoding) }
+  const result = inProcessCli(pathToFileURL(HOOK), { cwd: fx.proj, env, modules: {
+    'node:fs': fs, 'node:os': { homedir: () => join(fx.cfg, '..') }, 'node:path': path,
+    './lib/env-prerequisites.mjs': prerequisites,
+  }, globals: { console: { log: (text: string) => { out += `${text}\n` } } } })
+  return { out: out + result.stdout + result.stderr, code: result.status }
 }
 
 describe('env-prerequisite drift — the SessionStart warning light', () => {
@@ -204,4 +224,25 @@ describe('env-prerequisite drift — the SessionStart warning light', () => {
     writeSettings(fx.cfg, envJson({}))
     expect(run(fx).code).toBe(0)
   })
+})
+
+it.each([undefined, '', '   '])('uses the isolated HOME fallback for config override %j', value => {
+  const fx = fixture('home-default', { adopted: true })
+  const homeConfig = join(fx.cfg, '..', '.claude')
+  mkdirSync(homeConfig)
+  writeSettings(homeConfig, envJson({}))
+  const env = value === undefined ? {} : { CLAUDE_CONFIG_DIR: value }
+  const result = runEntry(fx, { cwd: fx.proj }, env)
+  expect(result.code).toBe(0)
+  expect(result.out).toContain(`Checked: ${join(homeConfig, 'settings.json')} · adopted sets: rules, agents`)
+  expect(result.out).toContain(DEPTH_KEY)
+})
+
+it.each([undefined, '', '   '])('uses the isolated cwd fallback for payload cwd %j', cwd => {
+  const fx = fixture('cwd-default', { adopted: true })
+  writeSettings(fx.cfg, envJson({}))
+  const result = runEntry(fx, { cwd }, { CLAUDE_CONFIG_DIR: fx.cfg })
+  expect(result.out).toContain('adopted sets: rules, agents')
+  expect(result.out).toContain(DEPTH_KEY)
+  expect(result.code).toBe(0)
 })

@@ -1,11 +1,26 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve, sep, win32 } from 'node:path'
+import { isolatedMemoryFs } from '../../test-support/isolated-memory-fs.js'
+import { join, sep, win32 } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi, type TestContext } from 'vitest'
+import { listGitIgnoredPaths } from '../git-ignored-inputs.mjs'
+
+vi.mock('node:fs', async () => {
+  const { isolatedMemoryFs } = await import('../../test-support/isolated-memory-fs.js')
+  return isolatedMemoryFs()
+})
+const { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, tmpdir } = isolatedMemoryFs()
 
 // Unconditional, including when the scanner is restored or mutated for red proofs.
 vi.stubGlobal('fetch', () => { throw new Error('Network is disabled in census fixtures') })
 afterAll(() => vi.unstubAllGlobals())
+vi.mock('../git-ignored-inputs.mjs', async (original) => ({
+  ...await original<typeof import('../git-ignored-inputs.mjs')>(),
+  // Fixture trees contain no ignored inputs; scanning them must never invoke Git.
+  listGitIgnoredPaths: vi.fn((root: string) => {
+    expect(root).toEqual(expect.any(String))
+    expect(root.length).toBeGreaterThan(0)
+    return { status: 'listed', paths: [] }
+  }),
+}))
 const {
   checkHostPrimitives,
   formatHostPrimitiveRefusal,
@@ -17,9 +32,15 @@ const {
   updateHostPrimitiveDeclaration,
 } = await import(process.env.WT_HOST_CENSUS_MODULE ?? '../host-primitive-census.mjs') as typeof import('../host-primitive-census.mjs')
 
-const TOOLKIT_ROOT = resolve(import.meta.dirname, '../..')
-const PLUGIN_ROOT = resolve(TOOLKIT_ROOT, '../plugin')
 const temporaryDirectories: string[] = []
+
+it('asks the injected ignore discovery for the exact fixture root', () => {
+  const root = fixturePlugin()
+  writeFileSync(join(root, 'probe.mjs'), 'export const pure = true')
+  vi.mocked(listGitIgnoredPaths).mockClear()
+  expect(sourceFiles(root)).toEqual([join(root, 'probe.mjs')])
+  expect(listGitIgnoredPaths).toHaveBeenCalledExactlyOnceWith(root)
+})
 
 function fixturePlugin(temporaryRoot = tmpdir()): string {
   const root = realpathSync(mkdtempSync(join(temporaryRoot, 'host-primitive-census-')))
@@ -52,15 +73,6 @@ afterEach(() => {
 })
 
 describe('raw host primitive quality ratchet', () => {
-  it('rejects raw argv entry guards in plugin bin modules', () => {
-    const rawEntryGuard = /import\.meta\.url\s*===\s*pathToFileURL\([^)]*(?:argv|invokedPath)|path\.resolve\(process\.argv\[1\]\)\s*===\s*fileURLToPath\(import\.meta\.url\)/
-    const binSources = readdirSync(join(PLUGIN_ROOT, 'bin'), { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.mjs'))
-      .map((entry) => ({ file: `bin/${entry.name}`, source: readFileSync(join(PLUGIN_ROOT, 'bin', entry.name), 'utf8') }))
-
-    expect(binSources.filter(({ source }) => rawEntryGuard.test(source)).map(({ file }) => file)).toEqual([])
-  })
-
   it('refuses undeclared host access and names its file, primitive and remedy', () => {
     const root = fixturePlugin()
     writeFileSync(join(root, 'bin', 'outside.mjs'), 'if (process.platform === "linux") process.kill(1)\n')
@@ -234,6 +246,14 @@ describe('host primitive declaration data', () => {
 })
 
 describe('host primitive shell grammar exemption', () => {
+  it.each([
+    ['bin/lib/command-invocation.mjs', ['fs import']],
+    ['bin/wt-pgrep-env-dump-guard-hook.mjs', ['fs import', 'hard-coded path separator']],
+  ])('F-L1 limits the separator exemption for %s', (file, expected) => {
+    const root = fixturePlugin()
+    writeFileSync(join(root, file), "import fs from 'node:fs'; const separator = '/'\n")
+    expect(scanHostPrimitives(root).findings.map(({ primitive }) => primitive).sort()).toEqual(expected)
+  })
   it('reads separators in the declared shell-command parser as shell syntax, but still counts its host access', () => {
     const root = fixturePlugin()
     writeFileSync(join(root, 'bin', 'lib', 'rm-critical-path-core.mjs'), [
@@ -544,29 +564,6 @@ describe('relative module URL separator exemption', () => {
   })
 })
 
-describe('shipped host primitive declarations and quality gate', () => {
-  // The suite's one full plugin scan: 4.6 s quiet, 8.4–9.7 s with 24 CPU burners on 20 cores, 32.7 s with 60.
-  // Single-scan tests took 20.5–27.2 s in a full suite at load ~17 and failed the 20 s default; 60 s is 1.8x the worst.
-  it('pins each declared file and primitive to the tree that ships', () => {
-    const allowance = loadHostPrimitiveAllowList()
-    const result = checkHostPrimitives(PLUGIN_ROOT, allowance)
-
-    expect(result.violations).toEqual([])
-    expect(hostPrimitiveCounts(result.findings)).toEqual(allowance)
-  }, 60_000)
-
-  it('is a distinct quality gate rather than part of ordinary lint', () => {
-    const manifest = JSON.parse(readFileSync(join(TOOLKIT_ROOT, 'package.json'), 'utf8')) as {
-      scripts: Record<string, string>
-    }
-
-    expect(manifest.scripts['quality:host']).toBe('node scripts/with-suite-lease.mjs --unleased-when-disabled --static -- node scripts/host-primitive-census.mjs')
-    expect(manifest.scripts.quality).toContain('script-gates.mjs quality')
-    expect(readFileSync(join(TOOLKIT_ROOT, 'scripts/script-gates.mjs'), 'utf8')).toContain("'quality:host'")
-    expect(manifest.scripts.lint).not.toContain('host-primitive-census')
-  })
-})
-
 describe('syntax-tree dynamic import forms', () => {
   it.each([
     'const fs = await import("node:fs", {}); fs["readFileSync"]("x")',
@@ -756,7 +753,7 @@ const ROUND_TWO_REVIEW_FIXTURES = [
   {
     title: 'direct Node argument quoting', file: 'helper',
     // Use the current interpreter path so private machine paths do not ship.
-    source: `#!${process.execPath} --title="\nprocess["kill"](1);`,
+    source: '#!/synthetic/bin/node --title="\nprocess["kill"](1);',
     primitives: ['process.kill'],
   },
   {

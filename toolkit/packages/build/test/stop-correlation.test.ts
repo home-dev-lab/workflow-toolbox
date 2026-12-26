@@ -3,7 +3,7 @@
 // Fixtures reproduce REAL record shapes measured on 2026-08-02 (cards 1832820166895863516 and
 // 1829924641678820839), never invented data.
 
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 // stop-correlation.mjs lives at plugin/bin/lib/ -- a shipped plugin script outside this package's
 // include/rootDir (and outside the whole toolkit/ TS project), so it has no declaration file TS
 // can resolve. A co-located sibling .d.ts and an ambient `declare module` augmentation were both
@@ -13,7 +13,19 @@ import { describe, it, expect } from 'vitest'
 // declarations -- the runtime behavior is exercised directly by every test below, so an `any`
 // import here costs no real type safety within this file.
 // @ts-expect-error TS7016 -- stop-correlation.mjs has no declaration file (see note above)
-import { hasRecordedStop, lastStopTimestamps, lastRealRecordTimestampMs, finishedPerMeta, META_FINISHED_TOLERANCE_MS } from '../../../../plugin/bin/lib/stop-correlation.mjs'
+import { hasRecordedStop, lastStopTimestamps, lastRealRecordTimestampMs, finishedPerMeta } from '../../../../plugin/bin/lib/stop-correlation.mjs'
+
+const META_FINISHED_TOLERANCE_MS = 1000
+const FIXED_NOW = 1_785_672_000_000
+
+beforeEach(() => vi.useFakeTimers({ now: FIXED_NOW, toFake: ['Date'] }))
+afterEach(() => vi.useRealTimers())
+
+it('evaluates negative stop fixtures at the explicit fake-clock instant', () => {
+  expect(Date.now()).toBe(FIXED_NOW)
+  vi.setSystemTime(FIXED_NOW + 1)
+  expect(Date.now()).toBe(FIXED_NOW + 1)
+})
 
 const ms = (iso: string) => Date.parse(iso)
 

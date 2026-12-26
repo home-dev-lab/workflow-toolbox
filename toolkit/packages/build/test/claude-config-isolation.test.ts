@@ -2,6 +2,21 @@ import { describe, expect, it } from 'vitest'
 import { join, dirname } from 'node:path'
 import { memoryFiles } from './helpers/memory-files.js'
 import { unsealedClaudeSpawns } from './helpers/claude-spawn-scanner.js'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+it('the committed sealed launch remains present and sealed', () => {
+  const root = fileURLToPath(new URL('../../../..', import.meta.url))
+  const file = 'toolkit/packages/build/test/plugin-host-validate.integration.test.ts'
+  expect(existsSync(join(root, file))).toBe(true)
+  expect(unsealedClaudeSpawns(root).filter(hit => hit.startsWith(`${file}:`))).toEqual([])
+})
+it('reports advisory unsealed launches in the committed tree', () => {
+  const root = fileURLToPath(new URL('../../../..', import.meta.url))
+  const hits = unsealedClaudeSpawns(root)
+  if (hits.length) console.warn(`claude-config-isolation: ${hits.length} unsealed real-claude spawn(s):\n  ${hits.join('\n  ')}`)
+  expect(Array.isArray(hits)).toBe(true)
+})
 
 function scan(entries: Record<string, string>) {
   const { fs } = memoryFiles()

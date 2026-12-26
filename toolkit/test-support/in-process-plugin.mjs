@@ -57,12 +57,21 @@ function builtin(name, context) {
     const bytes = Buffer.alloc(size); bytes.writeUInt32BE(++context.unique, Math.max(0, size - 4)); return bytes
   } }
   if (name === 'process') return context.process
-  if (name === 'path') return virtualPath(context.process.cwd, pluginRoot)
-  if (name === 'child_process') return { spawnSync: context.spawn, execFileSync: context.exec,
-    spawn: () => { throw new Error('unexpected asynchronous child') }, execSync: context.exec }
+  if (name === 'path') return contextPath(context)
+  if (name === 'child_process') return childProcess(context)
   if (name === 'module') return { createRequire: () => context.load, syncBuiltinESMExports: () => {} }
   if (['net', 'http', 'https'].includes(name)) throw new Error(`unexpected network: ${name}`)
   return requireBuiltin(`node:${name}`)
+}
+
+// One module object per simulated process, as in Node: a preload that replaces a function reaches every importer.
+function childProcess(context) {
+  context.childProcess ??= { spawnSync: context.spawn, execFileSync: context.exec, spawn: context.asyncSpawn, execSync: context.exec }
+  return context.childProcess
+}
+
+function contextPath(context) {
+  return context.path || virtualPath(context.process.cwd, pluginRoot)
 }
 
 function execute(source, file, context, async = false) {
@@ -102,6 +111,7 @@ export function pluginContext(options = {}) {
     } }, exitCode: 0,
     exit: (status) => { throw Object.assign(new Error('virtual exit'), { virtualExit: status }) }, on: () => {}, once: () => {} }
   const context = { process, output, fs: Object.assign(Object.create(files), options.fs), cache: new Map(), unique: 0, timers: [] }
+  context.path = options.path ?? (options.realFilesystem ? { ...path, resolve: (...args) => path.resolve(process.cwd(), ...args) } : undefined)
   installFiles(context, options)
   context.exec = (command, args, settings) => {
     if (command !== '/virtual/node') throw Object.assign(new Error('not found'), { status: 1 })
@@ -110,6 +120,8 @@ export function pluginContext(options = {}) {
     return result.stdout
   }
   context.spawn = (command, args, settings) => runPlugin(args[0], { ...settings, args: args.slice(1), fs: context.fs })
+  // A detached child is a test double the caller supplies; without one the simulated process refuses it.
+  context.asyncSpawn = options.spawn ?? (() => { throw new Error('unexpected asynchronous child') })
   context.globals = { process, Buffer, URL, Error, SyntaxError, Date: fixedDate(options.now ?? FIXED_NOW), console: { log: (s) => process.stdout.write(`${s}\n`) },
     setTimeout: (fn, _ms, ...args) => { context.timers.push(() => fn(...args)); return context.timers.length }, clearTimeout: () => {}, AbortSignal, TextDecoder, TextEncoder,
     Atomics: { ...Atomics, wait: () => 'timed-out' }, SharedArrayBuffer, fetch: () => { throw new Error('unexpected fetch') } }
@@ -120,6 +132,7 @@ export function pluginContext(options = {}) {
 }
 
 function installFiles(context, options) {
+  if (options.realFilesystem) return installRealFiles(context, options)
   const read = context.fs.readFileSync
   const repository = (file) => typeof file === 'string' && file.startsWith(pluginRoot) && sourceExists(file)
   context.fs.readFileSync = (file, ...args) => {
@@ -134,6 +147,18 @@ function installFiles(context, options) {
     files.writeFileSync(file, data, settings)
     const at = vm.runInContext('Date.now()', context.realm) / 1000
     files.utimesSync(file, at, at)
+  }
+}
+
+// Private-directory fixtures retain the kernel's filesystem semantics; only stdin and output
+// descriptors belong to the simulated process rather than the test runner.
+function installRealFiles(context, options) {
+  context.fs = { ...options.fs }
+  const read = context.fs.readFileSync
+  context.fs.readFileSync = (file, ...args) => file === 0 ? options.input || '' : read(file, ...args)
+  context.fs.writeSync = (fd, text) => {
+    if (fd === 1 || fd === 2) return context.process[fd === 1 ? 'stdout' : 'stderr'].write(text)
+    return options.fs.writeSync(fd, text)
   }
 }
 
@@ -187,6 +212,20 @@ export function runPlugin(file, options = {}) {
     else load(pathToFileURL(file).href, file, context)
   }
   catch (error) { if (error.virtualExit === undefined) throw error; context.process.exitCode = error.virtualExit }
+  return { ...context.output, status: context.process.exitCode }
+}
+
+export function runNarrativePlugin(file, options = {}) {
+  file = file instanceof URL ? fileURLToPath(file) : file
+  const context = pluginContext({ ...options, entry: file })
+  context.realm.AbortController = AbortController
+  try {
+    const source = sourceFor(file)
+    settle(execute(source, file, context, true), context)
+  } catch (error) {
+    if (error.virtualExit === undefined) throw error
+    context.process.exitCode = error.virtualExit
+  }
   return { ...context.output, status: context.process.exitCode }
 }
 

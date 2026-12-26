@@ -1,12 +1,31 @@
+import { join } from 'node:path'
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import * as fs from 'node:fs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { fileURLToPath } from 'node:url'
+// @ts-expect-error shared JavaScript clock has no declarations
+import { fixedDate } from './helpers/unit-host-clock.mjs'
 
-const { createBaseIdleWatch, createIdleWatch } = await import(new URL('../../../../plugin/bin/lib/host/lane-idle-worker.mjs', import.meta.url).href)
-const { createLaneDeadline } = await import(new URL('../../../../plugin/bin/lib/host/lane-deadline-worker.mjs', import.meta.url).href)
+// Execute complete modules with native files explicitly supplied, and no ambient host adapter.
+const isolated = moduleSandbox({ 'node:fs': fs,
+  './adapter.mjs': { hostAdapter: { platform: 'fixture' } } },
+{ process: { env: {}, stderr: { on() {}, write() {} } },
+  Date: fixedDate(() => Date.now()),
+  performance: { now: () => performance.now() },
+  setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
+  clearTimeout: (timer: NodeJS.Timeout) => clearTimeout(timer),
+  setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args),
+  clearInterval: (timer: NodeJS.Timeout) => clearInterval(timer), queueMicrotask, console })
+const worker = (name: string) => isolated.load(fileURLToPath(new URL(`../../../../plugin/bin/lib/host/${name}.mjs`, import.meta.url)))
+// @ts-expect-error standalone JavaScript module has no declarations
+const { createBaseIdleWatch, createIdleWatch } = worker('lane-idle-worker') as typeof import('../../../../plugin/bin/lib/host/lane-idle-worker.mjs')
+// @ts-expect-error standalone JavaScript module has no declarations
+const { createLaneDeadline } = worker('lane-deadline-worker') as typeof import('../../../../plugin/bin/lib/host/lane-deadline-worker.mjs')
 const watches = [['CPU watch', createIdleWatch], ['base watch', createBaseIdleWatch]] as const
-afterEach(() => vi.useRealTimers())
+// Every case installs Vitest fake timers at instant 0 before it builds a watch, and the file never
+// returns to real timers: the sandbox clock and timer globals below only ever reach the fake clock.
 
 function unknownSnapshotHarness(createWatch = createIdleWatch, knownAtMs = 1375) {
   vi.useFakeTimers({ now: 0, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
@@ -27,7 +46,7 @@ function unknownSnapshotHarness(createWatch = createIdleWatch, knownAtMs = 1375)
   }
   const watch = createWatch(options)
   const text = () => readFileSync(log, 'utf8')
-  const cleanup = () => { watch.clear(); vi.useRealTimers(); rmSync(root, { recursive: true, force: true }) }
+  const cleanup = () => { watch.clear(); rmSync(root, { recursive: true, force: true }) }
   return { root, options, watch, readSnapshot, writeState, stop, text, cleanup }
 }
 

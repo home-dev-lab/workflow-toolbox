@@ -1,22 +1,36 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { readFileSync as readSource, readdirSync } from 'node:fs'
+import { isAbsolute, join, relative } from 'node:path'
 import ts from 'typescript'
 import { afterEach, expect, it, vi } from 'vitest'
 
 const TOOLKIT = join(import.meta.dirname, '../..')
-const temporaryDirectories: string[] = []
+const sources = new Map<string, string>()
+let sequence = 0
+
+type ReadText = (file: string) => string
+
+// Committed test sources are read from this checkout only; a path outside it is refused, never read.
+function readCommitted(file: string): string {
+  const inside = relative(TOOLKIT, file)
+  if (inside.startsWith('..') || isAbsolute(inside)) throw Object.assign(new Error(`outside the checkout: ${file}`), { code: 'EACCES' })
+  return readSource(join(TOOLKIT, inside), 'utf8')
+}
+
+// Fixture sources live in memory; the real filesystem is never consulted for them.
+function readFixture(file: string): string {
+  const text = sources.get(file)
+  if (text === undefined) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' })
+  return text
+}
 
 function fixtureSource(text: string): string {
-  const root = mkdtempSync(join(tmpdir(), 'file-url-pathname-'))
-  temporaryDirectories.push(root)
-  const file = join(root, 'probe.test.ts')
-  writeFileSync(file, text)
+  const file = `/fixture/file-url-${++sequence}/probe.test.ts`
+  sources.set(file, text)
   return file
 }
 
 afterEach(() => {
-  for (const root of temporaryDirectories.splice(0)) rmSync(root, { recursive: true, force: true })
+  sources.clear()
 })
 
 function testFiles(dir: string, scripts = false): string[] {
@@ -28,14 +42,14 @@ function testFiles(dir: string, scripts = false): string[] {
   })
 }
 
-function pathnameOffenders(file: string, parseSource = ts.createSourceFile): string[] {
-  const text = readFileSync(file, 'utf8')
+function pathnameOffenders(file: string, parseSource = ts.createSourceFile, read: ReadText = readCommitted): string[] {
+  const text = read(file)
   if (!text.includes('pathname') && !/\\u[0-9a-fA-F{]/.test(text)) return []
   return unfilteredPathnameOffenders(file, text, parseSource)
 }
 
 // The original unfiltered guard is also the comparison oracle for the candidate filter.
-function unfilteredPathnameOffenders(file: string, text = readFileSync(file, 'utf8'), parseSource = ts.createSourceFile): string[] {
+function unfilteredPathnameOffenders(file: string, text = readCommitted(file), parseSource = ts.createSourceFile): string[] {
   const source = parseSource(file, text, ts.ScriptTarget.Latest, true)
   const fileUrl = (node: ts.Node): node is ts.NewExpression =>
     ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL' &&
@@ -78,22 +92,27 @@ const SOURCE_CASES = [
 it.each(SOURCE_CASES)('candidate filter: $title', ({ text, flagged, parses }) => {
   const file = fixtureSource(text)
   const parseSource = vi.fn(ts.createSourceFile)
-  if (text.includes('\\u') && flagged) expect(readFileSync(file, 'utf8')).not.toContain('pathname')
+  if (text.includes('\\u') && flagged) expect(readFixture(file)).not.toContain('pathname')
 
-  expect(pathnameOffenders(file, parseSource)).toEqual(flagged ? [`${relative(TOOLKIT, file)}:1`] : [])
+  expect(pathnameOffenders(file, parseSource, readFixture)).toEqual(flagged ? [`${relative(TOOLKIT, file)}:1`] : [])
   expect(parseSource).toHaveBeenCalledTimes(parses)
 })
 
 it.each(SOURCE_CASES)('matches the unfiltered base guard: $title', ({ text }) => {
   const file = fixtureSource(text)
 
-  expect(pathnameOffenders(file)).toEqual(unfilteredPathnameOffenders(file))
-  expect(readFileSync(file, 'utf8')).toBe(text)
+  expect(pathnameOffenders(file, ts.createSourceFile, readFixture)).toEqual(unfilteredPathnameOffenders(file, readFixture(file)))
+  expect(readFixture(file)).toBe(text)
 })
 
 it('preserves the unfiltered base guard read error', () => {
   const missing = join(fixtureSource(''), '..', 'missing.test.ts')
 
-  expect(() => pathnameOffenders(missing)).toThrowError(expect.objectContaining({ code: 'ENOENT' }))
-  expect(() => unfilteredPathnameOffenders(missing)).toThrowError(expect.objectContaining({ code: 'ENOENT' }))
+  expect(() => pathnameOffenders(missing, ts.createSourceFile, readFixture)).toThrowError(expect.objectContaining({ code: 'ENOENT' }))
+  expect(() => unfilteredPathnameOffenders(missing, readFixture(missing))).toThrowError(expect.objectContaining({ code: 'ENOENT' }))
+})
+
+it('reads committed sources only from this checkout', () => {
+  expect(() => readCommitted(join(TOOLKIT, '..', '..', 'outside.test.ts'))).toThrowError(expect.objectContaining({ code: 'EACCES' }))
+  expect(readCommitted(join(TOOLKIT, 'scripts', 'test', 'file-url-pathname.test.ts'))).toContain('reads committed sources only from this checkout')
 })

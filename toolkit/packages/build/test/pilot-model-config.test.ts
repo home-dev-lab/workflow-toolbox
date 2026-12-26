@@ -1,9 +1,10 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import * as fs from 'node:fs'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { assertHarnessModel, resolveExecutorProfile as resolveExecutorProfileImpl, resolvePilotModels as resolvePilotModelsImpl } from '../../../../plugin/bin/lib/pilot-model-config.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -12,6 +13,10 @@ import { resolveRoleVariant } from '../../../../plugin/bin/lib/lane-model-allowl
 import { EXECUTOR_DEFAULTS } from '../../../../plugin/bin/lib/executor-defaults.mjs'
 
 const GPT_STANDARD = EXECUTOR_DEFAULTS['gpt-lane'].standard as Record<string, string>
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>()
+  return { ...os, homedir: () => '/fixture/home', default: { ...os, homedir: () => '/fixture/home' } }
+})
 const GPT_HARD = EXECUTOR_DEFAULTS['gpt-lane'].hard as Record<string, string>
 const noPluginOption = () => ({ present: false })
 const resolvePilotModels = (options: Record<string, unknown>) => resolvePilotModelsImpl({ ...options, readPluginOption: noPluginOption })
@@ -19,6 +24,7 @@ const resolveExecutorProfile = (options: Record<string, unknown>) => resolveExec
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(REPO_ROOT, 'plugin/bin/wt-pilot-models.mjs')
+const process = { execPath: '/runtime/node' }
 const roots: string[] = []
 
 afterEach(() => {
@@ -29,13 +35,33 @@ afterEach(() => {
 // profile sets WT_*_MODEL or ANTHROPIC_DEFAULT_*_MODEL would make these fixtures read the machine, not
 // the fixture (measured 2026-09-09: `source=env` on a host with WT_PILOT_MODEL=opus in its settings env).
 function scrubbedEnv(extra: Record<string, string>): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined) continue
-    if (/^WT_(?:(?:SDK_)?(?:PILOT|PILOT_HARD|ORCHESTRATOR)|EXECUTOR_(?:CRITIC|CODE|REVIEW|REFUTATION))_(?:MODEL|VARIANT)$/.test(key) || /^ANTHROPIC_DEFAULT_[A-Z0-9_]+_MODEL$/.test(key)) continue
-    env[key] = value
+  return { ...extra }
+}
+
+function spawnSync(program: string, argv: string[], options: { env?: Record<string, string>; cwd?: string; encoding: string }) {
+  expect(program).toBe(process.execPath)
+  expect(options.encoding).toBe('utf8')
+  const entry = argv[0]!
+  let stdout = '', stderr = '', status = 0
+  const env = options.env ?? { HOME: argv[argv.indexOf('--dir') + 1]! }
+  let finish!: () => void
+  const completed = new Promise<void>((resolve) => { finish = resolve })
+  const fakeProcess = { argv: [program, ...argv], env, get exitCode() { return status }, set exitCode(code: number) { status = code; finish() },
+    stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } } }
+  const modules = { 'node:fs': fs, 'node:os': { homedir: () => { throw new Error('unexpected HOME fallback') } },
+    'node:child_process': { spawn: () => { throw new Error('unexpected spawn') } }, ...executorEntryModules() }
+  moduleSandbox(entry, { process: fakeProcess, modules })
+  return { completed, get stdout() { return stdout }, get stderr() { return stderr }, get status() { return fakeProcess.exitCode } }
+}
+
+function executorEntryModules() {
+  return {
+    './lib/claude-executor-env.mjs': {}, './lib/host/opencode-session-store.mjs': {},
+    './lib/model-fallback-core.mjs': {}, './lib/host/model-fallback-files.mjs': {},
+    './lib/sdk-resolution.mjs': {}, './lib/sdk-role-profile.mjs': {},
+    './lib/host/lane-host-dir.mjs': { ensureLaneHostDir: () => {}, laneHostDir: (dir: string) => join(dir, '.lane'), laneWritablePath: () => false },
+    './host/lane-host-dir.mjs': { laneHostDir: (dir: string) => join(dir, '.lane'), laneWritablePath: () => false },
   }
-  return { ...env, ...extra }
 }
 
 describe('pilot model configuration: pilot defaults and precedence', () => {
@@ -46,18 +72,18 @@ describe('pilot model configuration: pilot defaults and precedence', () => {
     })).toEqual({
       pilot: { value: 'haiku', source: 'env', effective: 'haiku', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       pilotHard: { value: 'fable', source: 'settings', effective: 'fable', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
-      orchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
+      orchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       sdkPilot: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       sdkPilotHard: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
       sdkOrchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
     })
   })
 
-  it('defaults every harness and SDK pilot/orchestrator cell to opus with pilots at medium and orchestrators and hard pilots at high (owner 2026-09-22, 2026-09-24)', () => {
+  it('defaults every harness and SDK pilot/orchestrator cell to opus with pilots and the harness orchestrator at medium, hard pilots and the SDK orchestrator at high (owner 2026-09-20, 2026-09-22, 2026-09-24)', () => {
     expect(resolvePilotModels({ env: {}, settingsEnv: {} })).toEqual({
       pilot: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       pilotHard: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
-      orchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
+      orchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       sdkPilot: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'medium', origin: 'role base', source: 'profile', forced: false } },
       sdkPilotHard: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
       sdkOrchestrator: { value: 'opus', source: 'default', effective: 'opus', remappedBy: null, variant: { value: 'high', origin: 'role base', source: 'profile', forced: false } },
@@ -208,11 +234,12 @@ describe('pilot model configuration: Claude effort ceiling', () => {
     }
   })
 
-  it('refuses --variant max at the Claude executor CLI before resolving an SDK', () => {
+  it('refuses --variant max at the Claude executor CLI before resolving an SDK', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-claude-max-')); roots.push(root)
     mkdirSync(join(root, '.lane'))
     const brief = join(root, 'brief.md'); writeFileSync(brief, `# Critic\nWrite the report to \`${join(root, '.lane', 'critic-report.test.md')}\`\n`)
     const result = spawnSync(process.execPath, [join(REPO_ROOT, 'plugin/bin/wt-claude-executor.mjs'), '--dir', root, '--brief', brief, '--model', 'opus', '--role', 'critic', '--variant', 'max'], { encoding: 'utf8' })
+    await result.completed
     expect(result.status).toBe(2)
     expect(result.stderr).toContain('model opus: max is never used on Claude; use xhigh')
   })
@@ -264,7 +291,7 @@ describe('pilot model configuration: pilot and implementation effort overrides',
 })
 
 describe('pilot model configuration: hard and Claude executor efforts', () => {
-  it.each(['pilotHard', 'sdkPilotHard', 'orchestrator', 'sdkOrchestrator'] as const)('keeps the %s role at high: the medium decision covers pilots and implementation only', (role) => {
+  it.each(['pilotHard', 'sdkPilotHard', 'sdkOrchestrator'] as const)('keeps the %s role at high: the medium decision covers pilots and implementation only', (role) => {
     expect(resolveRoleVariant(role, 'opus', { env: {}, readPluginOption: noPluginOption })).toMatchObject({ value: 'high', origin: 'role base' })
   })
 
@@ -331,7 +358,7 @@ describe('pilot model configuration: manifest effort defaults', () => {
     expect(variants).toEqual({
       pilot_variant: 'medium',
       pilot_hard_variant: 'high',
-      orchestrator_variant: 'high',
+      orchestrator_variant: 'medium',
       sdk_pilot_variant: 'medium',
       sdk_pilot_hard_variant: 'high',
       sdk_orchestrator_variant: 'high',
@@ -406,7 +433,7 @@ describe('pilot model configuration: alias remapping', () => {
 })
 
 describe('pilot model configuration: successful CLI output', () => {
-  it('prints only the three resolved lines and succeeds for a settings profile', () => {
+  it('prints the three model lines, then the three effort lines, and succeeds for a settings profile', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-pilot-models-cli-'))
     roots.push(root)
     const config = join(root, 'config')
@@ -415,6 +442,7 @@ describe('pilot model configuration: successful CLI output', () => {
       WT_PILOT_MODEL: 'haiku',
       WT_PILOT_HARD_MODEL: 'opus',
       WT_ORCHESTRATOR_MODEL: 'claude-3-5-sonnet-latest',
+      WT_PILOT_VARIANT: 'low',
     } }))
     const result = spawnSync(process.execPath, [CLI], {
       cwd: root,
@@ -426,11 +454,42 @@ describe('pilot model configuration: successful CLI output', () => {
       'pilot=haiku (source=settings)',
       'pilotHard=opus (source=settings)',
       'orchestrator=claude-3-5-sonnet-latest (source=settings)',
+      'pilotEffort=low (source=settings)',
+      'pilotHardEffort=high (source=default)',
+      'orchestratorEffort=medium (source=default)',
       '',
     ].join('\n'))
     expect(result.stderr).toBe('')
   })
 
+})
+
+describe('pilot model configuration: effort output', () => {
+  const run = (name: string, settings: Record<string, string>, env: Record<string, string> = {}) => {
+    const root = mkdtempSync(join(tmpdir(), `wt-pilot-models-effort-${name}-`))
+    roots.push(root)
+    writeFileSync(join(root, 'settings.json'), JSON.stringify({ env: settings }))
+    return spawnSync(process.execPath, [CLI], { cwd: root, env: scrubbedEnv({ CLAUDE_CONFIG_DIR: root, ...env }), encoding: 'utf8' })
+  }
+
+  it('names where each effort comes from, the process environment first', () => {
+    const result = run('sources', { WT_PILOT_VARIANT: 'low', WT_ORCHESTRATOR_VARIANT: 'high' }, { WT_PILOT_VARIANT: 'xhigh' })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('pilotEffort=xhigh (source=env)\n')
+    expect(result.stdout).toContain('pilotHardEffort=high (source=default)\n')
+    expect(result.stdout).toContain('orchestratorEffort=high (source=settings)\n')
+  })
+
+  it.each(['none', 'hgih'])('refuses %s, which no agent can start with, and prints no line', (value) => {
+    const result = run('refused', { WT_PILOT_HARD_VARIANT: value })
+    expect(result.status).toBe(2)
+    expect(result.stderr).toContain(value)
+    expect(result.stdout).toBe('')
+  })
+
+  it('names the setting to correct when it refuses none', () => {
+    expect(run('named', { WT_PILOT_HARD_VARIANT: 'none' }).stderr).toContain('WT_PILOT_HARD_VARIANT=none (source=settings)')
+  })
 })
 
 describe('pilot model configuration: refused CLI output', () => {

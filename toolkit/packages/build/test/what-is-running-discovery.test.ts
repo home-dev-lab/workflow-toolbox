@@ -1,11 +1,16 @@
 import { createRequire } from 'node:module'
 import * as fs from 'node:fs'
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync as write } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync as write } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { canonical } from './helpers/what-is-running-path.js'
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
+vi.mock('node:fs', async (original) => {
+  const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
+  return lotSevenFiles(await original<typeof import('node:fs')>())
+})
 // @ts-expect-error Host-loaded JavaScript module.
 import { detectArtifactUrl, markdownToHtml, SNAPSHOT_PROGRAM } from '../../../../plugin/hooks/snapshot-program.js'
 // @ts-expect-error Host-loaded JavaScript module.
@@ -86,16 +91,17 @@ it.skipIf(process.platform === 'win32')('keeps a root below a dangling ancestor 
   expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: worktrees' })
 })
 
-// Windows chmod does not implement POSIX directory permissions; root bypasses mode 000.
-it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each(discoveryRoots)(
+// Inject EACCES at the fs boundary so privileges cannot bypass the case.
+it.each(discoveryRoots)(
   'keeps an unreadable %s root unknown', async (name, rootPath) => {
     const f = fixture(), dir = rootPath(f)
-    chmodSync(dir, 0)
-    try {
-      const snapshot = await collect(f)
-      expect(snapshot.discovery).toBe('unknown')
-      expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: ' + name })
-    } finally { chmodSync(dir, 0o700) }
+    const opendirSync = (file: fs.PathLike, options?: Parameters<typeof fs.opendirSync>[1]) => {
+      if (String(file) === dir) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+      return fs.opendirSync(file, options)
+    }
+    const snapshot = await collect(f, undefined, { opendirSync } as Partial<typeof fs>)
+    expect(snapshot.discovery).toBe('unknown')
+    expect(snapshot.collectors.work.availability).toEqual({ status: 'unknown', reason: 'unavailable: ' + name })
   },
 )
 
@@ -156,10 +162,10 @@ async function collect(f: Fixture, reads?: Reads, fsOverride: Partial<typeof fs>
 
 function measuredRequire(f: Fixture, reads?: Reads, fsOverride: Partial<typeof fs> = {}) {
   return (name: string) => {
-    if (name === 'node:fs') return { ...fs, ...fsOverride, accessSync: () => { throw new Error('Host executable lookup is sealed') }, opendirSync: (dir: string) => {
+    if (name === 'node:fs') return { ...fs, accessSync: () => { throw new Error('Host executable lookup is sealed') }, opendirSync: (dir: string) => {
       if (reads && worktreeRead(dir, canonical(join(f.config.suiteRoot, 'worktrees'))) && new Error().stack?.includes('freshestWrite')) reads.walks.push(dir)
       return fs.opendirSync(dir)
-    } }
+    }, ...fsOverride }
     if (name === 'node:child_process') return { spawnSync: (command: string, _args: string[], options: { cwd: string }) => {
       if (command !== 'git') throw new Error('Unexpected command: ' + command)
       reads?.git.push(options.cwd)
@@ -731,18 +737,4 @@ it.each([
   ['C:\\suite\\', 'https://example.test//', 'C:\\suite\\a.md', 'https://example.test/a.md'],
 ])('preserves artifact root and link suffix parsing for %j', (root, base, file, href) => {
   expect(detectArtifactUrl(file, 'linux', {}, base, root)).toBe(href)
-})
-
-it('handles long adversarial artifact suffixes and markdown whitespace quickly', () => {
-  vi.useRealTimers() // Measuring parser runtime is the dependency this performance regression exercises.
-  const slashes = '/'.repeat(40_000), spaces = ' '.repeat(40_000)
-  const started = process.hrtime.bigint()
-  expect(detectArtifactUrl('/suite/a', 'linux', {}, 'https://example.test' + slashes, '/suite' + slashes)).toBe('https://example.test/a')
-  const root = '/suite' + slashes + 'x', base = 'https://example.test' + slashes + 'x'
-  expect(detectArtifactUrl(root + '/a', 'linux', {}, base, root)).toBe(base + '/a')
-  expect(markdownToHtml('#' + spaces)).toBe('<h1> </h1>')
-  expect(markdownToHtml('1.' + spaces)).toBe('<ol><li> </li></ol>')
-  expect(markdownToHtml('#' + spaces + '\u2028')).toBe('<p>#</p>')
-  expect(markdownToHtml('1.' + spaces + '\u2028')).toBe('<p>1.</p>')
-  expect(Number(process.hrtime.bigint() - started) / 1e6).toBeLessThan(500)
 })

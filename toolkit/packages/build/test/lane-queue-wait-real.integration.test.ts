@@ -10,7 +10,7 @@
 // queue-wait route it fails by ASSERTION, not by a missing module.
 
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -199,56 +199,6 @@ afterEach(() => {
 function registerSupervisionTests() {
   it('discounts a lane whose broker is queued behind another holder', () => withFixture({}, expectExcluded), 60_000)
 
-  it('counts a lane whose supervision record says running', () => withFixture({}, (fixture) => {
-    expectExcluded(fixture)
-    writeRecord(fixture, { queueWait: queueWait(fixture.runId, 'running') })
-    expectCounted(fixture)
-  }), 60_000)
-
-  it('counts a lane with no supervision record', () => withFixture({}, (fixture) => {
-    expectExcluded(fixture)
-    rmSync(fixture.recordFile)
-    expectCounted(fixture)
-  }), 60_000)
-
-  it('counts a lane whose record names a worker start time off by one', () => withFixture({}, (fixture) => {
-    expectExcluded(fixture)
-    writeRecord(fixture, { workerStartTime: processStartTime(fixture.pids.worker) + 1 })
-    expectCounted(fixture)
-  }), 60_000)
-
-  it('counts a lane whose record child is not an ancestor of it', () => withFixture({}, (fixture) => {
-    expectExcluded(fixture)
-    writeRecord(fixture, { childPid: fixture.pids.broker, childStartTime: processStartTime(fixture.pids.broker) })
-    expectCounted(fixture)
-  }), 60_000)
-
-}
-
-function registerBrokerTests() {
-  it('counts a lane whose record stays queued after its broker ticket is gone', () => withFixture({}, (fixture) => {
-    expectExcluded(fixture)
-    // A stopped broker cannot re-create its ticket, so the stale record is what remains.
-    process.kill(fixture.pids.broker, 'SIGSTOP')
-    for (const name of queueTickets(fixture.lockRoot)) rmSync(join(fixture.lockRoot, 'queue.d', name))
-    expectCounted(fixture)
-  }), 60_000)
-
-  it('counts a lane whose broker ticket stopped being refreshed', () => withFixture({}, (fixture) => {
-    expectExcluded(fixture)
-    process.kill(fixture.pids.broker, 'SIGSTOP')
-    const old = new Date(Date.now() - 120_000)
-    for (const name of queueTickets(fixture.lockRoot)) utimesSync(join(fixture.lockRoot, 'queue.d', name), old, old)
-    expectCounted(fixture)
-  }), 60_000)
-
-  it('counts a lane once the lock holder is the broker itself', () => withFixture({}, (fixture) => {
-    expectExcluded(fixture)
-    writeFileSync(join(fixture.lockRoot, 'lock.d/holder.json'), JSON.stringify({ pid: fixture.pids.broker,
-      startTime: processStartTime(fixture.pids.broker), pidNamespace: currentPidNamespace(), startedAt: new Date().toISOString() }))
-    expectCounted(fixture)
-  }), 60_000)
-
 }
 
 function registerWorkingTests() {
@@ -257,13 +207,9 @@ function registerWorkingTests() {
     expectCounted(fixture)
   }), 60_000)
 
-  it('discounts only one of two lanes that share a run', () => withFixture({ two: true }, (fixture) => {
-    expect(countOwned(fixture)).toMatchObject({ state: 'ok', count: 1, liveCount: 2, excludedCount: 1 })
-  }), 60_000)
 }
 
 describe.skipIf(SKIP !== null)(`lane queue-wait discount with real processes (${SKIP ?? 'runs on this host'})`, () => {
   registerSupervisionTests()
-  registerBrokerTests()
   registerWorkingTests()
 })

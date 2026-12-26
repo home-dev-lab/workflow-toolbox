@@ -8,15 +8,11 @@
 //
 // A custom probe may declare `quota_model: 'none'`. The bundled endpoint has no known explicit
 // no-subscription discriminator, so empty responses must never be promoted to that declaration.
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const WATCH = join(REPO_ROOT, 'plugin/bin/wt-quota-watch.mjs')
+import { quotaCli, QUOTA_NOW } from './helpers/private-quota-cli.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -24,16 +20,9 @@ afterEach(() => {
 })
 
 /** A stand-in probe that prints one fixed payload — the only input that decides this branch. */
-function fakeProbe(payload: unknown): string {
-  const dir = mkdtempSync(join(tmpdir(), 'wt-quota-watch-'))
-  roots.push(dir)
-  const p = join(dir, 'fake-probe.mjs')
-  writeFileSync(p, `console.log(${JSON.stringify(JSON.stringify(payload))})\n`)
-  chmodSync(p, 0o755)
-  return p
-}
+function fakeProbe(payload: unknown) { return payload }
 
-function runWatch(probePath: string) {
+function runWatch(payload: unknown) {
   // ISOLATE THE CONFIG DIR. Without this the watcher reads the DEVELOPER'S real `~/.claude`,
   // and this suite's result then depends on what that machine happens to be doing. Measured
   // 2026-08-05: once the watcher grew a single-instance guard, all three cases here failed on a
@@ -42,32 +31,26 @@ function runWatch(probePath: string) {
   // config dir: they decide on the probe's payload, which is injected via `--probe`.
   const configDir = mkdtempSync(join(tmpdir(), 'wt-quota-watch-cfg-'))
   roots.push(configDir)
-  return spawnSync(
-    process.execPath,
-    [WATCH, '--probe', probePath, '--poll', '5', '--timeout', '3'],
-    {
-      encoding: 'utf8',
-      timeout: 20_000,
+  return quotaCli('wt-quota-watch.mjs', {
+      home: configDir, args: ['--poll', '5', '--timeout', '3'], probe: () => payload,
       // Bound the loop so a REGRESSION (the watcher failing to stop) shows up as a
       // timeout/cycle cap rather than hanging this suite forever.
       env: {
-        ...process.env,
         WT_SESSION_CONFIG_DIR_SET: '1',
         CLAUDE_CONFIG_DIR: configDir,
         WT_QUOTA_WATCH_TEST_MAX_CYCLES: '3',
         WT_QUOTA_WATCH_TEST_SLEEP_LOG: join(configDir, 'sleeps'),
         ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '', WT_SESSION_ROLE: '',
       },
-    },
-  )
+    })
 }
 
 const USAGE_BILLED = { configDir: '/fake', quota_model: 'none', five_hour: { pct: null, resets_at: null }, seven_day: { pct: null, resets_at: null }, weekly_scoped: [] }
 const SUBSCRIPTION = {
   configDir: '/fake',
   quota_model: 'subscription',
-  five_hour: { pct: 12, resets_at: new Date(Date.now() + 3_600_000).toISOString(), reset_local: '11:20', reset_in: '1h00' },
-  seven_day: { pct: 30, resets_at: new Date(Date.now() + 86_400_000).toISOString(), reset_local: 'Fri 07/08', reset_in: '1j00h', severity: 'normal' },
+  five_hour: { pct: 12, resets_at: new Date(QUOTA_NOW + 3_600_000).toISOString(), reset_local: '11:20', reset_in: '1h00' },
+  seven_day: { pct: 30, resets_at: new Date(QUOTA_NOW + 86_400_000).toISOString(), reset_local: 'Fri 07/08', reset_in: '1j00h', severity: 'normal' },
   weekly_scoped: [],
 }
 

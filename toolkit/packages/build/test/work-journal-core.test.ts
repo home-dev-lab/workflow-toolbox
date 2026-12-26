@@ -1,29 +1,30 @@
-import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/host/
-import * as io from '../../../../plugin/bin/lib/host/work-journal-io.mjs'
-
-// @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import * as journal from '../../../../plugin/bin/lib/work-journal.mjs'
+import { privateJournal } from './helpers/private-journal.js'
+// Every path below belongs to privateJournal's per-case mkdtemp; clocks and host inputs stay isolated.
+let current: ReturnType<typeof privateJournal>
+const journal = new Proxy({} as ReturnType<typeof privateJournal>['api'], { get: (_target, key) => current.api[key] })
+const files = new Proxy({} as ReturnType<typeof privateJournal>['files'], { get: (_target, key) => Reflect.get(current.files, key) })
+const io = new Proxy({} as ReturnType<typeof privateJournal>['io'], {
+  get: (_target, key) => current.io[key],
+  set: (_target, key, value) => { current.io[key] = value; return true },
+  defineProperty: (_target, key, descriptor) => Reflect.defineProperty(current.io, key, descriptor),
+  getOwnPropertyDescriptor: (_target, key) => ({ configurable: true, enumerable: true, writable: true, value: current.io[key] }),
+})
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { parsePushCommand } from '../../../../plugin/bin/lib/git-push.mjs'
 const roots: string[] = []
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { vi.restoreAllMocks(); for (const root of roots.splice(0)) files.rmSync(root, { recursive: true, force: true }) })
 function fixture(profile = 'profile') {
-  const root = mkdtempSync(join(tmpdir(), 'wt-journal-core-'))
+  const f = privateJournal(); current = f
+  const { root, project, env } = f
   roots.push(root)
-  const project = join(root, 'project')
-  mkdirSync(project)
-  const env = { HOME: join(root, 'home'), XDG_STATE_HOME: join(root, 'state'), CLAUDE_CONFIG_DIR: join(root, profile), CLAUDE_PROJECT_DIR: project,
-    WT_WORK_JOURNAL_DIR: join(root, 'live'), WT_WORK_JOURNAL_ARCHIVE_DIR: join(root, 'archive'), WT_WORK_JOURNAL_NOW: '2026-06-02T12:00:00Z' }
-  return { root, project, env, ctx: journal.resolveJournal({}, env) }
+  env.CLAUDE_CONFIG_DIR = join(root, profile)
+  return { root, project, env, runtime: f.runtime, ctx: journal.resolveJournal({}, env) }
 }
 function act(text = 'Committed the change', extra = {}) { return { kind: 'commit', subject: 'feature', text, link: 'repo@abc', src: 'call', rec: 'git', actor: 'main', ...extra } }
 function day(ctx: { store: string }, date = '2026-06-02') { return join(ctx.store, 'days', `${date}.ndjson`) }
-function lines(ctx: { store: string }, date = '2026-06-02') { return readFileSync(day(ctx, date), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) }
+function lines(ctx: { store: string }, date = '2026-06-02') { return files.readFileSync(day(ctx, date), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) }
 
 function registerPathTests() {
   it('does not interpret a push argument to another git subcommand as a push act', () => {
@@ -48,14 +49,13 @@ function registerPathTests() {
   })
   it.each(['WT_WORK_JOURNAL_DIR', 'WT_WORK_JOURNAL_ARCHIVE_DIR'])('refuses %s inside a git work tree before writing', (key) => {
     const f = fixture()
-    mkdirSync(join(f.project, '.git'))
+    files.mkdirSync(join(f.project, '.git'))
     expect(() => journal.resolveJournal({}, { ...f.env, [key]: join(f.project, 'journal') })).toThrow(/inside a repository/)
-    expect(existsSync(join(f.project, 'journal'))).toBe(false)
+    expect(files.existsSync(join(f.project, 'journal'))).toBe(false)
   })
   it('hashes prev plus canonical JSON, independent of property insertion order', () => {
     const value = { v: 1, prev: 'a'.repeat(64), text: 'one' }
-    const canonical = JSON.stringify({ prev: value.prev, text: value.text, v: value.v })
-    expect(journal.hashLine(value)).toBe(createHash('sha256').update(`${value.prev}\n${canonical}`).digest('hex'))
+    expect(journal.hashLine(value)).toBe('2b63a131010472198c34b6e1d239d2ee5eb29841d5c46635b7357dbc0882efcf')
     expect(journal.hashLine(value)).toBe(journal.hashLine({ text: 'one', prev: value.prev, v: 1 }))
   })
 }
@@ -66,45 +66,44 @@ function registerDateTests() {
     const tomorrow = journal.resolveJournal({}, { ...f.env, WT_WORK_JOURNAL_NOW: '2026-06-03T12:00:00Z' })
     journal.appendJournal(tomorrow, act('Next day'))
     expect(lines(tomorrow, '2026-06-03')[0].prev).toBe(lines(f.ctx)[0].hash)
-    expect(readFileSync(join(f.ctx.archive, 'days', '2026-06-02.ndjson'), 'utf8')).toBe(readFileSync(day(f.ctx), 'utf8'))
+    expect(files.readFileSync(join(f.ctx.archive, 'days', '2026-06-02.ndjson'), 'utf8')).toBe(files.readFileSync(day(f.ctx), 'utf8'))
     expect(journal.verifyJournal(tomorrow).ok).toBe(true)
   })
   it('appends late acts today and never grows a closed day after a clock rollback', () => {
     const f = fixture()
     journal.appendJournal(f.ctx, act('Late', { at: '2026-05-01T12:00:00Z' }))
-    expect(existsSync(day(f.ctx, '2026-05-01'))).toBe(false)
+    expect(files.existsSync(day(f.ctx, '2026-05-01'))).toBe(false)
     expect(lines(f.ctx)[0].at).toBe('2026-05-01T12:00:00Z')
-    const before = readFileSync(day(f.ctx), 'utf8')
+    const before = files.readFileSync(day(f.ctx), 'utf8')
     const tomorrow = journal.resolveJournal({}, { ...f.env, WT_WORK_JOURNAL_NOW: '2026-06-03T12:00:00Z' })
     journal.appendJournal(tomorrow, act())
     journal.appendJournal(f.ctx, act('Clock rolled back'))
-    expect(readFileSync(day(f.ctx), 'utf8')).toBe(before)
+    expect(files.readFileSync(day(f.ctx), 'utf8')).toBe(before)
     expect(lines(tomorrow, '2026-06-03')).toHaveLength(2)
     expect(journal.digestJournal(f.ctx)).toContain('Clock rolled back')
   })
   it('uses the append date when midnight passes after resolving the context', () => {
     const f = fixture()
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date(2026, 5, 2, 23, 59, 59))
+    f.runtime.setTime(Date.UTC(2026, 5, 2, 23, 59, 59))
     const ctx = journal.resolveJournal({}, { ...f.env, WT_WORK_JOURNAL_NOW: '' })
-    vi.setSystemTime(new Date(2026, 5, 3, 0, 0, 1))
+    f.runtime.setTime(Date.UTC(2026, 5, 3, 0, 0, 1))
     journal.appendJournal(ctx, act('After midnight'))
-    expect(existsSync(day(ctx, '2026-06-03'))).toBe(true)
-    expect(existsSync(day(ctx, '2026-06-02'))).toBe(false)
+    expect(files.existsSync(day(ctx, '2026-06-03'))).toBe(true)
+    expect(files.existsSync(day(ctx, '2026-06-02'))).toBe(false)
   })
 }
 function registerPendingTests() {
   it('queues a stable act while a live lock is held and never reclaims by age', () => {
     const f = fixture()
-    mkdirSync(join(f.ctx.store, 'lock'), { recursive: true })
-    writeFileSync(join(f.ctx.store, 'lock', 'owner.json'), JSON.stringify({ pid: process.pid, ts: '2000-01-01', nonce: 'held' }))
+    files.mkdirSync(join(f.ctx.store, 'lock'), { recursive: true })
+    files.writeFileSync(join(f.ctx.store, 'lock', 'owner.json'), JSON.stringify({ pid: 42, ts: '2000-01-01', nonce: 'held' }))
     const result = journal.appendJournal(f.ctx, act('Busy', { id: '1234567890abcdef' }), { waitMs: 0 })
     expect(result.outcome).toBe('failed:busy')
-    expect(existsSync(day(f.ctx))).toBe(false)
-    const pending = readdirSync(join(f.ctx.store, 'pending'))
+    expect(files.existsSync(day(f.ctx))).toBe(false)
+    const pending = files.readdirSync(join(f.ctx.store, 'pending'))
     expect(pending).toHaveLength(1)
-    expect(readFileSync(join(f.ctx.store, 'pending', pending[0]!), 'utf8')).toContain('1234567890abcdef')
-    rmSync(join(f.ctx.store, 'lock'), { recursive: true })
+    expect(files.readFileSync(join(f.ctx.store, 'pending', pending[0]!), 'utf8')).toContain('1234567890abcdef')
+    files.rmSync(join(f.ctx.store, 'lock'), { recursive: true })
     journal.appendJournal(f.ctx, act('After lock'))
     expect(lines(f.ctx).map((line) => line.text)).toEqual(['Busy', 'After lock'])
   })
@@ -113,10 +112,10 @@ function registerPendingTests() {
     const id = '1234567890abcdef'
     const value = act('Once', { id })
     journal.appendJournal(f.ctx, value)
-    writeFileSync(join(f.ctx.store, 'pending', 'replay.json'), JSON.stringify(value))
+    files.writeFileSync(join(f.ctx.store, 'pending', 'replay.json'), JSON.stringify({ ...value, queuedAt: 1780401600000 }))
     journal.appendJournal(f.ctx, act('Later'))
     expect(lines(f.ctx).filter((line) => line.id === id)).toHaveLength(1)
-    expect(readdirSync(join(f.ctx.store, 'pending'))).toHaveLength(0)
+    expect(files.readdirSync(join(f.ctx.store, 'pending'))).toHaveLength(0)
   })
 }
 function registerCorruptionTests() {
@@ -124,30 +123,30 @@ function registerCorruptionTests() {
     const f = fixture()
     journal.appendJournal(f.ctx, act())
     journal.appendJournal(f.ctx, act('Second'))
-    if (damage === 'edit') writeFileSync(day(f.ctx), readFileSync(day(f.ctx), 'utf8').replace('Second', 'Forged'))
-    if (damage === 'tail') writeFileSync(day(f.ctx), `${JSON.stringify(lines(f.ctx)[0])}\n`)
-    if (damage === 'head') writeFileSync(join(f.ctx.store, 'head.json'), '{}')
-    if (damage === 'archive-only') rmSync(day(f.ctx))
-    if (damage === 'mirror') writeFileSync(join(f.ctx.archive, 'days', '2026-06-02.ndjson'), '')
+    if (damage === 'edit') files.writeFileSync(day(f.ctx), files.readFileSync(day(f.ctx), 'utf8').replace('Second', 'Forged'))
+    if (damage === 'tail') files.writeFileSync(day(f.ctx), `${JSON.stringify(lines(f.ctx)[0])}\n`)
+    if (damage === 'head') files.writeFileSync(join(f.ctx.store, 'head.json'), '{}')
+    if (damage === 'archive-only') files.rmSync(day(f.ctx))
+    if (damage === 'mirror') files.writeFileSync(join(f.ctx.archive, 'days', '2026-06-02.ndjson'), '')
     expect(journal.verifyJournal(f.ctx).ok).toBe(false)
   })
   it('quarantines a torn newest tail and rebuilds a lagging head before replay', () => {
     const f = fixture()
     journal.appendJournal(f.ctx, act())
-    const firstHead = readFileSync(join(f.ctx.store, 'head.json'), 'utf8')
+    const firstHead = files.readFileSync(join(f.ctx.store, 'head.json'), 'utf8')
     journal.appendJournal(f.ctx, act('Second'))
-    writeFileSync(join(f.ctx.store, 'head.json'), firstHead)
-    appendFileSync(day(f.ctx), '{"torn":')
+    files.writeFileSync(join(f.ctx.store, 'head.json'), firstHead)
+    files.appendFileSync(day(f.ctx), '{"torn":')
     expect(journal.appendJournal(f.ctx, act('Third')).outcome).toBe('recorded')
     expect(lines(f.ctx)).toHaveLength(3)
-    expect(readdirSync(join(f.ctx.store, 'torn'))).toHaveLength(1)
+    expect(files.readdirSync(join(f.ctx.store, 'torn'))).toHaveLength(1)
     expect(journal.verifyJournal(f.ctx).ok).toBe(true)
   })
   it('blocks append when the head is ahead of the live ledger', () => {
     const f = fixture()
     journal.appendJournal(f.ctx, act())
     journal.appendJournal(f.ctx, act('Second'))
-    writeFileSync(day(f.ctx), `${JSON.stringify(lines(f.ctx)[0])}\n`)
+    files.writeFileSync(day(f.ctx), `${JSON.stringify(lines(f.ctx)[0])}\n`)
     expect(journal.appendJournal(f.ctx, act('Must wait')).outcome).toMatch(/^failed:/)
     expect(lines(f.ctx)).toHaveLength(1)
   })
@@ -158,8 +157,8 @@ function registerRecoveryTests() {
     journal.appendJournal(f.ctx, act())
     journal.appendJournal(f.ctx, act('Second'))
     const surviving = `${JSON.stringify(lines(f.ctx)[0])}\n`
-    writeFileSync(day(f.ctx), surviving)
-    writeFileSync(join(f.ctx.archive, 'days', '2026-06-02.ndjson'), surviving)
+    files.writeFileSync(day(f.ctx), surviving)
+    files.writeFileSync(join(f.ctx.archive, 'days', '2026-06-02.ndjson'), surviving)
     expect(journal.verifyJournal(f.ctx).ok).toBe(false)
   })
   it('requires mirror durability for a recorded acknowledgment', () => {
@@ -171,12 +170,12 @@ function registerRecoveryTests() {
     })
     expect(journal.appendJournal(f.ctx, act()).outcome).toBe('failed:mirror')
     expect(lines(f.ctx)).toHaveLength(1)
-    expect(readdirSync(join(f.ctx.store, 'pending'))).toHaveLength(1)
+    expect(files.readdirSync(join(f.ctx.store, 'pending'))).toHaveLength(1)
   })
   it('restores a lost newest day from a verified archive and records the restoration', () => {
     const f = fixture()
     journal.appendJournal(f.ctx, act())
-    rmSync(day(f.ctx))
+    files.rmSync(day(f.ctx))
     journal.restoreJournal(f.ctx, '2026-06-02')
     expect(journal.verifyJournal(f.ctx).ok).toBe(true)
     expect(lines(f.ctx).map((line: { kind: string }) => line.kind)).toEqual(['commit', 'restored'])
@@ -208,4 +207,12 @@ describe('work journal durable chain', () => {
   registerCorruptionTests()
   registerRecoveryTests()
   registerDigestTests()
+})
+
+it.each([undefined, ''])('uses the advancing isolated clock when the time override is %s', (override) => {
+  const f = fixture()
+  const env = { ...f.env, WT_WORK_JOURNAL_NOW: override }
+  const ctx = journal.resolveJournal({}, env)
+  expect(ctx.now.toISOString()).toBe('2026-06-02T12:00:00.001Z')
+  expect(ctx.now.toISOString()).toBe('2026-06-02T12:00:00.002Z')
 })

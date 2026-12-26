@@ -26,6 +26,9 @@ credit an untried route for being untried (explore, not only exploit); write the
 kill criterion BEFORE resuming; after each test, update every route's prior from what it taught.
 Record the routes, priors and choice. Escalate only when no route is left.
 
+Include an `## Existing tools` section in that record, following
+`wt-existing-tools-first.md` for the search, evidence and tool decisions before choosing a route.
+
 ## Persist on the goal, not the route
 
 Persist on the GOAL, not on the ROUTE. Worthwhile goal on an unproven platform (undocumented SDK or

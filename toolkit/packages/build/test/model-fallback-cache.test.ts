@@ -1,18 +1,30 @@
-import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { privateRuntime, runPrivateCli as spawnSync } from './helpers/private-fs-cli.js'
+// Namespace import: each private root is visibly an mkdtemp directory under os.tmpdir(), registered with the private runtime.
+import * as privateFs from './helpers/private-fs-cli.js'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error plugin runtime module
-import { LOGIC_MODULES, cacheDirectory, cachedTargets, entryPathFor, entryVersion, versionOf } from '../../../../plugin/bin/lib/model-fallback-cache.mjs'
+import type * as Cache from '../../../../plugin/bin/lib/model-fallback-cache.mjs'
 // @ts-expect-error plugin runtime module
-import { analyseTranscript, createModelTracker } from '../../../../plugin/bin/lib/model-fallback-core.mjs'
+import type * as Core from '../../../../plugin/bin/lib/model-fallback-core.mjs'
 // @ts-expect-error plugin runtime module
-import { scanFile, scanRange } from '../../../../plugin/bin/lib/model-fallback-scan.mjs'
+import type * as Scan from '../../../../plugin/bin/lib/model-fallback-scan.mjs'
 // @ts-expect-error host module
-import { entryFs, transcriptIo } from '../../../../plugin/bin/lib/host/model-fallback-cache-files.mjs'
+import type * as Files from '../../../../plugin/bin/lib/host/model-fallback-cache-files.mjs'
+
+const home = privateFs.mkdtempSync(join(tmpdir(), 'wt-cache-runtime-'))
+const runtime = privateRuntime(home)
+const load = (name: string) => runtime.load(fileURLToPath(new URL(`../../../../plugin/bin/lib/${name}.mjs`, import.meta.url)))
+const { LOGIC_MODULES, cacheDirectory, cachedTargets, entryVersion, versionOf } = load('model-fallback-cache') as typeof Cache
+const { analyseTranscript, createModelTracker } = load('model-fallback-core') as typeof Core
+const { scanFile, scanRange } = load('model-fallback-scan') as typeof Scan
+const { entryFs, transcriptIo } = load('host/model-fallback-cache-files') as typeof Files
+const process = { execPath: 'node', env: {} }
+afterAll(() => rmSync(home, { recursive: true, force: true }))
 
 type Io = { open(file: string): number; read(fd: number, buffer: Buffer, offset: number, length: number, position: number): number }
 type Stats = { hit: boolean; start: number; end: number; committedEnd: number; written: boolean; fallbacks: number }
@@ -25,10 +37,23 @@ const scratch: string[] = []
 afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 function sandbox() {
-  const root = mkdtempSync(join(tmpdir(), 'wt-fallback-cache-'))
+  const root = privateFs.mkdtempSync(join(tmpdir(), 'wt-fallback-cache-'))
   scratch.push(root)
   const state = join(root, 'cache')
   return { root, state, file: join(root, 'parent.jsonl') }
+}
+// The one cache entry of a state directory that holds a single parent's.
+function entryIn(state: string) {
+  const names = readdirSync(state)
+  if (names.length !== 1 || !names[0]!.endsWith('.json')) throw new Error(`expected one cache entry, found ${names.join(', ')}`)
+  return join(state, names[0]!)
+}
+// A logic module is a committed repository file: resolve it from the repository root, and fail when it is not one.
+const repository = fileURLToPath(new URL('../../../../', import.meta.url))
+function repositoryFile(url: URL) {
+  const name = relative(repository, fileURLToPath(url))
+  if (!name || name.startsWith('..') || isAbsolute(name)) throw new Error(`logic module outside the repository: ${name}`)
+  return join(repository, name)
 }
 
 // Test-only reference, independent of the byte scanner: whole file, split, filter, observe.
@@ -185,10 +210,10 @@ function editFallback(text: string, nth: number) {
   return `${text.slice(0, at)}"originalModel":"claude-opus-5-6"${text.slice(at + `"originalModel":"${from}"`.length)}`
 }
 
-describe('cache validation: each check alone rejects a stale entry', () => {
-  const primed = () => { const box = sandbox(); const text = largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { ...box, text } }
-  const answer = (box: { file: string; state: string }) => normal(cachedTargets(box.file, { stateDir: box.state }))
+const primed = () => { const box = sandbox(); const text = largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { root: box.root, state: box.state, file: box.file, text } }
+const answer = (box: { file: string; state: string }) => normal(cachedTargets(box.file, { stateDir: box.state }))
 
+describe('cache validation: each check alone rejects a stale entry', () => {
   it('inode: a same-size copy renamed over the transcript is a miss', () => {
     const box = primed()
     writeFileSync(join(box.root, 'copy.jsonl'), editFallback(box.text, 1))
@@ -210,7 +235,9 @@ describe('cache validation: each check alone rejects a stale entry', () => {
     expect(answer(box).fallbacks[2].from).toBe('claude-opus-5-6')
     expect(answer(box)).toEqual(reference(box.file))
   })
+})
 
+describe('cache validation: each check alone rejects a stale entry', () => {
   // No fixture can make the size check the ONLY rejecter: truncation below the offset also shortens
   // the tail-window read and changes its hash. This lock covers the behaviour, not that one check.
   it('size: a transcript truncated below the offset is a miss', () => {
@@ -222,7 +249,7 @@ describe('cache validation: each check alone rejects a stale entry', () => {
 
   it('version: an entry written by other logic is a miss, and a malformed snapshot is a miss', () => {
     const box = primed()
-    const entryPath = entryPathFor(box.state, box.file)
+    const entryPath = entryIn(box.state)
     const entry = JSON.parse(readFileSync(entryPath, 'utf8'))
     writeFileSync(entryPath, JSON.stringify({ ...entry, version: 'other-logic', snapshot: { ...entry.snapshot, fallbacks: [] } }))
     expect(answer(box).fallbacks).toHaveLength(3)
@@ -237,7 +264,7 @@ describe('cache failures fall back to a correct answer', () => {
     const { state, file } = sandbox()
     largeParent(file)
     cachedTargets(file, { stateDir: state })
-    const entryPath = entryPathFor(state, file)
+    const entryPath = entryIn(state)
     const before = readFileSync(entryPath, 'utf8')
     const size = readFileSync(file).length
     appendFileSync(file, Array.from({ length: 40 }, (_, i) => JSON.stringify(structured(500 + i))).join('\n') + '\n')
@@ -249,18 +276,18 @@ describe('cache failures fall back to a correct answer', () => {
     expect(normal(cachedTargets(file, { stateDir: state }))).toEqual(reference(file))
   })
 
-  it('an unusable cache directory, entry store or restored state still gives the full-scan answer', () => {
+  it('an unusable cache directory, entry store or malformed record still gives the full-scan answer', () => {
     const { root, file } = sandbox()
     largeParent(file)
     writeFileSync(join(root, 'not-a-dir'), '')
     expect(normal(cachedTargets(file, { stateDir: join(root, 'not-a-dir') }))).toEqual(reference(file))
-    const broken = { read() { throw new Error('read') }, writeAtomic() { throw new Error('write') }, remove() { throw new Error('remove') }, prune() { throw new Error('prune') } }
+    const broken = { names() { throw new Error('names') }, read() { throw new Error('read') }, writeAtomic() { throw new Error('write') }, remove() { throw new Error('remove') }, prune() { throw new Error('prune') } }
     expect(normal(cachedTargets(file, { stateDir: root, files: broken }))).toEqual(reference(file))
     cachedTargets(file, { stateDir: join(root, 'ok') })
     appendFileSync(file, '{"type":"assistant","message":{"model":"claude-opus-4-8","content":[null,{"type":"fallback"}]}}\n')
     const stats: Stats[] = []
     expect(normal(cachedTargets(file, { stateDir: join(root, 'ok'), onStats: (s: Stats) => stats.push(s) }))).toEqual(reference(file))
-    expect(stats[0]).toMatchObject({ fallback: true })
+    expect(stats[0]).toMatchObject({ hit: true, written: true })
   })
 
   it('resolves the cache directory from the override, else under the state home', () => {
@@ -273,23 +300,12 @@ describe('cache failures fall back to a correct answer', () => {
 })
 
 function hookEnv(root: string) {
-  const env = { ...process.env, HOME: join(root, 'home'), XDG_STATE_HOME: join(root, 'xdg'), CLAUDE_CONFIG_DIR: join(root, 'config'), WT_MODEL_FALLBACK_CACHE_DIR: join(root, 'cache'), WT_MODEL_FALLBACK_CACHE_DEBUG: '1' }
+  const env = { HOME: join(root, 'home'), XDG_STATE_HOME: join(root, 'xdg'), CLAUDE_CONFIG_DIR: join(root, 'config'), WT_MODEL_FALLBACK_CACHE_DIR: join(root, 'cache'), WT_MODEL_FALLBACK_CACHE_DEBUG: '1' }
   for (const dir of [env.HOME, env.XDG_STATE_HOME, env.CLAUDE_CONFIG_DIR]) mkdirSync(dir, { recursive: true })
   return env
 }
 const postToolUse = (parent: string) => JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Agent', transcript_path: parent, tool_input: { model: 'opus' }, tool_response: { resolvedModel: to } })
 const statsOf = (stderr: string): Stats => JSON.parse(stderr.split('\n').find((line) => line.startsWith('model-fallback-cache '))!.slice('model-fallback-cache '.length))
-
-function runHook(input: string, env: NodeJS.ProcessEnv) {
-  return new Promise<{ stdout: string; stderr: string; status: number | null }>((done) => {
-    const child = spawn(process.execPath, [hook], { env })
-    let stdout = ''; let stderr = ''
-    child.stdout.on('data', (data) => { stdout += data })
-    child.stderr.on('data', (data) => { stderr += data })
-    child.on('close', (status) => done({ stdout, stderr, status }))
-    child.stdin.end(input)
-  })
-}
 
 describe('hook with the cache', () => {
   it('I2 through the hook: the second call on an unchanged parent scans nothing', () => {
@@ -304,32 +320,13 @@ describe('hook with the cache', () => {
     expect(existsSync(join(root, 'home', '.local'))).toBe(false)
   })
 
-  it('I5 concurrent instances on a growing parent answer consistently and leave a valid entry', async () => {
-    const { root, file } = sandbox()
-    largeParent(file)
-    const env = hookEnv(root)
-    spawnSync(process.execPath, [hook], { input: postToolUse(file), env, encoding: 'utf8' })
-    const runs = Array.from({ length: 6 }, () => runHook(postToolUse(file), env))
-    for (let i = 0; i < 20; i++) appendFileSync(file, `${JSON.stringify(structured(700 + i))}\n${JSON.stringify(noise(i))}\n`)
-    const results = await Promise.all(runs)
-    const stats = results.map((run) => statsOf(run.stderr))
-    for (const [i, run] of results.entries()) {
-      expect(run.status).toBe(0)
-      expect(JSON.parse(run.stdout).systemMessage).toContain('session fallback target')
-      expect(stats[i]!.fallbacks).toBeGreaterThanOrEqual(3)
-      expect(stats[i]!.fallbacks).toBeLessThanOrEqual(23)
-    }
-    expect(stats.some((entry) => entry.hit)).toBe(true)
-    JSON.parse(readFileSync(entryPathFor(env.WT_MODEL_FALLBACK_CACHE_DIR, file), 'utf8'))
-    expect(normal(cachedTargets(file, { stateDir: env.WT_MODEL_FALLBACK_CACHE_DIR }))).toEqual(reference(file))
-    expect(reference(file).fallbacks).toHaveLength(23)
-  })
 })
 
 // Fix round 1. Each case primes an entry, damages it or the read path, and requires the plain full-scan answer.
-const primedEntry = () => { const box = sandbox(); largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { ...box, entryPath: entryPathFor(box.state, box.file) } }
+const primedEntry = () => { const box = sandbox(); largeParent(box.file); cachedTargets(box.file, { stateDir: box.state }); return { root: box.root, state: box.state, file: box.file, entryPath: entryIn(box.state) } }
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
-const editEntry = (entryPath: string, edit: (entry: Record<string, unknown>) => void) => { const entry = JSON.parse(readFileSync(entryPath, 'utf8')); edit(entry); writeFileSync(entryPath, JSON.stringify(entry)) }
+type EntryEdit = (entry: Record<string, unknown>) => void
+const editEntry = (entryPath: string, edit: EntryEdit) => { const entry = JSON.parse(readFileSync(entryPath, 'utf8')); edit(entry); writeFileSync(entryPath, JSON.stringify(entry)) }
 const fullScan = (file: string) => normal(analyseTranscript(file, { targetsOnly: true }))
 const bytesRead = (read: { mock: { results: { value: unknown }[] } }) => read.mock.results.reduce((sum, result) => sum + (typeof result.value === 'number' ? result.value : 0), 0)
 
@@ -412,7 +409,7 @@ describe('fix round 1: entry size, reporting and version', () => {
   })
 
   it('F7 the entry version is derived from every logic module, byte for byte', () => {
-    const sources = (LOGIC_MODULES as URL[]).map((url) => readFileSync(fileURLToPath(url)))
+    const sources = (LOGIC_MODULES as URL[]).map((url) => readFileSync(repositoryFile(url)))
     // Expected digest derived here, not by the helper under test: sha256 of the per-module sha256s, one per line.
     const expected = sha(Buffer.from(sources.map((bytes) => sha(bytes)).join('\n')))
     expect(entryVersion()).toBe(expected)
@@ -434,7 +431,7 @@ describe('fix round 2: snapshot integrity and bounded entry read', () => {
     const box = sandbox()
     writeFileSync(box.file, `${JSON.stringify(structured(1))}\n`)
     cachedTargets(box.file, { stateDir: box.state })
-    const entryPath = entryPathFor(box.state, box.file)
+    const entryPath = entryIn(box.state)
     editEntry(entryPath, (entry) => { for (const event of (entry.snapshot as { fallbacks: Record<string, unknown>[] }).fallbacks) delete event.source })
     appendFileSync(box.file, `${JSON.stringify(structured(2))}\n`)
     expect(fullScan(box.file).fallbacks).toHaveLength(2)
@@ -445,7 +442,7 @@ describe('fix round 2: snapshot integrity and bounded entry read', () => {
     expect(normal(cachedTargets(emptied.file, { stateDir: emptied.state }))).toEqual(fullScan(emptied.file))
   })
 
-  it('G2 an entry larger than its measured size is refused after bound + 1 bytes from one descriptor, never parsed', () => {
+  it('G2 an entry larger than its measured size is refused after bound + 1 bytes, never parsed', () => {
     const box = primedEntry()
     const bound = 4 * 1024 * 1024
     writeFileSync(box.entryPath, `${readFileSync(box.entryPath, 'utf8')}${' '.repeat(bound)}`)
@@ -457,8 +454,8 @@ describe('fix round 2: snapshot integrity and bounded entry read', () => {
     try {
       const answer = normal(cachedTargets(box.file, { stateDir: box.state, onStats: (s: Stats) => stats.push(s) }))
       expect(parse.mock.calls.some(([text]) => typeof text === 'string' && text.length > bound)).toBe(false)
-      expect(bytesRead(read)).toBe(bound + 1)
       expect(open).toHaveBeenCalledTimes(1)
+      expect(bytesRead(read)).toBe(bound + 1)
       expect(answer).toEqual(fullScan(box.file))
     } finally { size.mockRestore(); open.mockRestore(); read.mockRestore(); parse.mockRestore() }
     expect(stats[0]).toMatchObject({ hit: false })

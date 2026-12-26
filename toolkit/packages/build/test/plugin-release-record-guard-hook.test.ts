@@ -5,24 +5,37 @@
 // gates what adopters get, so the fix reached `main` and reached no one — found hours later, by
 // accident. The same omission on a package would have gone red at commit time via changeset-gate.
 //
-// Every case below builds a REAL throwaway git repository and stages real files, because the
-// guard's whole job is reading the staged set — a fixture that stubbed git would test the mock.
-//
-// ⚠ Hermetic by construction: `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1` so no
-// machine-level setting reaches these repos, `commit.gpgSign` included. Without that, a signer
-// that becomes unreachable turns this suite red for a reason that has nothing to do with the code
-// (measured on this machine, and it cost an evening).
+// Unit: filesystem operations use case-owned private temporary roots. The existing Git
+// index double checks exact production argv, cwd and options without launching a process.
 
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, tmpdir, git, resetVersionFixture, runVersionHook } from './helpers/version-guard-fixture.js'
+import { mkdirSync, writeFileSync, rmSync, git, resetPrivateVersionFixture, cleanupPrivateVersionFixture, runVersionHook } from './helpers/version-guard-fixture.js'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { deepStrictEqual } from 'node:assert'
+import * as realFs from 'node:fs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-plugin-release-record-guard-hook.mjs')
 
-beforeEach(resetVersionFixture)
+beforeEach(resetPrivateVersionFixture)
+
+it('uses real private files and persists the release warning through the original entry', () => {
+  const root = pluginRepo()
+  write(root, 'plugin/bin/thing.mjs', '// native warning\n')
+  git(root, 'add', 'plugin/bin/thing.mjs')
+  expect(realFs.readFileSync(join(root, 'plugin/bin/thing.mjs'), 'utf8')).toBe('// native warning\n')
+  const journal = join(root, 'journal')
+  const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: root, tool_input: { command: 'git commit -m x' } })
+  expect(runVersionHook(root, input, { WT_GUARD_JOURNAL_DIR: journal }, 'wt-plugin-release-record-guard-hook.mjs').stdout).toContain('hookSpecificOutput')
+  const names = realFs.readdirSync(journal)
+  expect(names).toEqual(['2027-W02.ndjson'])
+  const event = JSON.parse(realFs.readFileSync(join(journal, names[0]!), 'utf8'))
+  expect(event.guard).toBe('wt-plugin-release-record-guard-hook.mjs')
+  expect(event.decision).toBe('warned')
+})
 
 // The old call sites retain the whole entry contract, but no child is started.
 function spawnSync(program: string, args: string[], options: { cwd: string; input: string; encoding: string }) {
@@ -36,6 +49,7 @@ const made: string[] = []
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true })
 })
+afterEach(cleanupPrivateVersionFixture)
 
 function write(root: string, rel: string, body: string) {
   const abs = join(root, rel)

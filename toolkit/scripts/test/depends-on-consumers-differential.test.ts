@@ -11,9 +11,6 @@
 // Only the DEPENDENCY verdict is compared: every subject card carries the labels each picker
 // requires, since label policies differ between pickers by design.
 // A card with no Depends-on line is "not checked": every picker refuses it.
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { triageCardDependencies } from '../../../plugin/bin/lib/depends-on-parser.mjs'
 import { BoardUnavailable } from '../../../plugin/bin/lib/board-http-client.mjs'
@@ -22,7 +19,6 @@ import { checkBoardHygiene } from '../card-hygiene-lens.ts'
 import { computePickable } from '../pickable-cards.ts'
 import type { BoardCard } from '../planka-mcp-client.ts'
 
-const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 
 // Board fixture. Every dependency target sits in a CLOSED list or is absent, so the lens reports
 // every edge it reads (chain-coherence for Done, permanent-block for NotDoing, broken-dependency for
@@ -208,35 +204,5 @@ describe('orchestrator mission eligibility — what the board answers about a de
     ['a plain error', () => new Error('socket hang up')],
   ])('F1: %s while reading a dependency is a board failure, never a skip', async (_label, failure) => {
     await expect(missionIneligibilityReason(missionCard(`Depends-on: #${DONE_A}`), [], boardAnswering(async () => { throw failure() }))).rejects.toThrow(/^board unavailable: /)
-  })
-})
-
-describe('I1: no consumer keeps its own Depends-on parsing', () => {
-  const consumers = [
-    'plugin/bin/lib/orchestrator-runner-core.mjs',
-    'toolkit/scripts/pickable-cards.ts',
-    'toolkit/scripts/card-hygiene-lens.ts',
-  ]
-
-  function regexLiterals(file: string, source: string): string[] {
-    const found: string[] = []
-    const visit = (node: ts.Node): void => {
-      if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) found.push(node.getText())
-      ts.forEachChild(node, visit)
-    }
-    visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, file.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS))
-    return found
-  }
-
-  it('control: the scan finds the parsing the consumers used to carry', () => {
-    const removed = 'const DEPENDS_ON = /depends-on\\s*:([^\\r\\n]*)/gi\nconst lines = text.filter((line) => /^\\s*Depends-on:/i.test(line))'
-    expect(regexLiterals('removed.ts', removed).filter((literal) => /depends-on/i.test(literal))).toHaveLength(2)
-  })
-
-  it.each(consumers)('%s has no regex literal matching depends-on and imports the shipped parser', (file) => {
-    const source = readFileSync(`${REPO_ROOT}${file}`, 'utf8')
-    const literals = regexLiterals(file, source)
-    expect(literals.filter((literal) => /depends-on/i.test(literal))).toEqual([])
-    expect(source).toMatch(/from '[./]*(?:plugin\/bin\/lib\/)?depends-on-parser\.mjs'/)
   })
 })

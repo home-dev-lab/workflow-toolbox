@@ -17,17 +17,18 @@
 //   5. every declared VALUE flag of every helper CLI, behaviourally;
 //   6. the sweep: an undeclared option next to a help token is refused by every helper CLI;
 //   7. compatibility locks: boolean flags still accept help (these also pass on the old helper).
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { inspectHelpRequest, isHelpRequested } from '../../../../plugin/bin/lib/cli-help.mjs'
-import { allOperatorCliFiles, BIN_DIR, JUSTIFIED_EXCLUSIONS } from './helpers/operator-cli-population.js'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { allOperatorCliFiles, JUSTIFIED_EXCLUSIONS } from './helpers/operator-cli-population.js'
+import { fileURLToPath } from 'node:url'
+import { privateOperatorCli } from './helpers/private-adopt-cli.js'
 import { signatureCli } from './helpers/signature-cli-fixture.js'
 
 const SPELLINGS = ['--help', '-h'] as const
+const BIN_DIR = fileURLToPath(new URL('../../../../plugin/bin', import.meta.url))
 const roots: string[] = []
 afterAll(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
@@ -47,19 +48,29 @@ interface CliRun {
   root: string
 }
 
-/** Spawn a plugin/bin CLI sealed from the real machine, in a throwaway cwd, with a hard timeout so
- *  a CLI that (wrongly) starts work cannot hang the suite. stdin is closed. */
+/** Execute the complete entry with private files and explicit process, clock and command doubles. */
 function runCli(file: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): CliRun {
   const root = tempRoot('env')
-  const r = spawnSync(process.execPath, [join(BIN_DIR, file), ...args], {
-    encoding: 'utf8',
-    cwd: opts.cwd ?? tempRoot('cwd'),
-    env: sealedPluginCliEnv(root, { WT_GUARD_JOURNAL_DIR: tempRoot('journal'), ...opts.env }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 20_000,
-    killSignal: 'SIGKILL',
-  })
-  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', timedOut: r.error !== undefined, root }
+  const cwd = opts.cwd ?? tempRoot('cwd')
+  const r = privateOperatorCli(join(BIN_DIR, file), args, cwd,
+    { HOME: root, CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_STATE_HOME: join(root, 'state'),
+      WT_GUARD_JOURNAL_DIR: tempRoot('journal'), ...opts.env }, commandDoubles(file, args))
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, timedOut: false, root }
+}
+
+function commandDoubles(file: string, args: string[]): Record<string, unknown> {
+  if (file !== 'wt-run-gate.mjs' || !args.includes('--')) return {}
+  return { 'node:child_process': { spawnSync: (command: string, argv: string[], options: object) => {
+    if (command === 'git') {
+      expect(argv).toEqual(['-C', expect.any(String), 'rev-parse', '--is-inside-work-tree'])
+      expect(options).toEqual({ shell: false, encoding: 'utf8' })
+      return { status: 128, stdout: '', stderr: '' }
+    }
+    expect(command).toBe(process.execPath)
+    expect(argv).toEqual(args.slice(args.indexOf('--') + 2))
+    expect(options).toMatchObject({ shell: false, encoding: 'utf8', env: expect.any(Object) })
+    return { status: 3, stdout: '', stderr: '', signal: null }
+  } } }
 }
 
 const referenceHelp = new Map<string, string>()

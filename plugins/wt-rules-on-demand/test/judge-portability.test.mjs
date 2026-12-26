@@ -4,10 +4,8 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 import { judgeCases } from '../scripts/judge-cases.mjs';
-
-const script = fileURLToPath(new URL('../scripts/judge-cases.mjs', import.meta.url));
+import { judgeCli } from './judge-cli.mjs';
 
 async function fixture(t) {
   // Every fixture sits under a symlinked ancestor, so a lexical path never equals its physical one.
@@ -25,24 +23,21 @@ async function fixture(t) {
     { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'a', input: {} }] } }
   ].map(JSON.stringify).join('\n') + '\n');
   await writeFile(casesFile, JSON.stringify({ caseId: 'a', rule: 'r.md', governedActs: 0 }) + '\n');
-  const extract = (out) => spawnSync(process.execPath, [script, 'extract', '--transcript', transcript, '--rules-dir', rules, '--config-dir', root, '--out', out], { encoding: 'utf8' });
-  return { root, transcript, casesFile, extract };
+  const extract = (out, configDir = root) => judgeCli(t, ['extract', '--transcript', transcript, '--rules-dir', rules, '--config-dir', configDir, '--out', out]);
+  return { root, physicalRoot, transcript, casesFile, extract };
 }
 
 // The whole fixture tree, as entries (links listed, never followed): a refusal must leave it byte-for-byte unchanged.
-const snapshot = async (root) => (await readdir(await realpath(root), { recursive: true })).sort();
+// It is listed from the physical directory the fixture's symlinked root points at.
+const snapshot = async (physicalRoot) => (await readdir(physicalRoot, { recursive: true })).sort();
 
 async function refusesBeforeCreation(f, out, safe, writer, reason = /rollback input/i) {
-  const before = await snapshot(f.root);
+  const before = await snapshot(f.physicalRoot);
   if (writer === 'judge')
     await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: f.root }), reason, out);
-  else {
-    const extracted = f.extract(out);
-    assert.equal(extracted.status, 1, `${out}: ${extracted.stderr}`);
-    assert.match(extracted.stderr, reason, out);
-  }
+  else await assert.rejects(() => f.extract(out), reason, out);
   assert.deepEqual(await readdir(safe), [], `${writer} created output at ${out}`);
-  assert.deepEqual(await snapshot(f.root), before, `${writer} created something while refusing ${out}`);
+  assert.deepEqual(await snapshot(f.physicalRoot), before, `${writer} created something while refusing ${out}`);
 }
 
 for (const writer of ['judge', 'extract']) for (const [label, segments] of [
@@ -109,8 +104,7 @@ test('judge and extract write through a symlinked ancestor into its physical dir
   const judged = await judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: f.root });
   assert.equal(await readFile(judged.path, 'utf8').then((text) => JSON.parse(text).caseId), 'a');
   assert.equal((await readdir(physical)).length, 1);
-  const extracted = f.extract(out);
-  assert.equal(extracted.status, 0, extracted.stderr);
+  await f.extract(out);
   const runs = await readdir(physical);
   assert.equal(runs.length, 2);
   assert.ok(runs.some((run) => run !== judged.path.split(/[\\/]/).at(-2) && run.startsWith('run-')));
@@ -125,13 +119,11 @@ test('relative ancestor links are usable and loops fail before creation', async 
   const out = join(relativeLink, 'out');
   const judged = await judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: f.root });
   assert.ok(judged.path.startsWith(join(await realpath(safe), 'out')), judged.path);
-  assert.equal(f.extract(out).status, 0);
+  await f.extract(out);
   const loop = join(f.root, 'loop');
   await symlink(loop, loop, 'dir');
   await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out: join(loop, 'out'), rollbackConfigDir: f.root }), /loop/i);
-  const extracted = f.extract(join(loop, 'out'));
-  assert.equal(extracted.status, 1, extracted.stderr);
-  assert.match(extracted.stderr, /loop/i);
+  await assert.rejects(() => f.extract(join(loop, 'out')), /loop/i);
 });
 
 test('a symlinked ancestor into rollback input is refused before creating anything', async (t) => {
@@ -142,9 +134,7 @@ test('a symlinked ancestor into rollback input is refused before creating anythi
   await writeFile(input, bytes); await symlink(store, link, 'dir');
   const out = join(link, 'new', 'out');
   await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: f.root }), /rollback input/i);
-  const extracted = f.extract(out);
-  assert.equal(extracted.status, 1, extracted.stderr);
-  assert.match(extracted.stderr, /rollback input/i);
+  await assert.rejects(() => f.extract(out), /rollback input/i);
   await assert.rejects(() => stat(join(store, 'new')), { code: 'ENOENT' });
   assert.equal(await readFile(input, 'utf8'), bytes);
 });
@@ -154,9 +144,7 @@ test('the output directory itself cannot be a symlink even to a benign directory
   const real = join(f.root, 'real'), link = join(f.root, 'link');
   await mkdir(real); await symlink(real, link, 'dir');
   await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out: link, rollbackConfigDir: f.root }), /symlink/i);
-  const extracted = f.extract(link);
-  assert.equal(extracted.status, 1, extracted.stderr);
-  assert.match(extracted.stderr, /symlink/i);
+  await assert.rejects(() => f.extract(link), /symlink/i);
   assert.deepEqual(await readdir(real), []);
 });
 
@@ -182,13 +170,12 @@ test('a rollback namespace reached through a symlinked config dir is compared ph
   await writeFile(input, bytes);
   const storeAlias = join(f.root, 'store-alias'), archiveAlias = join(f.root, 'archive-alias');
   await symlink(store, storeAlias, 'dir'); await symlink(archive, archiveAlias, 'dir');
-  for (const [out, created] of [[join(storeAlias, 'new', 'out'), join(store, 'new')], [join(archiveAlias, 'new', 'out'), join(archive, 'new')],
-    [join(linkConfig, 'plugins', 'store', 'new', 'out'), join(store, 'new')]]) {
+  // After each refusal, neither physical namespace has gained the output's first directory.
+  for (const out of [join(storeAlias, 'new', 'out'), join(archiveAlias, 'new', 'out'), join(linkConfig, 'plugins', 'store', 'new', 'out')]) {
     await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out, rollbackConfigDir: linkConfig }), /rollback input/i, out);
-    const extracted = spawnSync(process.execPath, [script, 'extract', '--transcript', f.transcript, '--rules-dir', join(f.root, 'rules'), '--config-dir', linkConfig, '--out', out], { encoding: 'utf8' });
-    assert.equal(extracted.status, 1, `${out}: ${extracted.stderr}`);
-    assert.match(extracted.stderr, /rollback input/i, out);
-    await assert.rejects(() => stat(created), { code: 'ENOENT' }, out);
+    await assert.rejects(() => f.extract(out, linkConfig), /rollback input/i, out);
+    await assert.rejects(() => stat(join(store, 'new')), { code: 'ENOENT' }, out);
+    await assert.rejects(() => stat(join(archive, 'new')), { code: 'ENOENT' }, out);
   }
   assert.equal(await readFile(input, 'utf8'), bytes);
   const legitimate = join(linkConfig, 'judge-output');

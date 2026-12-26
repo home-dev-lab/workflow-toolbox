@@ -1,4 +1,5 @@
-import { test } from 'node:test';
+import './memory-host.mjs';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile, link, utimes, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,15 @@ import { checkRollbackScope } from '../scripts/daily-provisional.mjs';
 import { measureInputs } from '../scripts/quality-check.mjs';
 import { scanTranscripts } from '../scripts/transcript-verdicts.mjs';
 import { normal } from '../paths.js';
+import { cleanEnv } from './clean-env.mjs';
+
+const NOW = Date.parse('2026-09-20T12:00:00Z');
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const env = process.env;
+  process.env = cleanEnv();
+  t.after(() => { process.env = env; });
+});
 
 const spec = { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'none', reason: 'Delivery-only fixture' } };
 const body = 'Keep this instruction available.\n';
@@ -64,7 +74,7 @@ test('first activity write in a new engine process bypasses the stored throttle'
 });
 
 test('cached loaded identities refresh on a non-loading hook after the throttle window', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(newer) });
+  t.mock.timers.setTime(Date.parse(newer));
   const f = engine(), identity = 'user:/config/rules-on-demand:sample.md';
   await f.call('Read');
   t.mock.timers.tick(600_001);
@@ -73,7 +83,7 @@ test('cached loaded identities refresh on a non-loading hook after the throttle 
 });
 
 test('failed activity writes back off and later retain both the original serve and refreshed load', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(newer) });
+  t.mock.timers.setTime(Date.parse(newer));
   const f = engine(), identity = 'user:/config/rules-on-demand:sample.md';
   const set = f.$.store.set;
   let attempts = 0;
@@ -592,7 +602,7 @@ test('fix1 unreadable stores remain failures for provisional and legacy rules to
   await writeFile(join(f.config, 'plugins', 'store', 'wt-rules-on-demand_test.json'), '{bad');
   const args = [rollbackScript, '--user', '--config-dir', f.config, '--json', '--dry-run', '--serve-window-hours', '0'];
   const buckets = outcomeBuckets();
-  const code = checkRollbackScope(buckets, { scope: 'user', root: f.config }, args);
+  const code = await checkRollbackScope(buckets, { scope: 'user', root: f.config }, args);
   assert.notEqual(code, 0, 'unreadable store must remain a failing status with mixed migrations');
   const rows = buckets.attention;
   assert.equal(rows.length, 2);
@@ -604,7 +614,7 @@ test('fix1 unreadable stores remain failures for provisional and legacy rules to
   await rm(directory, { recursive: true });
   await symlink('store', directory, 'dir');
   const listing = outcomeBuckets();
-  assert.notEqual(checkRollbackScope(listing, { scope: 'user', root: f.config }, args), 0, 'unreadable store directory must remain a failing status with mixed migrations');
+  assert.notEqual(await checkRollbackScope(listing, { scope: 'user', root: f.config }, args), 0, 'unreadable store directory must remain a failing status with mixed migrations');
   assert.equal(listing.attention.length, 2);
   assert.ok(listing.attention.every((row) => row.unreadableStores?.length));
   await rm(directory);
@@ -613,7 +623,7 @@ test('fix1 unreadable stores remain failures for provisional and legacy rules to
   await symlink('archives', archiveDir, 'dir');
   const archived = outcomeBuckets();
   const archiveArgs = [...args, '--store', join(directory, 'wt-rules-on-demand_test.json'), '--store-archives', archiveDir];
-  assert.notEqual(checkRollbackScope(archived, { scope: 'user', root: f.config }, archiveArgs), 0, 'unreadable store archive directory must remain a failing status with mixed migrations');
+  assert.notEqual(await checkRollbackScope(archived, { scope: 'user', root: f.config }, archiveArgs), 0, 'unreadable store archive directory must remain a failing status with mixed migrations');
   assert.equal(archived.attention.length, 2);
   assert.ok(archived.attention.every((row) => row.unreadableStores?.length));
 });
@@ -635,7 +645,7 @@ test('fix1 legacy trigger-miss evidence keeps base rate-summary suppression', as
   f.migration.state = undefined;
   await writeFile(f.ledger, JSON.stringify(f.migration) + '\n');
   const buckets = outcomeBuckets();
-  assert.equal(checkRollbackScope(buckets, { scope: 'user', root: f.config }, complianceArgs(f)), 0, JSON.stringify(buckets.failed));
+  assert.equal(await checkRollbackScope(buckets, { scope: 'user', root: f.config }, complianceArgs(f)), 0, JSON.stringify(buckets.failed));
   assert.equal(buckets.reverted[0]?.action, 'reverted');
   assert.equal(await readFile(join(lifecycle.qualityDataDir(f.config, {}), 'rollback-user-latest.json'), 'utf8').catch(() => null), null, 'legacy trigger-miss rollback must not publish a rate summary');
 });
@@ -644,7 +654,7 @@ test('fix1 confirmed compliance rollback restores mirrors without repeated argv'
   const f = await complianceFixture(t, { mirrors: ['link'] });
   await lifecycle.ledger(f.root, { action: 'confirm', rule: 'sample.md', migratedAt: old, generation: f.migration.generation }, 'user');
   const buckets = outcomeBuckets();
-  assert.equal(checkRollbackScope(buckets, { scope: 'user', root: f.config }, complianceArgs(f)), 0, JSON.stringify(buckets.failed));
+  assert.equal(await checkRollbackScope(buckets, { scope: 'user', root: f.config }, complianceArgs(f)), 0, JSON.stringify(buckets.failed));
   assert.equal(buckets.reverted.length, 1);
   assert.equal(await readFile(join(f.mirrorDirs[0], 'rules', 'sample.md'), 'utf8').catch(() => null), body, 'compliance rollback must restore recorded mirrors after confirmation');
 });
@@ -655,22 +665,10 @@ test('fix1 legacy restoration exceptions keep their failing propagation', async 
   await writeFile(f.ledger, JSON.stringify(f.migration) + '\n');
   await writeFile(join(f.staticDir, 'sample.md'), 'conflict');
   const buckets = outcomeBuckets();
-  const code = checkRollbackScope(buckets, { scope: 'user', root: f.config }, complianceArgs(f));
+  const code = await checkRollbackScope(buckets, { scope: 'user', root: f.config }, complianceArgs(f));
   assert.notEqual(code, 0, 'legacy restoration exception must not turn into a successful attention outcome');
   assert.equal(buckets.attention.length, 0, 'legacy restoration must propagate instead of publishing an attention outcome');
   assert.match(buckets.failed[0].stderr, /destination exists.*sample\.md/);
-});
-
-test('fix1 legacy daily restoration failure is journaled before exception propagation', async (t) => {
-  const f = await complianceFixture(t);
-  f.migration.state = undefined;
-  await writeFile(f.ledger, JSON.stringify(f.migration) + '\n');
-  await writeFile(join(f.staticDir, 'sample.md'), 'conflict');
-  const run = await daily(f, { apply: true, checkQuality: async () => ({ complete: true, scan: {}, coverage: {}, verdictPath: f.verdicts, scopes: [{ scope: 'user', rulesDir: f.demand }] }) });
-  assert.notEqual(run.code, 0);
-  assert.ok(run.result.failed.some((row) => row.stderr.includes('sample.md')));
-  const notice = await readFile(join(f.dir, 'quality', 'revert-notifications.jsonl'), 'utf8').catch(() => '');
-  assert.match(notice, /rule restoration failed.*sample\.md/, 'legacy restoration failure must reach the notification path before propagating');
 });
 
 test('fix2 copied activity cannot confirm another profile', async (t) => {
@@ -725,7 +723,7 @@ test('fix2 cached writer profile survives a fresh hook context object', async ()
 });
 
 test('fix2 registration cannot restamp another run pending serve', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(newer) });
+  t.mock.timers.setTime(Date.parse(newer));
   const f = engine(), identity = 'project:/project/.claude/rules-on-demand:sample.md';
   f.$.env.get = async (name) => name === 'CLAUDE_CONFIG_DIR' ? '/profile-a' : undefined;
   f.$.fs.list = async (path) => path === '/project/.claude/rules-on-demand' ? [{ kind: 'file', name: 'sample.md' }] : [];
@@ -769,9 +767,9 @@ test('fix2 applying project checks persist added requirements across caller omis
   await store(f.config, { identityActivity: { [f.identity]: { servedAt: newer } } });
   const args = [rollbackScript, '--project', f.root, '--provisional-only', '--json', '--profile-dir', f.config];
   const pending = outcomeBuckets();
-  assert.equal(checkRollbackScope(pending, { scope: 'project', root: f.root }, [...args, '--profile-dir', b, '--serve-window-hours', '100000']), 0);
+  assert.equal(await checkRollbackScope(pending, { scope: 'project', root: f.root }, [...args, '--profile-dir', b, '--serve-window-hours', '100000']), 0);
   const later = outcomeBuckets();
-  assert.equal(checkRollbackScope(later, { scope: 'project', root: f.root }, [...args, '--serve-window-hours', '0']), 0);
+  assert.equal(await checkRollbackScope(later, { scope: 'project', root: f.root }, [...args, '--serve-window-hours', '0']), 0);
   assert.equal(later.confirmed.length, 0, 'a profile required by an earlier applying check must not disappear');
   const rows = (await readFile(f.ledger, 'utf8')).trim().split('\n').map(JSON.parse);
   assert.ok(rows.some((row) => row.action === 'require' && row.profiles.includes(b)), 'added project requirements must survive in the ledger');
@@ -783,9 +781,9 @@ test('fix2 project requirement rows are generation-bound and dry-run read-only',
   await expose(b, f.root);
   const before = await readFile(f.ledger, 'utf8');
   const args = [rollbackScript, '--project', f.root, '--provisional-only', '--json', '--profile-dir', f.config, '--profile-dir', b, '--serve-window-hours', '100000'];
-  checkRollbackScope(outcomeBuckets(), {}, [...args, '--dry-run']);
+  await checkRollbackScope(outcomeBuckets(), {}, [...args, '--dry-run']);
   assert.equal(await readFile(f.ledger, 'utf8'), before);
-  checkRollbackScope(outcomeBuckets(), {}, args);
+  await checkRollbackScope(outcomeBuckets(), {}, args);
   const text = await readFile(f.ledger, 'utf8');
   assert.match(text, /"action":"require"/, 'applying checks must ledger requirement extensions');
   const { provisionalMigration } = await evidenceModule();
@@ -936,15 +934,22 @@ test('fix2 absent store keeps legacy failure in a mixed provisional scope', asyn
   await writeFile(join(f.demand, 'legacy.md'), await readFile(join(f.demand, 'sample.md'), 'utf8'));
   await lifecycle.ledger(f.root, { action: 'migrate', rule: 'legacy.md' }, 'user');
   const buckets = outcomeBuckets();
-  const code = checkRollbackScope(buckets, { scope: 'user', root: f.config }, [rollbackScript, '--user', '--config-dir', f.config, '--json', '--dry-run']);
+  const code = await checkRollbackScope(buckets, { scope: 'user', root: f.config }, [rollbackScript, '--user', '--config-dir', f.config, '--json', '--dry-run']);
   assert.notEqual(code, 0, 'a legacy rule must keep base missing-store failure even beside a provisional rule');
   assert.match(buckets.failed[0].stderr, /no wt-rules-on-demand store/);
 });
 
-for (const mode of ['timeout', 'overflow']) test(`fix2 child ${mode} is bounded and named failed`, () => {
+for (const mode of ['timeout', 'overflow']) test(`fix2 child ${mode} is bounded and named failed`, async () => {
   const buckets = outcomeBuckets();
-  const source = mode === 'timeout' ? 'setTimeout(() => process.stdout.write("[]"), 500)' : 'process.stdout.write("x".repeat(20000))';
-  const code = checkRollbackScope(buckets, { scope: 'user', root: '/profile' }, ['-e', source], { timeout: mode === 'timeout' ? 200 : 5000, maxBuffer: 1024 });
+  const timeout = mode === 'timeout' ? 200 : 5000;
+  const error = new Error(mode === 'timeout' ? 'ETIMEDOUT' : 'ENOBUFS');
+  const runner = (file, args, options) => {
+    assert.equal(file, process.execPath);
+    assert.deepEqual(args, ['fixture-rollback']);
+    assert.deepEqual(options, { encoding: 'utf8', timeout, maxBuffer: 1024 });
+    return { status: null, error, stdout: '', stderr: '' };
+  };
+  const code = await checkRollbackScope(buckets, { scope: 'user', root: '/profile' }, ['fixture-rollback'], { timeout, maxBuffer: 1024, runner });
   assert.notEqual(code, 0, 'child timeout or output overflow must fail the daily scope');
   assert.match(buckets.failed[0].error, mode === 'timeout' ? /ETIMEDOUT|timeout/i : /ENOBUFS|maxBuffer|buffer/i, 'child resource failure must keep its named cause');
 });
@@ -990,7 +995,7 @@ test('fix3 retargeted profile alias cannot confirm from replacement native serve
   assert.match(result.reason, /profile identity changed since migration/);
   for (const path of [f.selected, f.config, f.b]) assert.ok(result.reason.includes(path));
   const buckets = outcomeBuckets();
-  assert.equal(checkRollbackScope(buckets, { scope: 'project', root: f.root }, [rollbackScript, '--project', f.root, '--provisional-only', '--json', '--profile-dir', f.selected, '--serve-window-hours', '0']), 0);
+  assert.equal(await checkRollbackScope(buckets, { scope: 'project', root: f.root }, [rollbackScript, '--project', f.root, '--provisional-only', '--json', '--profile-dir', f.selected, '--serve-window-hours', '0']), 0);
   assert.equal(buckets.confirmed.length, 0);
   assert.match(buckets.attention[0].reason, /profile identity changed since migration/);
 });

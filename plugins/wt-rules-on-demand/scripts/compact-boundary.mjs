@@ -153,10 +153,17 @@ export function parseArgs(argv) {
 }
 const validNumbers = (from, budgetMs) => Number.isSafeInteger(from) && from >= 0 && (budgetMs === null || budgetMs >= 0);
 
+// The command line's answer to `args`: the scan as one JSON line (exit 0), or the refusal's message (exit 2).
+export function scanCommand(args) {
+  try { return { exitCode: 0, line: JSON.stringify(scanTranscript(parseArgs(args))) }; }
+  catch (error) { return { exitCode: 2, message: error.message }; }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  try { console.log(JSON.stringify(scanTranscript(parseArgs(process.argv.slice(2))))); }
-  catch (error) {
-    console.error(error.message);
+  const answer = scanCommand(process.argv.slice(2));
+  if (answer.exitCode === 0) console.log(answer.line);
+  else {
+    console.error(answer.message);
     process.exitCode = 2;
   }
 }

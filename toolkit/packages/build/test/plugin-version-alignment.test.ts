@@ -1,13 +1,26 @@
 import { existsSync } from 'node:fs'
-import { git, mkdirSync, mkdtempSync, resetVersionFixture, rmSync, runVersionHook, tmpdir, writeFileSync } from './helpers/version-guard-fixture.js'
+// Unit: private temporary files plus the existing exact-argument Git index double.
+import { git, mkdirSync, resetPrivateVersionFixture, cleanupPrivateVersionFixture, rmSync, runVersionHook, writeFileSync } from './helpers/version-guard-fixture.js'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import * as realFs from 'node:fs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CHECKER = join(REPO_ROOT, 'plugin/bin/lib/plugin-version-alignment.mjs')
 const made: string[] = []
-beforeEach(resetVersionFixture)
+beforeEach(resetPrivateVersionFixture)
+
+it('aligns actual private working bytes as well as the independent staged index', () => {
+  const root = rootPluginRepo()
+  write(root, '.claude-plugin/plugin.json', '{"version":"2.0.0"}\n')
+  git(root, 'add', '.claude-plugin/plugin.json')
+  expect(runHook(root, 'git commit -m x', 'align').stdout).toBe('')
+  expect(JSON.parse(realFs.readFileSync(join(root, 'package.json'), 'utf8'))).toEqual({ version: '2.0.0' })
+  expect(git(root, 'show', ':package.json')).toBe('{\n  "version": "2.0.0"\n}\n')
+})
 
 function write(root: string, file: string, body: string) {
   const target = join(root, file)
@@ -144,3 +157,4 @@ describe('plugin version alignment eligibility', () => {
 afterEach(() => {
   for (const root of made.splice(0)) rmSync(root, { recursive: true, force: true })
 })
+afterEach(cleanupPrivateVersionFixture)

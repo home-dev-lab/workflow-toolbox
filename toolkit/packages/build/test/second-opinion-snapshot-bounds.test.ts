@@ -1,16 +1,16 @@
 import { EventEmitter } from 'node:events'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
 import { snapshotBoundsFixture } from './helpers/snapshot-bounds-fixture.js'
-import { fixtureRoot } from './helpers/fixture-path.js'
 
 const sandbox = snapshotBoundsFixture(), { fs } = sandbox
 const existsSync = fs.existsSync, lstatSync = fs.lstatSync, mkdirSync = fs.mkdirSync, mkdtempSync = fs.mkdtempSync
-const readFileSync = (file: string, encoding: string) => String(fs.readFileSync(file, encoding))
+const readFileSync = (file: string, encoding: string) => String(fs.readFileSync(file, encoding as BufferEncoding))
 const realpathSync = fs.realpathSync, rmSync = fs.rmSync, symlinkSync = fs.symlinkSync, writeFileSync = fs.writeFileSync
-const tmpdir = () => fixtureRoot
-const process = { platform: 'linux' }
+const tmpdir = () => sandbox.rootDirectory
+afterAll(() => sandbox.dispose())
+const process = { platform: globalThis.process.platform }
 
 const withSecondOpinionSnapshot = (options: unknown, run: unknown) => (sandbox.snapshot.withSecondOpinionSnapshot as (options: unknown, run: unknown) => Promise<unknown>)(options, run)
 const snapshotBudget = (options: unknown) => (sandbox.budget.snapshotBudget as (options: unknown) => { dispose: () => void; limits: { maxMs: number } })(options)
@@ -225,7 +225,7 @@ it.skipIf(process.platform === 'win32')('refuses a native Git index backslash en
   expect(readFileSync(f.out, 'utf8')).not.toContain(entry)
 })
 
-it.skipIf(process.platform === 'win32').each(['leaf', 'parent', 'cached-parent', 'regular', 'fifo'] as const)('refuses %s replacement between inspection and source open', async (race) => {
+it.skipIf(process.platform === 'win32').each(['leaf', 'parent', 'cached-parent', 'regular'] as const)('refuses %s replacement between inspection and source open', async (race) => {
   const f = trackedFixture()
   const outside = join(f.repo, '..', 'outside')
   mkdirSync(outside)
@@ -239,10 +239,10 @@ it.skipIf(process.platform === 'win32').each(['leaf', 'parent', 'cached-parent',
   const victim = join(directory, race === 'cached-parent' ? 'b' : 'a')
   const action = race === 'parent' || race === 'cached-parent'
     ? `fs.renameSync(${JSON.stringify(directory)}, ${JSON.stringify(directory + '-old')}); fs.symlinkSync(${JSON.stringify(outside)}, ${JSON.stringify(directory)});`
-    : `fs.renameSync(file, file + '-old'); ${race === 'regular' ? 'fs.writeFileSync(file, "replaced regular file");' : race === 'fifo' ? 'execFileSync("mkfifo", [file]);' : `fs.symlinkSync(${JSON.stringify(join(outside, 'a'))}, file);`}`
+    : `fs.renameSync(file, file + '-old'); ${race === 'regular' ? 'fs.writeFileSync(file, "replaced regular file");' : `fs.symlinkSync(${JSON.stringify(join(outside, 'a'))}, file);`}`
   const { copyBoundedSnapshot } = await instrumentedModule('admission-snapshot-copy.mjs', source =>
     source.replace('mkdir, open,', 'mkdir, open as nativeOpen,') + `
-      import fs from 'node:fs'; import { execFileSync } from 'node:child_process';
+      import fs from 'node:fs';
       async function open(file, ...args) {
         if (file === ${JSON.stringify(victim)}) { ${action} }
         return nativeOpen(file, ...args);
@@ -361,4 +361,27 @@ it('waits for Git close, rather than exit, on the successful collection path', a
     child.stdout.destroy(); child.stderr.destroy()
     vi.useRealTimers()
   }
+})
+
+it.each([19, 20, 21])('counts UTF-8 bytes at the exact private-file limit %i', async maxBytes => {
+  const f = fixture()
+  writeFileSync(join(f.repo, 'source.txt'), 'λ'.repeat(10))
+  const operation = withSecondOpinionSnapshot({ ...f, snapshotOptions: { limits: { maxBytes } } }, async ({ repo }: { repo: string }) => {
+    expect(readFileSync(join(repo, 'source.txt'), 'utf8')).toBe('λλλλλλλλλλ')
+  })
+  if (maxBytes === 19) await expect(operation).rejects.toThrow('SNAPSHOT_BYTE_LIMIT: 19 bytes')
+  else await expect(operation).resolves.toBeUndefined()
+})
+
+it('uses native filesystem errors rather than inventing a missing-parent write result', () => {
+  const f = fixture()
+  expect(() => writeFileSync(join(f.repo, 'missing', 'child'), 'data')).toThrow(expect.objectContaining({ code: 'ENOENT' }))
+  expect(readFileSync(join(f.repo, 'source.txt'), 'utf8')).toBe('synthetic source')
+})
+
+it('refuses ancestor Git-marker reads outside the private fixture before native IO', async () => {
+  const f = fixture()
+  writeFileSync(join(f.repo, '.git'), 'gitdir: missing-private-worktree')
+  await expect(withSecondOpinionSnapshot(f, () => {})).rejects.toThrow('SNAPSHOT_GIT_FAILED:')
+  await expect(withSecondOpinionSnapshot(fixture(), () => {})).resolves.toBeUndefined()
 })

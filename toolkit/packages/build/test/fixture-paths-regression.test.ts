@@ -1,11 +1,12 @@
 import path from 'node:path'
+import * as filesystem from 'node:fs'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { FixtureMap, fixtureKey, fixturePaths } from '../../../test-support/fixture-paths.mjs'
 import { virtualPath } from '../../../test-support/virtual-path.mjs'
-import { execFileSync } from '../../../test-support/synchronous-script.js'
+import * as synchronousScript from '../../../test-support/synchronous-script.js'
 import * as memory from '../../../test-support/memory-files.js'
-import { takeTicket } from './helpers/deep-status-ticket.js'
 import { memoryFiles } from './helpers/memory-files.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { isolatedModule } from './helpers/isolated-module.js'
@@ -29,6 +30,12 @@ it.each([['posix', path.posix, '/scratch'], ['win32', path.win32, 'D:\\scratch']
     expect(fixtureKey(f.file('nested', 'data'))).toBe('/scratch/fixture/nested/data')
   })
 
+it('a Windows checkout gives relative paths that split on the separator the double announces', () => {
+  const api = virtualPath(() => '/fixture', 'D:\\checkout\\', path.win32)
+  expect(api.relative('D:\\checkout\\plugin', 'D:\\checkout\\plugin\\bin\\hook.mjs').split(api.sep)).toEqual(['bin', 'hook.mjs'])
+  expect(api.relative('D:\\checkout\\plugin', 'D:\\checkout\\other\\hook.mjs').split(api.sep)).toEqual(['..', 'other', 'hook.mjs'])
+})
+
 it('Windows synchronous CLI output retains the native observer filename', () => {
   const f = fixturePaths(path.win32, 'D:\\scratch', 'pairing')
   const directory = f.file('session', 'subagents')
@@ -37,7 +44,7 @@ it('Windows synchronous CLI output retains the native observer filename', () => 
     memory.writeFileSync(path.win32.join(directory, 'agent-observed.meta.json'), '{"observerTaskId":"watcher"}')
     memory.writeFileSync(path.win32.join(directory, 'agent-watcher.meta.json'), '{"isObserver":true}')
     const script = fileURLToPath(new URL('../../../../plugin/bin/wt-check-observer-pairing.mjs', import.meta.url))
-    const output = execFileSync(process.execPath, [script, '--subagents-dir', directory, '--agent-id', 'observed', '--retry-ms', '0'],
+    const output = synchronousScript.execFileSync(process.execPath, [script, '--subagents-dir', directory, '--agent-id', 'observed', '--retry-ms', '0'],
       { encoding: 'utf8', paths: path.win32 })
     expect(JSON.parse(output).observerFile).toBe(path.win32.join(directory, 'agent-watcher.meta.json'))
   } finally { memory.rmSync(f.root, { recursive: true, force: true }) }
@@ -77,8 +84,13 @@ it('Windows controller fixture URLs are absolute and its claim has one winner', 
 })
 
 it('deep status wire fixtures publish even when the runtime stringify stack is small', async () => {
-  const fs = await import('node:fs'), os = await import('node:os')
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'deep-ticket-'))
+  const fs = filesystem
+  const directory = fs.mkdtempSync(path.join(tmpdir(), 'deep-ticket-'))
+  const { takeTicket } = moduleSandbox({ 'node:fs': fs, 'node:crypto': {
+    randomUUID: () => { throw new Error('ticket publication must not request a random identity') },
+  }, './suite-lock-saved-identity.mjs': {} }, {}).load(fileURLToPath(new URL('./helpers/deep-status-ticket.ts', import.meta.url))) as {
+    takeTicket: (directory: string, record: object) => number
+  }
   const nested = '{"nested":'.repeat(2000) + '"leaf"' + '}'.repeat(2000)
   const stringify = JSON.stringify
   const limited = vi.spyOn(JSON, 'stringify').mockImplementation((value) => {

@@ -24,3 +24,8 @@ it('records process.exitCode and rejects dependencies that were not provided', (
   expect(inProcessCli(url, { modules: {}, source: 'process.exitCode = 73' }).status).toBe(73)
   expect(() => inProcessCli(url, { modules: {}, source: 'require("unprovided")' })).toThrow('unprovided import: unprovided')
 })
+it('uses the private cwd override and preserves the original omitted default', () => {
+  const source = 'process.stdout.write(process.cwd())'
+  expect(inProcessCli(url, { modules: {}, source }).stdout).toBe('/fixture')
+  expect(inProcessCli(url, { modules: {}, source, cwd: '/owned/case' }).stdout).toBe('/owned/case')
+})

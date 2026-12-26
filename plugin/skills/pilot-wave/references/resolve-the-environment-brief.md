@@ -71,7 +71,8 @@ the resolved values in the spawn prompt:
   Resolve: an explicit dir → a scratch dir you create and name. **Naming constraint**: the
   CLI hard-blocks a sub-agent's `Write` when the file's basename starts with `report`,
   `summary`, `findings`, or `analysis` (case-insensitive) — put the word at the END instead
-  (`<cardId>-report.md`, not `report-<cardId>.md`).
+  (`<cardId>-report.md`, not `report-<cardId>.md`). Every later round gets a new name
+  (`<cardId>-r2-report.md`).
 - **`QUOTA_POSTURE`** — how much verification fan-out the budget allows, so reviews scale to
   the change class. Resolve: an explicit posture the user states → "comfortable" default. Under
   pressure, the agents degrade to the single cross-family verifier shape.

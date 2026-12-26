@@ -5,7 +5,7 @@
         "kind": "tool",
         "tool": "^(?:Write|Edit|MultiEdit|NotebookEdit)$",
         "unconditional": true,
-        "before-first-act": true
+        "before-first-act": false
       },
       {
         "kind": "tool",

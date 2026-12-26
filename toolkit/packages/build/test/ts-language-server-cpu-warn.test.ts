@@ -4,13 +4,25 @@ import { PassThrough } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { frame } from './helpers/ts-watch-fixture.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+vi.useFakeTimers({ now: 0 })
+const frame = (value: object) => {
+  const body = JSON.stringify({ jsonrpc: '2.0', ...value })
+  return Buffer.from(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
+}
 
-const plugin = process.env.WT_TSLS_CPU_TEST_ROOT ?? fileURLToPath(new URL('../../../../plugin/', import.meta.url))
+const plugin = fileURLToPath(new URL('../../../../plugin/', import.meta.url))
 const url = (name: string) => pathToFileURL(join(plugin, `bin/lib/host/${name}.mjs`)).href
-const { monitorTsserverCpu } = await import(url('ts-cpu-watchdog'))
-const { runTsLaunch } = await import(url('ts-language-server'))
-afterEach(() => vi.useRealTimers())
+const forbidden = () => { throw new Error('unexpected host dependency') }
+const sandbox = moduleSandbox({ 'node:fs': { readFileSync: forbidden, readdirSync: forbidden },
+  'node:child_process': { execFile: forbidden }, 'node:os': { homedir: forbidden } }, {
+  process: Object.assign(new EventEmitter(), { platform: 'linux', env: {} }),
+  performance: { now: () => Date.now() }, setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args),
+  clearInterval: (timer: NodeJS.Timeout) => clearInterval(timer),
+})
+const { monitorTsserverCpu } = sandbox.load(fileURLToPath(url('ts-cpu-watchdog'))) as { monitorTsserverCpu: (...args: unknown[]) => unknown }
+const { runTsLaunch } = sandbox.load(fileURLToPath(url('ts-language-server'))) as { runTsLaunch: (...args: unknown[]) => unknown }
+afterEach(() => vi.clearAllTimers())
 
 const parent = { pid: 10, identity: '10:birth', pgid: 10 }
 const sample = (cpuMs: number, family = false) => ({ status: 'measured', parent,
@@ -18,6 +30,7 @@ const sample = (cpuMs: number, family = false) => ({ status: 'measured', parent,
 
 function fixture(family = false, censusPending = false) {
   vi.useFakeTimers()
+  vi.setSystemTime(0)
   const input = new PassThrough(), output = new PassThrough(), stderr = new PassThrough()
   const kill = vi.fn(() => { expect.fail('CPU supervision must never signal a process') })
   const child = Object.assign(new EventEmitter(), { pid: 10, exitCode: null, kill,
@@ -30,7 +43,7 @@ function fixture(family = false, censusPending = false) {
   const readFamily = vi.fn(async (): Promise<ReturnType<typeof sample> | { status: string; reason: string }> => sample(Date.now() * 1.5, family))
   const exit = vi.fn(() => output.end()), exitSignal = vi.fn(() => output.end())
   output.on('data', (chunk: Buffer) => bytes.push(chunk))
-  runTsLaunch({ input, output, stderr, exit, exitSignal,
+  runTsLaunch({ input, output, stderr, exit, exitSignal, forwardSignals: false,
     select: () => ({ status: 'launch', backend: 'typescript-language-server', command: '/fake', args: [] }), start: () => child })
   input.write(frame({ id: 1, method: 'initialize', params: {} })); child.emit('spawn')
   child.stdout.write(frame({ id: 1, result: { capabilities: {} } }))

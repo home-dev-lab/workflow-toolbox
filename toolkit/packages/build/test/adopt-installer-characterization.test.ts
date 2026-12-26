@@ -1,16 +1,15 @@
-import { spawnSync } from 'node:child_process'
+import { privateAdoptCli as spawnSync, privateAdoptEnv as sealedPluginCliEnv } from './helpers/private-adopt-cli.js'
 import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(REPO_ROOT, 'plugin/skills/adopt/scripts/install.mjs')
 const RULE = 'wt-delegation-ladder.md'
-const ENV_ROOT = join(tmpdir(), `wt-adopt-characterization-env-${process.pid}`)
+const ENV_ROOT = mkdtempSync(join(tmpdir(), 'wt-adopt-characterization-env-'))
 const BASE_ENV = sealedPluginCliEnv(ENV_ROOT, { CLAUDE_PLUGIN_ROOT: join(REPO_ROOT, 'plugin') })
 const roots: string[] = []
 

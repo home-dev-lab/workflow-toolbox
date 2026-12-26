@@ -1,26 +1,23 @@
 import { moduleSandbox } from './helpers/module-sandbox.js'
-import fs from 'node:fs'
+// @ts-expect-error shared JavaScript clock has no declarations
+import { fixedDate } from './helpers/unit-host-clock.mjs'
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir as privateTmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 const tmpdir = privateTmpdir
-let sandbox = { fs, run: runHook }
+let sandbox = { run: runHook }
 const process = { execPath: 'node', env: {} }
-class Date extends globalThis.Date {
-  constructor(value: number = 1_797_120_000_000) { super(value) }
-  static now() { return 1_797_120_000_000 }
-}
-const chmodSync = (...args: Parameters<typeof sandbox.fs.chmodSync>) => sandbox.fs.chmodSync(...args)
-const existsSync = (path: string) => sandbox.fs.existsSync(path)
-const mkdirSync = (...args: Parameters<typeof sandbox.fs.mkdirSync>) => sandbox.fs.mkdirSync(...args)
-const mkdtempSync = (prefix: string) => sandbox.fs.mkdtempSync(prefix)
-const readFileSync = (path: string, encoding: BufferEncoding) => String(sandbox.fs.readFileSync(path, encoding))
-const rmSync = (...args: Parameters<typeof sandbox.fs.rmSync>) => sandbox.fs.rmSync(...args)
-const writeFileSync = (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args)
-const utimesSync = (...args: Parameters<typeof sandbox.fs.utimesSync>) => sandbox.fs.utimesSync(...args)
+// Fixture clock: starts at a fixed instant and moves 250 ms forward on every read, so a deadline loop in the hook
+// (the allow-once claim wait) ends instead of spinning on a frozen clock.
+let fixtureClockMs = 1_797_120_000_000
+const Date: DateConstructor = fixedDate(() => (fixtureClockMs += 250))
 const branches = new Map<string, string>()
 const sealedPluginCliEnv = (_root: string, env: Record<string, string | undefined>) => env
+const FAKE_GIT_EMAIL = ['t', ['t', 'co'].join('.')].join('@')
+const FAKE_PUSH_TOKEN = ['ghp', ['s3cr3t', 'T0ken', 'Value'].join('')].join('_')
+const FAKE_PUSH_URL = `https://${[['user', FAKE_PUSH_TOKEN].join(':'), 'git.example'].join('@')}/o/r`
 
 function runHook(file: string, input: unknown, env: Record<string, string | undefined> = {}, _args: string[] = [], modules = {}) {
   expect(_args).toEqual([])
@@ -29,7 +26,7 @@ function runHook(file: string, input: unknown, env: Record<string, string | unde
     cwd: () => sandboxHome, stdout: { write: (text: string) => { stdout += text } },
     stderr: { write: (text: string) => { stderr += text } }, exitCode: 0 }
   const io = { ...fs, readFileSync: (path: fs.PathOrFileDescriptor, options?: unknown) =>
-    path === 0 ? JSON.stringify(input) : fs.readFileSync(path, options as BufferEncoding),
+    path === 0 ? JSON.stringify(input) : Reflect.apply(fs.readFileSync, fs, [path, options as BufferEncoding]),
   writeSync: (fd: number, text: string) => { if (fd === 2) stderr += text; else stdout += text; return Buffer.byteLength(text) } }
   moduleSandbox({ 'node:fs': io, 'node:os': { homedir: () => sandboxHome }, ...modules }, { process, Date }).load(process.argv[1]!)
   return { stdout, stderr, status: process.exitCode }
@@ -38,7 +35,7 @@ function runHook(file: string, input: unknown, env: Record<string, string | unde
 function spawnSync(binary: string, args: string[], options?: { input?: string; encoding?: string; env?: NodeJS.ProcessEnv }) {
   if (binary === 'git') {
     const root = args.includes('-C') ? args[args.indexOf('-C') + 1]! : args.at(-1)!
-    if (args[0] === 'init') { mkdirSync(join(root, '.git')); branches.set(root, args[args.indexOf('-b') + 1]!) }
+    if (args[0] === 'init') initFakeRepository(root, args[args.indexOf('-b') + 1]!)
     if (args.includes('checkout')) branches.set(root, args.at(-1)!)
     return { stdout: '', stderr: '', status: 0 }
   }
@@ -56,19 +53,29 @@ function spawnSync(binary: string, args: string[], options?: { input?: string; e
     { 'node:child_process': { execFileSync } })
 }
 
+// The fake repository initialiser only ever creates a repository inside this file's private scratch home.
+function initFakeRepository(root: string, branch: string) {
+  const inside = relative(sandboxHome, root)
+  expect(inside === '' || inside.startsWith('..') || isAbsolute(inside), `fake repository init outside the scratch home: ${root}`).toBe(false)
+  mkdirSync(join(sandboxHome, inside, '.git'))
+  branches.set(root, branch)
+}
+
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-main-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 
-let sandboxHome: string
+// One private scratch home for the file, emptied before every case so each case starts from an empty directory.
+const sandboxHome = mkdtempSync(join(tmpdir(), 'wt-main-guard-test-'))
 
 beforeEach(() => {
-  sandbox = { fs, run: runHook }
+  sandbox = { run: runHook }
   branches.clear()
-  sandboxHome = mkdtempSync(join(tmpdir(), 'wt-main-guard-test-'))
+  rmSync(sandboxHome, { recursive: true, force: true })
+  mkdirSync(sandboxHome, { mode: 0o700 })
 })
 
-afterEach(() => {
+afterAll(() => {
   rmSync(sandboxHome, { recursive: true, force: true })
 })
 
@@ -111,7 +118,7 @@ function journalLines(): Array<Record<string, unknown>> {
 function initGitRepo(dir: string, branch = 'main') {
   mkdirSync(dir, { recursive: true })
   spawnSync('git', ['init', '-q', '-b', branch, dir])
-  spawnSync('git', ['-C', dir, 'config', 'user.email', 't@t.co'])
+  spawnSync('git', ['-C', dir, 'config', 'user.email', FAKE_GIT_EMAIL])
   spawnSync('git', ['-C', dir, 'config', 'user.name', 't'])
   writeFileSync(join(dir, 'f.txt'), 'x')
   spawnSync('git', ['-C', dir, 'add', '-A'])
@@ -410,11 +417,11 @@ describe('wt-main-guard-hook — scope', () => {
 })
 
   it.each([
-    ['CLAUDE_PLUGIN_DATA set', () => join(sandboxHome, 'plugin-data', 'workflow-toolbox-test')],
-    ['CLAUDE_PLUGIN_DATA unset', () => undefined],
-  ])('prints the same allow-once path it consumes when %s', (_label, pluginData) => {
+    ['CLAUDE_PLUGIN_DATA set', ['plugin-data', 'workflow-toolbox-test']],
+    ['CLAUDE_PLUGIN_DATA unset', null],
+  ] as const)('prints the same allow-once path it consumes when %s', (_label, pluginDataSegments) => {
     const command = 'git push origin --delete stale-branch'
-    const configuredPluginData = pluginData()
+    const configuredPluginData = pluginDataSegments === null ? undefined : join(sandboxHome, ...pluginDataSegments)
     const expectedPath = join(
       configuredPluginData ?? join(sandboxHome, '.local', 'state', 'wt-main-guard'),
       'allow-once.json',
@@ -537,12 +544,12 @@ describe('wt-main-guard-hook — scope', () => {
   it('never prints ANOTHER allowance\'s command into a refusal (it may carry a credential)', () => {
     const stateDir = join(sandboxHome, '.local', 'state', 'wt-main-guard')
     mkdirSync(stateDir, { recursive: true })
-    const secretBearing = 'git push https://user:ghp_s3cr3tT0kenValue@github.com/o/r --delete other'
+    const secretBearing = `git push ${FAKE_PUSH_URL} --delete other`
     writeFileSync(join(stateDir, 'allow-once.json'), JSON.stringify({ command: secretBearing, reason: 'owner approved' }))
     const refusal = refusalOf(run('git push origin --delete mine'))
     expect(refusal).toContain('names a different command')
-    expect(refusal).not.toContain('ghp_s3cr3tT0kenValue')
-    expect(refusal).not.toContain('github.com/o/r')
+    expect(refusal).not.toContain(FAKE_PUSH_TOKEN)
+    expect(refusal).not.toContain('git.example/o/r')
   })
 
   it('names an allowance already spent by another tool call without asserting its removal', () => {

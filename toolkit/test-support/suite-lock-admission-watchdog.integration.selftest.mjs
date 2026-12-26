@@ -50,18 +50,24 @@ function launch(root) {
   return { child, marker, ended: childClosed(child) }
 }
 
-async function seedSilence(root, child) {
+// The signal is sent while this test holds both writer locks. At a random instant the watchdog could hold one itself:
+// stopped, it keeps it for good; killed, it leaves it behind for RECLAIM_DIR_STALE_MS (60 s).
+async function signalBetweenWrites(root, child, send) {
   await observeDirectory(root, () => claimSuiteSection(root, () => claimOwnedSuiteSection(root, 'reservation-write.d', () => {
     assert.ok(existsSync(path.join(root, 'reclaim.d')) && existsSync(path.join(root, 'reservation-write.d', 'owner.json')),
-      'synthetic silence must hold both production writer locks')
-    const state = reservations.readReservationState(root)
-    // Stale for sensors (5 s), fresh for replacement (15 s).
-    state.watchdog.heartbeat = Date.now() - 8000
-    const temporary = path.join(root, 'silence.tmp')
-    writeFileSync(temporary, JSON.stringify(state)); renameSync(temporary, path.join(root, 'reservations.json'))
-    writeFileSync(path.join(root, 'silence-seeded'), '')
+      'the signal must be sent under both production writer locks')
+    send()
     return true
   })) !== RECLAIM_BUSY, child)
+}
+
+function seedSilence(root) {
+  const state = reservations.readReservationState(root)
+  // Stale for sensors (5 s), fresh for replacement (15 s).
+  state.watchdog.heartbeat = Date.now() - 8000
+  const temporary = path.join(root, 'silence.tmp')
+  writeFileSync(temporary, JSON.stringify(state)); renameSync(temporary, path.join(root, 'reservations.json'))
+  writeFileSync(path.join(root, 'silence-seeded'), '')
 }
 
 function watchdogReplaced(state, pid) {
@@ -77,9 +83,8 @@ test('replacement observation requires a published watchdog with a new pid', () 
 })
 
 async function exercise(root, run, action, pid) {
-  process.kill(pid, action === 'pause' ? 'SIGSTOP' : 'SIGKILL')
   if (action === 'pause') {
-    await seedSilence(root, run.child)
+    await signalBetweenWrites(root, run.child, () => { process.kill(pid, 'SIGSTOP'); seedSilence(root) })
     await observeDirectory(root, () => existsSync(path.join(root, 'silence-observed')), run.child)
     const observed = JSON.parse(readFileSync(path.join(root, 'silence-observed'), 'utf8'))
     assert.equal(observed.published, true, 'silence acknowledgement must follow maintenance publication')
@@ -89,6 +94,7 @@ async function exercise(root, run, action, pid) {
     assert.equal(run.child.exitCode, null, 'eight seconds of watchdog silence must not stop a healthy child')
     process.kill(pid, 'SIGCONT')
   } else {
+    await signalBetweenWrites(root, run.child, () => process.kill(pid, 'SIGKILL'))
     await observeDirectory(root, () => watchdogReplaced(reservations.readReservationState(root), pid), run.child)
     assert.equal(run.child.exitCode, null, 'watchdog death must not stop a healthy child')
   }

@@ -272,7 +272,7 @@
       "description": "Reasoning variant for hard-card harness pilots. Environment fallback: WT_PILOT_HARD_VARIANT."
     },
     "orchestrator_variant": {
-      "type": "string", "title": "Harness orchestrator variant", "default": "high", "required": false,
+      "type": "string", "title": "Harness orchestrator variant", "default": "medium", "required": false,
       "description": "Reasoning variant for the harness orchestrator. Environment fallback: WT_ORCHESTRATOR_VARIANT."
     },
     "sdk_pilot_variant": {

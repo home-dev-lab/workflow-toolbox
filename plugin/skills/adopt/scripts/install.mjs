@@ -73,7 +73,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { quoteRemedyWord } from '../../../bin/lib/remedy-quote.mjs'
-import { adoptRefreshHost, firstExistingPath, renameRetryingTransient, isOnDemandDir, onDemandEngineFiles, placementRoots as placementRootsFor, readRegularFileText, readRuleText, realDirOrParent, sshSignRetryDirectory } from '../../../bin/lib/host/adopt-placement.mjs'
+import { adoptRefreshHost, firstExistingPath, hiddenAgentCopiesMessage, renameRetryingTransient, isOnDemandDir, onDemandEngineFiles, placementRoots as placementRootsFor, readRegularFileText, readRuleText, realDirOrParent, sshSignRetryDirectory } from '../../../bin/lib/host/adopt-placement.mjs'
 import { renderScriptShim, resolveAdoptedScript } from '../../../bin/lib/host/adopted-script-shim.mjs'
 
 // A consumer that closes our stdout early (e.g. `| head`) must not crash us.
@@ -482,6 +482,12 @@ function describeRegisteredAgentShadowing(root, userAgentsDir, name) {
   } catch {
     return null
   }
+}
+
+function printAgentNotes(root, globalRoot) {
+  printRegisteredAgentsNote(root, path.join(globalRoot, 'agents'))
+  const hidden = hiddenAgentCopiesMessage({ cwd: process.cwd(), configDir: globalRoot })
+  if (hidden) process.stdout.write(`adopt: ${hidden}\n`)
 }
 
 /** Print the note distinguishing "already available, registered" from "adopted, managed
@@ -3220,15 +3226,8 @@ function managedSettings(args, globalRoot, chosen, version) {
   return args.refreshOnly ? { anyAbsent: false, anyProblem: false } : processSettings(globalRoot, chosen, args, version)
 }
 
-function runManagedCommand(args, context) {
-  const { root, version, chosen, globalRoot } = context
-  const implicitInstallDirs = resolveImplicitInstallDirs(chosen, args, root)
-
-  process.stdout.write(
-    `adopt: ${BANNER_TOOL} v${version} · mode=${args.mode}${args.force ? ' --force' : ''} · set=${args.set}\n`,
-  )
-
-  const state = {
+function newSetState() {
+  return {
     anyAbsent: false,
     anyStale: false,
     anyTriggersUnresolved: false,
@@ -3241,24 +3240,41 @@ function runManagedCommand(args, context) {
     anyTargetMissing: false,
     anyScriptDrift: false,
   }
-  for (const name of chosen) {
-    const set = SETS[name]
-    const fallbackDir = managedSetFallbackDir(set, args, globalRoot)
-    // Checked once against the whole set: a group the implicit resolution did not give this file skips it.
-    if (args.file && !set.resolveItems(root).some((item) => item.file === args.file)) {
-      fail(`--file is not managed by --set ${set.kind}: ${args.file}`)
-    }
-    for (const [dir, files] of managedSetGroups(set, fallbackDir, implicitInstallDirs.get(name), root)) {
-      if (!args.refreshTriggers && !args.keepTriggers) refuseExplicitRootInstall(set, dir, args, root)
-      mergeSetState(state, processSet(set, dir, args, version, root, files))
-    }
-  }
+}
 
-  if (state.anyDuplicate && !args.refreshTriggers && !args.keepTriggers) process.exitCode = 1
+function processChosenSet(name, args, context, implicitDirs, state) {
+  const { root, version, globalRoot } = context
+  const set = SETS[name]
+  const fallbackDir = managedSetFallbackDir(set, args, globalRoot)
+  // Checked once against the whole set: a group the implicit resolution did not give this file skips it.
+  if (args.file && !set.resolveItems(root).some((item) => item.file === args.file)) {
+    fail(`--file is not managed by --set ${set.kind}: ${args.file}`)
+  }
+  for (const [dir, files] of managedSetGroups(set, fallbackDir, implicitDirs, root)) {
+    if (!args.refreshTriggers && !args.keepTriggers) refuseExplicitRootInstall(set, dir, args, root)
+    mergeSetState(state, processSet(set, dir, args, version, root, files))
+  }
+}
+
+function managedCommandFailed(args, state) {
+  if (state.anyDuplicate && !args.refreshTriggers && !args.keepTriggers) return true
   // A held decision is not a success: a caller reading only the exit code must see it.
-  if (state.anyUnverified) process.exitCode = 1
-  if (args.mode === 'install' && state.anyTargetMissing) process.exitCode = 1
-  if (args.failOnDrift && state.anyScriptDrift) process.exitCode = 1
+  if (state.anyUnverified) return true
+  if (args.mode === 'install' && state.anyTargetMissing) return true
+  return Boolean(args.failOnDrift && state.anyScriptDrift)
+}
+
+function runManagedCommand(args, context) {
+  const { root, version, chosen, globalRoot } = context
+  const implicitInstallDirs = resolveImplicitInstallDirs(chosen, args, root)
+
+  process.stdout.write(
+    `adopt: ${BANNER_TOOL} v${version} · mode=${args.mode}${args.force ? ' --force' : ''} · set=${args.set}\n`,
+  )
+
+  const state = newSetState()
+  for (const name of chosen) processChosenSet(name, args, context, implicitInstallDirs.get(name), state)
+  if (managedCommandFailed(args, state)) process.exitCode = 1
 
   const settingsResult = managedSettings(args, globalRoot, chosen, version)
   state.anyAbsent = state.anyAbsent || settingsResult.anyAbsent
@@ -3267,7 +3283,7 @@ function runManagedCommand(args, context) {
   const untouchedLine = chosen.length === 1 ? untouchedSetLine(chosen[0], MANAGED_SET_NAMES) : null
   if (untouchedLine) process.stdout.write(untouchedLine)
 
-  if (chosen.includes('agents')) printRegisteredAgentsNote(root, path.join(globalRoot, 'agents'))
+  if (chosen.includes('agents')) printAgentNotes(root, globalRoot)
   renderCheckHints(args, state)
 }
 

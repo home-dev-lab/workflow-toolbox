@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { freemem } from 'node:os'
+import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { exerciseExitedChild, exerciseRealFamily } from './helpers/host-family.js'
+vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }))
+vi.mock('node:os', async (original) => ({ ...await original<object>(), freemem: vi.fn(() => 2 * 1024 ** 3) }))
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { createHostAdapter } from '../../../../plugin/bin/lib/host/adapter.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -12,12 +12,9 @@ import { readLinuxIdleProcProcesses, readLinuxProcProcesses } from '../../../../
 import { activityEvidence } from '../../../../plugin/bin/lib/lane-deadline-core.mjs'
 
 const EVIDENCE_ROOT = resolve(import.meta.dirname, '../../../../probes/host-platform/evidence')
-const COMMITTED_EVIDENCE_ROOT = resolve(import.meta.dirname, '../../../../probes/host-platform/evidence')
 const platforms = ['linux', 'darwin', 'win32'] as const
 const labels = { linux: 'ubuntu-latest', darwin: 'macos-latest', win32: 'windows-latest' } as const
-const seedWrongFake = process.env.WT_SEED_WRONG_HOST_FAKE === '1'
-const useRealHost = process.env.WT_HOST_CONTRACT_REAL === '1'
-const activePlatforms = useRealHost ? platforms.filter((platform) => platform === process.platform) : platforms
+const activePlatforms = platforms
 const snapshotSamples = {
   linux: { pid: 1, ppid: 0, elapsedMs: 46_000, command: '/sbin/init' },
   darwin: { pid: 1, ppid: 0, elapsedMs: 346_000, startTime: Date.parse('Tue Nov 14 22:13:20 2023'), startIdentity: Date.parse('Tue Nov 14 22:13:20 2023'), command: '/sbin/launchd' },
@@ -29,14 +26,10 @@ function evidenceHost(platform: typeof platforms[number]) {
   return createHostAdapter({
     platform,
     evidenceRoot: EVIDENCE_ROOT,
-    mutate: (evidence: { processTable: { processTable: { raw: string } } }) => {
-      if (seedWrongFake && platform !== 'win32') evidence.processTable.processTable.raw = evidence.processTable.processTable.raw.replace(/^(\s*1)\s+0/m, '$1 999')
-      return evidence
-    },
   })
 }
 
-const contractHost = (platform: typeof platforms[number]) => useRealHost ? createHostAdapter({ platform }) : evidenceHost(platform)
+const contractHost = evidenceHost
 
 // The product bounds a Windows process read at 5 s (plugin/bin/lib/host/win32.mjs); a cold runner can exceed it once.
 // The real-host contract retries a timed-out read, never any other failure.
@@ -68,13 +61,12 @@ function contract(name: string, appliesTo: readonly string[], run: (platform: ty
 
 function registerEvidenceContracts() {
   it('replays only committed host evidence', () => {
-    expect(EVIDENCE_ROOT).toBe(COMMITTED_EVIDENCE_ROOT)
+    expect(EVIDENCE_ROOT.endsWith(join('probes', 'host-platform', 'evidence'))).toBe(true)
   })
 
   contract('reports evidence provenance for every question', platforms, (platform) => {
     const host = contractHost(platform)
-    if (useRealHost) expect(host.platform).toBe(platform)
-    else expect(host.evidence()).toMatchObject({ platform, runnerLabel: labels[platform], runId: '38190362728' })
+    expect(host.evidence()).toMatchObject({ platform, runnerLabel: labels[platform], runId: '38190362728' })
   })
 }
 
@@ -87,11 +79,9 @@ function registerMemoryContracts() {
     expect(evidenceHost(platform).readAvailableMemory()).toEqual(expected)
   })
 
-  it('reads positive available memory from the production host with a named source', () => {
-    const memory = createHostAdapter().readAvailableMemory()
-    expect(memory.mib).toBeGreaterThan(0)
-    expect(memory.source).toBeTruthy()
-    process.stdout.write(`production host memory: platform=${process.platform} mib=${memory.mib} source=${memory.source}\n`)
+  it('uses the default invocation to read the operating-system memory adapter', () => {
+    expect(createHostAdapter({ platform: 'win32' }).readAvailableMemory()).toEqual({ mib: 2048, source: 'free memory from os.freemem()' })
+    expect(freemem).toHaveBeenCalledOnce()
   })
 
   it('bounds vm_stat and falls back to os.freemem on other supported hosts', () => {
@@ -118,16 +108,10 @@ function registerRelationshipContracts() {
 
   contract('answers pid to parent-pid from the captured process table', platforms, (platform) => {
     const result = contractHost(platform).readProcessRelationships()
-    if (useRealHost) {
-      expect(result.status).toBe('known')
-      expect(result.processes.find((row: { pid: number }) => row.pid === process.pid)?.parentPid).toBe(process.ppid)
-    } else {
-      expect(result.status).toBe('known')
-      expect(result.processes.length).toBeGreaterThan(1)
-      expect(result.processes.every((row: { pid: number, parentPid: number }) => Number.isSafeInteger(row.pid) && Number.isSafeInteger(row.parentPid))).toBe(true)
-      // The root of the captured tree: init on POSIX, the System process (pid 4) on Windows.
-      expect(result.processes.find((row: { pid: number }) => row.pid === (platform === 'win32' ? 4 : 1))?.parentPid).toBe(0)
-    }
+    expect(result.status).toBe('known')
+    expect(result.processes.length).toBeGreaterThan(1)
+    expect(result.processes.every((row: { pid: number, parentPid: number }) => Number.isSafeInteger(row.pid) && Number.isSafeInteger(row.parentPid))).toBe(true)
+    expect(result.processes.find((row: { pid: number }) => row.pid === (platform === 'win32' ? 4 : 1))?.parentPid).toBe(0)
   })
 }
 
@@ -274,31 +258,20 @@ function registerOtherPlatformSnapshots() {
     expect(run).toHaveBeenCalledWith('ps', ['-eo', 'pid=,ppid=,etimes=,args='])
   })
 
-  // A busy host's process table can exceed the 1 MiB child-process output default; the real invocation must
-  // still read it whole instead of failing with ENOBUFS and reporting discovery as unavailable.
+  // The default runner must forward the complete table and its enlarged output bound.
   const largeTableRows = 12_000
   const largeTableLine = (platform: 'darwin' | 'freebsd', pid: number) => platform === 'darwin'
     ? `${pid} 1 Tue Nov 14 22:13:20 2023 01:00 /usr/local/bin/long-running-service --flag ${'x'.repeat(120)}`
     : `${pid} 1 60 /usr/local/bin/long-running-service --flag ${'x'.repeat(120)}`
-  it.skipIf(process.platform === 'win32').each(['darwin', 'freebsd'] as const)('reads a process table larger than 1 MiB through the real invocation on %s', (platform) => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-host-large-ps-'))
-    try {
-      const table = join(root, 'table.txt')
-      const lines = Array.from({ length: largeTableRows }, (_, index) => largeTableLine(platform, index + 2))
-      writeFileSync(table, `${lines.join('\n')}\n`)
-      expect(statSync(table).size).toBeGreaterThan(1024 * 1024)
-      const fakePs = join(root, 'ps')
-      writeFileSync(fakePs, '#!/bin/sh\nexec cat "$WT_FAKE_PS_TABLE"\n')
-      chmodSync(fakePs, 0o755)
-      vi.stubEnv('WT_FAKE_PS_TABLE', table)
-      vi.stubEnv('PATH', `${root}${delimiter}${process.env.PATH ?? ''}`)
-      const snapshot = createHostAdapter({ platform }).readProcessSnapshot()
-      expect(snapshot.supported, snapshot.reason).toBe(true)
-      expect(snapshot.processes).toHaveLength(largeTableRows)
-    } finally {
-      vi.unstubAllEnvs()
-      rmSync(root, { recursive: true, force: true })
-    }
+  it.each(['darwin', 'freebsd'] as const)('reads a process table larger than 1 MiB through the default invocation on %s', (platform) => {
+    const lines = Array.from({ length: largeTableRows }, (_, index) => largeTableLine(platform, index + 2))
+    const stdout = `${lines.join('\n')}\n`
+    expect(Buffer.byteLength(stdout)).toBeGreaterThan(1024 * 1024)
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout, stderr: '', pid: 42, signal: null, output: [] })
+    const snapshot = createHostAdapter({ platform }).readProcessSnapshot()
+    expect(snapshot.supported, snapshot.reason).toBe(true)
+    expect(snapshot.processes).toHaveLength(largeTableRows)
+    expect(spawnSync).toHaveBeenLastCalledWith('ps', platform === 'darwin' ? ['-axo', 'pid=,ppid=,lstart=,etime=,command='] : ['-eo', 'pid=,ppid=,etimes=,args='], expect.objectContaining({ encoding: 'utf8', windowsHide: true, maxBuffer: 67_108_864 }))
   })
 
 }
@@ -332,12 +305,6 @@ function registerSnapshotContracts() {
   })
 
   contract('refuses process snapshot replay when public evidence has no captured operation', platforms, (platform) => {
-    if (useRealHost) {
-      const result = readWithTimeoutRetry(() => contractHost(platform).readProcessSnapshot())
-      expect(result.supported, result.reason).toBe(true)
-      expect(result.processes.find((row: { pid: number }) => row.pid === process.pid)?.ppid).toBe(process.ppid)
-      return
-    }
     const expected = platform === 'win32'
       ? 'captured host evidence has no invocation for powershell.exe -NoProfile -NonInteractive -Command $now = Get-Date'
       : platform === 'darwin'
@@ -350,34 +317,19 @@ function registerSnapshotContracts() {
 function registerPathContracts() {
   contract('resolves the captured symlinked directory to its canonical target', platforms, (platform) => {
     const host = contractHost(platform)
-    if (!useRealHost) {
-      const sample = host.evidence().path.symlinkedDirectory
-      expect(host.resolveCanonicalPath(sample.input)).toEqual({ status: 'resolved', path: sample.targetRealpath })
-      return
-    }
-    const root = mkdtempSync(join(tmpdir(), 'wt-host-contract-'))
-    const target = join(root, 'target'); const link = join(root, 'link')
-    try {
-      mkdirSync(target)
-      symlinkSync(target, link, platform === 'win32' ? 'junction' : 'dir')
-      expect(host.resolveCanonicalPath(link)).toEqual({ status: 'resolved', path: realpathSync.native(target) })
-    } finally { rmSync(root, { recursive: true, force: true }) }
+    const sample = host.evidence().path.symlinkedDirectory
+    expect(host.resolveCanonicalPath(sample.input)).toEqual({ status: 'resolved', path: sample.targetRealpath })
   })
 }
 
 function registerFamilyContracts() {
   contract('ends the captured process family using the native host concept', platforms, (platform) => {
     const host = contractHost(platform)
-    if (!useRealHost) {
-      const sample = host.evidence().termination
-      expect(host.endProcessFamily(sample.childPid)).toEqual({ status: 'ended', kind: platform === 'win32' ? 'process_tree' : 'posix_process_group' })
-      return
-    }
-    return exerciseRealFamily(host, false)
+    const sample = host.evidence().termination
+    expect(host.endProcessFamily(sample.childPid)).toEqual({ status: 'ended', kind: platform === 'win32' ? 'process_tree' : 'posix_process_group' })
   }, 30_000)
 
   contract('force-ends both members of a process family', platforms, (platform) => {
-    if (useRealHost) return exerciseRealFamily(contractHost(platform), true)
     const kind = platform === 'win32' ? 'process_tree' : 'posix_process_group'
     const killGroup = vi.fn(() => ({ status: 'ended', kind }))
     const killTree = vi.fn(() => ({ status: 'ended', kind }))
@@ -391,16 +343,11 @@ function registerFamilyContracts() {
 function registerLivenessContracts() {
   contract('observes the test process alive and an exited child gone', platforms, (platform) => {
     const kill = vi.fn(() => true)
-    const host = useRealHost ? contractHost(platform) : createHostAdapter({ platform, invoke: { kill } })
+    const host = createHostAdapter({ platform, invoke: { kill } })
     expect(host.readProcessLiveness(process.pid)).toEqual({ status: 'alive' })
-    if (!useRealHost) {
-      kill.mockImplementation(() => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }) })
-      expect(host.readProcessLiveness(42)).toEqual({ status: 'gone' })
-      expect(kill).toHaveBeenLastCalledWith(42, 0)
-      return
-    }
-    const child = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' })
-    return exerciseExitedChild(host, child)
+    kill.mockImplementation(() => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }) })
+    expect(host.readProcessLiveness(42)).toEqual({ status: 'gone' })
+    expect(kill).toHaveBeenLastCalledWith(42, 0)
   })
 }
 

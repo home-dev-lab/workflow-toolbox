@@ -14,6 +14,9 @@ const unreadable = () => { throw new Unreadable() }
 const MAX_NESTING = 32
 const BLANK = /(?:[ \t\r]|\\\n)+/y
 const REDIRECT = /\d*(?:&>>?|>>|>&|<&|>\||<>|<<<|<<-?|>|<)/y
+// Keep literal runs as slices: one concatenation per character retains a rope
+// node for every character of every quoted path in a wide command list.
+const QUOTED_LITERAL = /[^"\\$`]+/y
 const SUBSTITUTION_OPENERS = ['$(', '<(', '>(']
 
 function matchAt(pattern, scan) {
@@ -104,7 +107,11 @@ function doubleQuotedPart(scan, word) {
     if (next !== '\n') word.value += next
     scan.pos += 2
   } else if (ch === '$' || ch === '`') expansion(scan, word)
-  else { word.value += ch; scan.pos++ }
+  else {
+    const literal = matchAt(QUOTED_LITERAL, scan) ?? ch
+    word.value += literal
+    scan.pos += literal.length
+  }
 }
 
 function doubleQuoted(scan, word) {

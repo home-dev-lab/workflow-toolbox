@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { lanePrivateHost } from './helpers/lane-private-host.mjs'
@@ -26,6 +26,8 @@ async function runLauncher(binary: string, argv: string[], options: { encoding: 
   expect(argv[0]).toBe(launcher)
   expect(options.encoding).toBe('utf8')
   const host = activeHost
+  expect(host.process.env).toMatchObject({ HOME: host.process.cwd() })
+  expect(host.process.env.WT_LANE_HOST_STATE).toBe(join(host.process.cwd(), 'state'))
   host.output.stdout = ''; host.output.stderr = ''
   Object.assign(host.process.env, options.env)
   const status = await host.load('wt-lane.mjs').main!({ argv: argv.slice(1) })
@@ -37,10 +39,16 @@ function legacyGateExample(command: string) {
   if (command === 'node --test') return 'node --test gate.test.mjs'
   return command
 }
+// A path production hands back must lie inside the case's private root; rebuild it from that root.
+function inside(root: string, file: string) {
+  const rest = relative(root, file)
+  expect(rest.startsWith('..'), `${file} escapes ${root}`).toBe(false)
+  return join(root, rest)
+}
 afterEach(() => {
-  for (const { root, dir } of roots.splice(0)) {
-    rmSync(laneHostDir(dir), { recursive: true, force: true })
-    rmSync(root, { recursive: true, force: true })
+  for (const entry of roots.splice(0)) {
+    rmSync(inside(entry.root, laneHostDir(entry.dir)), { recursive: true, force: true })
+    rmSync(entry.root, { recursive: true, force: true })
   }
 })
 
@@ -135,7 +143,8 @@ describe('brief gate section: exemptions and refusal text', () => {
 })
 
 function fixture(model: HostModel = runnerHost()) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'lane-gate-section-')))
+  // Created under the canonical temporary directory, so the returned path is already canonical.
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'lane-gate-section-'))
   const dir = join(root, 'worktree')
   mkdirSync(dir)
   activeHost = lanePrivateHost(root, {}, model)
@@ -185,7 +194,7 @@ describe('lane pnpm dependency verification', () => {
       expect(warning).toContain('use pnpm_config_verify_deps_before_run=false')
       expect(warning).toContain('npm_config_verify_deps_before_run')
     } else expect(warning).toBeUndefined()
-    expect(readFileSync(join(laneHostDir(f.dir, { env, home: env.WT_LANE_FIXTURE_HOME }), 'run.log'), 'utf8')).toContain('BRIEF_SHA256=')
+    expect(readFileSync(join(inside(f.root, laneHostDir(f.dir, { env, home: env.WT_LANE_FIXTURE_HOME })), 'run.log'), 'utf8')).toContain('BRIEF_SHA256=')
   })
 })
 
@@ -197,7 +206,7 @@ it('refuses at the CLI before creating any lane state', async () => {
   expect(result.stderr).toContain(`wt-lane: Refused: brief ${f.brief} has no gate section`)
   expect(existsSync(join(f.dir, '.lane'))).toBe(false)
   expect(existsSync(join(f.dir, '.lane', 'brief-snapshots'))).toBe(false)
-  expect(existsSync(laneHostDir(f.dir))).toBe(false)
+  expect(existsSync(inside(f.root, laneHostDir(f.dir)))).toBe(false)
 })
 
 it('admits at the CLI a brief whose Gates use only pnpm run and pnpm exec vitest', async () => {
@@ -208,7 +217,7 @@ it('admits at the CLI a brief whose Gates use only pnpm run and pnpm exec vitest
   expect(result.error).toBeUndefined()
   expect(result.status, 'admitted past the gate check, then stopped by the sealed environment').toBe(1)
   expect(result.stderr).not.toContain('has no gate section')
-  expect(readFileSync(join(laneHostDir(f.dir, { env, home: env.WT_LANE_FIXTURE_HOME }), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\n/)
+  expect(readFileSync(join(inside(f.root, laneHostDir(f.dir, { env, home: env.WT_LANE_FIXTURE_HOME })), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\n/)
 })
 
 // Node on Windows has no O_NOFOLLOW and no getuid: the brief is read without the protected open and still gated.
@@ -219,7 +228,7 @@ it('admits at the CLI a gated brief on a modelled Windows host', async () => {
   const result = await runLauncher(process.execPath, [launcher, ...f.args], { encoding: 'utf8', env })
   expect(result.stderr).not.toContain('protected regular file')
   expect(result.status, 'admitted past the gate check, then stopped by the sealed environment').toBe(1)
-  expect(readFileSync(join(laneHostDir(f.dir), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\n/)
+  expect(readFileSync(join(inside(f.root, laneHostDir(f.dir)), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\n/)
 })
 
 it.each(['', ' \t ', undefined])('rejects an empty opt-out reason at argument parsing: %j', async (reason) => {
@@ -244,7 +253,7 @@ it('records the opt-out reason beside the brief sha in the run header', async ()
   expect(result.error).toBeUndefined()
   expect(result.status).toBe(1)
   expect(result.stderr).not.toContain('has no gate section')
-  expect(readFileSync(join(laneHostDir(f.dir, { env, home: env.WT_LANE_FIXTURE_HOME }), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\nNO_GATE_SECTION_REASON="research only"\n/)
+  expect(readFileSync(join(inside(f.root, laneHostDir(f.dir, { env, home: env.WT_LANE_FIXTURE_HOME })), 'run.log'), 'utf8')).toMatch(/BRIEF_SHA256=[a-f0-9]{64}\nNO_GATE_SECTION_REASON="research only"\n/)
 })
 
 it('documents the explicit reason and all exemptions on one usage line', async () => {

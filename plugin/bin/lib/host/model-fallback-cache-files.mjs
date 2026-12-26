@@ -17,6 +17,8 @@ export const transcriptIo = {
   read: (fd, buffer, offset, length, position) => readSync(fd, buffer, offset, length, position),
   close: (fd) => closeSync(fd),
 }
+// Whole-file reads start at 0 and never seek, so a pipe given as a transcript still works.
+export const streamIo = { ...transcriptIo, read: (fd, buffer, offset, length) => readSync(fd, buffer, offset, length, null) }
 
 function pruneEntry(dir, name, cutoff) {
   try {
@@ -72,6 +74,7 @@ export const cacheFiles = {
     }
   },
   remove: (file) => rmSync(file, { force: true }),
+  names: (dir) => readdirSync(dir),
   prune(dir, maxAgeMs, now) {
     const cutoff = now - maxAgeMs
     for (const name of readdirSync(dir)) if (name.endsWith('.json') || name.endsWith('.tmp')) pruneEntry(dir, name, cutoff)

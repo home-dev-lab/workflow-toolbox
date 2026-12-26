@@ -1,4 +1,6 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+// @ts-expect-error shared JavaScript module loader has no declaration
+import { runVirtualCommand } from '../../../test-support/in-process-plugin.mjs'
+import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +11,14 @@ const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-prior-art-launch-guard-hook.mjs')
 const CORE = join(REPO_ROOT, 'plugin/bin/lib/prior-art-launch-guard-core.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const process = { execPath: '/virtual/node', env: {} }
+
+function spawnSync(command: string, args: string[], options: { input?: string; encoding: string; env?: NodeJS.ProcessEnv }) {
+  expect(command).toBe('/virtual/node')
+  expect(options.encoding).toBe('utf8')
+  return runVirtualCommand(command, args, { ...options, realFilesystem: true, fs,
+    env: { ...options.env, WT_GUARD_JOURNAL_DIR: options.env?.WT_GUARD_JOURNAL_DIR } })
+}
 
 const roots: string[] = []
 afterEach(() => {

@@ -36,7 +36,7 @@ class VirtualChild extends EventEmitter {
   }
 }
 
-export function spawn(_binary: string, args: string[], options: { env: NodeJS.ProcessEnv, stdio?: unknown, cwd?: string }) {
+export function spawn(_binary: string, args: string[], options: { env: NodeJS.ProcessEnv, stdio?: unknown, cwd?: string, filesystem?: object }) {
   if (_binary !== process.execPath || options.stdio?.toString() !== 'ignore,pipe,pipe') throw new Error('unexpected watcher spawn options')
   timers = []; now = 0
   const child = new VirtualChild()
@@ -46,6 +46,7 @@ export function spawn(_binary: string, args: string[], options: { env: NodeJS.Pr
     queueMicrotask(callback)
   }, () => SCRIPT_NOW + now)
   context.process.cwd = () => options.cwd ?? '/fixture'
+  context.filesystem = options.filesystem
   queueMicrotask(() => {
     void runAsyncScript(args[0]!, context).catch(error => {
       if (error instanceof EndWatch) return

@@ -1,3 +1,4 @@
+import * as realFs from 'node:fs'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
@@ -7,7 +8,7 @@ import { moduleSandbox } from './module-sandbox.js'
 import { memoryFiles } from './memory-files.js'
 import { fixtureKey } from './fixture-path.js'
 
-function floorRunner(fs: ReturnType<typeof memoryFiles>['fs'], Clock: { new(value?: string | number): Date; now(): number }, advance: () => void,
+function floorRunner(fs: typeof realFs | ReturnType<typeof memoryFiles>['fs'], Clock: { new(value?: string | number): Date; now(): number }, advance: () => void,
   identities: Map<number, { pid: number; argv: string[]; startTime: number }>, worktrees: Map<string, string[]>) {
   return function run(file: string, args: string[], env: Record<string, string | undefined>, count = 1) {
     let stdout = '', stderr = '', status = 0
@@ -22,11 +23,12 @@ function floorRunner(fs: ReturnType<typeof memoryFiles>['fs'], Clock: { new(valu
       return fixtureKey(env.PATH ?? '').endsWith('/empty-path') ? { status: null, error: { code: 'ENOENT' } }
         : { status: 0, stdout: (worktrees.get(fixtureKey(project)) ?? [project]).map(path => `worktree ${path}\0HEAD ${'1'.repeat(40)}\0\0`).join('') }
     }
-    const modules = { 'node:fs': fs, 'node:os': { homedir: () => '/fixture/home', tmpdir: () => '/fixture', userInfo: () => ({ homedir: '/fixture/home' }) },
+    const modules = { 'node:fs': fs, 'node:os': fixtureOs(env),
       'node:child_process': { spawnSync } }
     const scheduled: number[] = []
     const globals = { process, Date: Clock, console, setTimeout: (_callback: unknown, ms: number) => { scheduled.push(ms); return 1 } }
     const sandbox = moduleSandbox(modules, globals)
+    isolateHostPaths(sandbox, file, fixtureOs(env).homedir())
     const supervisor = sandbox.load(resolve(dirname(file), 'lib/lane-supervisor-core.mjs'))
     supervisor.inspectProcess = (pid: number) => identities.get(pid) ?? null
     const classifyLane = supervisor.classifyLane as (record: unknown, options: unknown) => unknown
@@ -47,6 +49,17 @@ function floorRunner(fs: ReturnType<typeof memoryFiles>['fs'], Clock: { new(valu
   }
 }
 
+function isolateHostPaths(sandbox: ReturnType<typeof moduleSandbox>, file: string, home: string) {
+  const hostPaths = sandbox.load(resolve(dirname(file), 'lib/host/lane-host-dir.mjs'))
+  const laneHostDir = hostPaths.laneHostDir as (worktree: string, options: unknown) => string
+  hostPaths.laneHostDir = (worktree: string) => laneHostDir(worktree, { home, platform: 'linux', insideSandbox: false })
+}
+
+function fixtureOs(env: Record<string, string | undefined>) {
+  const home = env.HOME || '/fixture/home'
+  return { homedir: () => home, tmpdir: () => home, userInfo: () => ({ homedir: home }) }
+}
+
 function advanceFloor(iterator: Generator<unknown, unknown, unknown>, count: number, advance: () => void, scheduled: number[]) {
   let step = iterator.next()
   for (let index = 0; index < count && !step.done; index++) {
@@ -62,9 +75,9 @@ function fixtureRequire(file: string, modules: Record<string, unknown>, load: (f
   return (name: string) => name in modules ? modules[name] : name.startsWith('.') ? load(local.resolve(name)) : local(name)
 }
 
-export function wakeFloorFixture() {
-  const memory = memoryFiles(), { fs } = memory
-  fs.mkdirSync('/fixture')
+export function wakeFloorFixture(fileSystem?: typeof realFs) {
+  const memory = memoryFiles(), fs = fileSystem ?? memory.fs
+  if (!fileSystem) fs.mkdirSync('/fixture')
   let ticks = 1_797_120_000_000
   class Clock extends globalThis.Date {
     constructor(value: string | number = ticks) { super(value) }
@@ -72,7 +85,7 @@ export function wakeFloorFixture() {
   }
   const identities = new Map<number, { pid: number; argv: string[]; startTime: number }>()
   const worktrees = new Map<string, string[]>()
-  return { ...memory, Clock, identities, worktrees, run: floorRunner(fs, Clock, () => { ticks += 60 }, identities, worktrees) }
+  return { ...memory, fs, Clock, identities, worktrees, run: floorRunner(fs, Clock, () => { ticks += 60 }, identities, worktrees) }
 }
 
 function entryGenerator(file: string) {

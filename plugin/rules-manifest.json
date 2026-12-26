@@ -3,6 +3,12 @@
   "version": 1,
   "entries": [
     {
+      "source": "rules/wt-existing-tools-first.md",
+      "heading": "# Existing tools before designing",
+      "recipients": ["pilot", "critic", "tdd"],
+      "triggers": ["phase:plan", "lane:critic", "lane:tdd"]
+    },
+    {
       "source": "rules/wt-proactive-decision-making.md",
       "heading": "# Decide technical matters yourself — escalate only the four triggers",
       "recipients": [
@@ -255,7 +261,7 @@
       ]
     },
     {
-      "source": "rules/wt-verify-by-ground-truth-at-act.md",
+      "source": "rules/wt-delegate-report-at-act.md",
       "heading": "## Delegate green report is input, not proof",
       "recipients": [
         "pilot"
@@ -293,7 +299,7 @@
       ]
     },
     {
-      "source": "rules/wt-verify-by-ground-truth-at-act.md",
+      "source": "rules/wt-loaded-subject-at-act.md",
       "heading": "## Before measuring fix, prove subject RUN that fix",
       "recipients": [
         "pilot",
@@ -321,7 +327,7 @@
       ]
     },
     {
-      "source": "rules/wt-verify-by-ground-truth-at-act.md",
+      "source": "rules/wt-claims-match-code-at-act.md",
       "heading": "## Summary asserting a guarantee is verified against its body, SAME pass",
       "recipients": [
         "review",

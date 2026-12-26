@@ -28,8 +28,7 @@ const BASE_NODE = `function nodeScript(words) {
   if (!isCommand(executable, 'node') && !isCommand(executable, 'node.exe')) return null
   return script && !script.opaque && isAbsolute(script.value) && script.value.endsWith('.mjs') ? script.value : null
 }`
-const SOURCE = readFileSync(process.env.WT_SETTINGS_COMMAND_SOURCE
-  ?? new URL('../../../../plugin/bin/lib/settings-hook-command.mjs', import.meta.url), 'utf8')
+const SOURCE = readFileSync(new URL('../../../../plugin/bin/lib/settings-hook-command.mjs', import.meta.url), 'utf8')
 type Subject = (...args: unknown[]) => unknown
 type Subjects = { commandList: Subject; nodeScript: Subject }
 let activeTrace: unknown[] = []

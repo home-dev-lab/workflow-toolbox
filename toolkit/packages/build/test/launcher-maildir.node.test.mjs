@@ -1,3 +1,4 @@
+// Unit: real filesystem operations are confined to a case-owned temporary root.
 import { assert } from './helpers/unit-host.mjs'
 import { paths as path } from './helpers/launcher-cases.mjs'
 import { test, fs, process, events, fixture, fresh, held, live, moduleUrl, scanner, journalModule } from './helpers/launcher-cases.mjs'

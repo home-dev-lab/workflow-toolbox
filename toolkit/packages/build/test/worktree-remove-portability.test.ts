@@ -1,15 +1,20 @@
-import { posix, win32 } from 'node:path'
-import { expect, it } from 'vitest'
-import { isOrchestratorSource, removalGit, resetFixture, existsSync, mkdirSync, writeFileSync } from './helpers/worktree-remove-memory.js'
+import { join, posix, win32 } from 'node:path'
+import { tmpdir } from 'node:os'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { afterEach, expect, it } from 'vitest'
+import { isOrchestratorSource, removalGit, existsSync, mkdirSync, writeFileSync } from './helpers/worktree-remove-memory.js'
+
+const roots: string[] = []
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 it.each([posix, win32])('removal git double accepts $sep spellings of the same fixture paths', (path) => {
-  resetFixture()
-  const project = '/fixture/repo'
-  const tree = '/fixture/trees/first'
-  mkdirSync('/fixture/repo', { recursive: true }); mkdirSync(tree, { recursive: true }); writeFileSync(`${tree}/marker`, 'x')
+  const root = mkdtempSync(join(tmpdir(), 'wt-removal-paths-')); roots.push(root)
+  const project = join(root, 'repo')
+  const tree = join(root, 'trees', 'first')
+  mkdirSync(project, { recursive: true }); mkdirSync(tree, { recursive: true }); writeFileSync(join(tree, 'marker'), 'x')
   const git = removalGit(project)
-  const spelled = (value: string) => path.resolve(value)
-  expect(git('git', ['-C', spelled(tree), 'rev-parse', '--git-common-dir'], { cwd: spelled('/fixture/trees'), encoding: 'utf8' }))
+  const spelled = (value: string) => path.sep === '/' ? value.replaceAll('\\', '/') : path.resolve('C:\\', value)
+  expect(git('git', ['-C', spelled(tree), 'rev-parse', '--git-common-dir'], { cwd: spelled(join(root, 'trees')), encoding: 'utf8' }))
     .toContain('.git')
   git('git', ['-C', spelled(project), 'worktree', 'remove', '--force', spelled(tree)], { cwd: spelled(project), stdio: 'inherit' })
   expect(existsSync(tree)).toBe(false)

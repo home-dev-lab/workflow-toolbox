@@ -1,24 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
-import { cleanEnv, managedPolicyArgs } from './clean-env.mjs';
+import { assertProfiles } from '../scripts/profile-check.mjs';
 import { claudeVersion, modsOnByDefault } from '../scripts/claude-version.mjs';
 import { installFixture } from '../test-support/profile-fixture.mjs';
 
 // Claude Code 2.1.287 loads mods (Function Hooks plugins) by default and ignores CLAUDE_CODE_ENABLE_FUNCTION_HOOKS.
 // The profile check requires readable enablement and engine presence, independent of prior activity.
 
-const cli = fileURLToPath(new URL('../scripts/rules.mjs', import.meta.url));
-const ruleName = 'sample-rule.md';
-const spec = { 'on-demand': { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }] }, compliance: { kind: 'none', reason: 'fixture' } };
 const OLD = { CLAUDE_CODE_EXECPATH: '/opt/claude/versions/2.1.286' };
 const NEW = { CLAUDE_CODE_EXECPATH: '/opt/claude/versions/2.1.287' };
-const DAY = 86400000;
-const utcDay = (offsetDays) => new Date(Date.now() + offsetDays * DAY).toISOString().slice(0, 10);
+// Health days are fixture data only: the profile check never reads the clock or the health store.
+const RECENT_DAY = '2027-01-15';
 const STORE = 'wt-rules-on-demand_inline-0123456789ab.json';
 
 test('claudeVersion reads the running binary from CLAUDE_CODE_EXECPATH, then AI_AGENT, else unknown', () => {
@@ -43,16 +38,16 @@ test('modsOnByDefault: 2.1.287 and later are on, earlier builds are not, unknown
   assert.equal(modsOnByDefault('not-a-version'), null);
 });
 
+// The profile check the `migrate --user` CLI runs first, with the CLI's arguments: no mirrors, no assumed
+// directories. Environment, managed policy and the warning sink are injected; mods-default.integration covers
+// the CLI wiring (refusal stops the migration, acceptance migrates).
 async function profile(t) {
   const root = await mkdtemp(join(tmpdir(), 'rod-mods-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const config = join(root, 'config');
   const storeDir = join(config, 'plugins', 'store');
-  await mkdir(join(config, 'rules'), { recursive: true });
+  await mkdir(config, { recursive: true });
   await installFixture(config);
-  await writeFile(join(config, 'rules', ruleName), 'Sample rule body.\n');
-  const specPath = join(root, 'spec.json');
-  await writeFile(specPath, JSON.stringify(spec));
   const settings = (value) => writeFile(join(config, 'settings.json'), JSON.stringify(value));
   const storeRaw = async (days, name = STORE) => {
     await rm(storeDir, { recursive: true, force: true });
@@ -60,70 +55,63 @@ async function profile(t) {
     await writeFile(join(storeDir, name), JSON.stringify({ served: {}, health: { days } }));
   };
   const store = (days, name) => storeRaw(Object.fromEntries(days.map((day) => [day, { calls: 1, errors: 0, totalMs: 1, slow: 0, maxMs: 1 }])), name);
-  const migrate = (env) => spawnSync(process.execPath, [...managedPolicyArgs, cli, 'migrate', ruleName, '--user', '--config-dir', config, '--spec', specPath, '--no-proof', 'fixture'],
-    { encoding: 'utf8', env: cleanEnv({ CLAUDE_CONFIG_DIR: config, ...env }) });
-  const migrated = async () => (await readdir(join(config, 'rules-on-demand')).catch(() => [])).includes(ruleName);
-  return { settings, store, storeRaw, migrate, migrated };
+  const warnings = [];
+  const options = { managedFile: join(root, 'absent-managed', 'managed-settings.json'), warn: (message) => warnings.push(message) };
+  const check = (env) => assertProfiles(config, [], [], { CLAUDE_CONFIG_DIR: config, ...env }, options)
+    .then(() => ({ accepted: true, message: '' }), (error) => ({ accepted: false, message: error.message }));
+  return { settings, store, storeRaw, check, warnings };
 }
 const enabled = { enabledPlugins: { 'wt-rules-on-demand@local': true }, pluginConfigs: { 'wt-rules-on-demand@local': { options: { enabled: true } } } };
 
 test('old build (2.1.286) without the variable is refused; with it, accepted', async (t) => {
   const p = await profile(t);
   await p.settings(enabled);
-  const refused = p.migrate(OLD);
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, /Function Hooks not known to be on: Claude Code 2\.1\.286/);
-  assert.equal(await p.migrated(), false);
+  const refused = await p.check(OLD);
+  assert.equal(refused.accepted, false);
+  assert.match(refused.message, /Function Hooks not known to be on: Claude Code 2\.1\.286/);
   await p.settings({ ...enabled, env: { CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' } });
-  const run = p.migrate(OLD);
-  assert.equal(run.status, 0, run.stderr);
-  assert.equal(await p.migrated(), true);
+  assert.deepEqual(await p.check(OLD), { accepted: true, message: '' });
+  assert.ok(p.warnings.length > 0 && p.warnings.every((message) => /unexamined/.test(message)), 'each check names the unexamined policy sources');
 });
 
 test('new build (2.1.287) without the variable is accepted', async (t) => {
   const p = await profile(t);
   await p.settings(enabled);
-  const run = p.migrate(NEW);
-  assert.equal(run.status, 0, run.stderr);
-  assert.equal(await p.migrated(), true);
+  assert.deepEqual(await p.check(NEW), { accepted: true, message: '' });
 });
 
 test('unknown version: refused without the variable and names the assumption limit, accepted with it', async (t) => {
   const p = await profile(t);
   await p.settings(enabled);
-  const run = p.migrate({});
-  assert.notEqual(run.status, 0);
-  assert.match(run.stderr, /version unknown/);
-  assert.match(run.stderr, /--assume-loaded/);
-  const flagged = p.migrate({ CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' });
-  assert.equal(flagged.status, 0, flagged.stderr);
+  const run = await p.check({});
+  assert.equal(run.accepted, false);
+  assert.match(run.message, /version unknown/);
+  assert.match(run.message, /--assume-loaded/);
+  assert.deepEqual(await p.check({ CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' }), { accepted: true, message: '' });
 });
 
 test('listed in enabledPlugins but the engine option is not on: refused', async (t) => {
   const p = await profile(t);
   await p.settings({ enabledPlugins: enabled.enabledPlugins });
-  const run = p.migrate(NEW);
-  assert.notEqual(run.status, 0);
-  assert.match(run.stderr, /engine not enabled/);
-  assert.equal(await p.migrated(), false);
+  const run = await p.check(NEW);
+  assert.equal(run.accepted, false);
+  assert.match(run.message, /engine not enabled/);
 });
 
 test('an explicit engine-off wins over recent activity', async (t) => {
   const p = await profile(t);
-  await p.store([utcDay(0)]);
+  await p.store([RECENT_DAY]);
   await p.settings({ pluginConfigs: { 'wt-rules-on-demand@inline': { options: { enabled: false } } } });
-  const run = p.migrate(NEW);
-  assert.notEqual(run.status, 0);
-  assert.match(run.stderr, /engine switched off/);
-  assert.equal(await p.migrated(), false);
+  const run = await p.check(NEW);
+  assert.equal(run.accepted, false);
+  assert.match(run.message, /engine switched off/);
 });
 
 test('health evidence from a plugin source disabled in enabledPlugins does not count; disableAllHooks always refuses', async (t) => {
   const p = await profile(t);
-  await p.store([utcDay(0)], 'wt-rules-on-demand_my-market-0123456789ab.json');
+  await p.store([RECENT_DAY], 'wt-rules-on-demand_my-market-0123456789ab.json');
   await p.settings({ enabledPlugins: { 'wt-rules-on-demand@my-market': false } });
-  assert.match(p.migrate(NEW).stderr, /plugin not enabled in settings\.json/);
+  assert.match((await p.check(NEW)).message, /plugin not enabled in settings\.json/);
   await p.settings({ disableAllHooks: true });
-  assert.match(p.migrate(NEW).stderr, /disableAllHooks/);
-  assert.equal(await p.migrated(), false);
+  assert.match((await p.check(NEW)).message, /disableAllHooks/);
 });

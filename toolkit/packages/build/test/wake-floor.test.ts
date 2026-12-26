@@ -1,23 +1,38 @@
 import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import { readFileSync as readCommittedFile } from 'node:fs'
-import { join, resolve } from 'node:path'
+import * as realFs from 'node:fs'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { wakeFloorFixture } from './helpers/wake-floor-fixture.js'
-import { fixtureKey, fixtureRoot } from './helpers/fixture-path.js'
-const fixture = wakeFloorFixture(), { fs, Clock: Date } = fixture
+import { fixtureKey } from './helpers/fixture-path.js'
+// @ts-expect-error runtime host helper
+import { laneHostDir as nativeLaneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+const fixture = wakeFloorFixture(realFs), { Clock: Date } = fixture
+const fs = realFs
 const process = { platform: 'linux', pid: 42, execPath: 'node' }
 const mkdirSync = fs.mkdirSync, mkdtempSync = fs.mkdtempSync, rmSync = fs.rmSync, writeFileSync = fs.writeFileSync
 const readdirSync = fs.readdirSync
-const readFileSync = (file: string, encoding: string) => fixtureKey(file).startsWith('/fixture/') ? String(fs.readFileSync(file, encoding)) : readCommittedFile(file, 'utf8')
-const tmpdir = () => fixtureRoot
-const sealedPluginCliEnv = (_root: string, env: NodeJS.ProcessEnv = {}) => ({ PATH: '/fixture/bin', ...env })
+const readFileSync = readCommittedFile
+const home = mkdtempSync(join(tmpdir(), 'wake-floor-home-'))
+afterAll(() => rmSync(home, { recursive: true, force: true }))
+const sealedPluginCliEnv = (_root: string, env: NodeJS.ProcessEnv = {}) => ({ HOME: home, PATH: '/fixture/bin', ...env })
 const children: { kill: () => void }[] = []
-const laneHostDir = (worktree: string) => join('/fixture/home/.local/state/wt-lane-host', createHash('sha256').update(resolve(worktree)).digest('hex').slice(0, 32))
+// The production host directory must sit at the documented place under the test's temp home; the test then
+// writes only through the path it builds from that home.
+function laneHostDir(worktree: string) {
+  const stateRoot = join(home, '.local', 'state', 'wt-lane-host')
+  const name = relative(stateRoot, nativeLaneHostDir(worktree, { home, platform: 'linux', insideSandbox: false, env: {} }))
+  expect(name).toMatch(/^[0-9a-f]{32}$/)
+  return join(stateRoot, name)
+}
 function spawnSync(command: string, args: string[], options?: unknown) {
   if (command === 'git') {
-    if (args[0] === 'init') fixture.worktrees.set(fixtureKey(args[1]!), [resolve(args[1]!)])
-    else if (args[2] === 'worktree') fixture.worktrees.get(fixtureKey(args[1]!))!.push(resolve(args.at(-1)!))
+    const project = args[1]!, worktree = args.at(-1)!
+    expect(args).toEqual(['-C', project, 'worktree', 'add', '--detach', worktree])
+    expect(options).toEqual({ env: sealedPluginCliEnv(home, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }) })
+    fixture.worktrees.get(fixtureKey(project))!.push(resolve(worktree))
     return { status: 0, stdout: '', stderr: '' }
   }
   expect(command).toBe('node')
@@ -51,8 +66,7 @@ function scaffold(tag: string) {
   mkdirSync(projectDir, { recursive: true })
   mkdirSync(stateDir, { recursive: true })
   const gitEnv = sealedPluginCliEnv(root, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' })
-  expect(spawnSync('git', ['init', projectDir], { env: gitEnv }).status).toBe(0)
-  expect(spawnSync('git', ['-C', projectDir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'root'], { env: gitEnv }).status).toBe(0)
+  fixture.worktrees.set(fixtureKey(projectDir), [resolve(projectDir)])
   return { gitEnv, mandatePath, projectDir, root, stateDir, stateHome }
 }
 
@@ -297,4 +311,12 @@ describe('monitors.json registers wake-floor', () => {
     expect(entry?.command).toContain('wt-wake-floor.mjs')
     expect(entry?.when).toBe('always')
   })
+})
+
+it('uses native private files for a mandate and does not emit before the first fake cadence', async () => {
+  const state = scaffold('first-cadence')
+  writeFileSync(state.mandatePath, '{"declaredAtMs":1797120000000,"sessionId":"session-under-test"}\n')
+  expect(await observe(state.projectDir, envFor(state.stateHome), 59)).toEqual([])
+  expect(await observe(state.projectDir, envFor(state.stateHome), 60)).toEqual([FLOOR_LINE])
+  expect(readFileSync(state.mandatePath, 'utf8')).toBe('{"declaredAtMs":1797120000000,"sessionId":"session-under-test"}\n')
 })

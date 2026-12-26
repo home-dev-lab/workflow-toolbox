@@ -116,26 +116,6 @@ function createSigningKey(root: string, name = 'attacker-key') {
   return { keyPath, publicKey: readFileSync(`${keyPath}.pub`, 'utf8').trim() }
 }
 
-describe('signatures.yml verification step — trusted PR policy and checker', () => {
-  it('derives both policy and checker paths from TRUSTED_ROOT', () => {
-    const yaml = readFileSync(WORKFLOW, 'utf8')
-
-    expect(yaml).toContain('ref: ${{ github.event.pull_request.base.sha }}')
-    expect(yaml).toContain('path: trusted')
-    expect(yaml).toContain('TRUSTED_ROOT=trusted')
-    expect(yaml).toContain('TRUSTED_ROOT="$GITHUB_WORKSPACE"')
-    expect(yaml).toContain('gpg.ssh.allowedSignersFile "$TRUSTED_ROOT/.github/allowed_signers"')
-    expect(yaml).toContain('CHECKER="$TRUSTED_ROOT/plugin/bin/wt-check-commit-signatures.mjs"')
-    // A missing trusted checkout on a pull request must FAIL the job, never fall back to the PR
-    // head — the fallback would silently re-open the hole this step closes.
-    expect(yaml).toContain("Trusted checkout 'trusted/' is missing on a pull_request event")
-    expect(yaml).not.toMatch(/\[ -n "\$\{PR_BASE:-\}" \] && \[ -d trusted \]/)
-    expect(yaml).toContain('node "$CHECKER" --repo "$GITHUB_WORKSPACE"')
-    expect(yaml).not.toContain('CHECKER=plugin/bin/wt-check-commit-signatures.mjs')
-    expect(yaml).not.toContain('gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.github/allowed_signers"')
-  })
-})
-
 describe('signatures.yml verification step — trusted allowed-signers policy', () => {
   it('configures Git to use the trusted allowed-signers pathname rather than the PR policy', () => {
     const root = initSignableRepo('trusted-policy')

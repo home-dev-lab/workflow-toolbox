@@ -3,15 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
-import { cleanEnv } from './clean-env.mjs';
+import { sessionStart } from '../hooks/session-start-run.mjs';
 
-const script = fileURLToPath(new URL('../hooks/session-start.mjs', import.meta.url));
 const sample = (body) => `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Agent$'\n      unconditional: 'true'\n  compliance:\n    kind: 'none'\n    reason: 'sample'\n---\n${body}\n`;
 
 async function tree(t) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'rod-ancestors-')));
+  // Physical root: created under the physical temp directory, so it is its own real path.
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'rod-ancestors-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const config = join(root, 'config');
   const project = join(root, 'project');
@@ -26,10 +24,17 @@ const twins = async (config, names) => {
   for (const name of names) await writeFile(join(config, 'rules', name), 'A different static text.\n');
 };
 const survivors = (stdout) => [...stdout.matchAll(/^same name, different rule: \S+ and (\S+)$/gm)].map((match) => basename(match[1])).sort();
-const start = (config, cwd) => spawnSync(process.execPath, [script], {
-  encoding: 'utf8', input: JSON.stringify({ source: 'startup', cwd }),
-  env: cleanEnv({ CLAUDE_CONFIG_DIR: config, WT_ROD_QUALITY_SPAWN: '0', CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' }),
-});
+// The SessionStart command in process: its environment, clock, working directory and spawn are this fixture's own.
+// Every event carries its cwd and the engine is disabled, so the working directory and spawn are never consulted.
+const NOW = Date.parse('2026-01-02T00:00:00.000Z');
+const refused = (what) => () => { throw new Error(`session start consulted ${what}`); };
+const start = async (config, cwd) => {
+  let stdout = '';
+  const io = { env: { CLAUDE_CONFIG_DIR: config, WT_ROD_QUALITY_SPAWN: '0', CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' },
+    write: (text) => { stdout += text; return true; }, cwd: refused('the process working directory'), now: () => NOW, spawn: refused('spawn') };
+  await sessionStart({ source: 'startup', cwd }, io);
+  return { status: 0, stdout, stderr: '' };
+};
 
 test('T10: startup from a nested directory counts the ancestor rules and their static duplicates', async (t) => {
   const s = await tree(t);
@@ -38,7 +43,7 @@ test('T10: startup from a nested directory counts the ancestor rules and their s
   await writeFile(join(s.project, '.claude/rules-on-demand/outer.md'), sample('Outer'));
   await writeFile(join(s.project, '.claude/rules/dup.md'), 'Dup\n');
   await writeFile(join(sub, '.claude/rules-on-demand/dup.md'), sample('Dup'));
-  const run = start(s.config, sub);
+  const run = await start(s.config, sub);
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /loaded twice: .*project[\\/]\.claude[\\/]rules[\\/]dup\.md and .*sub[\\/]\.claude[\\/]rules-on-demand[\\/]dup\.md/);
   assert.match(run.stdout, /engine disabled; 1 on-demand rules are neither static nor served/);
@@ -55,11 +60,11 @@ test('T10b: startup in a worktree nested in its main repository leaves the main 
   await writeFile(join(s.project, '.claude/rules-on-demand/main.md'), sample('Main'));
   await writeFile(join(wt, '.claude/rules-on-demand/own.md'), sample('Own'));
   await twins(s.config, ['main.md', 'own.md']);
-  const nested = start(s.config, wt);
+  const nested = await start(s.config, wt);
   assert.equal(nested.status, 0, nested.stderr);
   assert.match(nested.stdout, /engine disabled; 1 on-demand rules are neither static nor served/);
   assert.deepEqual(survivors(nested.stdout), ['own.md']);
-  const plain = start(s.config, join(s.project, '.claude'));
+  const plain = await start(s.config, join(s.project, '.claude'));
   assert.match(plain.stdout, /engine disabled; 1 on-demand rules are neither static nor served/);
   assert.deepEqual(survivors(plain.stdout), ['main.md']);
 });
@@ -71,7 +76,7 @@ test('T10c: a broken worktree link means no exclusion, never a failure', async (
   await writeFile(join(wt, '.git'), 'gitdir: /sample-missing/worktrees/wt\n');
   await writeFile(join(s.project, '.claude/rules-on-demand/main.md'), sample('Main'));
   await writeFile(join(wt, '.claude/rules-on-demand/own.md'), sample('Own'));
-  const run = start(s.config, wt);
+  const run = await start(s.config, wt);
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /engine disabled; 2 on-demand rules are neither static nor served/);
   assert.match(run.stdout, /wt-rules-on-demand: nested-worktree check unknown: .*missing/);
@@ -87,7 +92,7 @@ test('T10d: the config directory reached as an ancestor through a symlinked spel
   await symlink(join(home, '.claude'), alias);
   await mkdir(join(home, '.claude/rules'), { recursive: true });
   await writeFile(join(home, '.claude/rules/mine.md'), 'Mine\n');
-  const run = start(alias, join(home, 'proj'));
+  const run = await start(alias, join(home, 'proj'));
   assert.equal(run.status, 0, run.stderr);
   // Walked as a project ancestor too, the config directory would win under its home spelling and match twice.
   const twice = run.stdout.split('\n').filter((line) => line.startsWith('loaded twice:'));

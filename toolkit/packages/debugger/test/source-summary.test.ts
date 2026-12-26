@@ -1,16 +1,15 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { listRuns, readRunSummary, listRunSummaries } from '../src/source.js'
 
-// readRunSummary/listRunSummaries parse the journal (unlike listRuns) to surface the
-// human-facing header fields. Exercised against a throwaway fixture tree (configDir
-// override), never the real config dir. Covers the full happy path plus every
-// degradation: missing fields, malformed JSON, and a vanished file — all → null,
-// never a throw.
+// Unit fixtures own a private temporary root and a fresh directory per case.
+// Production reads real journals only inside those fixtures; fixed mtimes keep
+// sorting and windows independent of the clock and the operator's configuration.
 
-let configDir: string
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'wt-source-summary-'))
+let configDir = fixtureRoot
 
 function writeJournal(slug: string, session: string, file: string, body: string, mtimeSec: number): string {
   const wfDir = join(configDir, 'projects', slug, session, 'workflows')
@@ -31,15 +30,19 @@ const FULL = JSON.stringify({
 const MISSING = JSON.stringify({ runId: 'wf_missing' }) // valid journal, no header fields
 const MALFORMED = '{ not json'
 
-beforeAll(() => {
-  configDir = mkdtempSync(join(tmpdir(), 'wt-source-summary-'))
+beforeEach(() => {
+  configDir = mkdtempSync(join(fixtureRoot, 'case-'))
   writeJournal('-proj-a', 'sess-1', 'wf_full.json', FULL, 3000)
   writeJournal('-proj-a', 'sess-1', 'wf_missing.json', MISSING, 2000)
   writeJournal('-proj-a', 'sess-1', 'wf_malformed.json', MALFORMED, 1000)
 })
 
-afterAll(() => {
+afterEach(() => {
   rmSync(configDir, { recursive: true, force: true })
+})
+
+afterAll(() => {
+  rmSync(fixtureRoot, { recursive: true, force: true })
 })
 
 describe('readRunSummary', () => {
@@ -99,7 +102,7 @@ describe('listRunSummaries', () => {
   })
 
   it('defaults the cap to 50 and never throws on an empty tree', () => {
-    expect(listRunSummaries({ configDir: '/nonexistent-config-xyz' })).toEqual([])
+    expect(listRunSummaries({ configDir: join(configDir, 'missing-config') })).toEqual([])
   })
 
   it('excludes refs older than sinceMs, before enriching', () => {
@@ -171,4 +174,20 @@ describe('readRunSummary — journal-header discriminator fields (rich run picke
     expect(s.agentCount).toBeNull()
     expect(s.argsPreview).toBeNull()
   })
+})
+
+it('includes the exact sinceMs boundary and rejects one millisecond above it', () => {
+  expect(listRunSummaries({ configDir }, { sinceMs: 2_000_000 }).map((r) => r.runId)).toEqual(['wf_full', 'wf_missing'])
+  expect(listRunSummaries({ configDir }, { sinceMs: 2_000_001 }).map((r) => r.runId)).toEqual(['wf_full'])
+  expect(listRunSummaries({ configDir }, { sinceMs: 1_999_999 }).map((r) => r.runId)).toEqual(['wf_full', 'wf_missing'])
+})
+
+it('preserves the complete enriched envelope', () => {
+  expect(listRunSummaries({ configDir }, { maxRuns: 1 })).toEqual([{
+    runId: 'wf_full', sessionId: 'sess-1', project: '-proj-a', mtimeMs: 3_000_000,
+    journalPath: join(configDir, 'projects', '-proj-a', 'sess-1', 'workflows', 'wf_full.json'),
+    workflowName: 'smoke-mini', goal: 'Minimal smoke workflow: one agent, returns a marker.',
+    startTime: 1780859584232, status: 'completed', durationMs: null, totalTokens: null,
+    agentCount: null, argsPreview: null,
+  }])
 })

@@ -48,7 +48,9 @@ const fsOperations = {
   exists: async (path) => lstat(path).then(() => true, () => false),
   list: async (path) => Promise.all((await readdir(path, { withFileTypes: true })).map(async (entry) => {
     const kind = entry.isFile() ? 'file' : entry.isDirectory() ? 'dir' : 'other';
-    return { name: entry.name, kind, isLink: entry.isSymbolicLink(), size: kind === 'file' ? (await stat(join(path, entry.name))).size : 0 };
+    // Measured (host-fs-surface.json `list`): only a file has its size and its time; every other entry has 0 for both.
+    const { size, mtimeMs } = kind === 'file' ? await stat(join(path, entry.name)) : { size: 0, mtimeMs: 0 };
+    return { name: entry.name, kind, isLink: entry.isSymbolicLink(), size, mtimeMs };
   })),
   stat: async (path, options) => {
     const info = await stat(path);
@@ -104,15 +106,18 @@ function abandonHostOps(limitMs) {
   throw new Error(`${abandoned.length} host call(s) still pending after ${limitMs} ms`);
 }
 
+// The teardown's own clock: the monotonic clock bound at load and a real timer. A case may hand in another one.
+const teardownClock = Object.freeze({ now: teardownNow, expiry });
+
 // Waits until a full event-loop turn passes with no host call pending: a call chained after another one starts in the
 // microtasks of the first one's settlement, so it is visible by the next turn. A call that never settles fails the
 // teardown after SETTLE_LIMIT_MS of the monotonic clock instead of hanging it.
-export async function settleHostOps(limitMs = SETTLE_LIMIT_MS) {
-  const deadline = teardownNow() + limitMs;
+export async function settleHostOps(limitMs = SETTLE_LIMIT_MS, clock = teardownClock) {
+  const deadline = clock.now() + limitMs;
   for (await nextTurn(); pendingHostOps.size > 0; await nextTurn()) {
-    if (teardownNow() >= deadline) abandonHostOps(limitMs);
-    const remaining = deadline - teardownNow();
-    const timeout = expiry(Math.max(0, remaining));
+    if (clock.now() >= deadline) abandonHostOps(limitMs);
+    const remaining = deadline - clock.now();
+    const timeout = clock.expiry(Math.max(0, remaining));
     try {
       const settled = await Promise.race([Promise.allSettled([...pendingHostOps]).then(() => true), timeout.promise.then(() => false)]);
       if (!settled) abandonHostOps(limitMs);
@@ -124,8 +129,8 @@ export async function settleHostOps(limitMs = SETTLE_LIMIT_MS) {
 export const SANDBOX_REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 10, retryDelay: 20 };
 
 // Removes a sandbox once every host call has settled; a teardown that times out still removes it, then fails.
-export async function removeSandbox(root, { limitMs = SETTLE_LIMIT_MS, beforeDrain, beforeRemove, remove = rm } = {}) {
-  try { beforeDrain?.(); await settleHostOps(limitMs); }
+export async function removeSandbox(root, { limitMs = SETTLE_LIMIT_MS, beforeDrain, beforeRemove, remove = rm, clock } = {}) {
+  try { beforeDrain?.(); await settleHostOps(limitMs, clock); }
   finally { beforeRemove?.(); await remove(root, SANDBOX_REMOVE_OPTIONS); }
 }
 

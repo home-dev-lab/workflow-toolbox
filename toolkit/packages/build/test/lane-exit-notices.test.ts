@@ -1,14 +1,35 @@
 // @ts-expect-error test-only isolated module adapter
-import { fixedDate, importPlugin, sandboxEnv } from '../../../test-support/in-process-plugin.mjs'
-import { files } from '../../../test-support/virtual-file-operations.mjs'
+import { fixedDate, importPlugin as loadPlugin, sandboxEnv } from '../../../test-support/in-process-plugin.mjs'
+import * as nativeFiles from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+const unreadable = new Set<string>()
+const files = { ...nativeFiles, chmodSync: fixtureMode,
+  readFileSync: checkedRead('readFileSync'), readdirSync: checkedRead('readdirSync') }
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } = files
-const tmpdir = () => '/virtual/tmp'
 const Date = fixedDate()
 const process = { env: sandboxEnv, platform: 'linux', getuid: () => 1000 }
 import { resolve } from 'node:path'
-import { virtualPath } from '../../../test-support/virtual-path.mjs'
-const { join } = virtualPath()
 import { afterEach, describe, expect, it } from 'vitest'
+
+function fixtureMode(file: nativeFiles.PathLike, mode: nativeFiles.Mode) {
+  nativeFiles.chmodSync(file, mode)
+  if ((Number(mode) & 0o444) === 0) unreadable.add(String(file))
+  else unreadable.delete(String(file))
+}
+
+function checkedRead<K extends 'readFileSync' | 'readdirSync'>(operation: K): typeof nativeFiles[K] {
+  return ((file: nativeFiles.PathOrFileDescriptor, ...args: unknown[]) => {
+    if (unreadable.has(String(file))) {
+      throw Object.assign(new Error(`EACCES: permission denied, ${operation} '${String(file)}'`), { code: 'EACCES' })
+    }
+    return Reflect.apply(nativeFiles[operation], nativeFiles, [file, ...args])
+  }) as typeof nativeFiles[K]
+}
+
+function importPlugin(file: string, options: { env?: Record<string, string | undefined>, fs?: object } = {}) {
+  return loadPlugin(file, { ...options, realFilesystem: true, fs: { ...files, ...options.fs } })
+}
 
 const MODULE = resolve(__dirname, '../../../../plugin/bin/lib/lane-exit-notices.mjs')
 // Independent default-policy oracles: changing a bound must not change its test oracle.

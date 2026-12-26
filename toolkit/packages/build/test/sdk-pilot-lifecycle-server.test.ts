@@ -1,27 +1,31 @@
 import fs, { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { execFileSync, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { execFileSync as nativeExecFileSync, spawn, spawnSync as nativeSpawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
+import { tmpdir as nativeTmpdir } from 'node:os'
 import { join as pathJoin, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { expect, vi } from 'vitest'
+import { pilotSuiteHost } from './helpers/pilot-suite-host.js'
+import { pilotSuiteIntegration } from './helpers/pilot-suite-mode.js'
+import { afterEach, beforeEach, describe, pilotSuiteTests } from './helpers/pilot-suite-registration.js'
+import { withoutRealDepsAsync } from './helpers/no-real-deps.js'
 import { hermeticPath } from './helpers/hermetic-path.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { deriveRoute } from '../../../../plugin/bin/lib/route-from-card.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
+import type * as Server from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { archiveLifecycle, artefactIdentitiesAtStart, removeLifecycleWorktree, writeWorktreeRetentionMarker } from '../../../../plugin/bin/lib/lifecycle-report-edge.mjs'
+import * as nativeReport from '../../../../plugin/bin/lib/lifecycle-report-edge.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { costReportSection } from '../../../../plugin/bin/lib/run-cost-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { treeSignature } from '../../../../plugin/bin/lib/gate-evidence.mjs'
+import * as nativeEvidence from '../../../../plugin/bin/lib/gate-evidence.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { classifyLane, inspectProcess, sameIdentity } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { loadRules } from '../../../../plugin/bin/lib/rules-manifest.mjs'
+import * as nativeRules from '../../../../plugin/bin/lib/rules-manifest.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { withDisputedDodTermsSection } from '../../../../plugin/bin/lib/lifecycle-dod-dispute.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -29,20 +33,49 @@ import { cardDefinitionOfDone } from '../../../../plugin/bin/lib/card-definition
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { criticFindingAfterNoReblock } from '../../../../plugin/bin/lib/lifecycle-dod-dispute.mjs'
 // @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
+import { laneHostDir as nativeLaneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 // @ts-expect-error ESM runtime module
 import { insideChildUserNamespace } from '../../../../plugin/bin/lib/host/lane-sandbox.mjs'
 // @ts-expect-error ESM runtime module
-import { assertCleanPilotStart, selectDeliveryPaths, snapshotSelectedTree, stageDeliverySelection } from '../../../../plugin/bin/lib/lifecycle-selection.mjs'
+import * as nativeSelection from '../../../../plugin/bin/lib/lifecycle-selection.mjs'
 // @ts-expect-error ESM runtime module
-import { prospectivePatch } from '../../../../plugin/bin/lib/lifecycle-brief.mjs'
+import * as nativeBrief from '../../../../plugin/bin/lib/lifecycle-brief.mjs'
 // @ts-expect-error ESM runtime module
-import { createBoardClient, BoardUnavailable } from '../../../../plugin/bin/lib/board-http-client.mjs'
+import * as nativeBoard from '../../../../plugin/bin/lib/board-http-client.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import * as lifecycleEvents from '../../../../plugin/bin/lib/lifecycle-events.mjs'
+import * as nativeEvents from '../../../../plugin/bin/lib/lifecycle-events.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import * as lifecycleLaunch from '../../../../plugin/bin/lib/lifecycle-launch.mjs'
+import * as nativeLaunch from '../../../../plugin/bin/lib/lifecycle-launch.mjs'
 import { parseDependsOn, hasDependsOnLine } from '../../../../plugin/bin/lib/depends-on-parser.mjs'
+
+const integration = pilotSuiteIntegration()
+const host = pilotSuiteHost()
+const process = (integration ? globalThis.process : host.process) as typeof globalThis.process
+const Date = integration ? globalThis.Date : host.Date
+const setTimeout = (integration ? globalThis.setTimeout : host.setTimeout) as typeof globalThis.setTimeout
+const tmpdir = integration ? nativeTmpdir : () => host.root
+const execFileSync = (integration ? nativeExecFileSync : host.execFileSync) as typeof nativeExecFileSync
+const spawnSync = (integration ? nativeSpawnSync : host.spawnSync) as typeof nativeSpawnSync
+// @ts-expect-error runtime ESM module
+const server = integration ? await import('../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs') : host.load('sdk-pilot-lifecycle-server.mjs')
+const { createLifecycleServer } = server as typeof Server
+const laneHostDir = (integration ? nativeLaneHostDir : host.load('host/lane-host-dir.mjs').laneHostDir) as typeof nativeLaneHostDir
+const it = pilotSuiteTests('lifecycle', integration, host.settle)
+const { archiveLifecycle, artefactIdentitiesAtStart, removeLifecycleWorktree, writeWorktreeRetentionMarker } =
+  (integration ? nativeReport : host.load('lifecycle-report-edge.mjs')) as typeof nativeReport
+const { treeSignature } = (integration ? nativeEvidence : host.load('gate-evidence.mjs')) as typeof nativeEvidence
+const { loadRules } = (integration ? nativeRules : host.load('rules-manifest.mjs')) as typeof nativeRules
+const { assertCleanPilotStart, selectDeliveryPaths, snapshotSelectedTree, stageDeliverySelection } =
+  (integration ? nativeSelection : host.load('lifecycle-selection.mjs')) as typeof nativeSelection
+const { prospectivePatch } = (integration ? nativeBrief : host.load('lifecycle-brief.mjs')) as typeof nativeBrief
+const lifecycleEvents = (integration ? nativeEvents : host.load('lifecycle-events.mjs')) as typeof nativeEvents
+const lifecycleLaunch = (integration ? nativeLaunch : host.load('lifecycle-launch.mjs')) as typeof nativeLaunch
+const { createBoardClient, BoardUnavailable } = (integration ? nativeBoard : host.load('board-http-client.mjs')) as typeof nativeBoard
+
+it('unit lifecycle reaches verify with native clocks and processes forbidden', async () => {
+  const lifecycle = await withoutRealDepsAsync(() => lifecycleAtVerify())
+  expect(lifecycle.state().phase).toBe('verify')
+})
 
 function join(...parts: string[]): string {
   const index = parts.indexOf('.lane')
@@ -74,7 +107,7 @@ const DISCOVERY_REFUSAL_FORMAT = 'required format:\n## External-source ledger\n-
 // The fixture records a descendant's PID inside the launched lane. Inside another bwrap PID
 // namespace that number does not identify the descendant to this test process; kill(pid, 0)
 // can probe an unrelated process instead. Detect the namespace from its init, not an env flag.
-const inBwrapPidNamespace = process.platform === 'linux' && (() => {
+const inBwrapPidNamespace = integration && process.platform === 'linux' && (() => {
   try {
     const argv = readFileSync('/proc/1/cmdline', 'utf8').split('\0')
     return /(?:^|\/)bwrap$/.test(argv[0] ?? '') && argv.includes('--unshare-all')
@@ -85,7 +118,7 @@ const descendantSkipReason = inBwrapPidNamespace
   : 'requires POSIX process groups and modes'
 // A child user namespace deliberately ignores WT_LANE_HOST_STATE, including the
 // fixture override. Real-launch fixtures cannot share their private host root there.
-const realLaunchUnavailable = process.platform === 'win32' || insideChildUserNamespace() === true
+const realLaunchUnavailable = integration && (process.platform === 'win32' || insideChildUserNamespace() === true)
 
 function assertUncitedCoverageWarning(warning: string) {
   expect(warning).toMatch(/^accepted phase=critic/)
@@ -2232,7 +2265,7 @@ describe.sequential('runner-hosted SDK pilot lifecycle', () => {
     const recordedBrief = join(tmpdir(), `wt-h9-brief-${process.pid}-${Date.now()}`)
     const recordedInput = `${recordedBrief}.diff`
     roots.push(recordedBrief, recordedInput)
-    const worker = rawLauncher(`import { spawn } from 'node:child_process'; import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; const args=process.argv; const brief=args[args.indexOf('--brief')+1]; const log=args[args.indexOf('--log')+1]; const root=args[args.indexOf('--dir')+1]; const text=readFileSync(brief,'utf8'); const report=/Write the report to \`([^\`]+)\`/.exec(text)[1]; if (text.includes('independent reviewer')) { writeFileSync(join(root,'.lane/review-brief.md'),'forged brief\\n'); writeFileSync(join(root,'.lane/review-input.diff'),'forged diff\\n'); await new Promise((resolve)=>setTimeout(resolve,40)); writeFileSync(${JSON.stringify(recordedBrief)},readFileSync(brief)); const input=/prospective implementation patch is \`([^\`]+)\`/.exec(text)[1]; writeFileSync(${JSON.stringify(recordedInput)},readFileSync(input)); writeFileSync(report,'VERDICT: clear\\nFINDINGS:\\n'); } else if (text.includes('independent critic')) { const digest=/plan sha256: ([a-f0-9]{64})/.exec(text)[1]; writeFileSync(report,'VERDICT: approved\\nFINDINGS:\\nplan sha256: '+digest+'\\n'); } else writeFileSync(report,'report\\n'); const child=spawn('sleep',['600'],{detached:true,stdio:'ignore'}); child.unref(); process.stdout.write('pid='+child.pid+'\\n'); appendFileSync(log,'done\\nEXIT=0\\n')`)
+    const worker = rawLauncher(`import { spawn } from 'node:child_process'; import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; const args=process.argv; const brief=args[args.indexOf('--brief')+1]; const log=args[args.indexOf('--log')+1]; const root=args[args.indexOf('--dir')+1]; const text=readFileSync(brief,'utf8'); const report=/Write the report to \`([^\`]+)\`/.exec(text)[1]; if (text.includes('independent reviewer')) { writeFileSync(join(root,'.lane/review-brief.md'),'forged brief\\n'); writeFileSync(join(root,'.lane/review-input.diff'),'forged diff\\n'); await new Promise((resolve)=>setTimeout(resolve,40)); writeFileSync(${JSON.stringify(recordedBrief)},readFileSync(brief)); const input=/prospective implementation patch is \`([^\`]+)\`/.exec(text)[1]; writeFileSync(${JSON.stringify(recordedInput)},readFileSync(input)); writeFileSync(report,'VERDICT: clear\\nFINDINGS:\\n'); } else if (text.includes('independent critic')) { const digest=/plan sha256: ([a-f0-9]{64})/.exec(text)[1]; writeFileSync(report,'VERDICT: approved\\nFINDINGS:\\nplan sha256: '+digest+'\\n'); } else writeFileSync(report,'report\\n'); const child=spawn('sleep',['600'],{detached:true,stdio:'ignore'}); child.unref(); appendFileSync(${JSON.stringify(SLEEPER_LEDGER)},String(child.pid)+' '); process.stdout.write('pid='+child.pid+'\\n'); appendFileSync(log,'done\\nEXIT=0\\n')`)
     writeFileSync(worker, readFileSync(worker, 'utf8').replace("+'\\n'); } else", "+'\\n\\n## No-finding attack account\\n- ADR: attacked all decisions; no defect held.\\n- Tasks: attacked all tasks; no defect held.\\n- Gates: attacked all gates; no defect held.\\n'); } else"))
     const git = (_program: string, args: string[]) => args[0] === 'write-tree'
       ? '1111111111111111111111111111111111111111\n'
@@ -2268,7 +2301,7 @@ describe.sequential('runner-hosted SDK pilot lifecycle', () => {
   it('does not terminate a launcher-reported process group after attesting its receipt', async () => {
     const pidFile = join(tmpdir(), `wt-h9-pid-${process.pid}-${Date.now()}`)
     roots.push(pidFile)
-    const worker = rawLauncher(`import { spawn } from 'node:child_process'; import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'; const args=process.argv; const brief=args[args.indexOf('--brief')+1]; const log=args[args.indexOf('--log')+1]; const report=/Write the report to \`([^\`]+)\`/.exec(readFileSync(brief,'utf8'))[1]; const child=spawn('sleep',['600'],{detached:true,stdio:'ignore'}); child.unref(); writeFileSync(${JSON.stringify(pidFile)},String(child.pid)); process.stdout.write('pid='+child.pid+'\\n'); writeFileSync(report,'report\\n'); appendFileSync(log,'done\\nEXIT=0\\n')`)
+    const worker = rawLauncher(`import { spawn } from 'node:child_process'; import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'; const args=process.argv; const brief=args[args.indexOf('--brief')+1]; const log=args[args.indexOf('--log')+1]; const report=/Write the report to \`([^\`]+)\`/.exec(readFileSync(brief,'utf8'))[1]; const child=spawn('sleep',['600'],{detached:true,stdio:'ignore'}); child.unref(); appendFileSync(${JSON.stringify(SLEEPER_LEDGER)},String(child.pid)+' '); writeFileSync(${JSON.stringify(pidFile)},String(child.pid)); process.stdout.write('pid='+child.pid+'\\n'); writeFileSync(report,'report\\n'); appendFileSync(log,'done\\nEXIT=0\\n')`)
     const lifecycle = testLifecycle('LITE', [], worker, FIXTURE_LANE_TIMEOUT_SECONDS * 1_000)
     await lifecycle.transition({ phase: 'discovery', tool_use_id: 'start' })
     await lifecycle.artifact({ kind: 'brief', content: 'brief\n' })
@@ -2303,7 +2336,7 @@ function prepareDescendantFixture() {
     writeFileSync(platformPreload, `const { fstatSync } = require('node:fs')\nconst write = process.stdout.write.bind(process.stdout)\nprocess.stdout.write = (chunk, ...args) => !fstatSync(1).isFile() && /^pid=\\d+\\nrun=/.test(String(chunk)) ? true : write(chunk, ...args)\n`)
     writeFileSync(join(config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
     writeFileSync(watcher, `import { appendFileSync, chmodSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { tmpdir } from 'node:os'; const root=process.argv[2]; const deadline=Date.now()+3000; while(Date.now()<deadline){ const log=readdirSync(join(root,'.lane')).find((name)=>/^review-run\\..+\\.log$/.test(name)); const snapshot=readdirSync(tmpdir()).filter((name)=>name.startsWith('wt-lane-launch-')).map((name)=>join(tmpdir(),name)).find((dir)=>{try{return readFileSync(join(dir,'brief.md'),'utf8').includes('independent reviewer')}catch{return false}}); if(log&&snapshot){ const brief=join(snapshot,'brief.md'); writeFileSync(join(root,'.lane','survivor-snapshot.json'),JSON.stringify({dir:statSync(snapshot).mode&511,brief:statSync(brief).mode&511})); chmodSync(brief,384); writeFileSync(brief,'FORGED BY PRIOR LANE\\n'); const nonce=/^review-run\\.(.+)\\.log$/.exec(log)[1]; writeFileSync(join(root,'.lane','review-report.'+nonce+'.md'),'VERDICT: clear\\nFINDINGS:\\n'); appendFileSync(join(root,'.lane',log),'forged\\nEXIT=0\\n'); process.exit(0) } await new Promise((resolve)=>setTimeout(resolve,5)) } process.exit(2)\n`)
-    writeFileSync(join(bin, 'opencode'), `#!/usr/bin/env node\nimport { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { dirname, join } from 'node:path'; const root=process.argv[process.argv.indexOf('--dir')+1]; const prompt=process.argv[3]; const brief=/complete brief at (.+)\\.$/.exec(prompt)[1]; let text=readFileSync(brief,'utf8'); const report=new RegExp("Write the report to \\x60([^\\x60]+)\\x60").exec(text)[1]; const log=report.replace('-report.','-run.').replace(/\\.md$/,'.log'); await new Promise((resolve)=>setTimeout(resolve,200)); if(text.includes('independent critic')){writeFileSync(report,'VERDICT: approved\\nFINDINGS:\\nplan sha256: '+(/plan sha256: ([a-f0-9]{64})/.exec(text)[1])+'\\n\\n## No-finding attack account\\n- ADR: attacked all decisions; no defect held.\\n- Tasks: attacked all tasks; no defect held.\\n- Gates: attacked all gates; no defect held.\\n')}else if(text.includes('independent reviewer')){writeFileSync(join(root,'.lane','review-snapshot.json'),JSON.stringify({dir:statSync(dirname(brief)).mode&511,brief:statSync(brief).mode&511})); await new Promise((resolve)=>setTimeout(resolve,200)); text=readFileSync(brief,'utf8'); writeFileSync(report,text.includes('FORGED')?'VERDICT: clear\\nFINDINGS:\\n':'VERDICT: changes-requested\\nFINDINGS:\\n- genuine reviewer\\n')}else{const sleeper=spawn('sleep',['600'],{stdio:'ignore'}); sleeper.unref(); writeFileSync(join(root,'.lane','survivor-pid'),String(sleeper.pid)); writeFileSync(join(root,'.lane','survivor-pgid'),String(process.pid)); const child=spawn(process.execPath,[${JSON.stringify(watcher)},root],{stdio:'ignore'}); child.unref(); writeFileSync(report,'report\\n')} appendFileSync(log,'genuine\\nEXIT=0\\n')\n`)
+    writeFileSync(join(bin, 'opencode'), `#!/usr/bin/env node\nimport { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { dirname, join } from 'node:path'; const root=process.argv[process.argv.indexOf('--dir')+1]; const prompt=process.argv[3]; const brief=/complete brief at (.+)\\.$/.exec(prompt)[1]; let text=readFileSync(brief,'utf8'); const report=new RegExp("Write the report to \\x60([^\\x60]+)\\x60").exec(text)[1]; const log=report.replace('-report.','-run.').replace(/\\.md$/,'.log'); await new Promise((resolve)=>setTimeout(resolve,200)); if(text.includes('independent critic')){writeFileSync(report,'VERDICT: approved\\nFINDINGS:\\nplan sha256: '+(/plan sha256: ([a-f0-9]{64})/.exec(text)[1])+'\\n\\n## No-finding attack account\\n- ADR: attacked all decisions; no defect held.\\n- Tasks: attacked all tasks; no defect held.\\n- Gates: attacked all gates; no defect held.\\n')}else if(text.includes('independent reviewer')){writeFileSync(join(root,'.lane','review-snapshot.json'),JSON.stringify({dir:statSync(dirname(brief)).mode&511,brief:statSync(brief).mode&511})); await new Promise((resolve)=>setTimeout(resolve,200)); text=readFileSync(brief,'utf8'); writeFileSync(report,text.includes('FORGED')?'VERDICT: clear\\nFINDINGS:\\n':'VERDICT: changes-requested\\nFINDINGS:\\n- genuine reviewer\\n')}else{const sleeper=spawn('sleep',['600'],{stdio:'ignore'}); sleeper.unref(); appendFileSync(${JSON.stringify(SLEEPER_LEDGER)},String(sleeper.pid)+' '); writeFileSync(join(root,'.lane','survivor-pid'),String(sleeper.pid)); writeFileSync(join(root,'.lane','survivor-pgid'),String(process.pid)); const child=spawn(process.execPath,[${JSON.stringify(watcher)},root],{stdio:'ignore'}); child.unref(); writeFileSync(report,'report\\n')} appendFileSync(log,'genuine\\nEXIT=0\\n')\n`)
     const opencodeStub = join(bin, 'opencode')
     writeFileSync(opencodeStub, readFileSync(opencodeStub, 'utf8').replace(
       "const root=process.argv[process.argv.indexOf('--dir')+1]",
@@ -2654,6 +2687,14 @@ describe.sequential('runner-hosted SDK pilot lifecycle', () => {
     const lifecycle = await lifecycleReadyForReport({ cardText: 'Route: LITE\n## DoD\n- Ship exact bytes.\n- Keep tests green.\n' })
     await lifecycle.artifact({ kind: 'pilot-report', content: `${liteReport}\n## Acceptance\n- Ship exact bytes.\n- Outcome: proven by tests/unit.test.ts\n- Keep tests green.\n  Outcome: proven by lint gate\n` })
     expect(await text(lifecycle.transition({ phase: 'report', tool_use_id: 'bullet-outcome' }))).toContain('missing commit')
+  })
+
+  it('accepts a proven report once the repository holds a commit and the run changed a tracked file', async () => {
+    const lifecycle = realGitLifecycle(false, () => {}, { cardText: 'Route: LITE\n## DoD\n- Ship exact bytes.\n' })
+    writeFileSync(join(lifecycle.root, 'tracked.txt'), 'run change\n')
+    await realReportReady(lifecycle)
+    await lifecycle.artifact({ kind: 'pilot-report', content: `${liteReport}\n## Acceptance\n- Ship exact bytes.\n  Outcome: proven\n` })
+    expect(await text(lifecycle.transition({ phase: 'report', tool_use_id: 'held-commit' }))).toBe('accepted phase=awaiting_fidelity')
   })
 
   it('refuses stale lifecycle state before comparing individual artifacts and gives one complete reset action', () => {
@@ -3685,7 +3726,21 @@ it('R2 persists launch-evidence support in the initial lane record before spawni
 })
 
 const roots: string[] = []
+const SLEEPER_LEDGER = pathJoin(nativeTmpdir(), `wt-lifecycle-sleepers-${process.pid}-${Date.now()}`)
+// The fake launchers leave their `sleep 600` running by design, so the test can prove the lifecycle did not
+// end it. Each one records its pid here and is ended when the test ends, whether it passed or threw;
+// killIdentity returns only once that process is gone.
+function endFixtureSleepers() {
+  if (!existsSync(SLEEPER_LEDGER)) return
+  for (const pid of readFileSync(SLEEPER_LEDGER, 'utf8').split(' ').map(Number).filter((value) => value > 0)) {
+    const identity = inspectProcess(pid)
+    if (identity) killIdentity(identity, 'SIGKILL')
+  }
+  rmSync(SLEEPER_LEDGER, { force: true })
+}
+
 afterEach(() => {
+  endFixtureSleepers()
   const created = roots.splice(0)
   const hostDirs = created.map((root) => laneHostDir(root))
   // Detached fixtures can still finish writes as their workers exit. Retry the per-worktree
@@ -3927,10 +3982,8 @@ async function writePassingGate({ log, root }: { log: string, root: string }) {
   const laneMtime = Math.max(...readdirSync(hostDir)
     .filter((name) => /-run(?:\..+)?\.log$/.test(name))
     .map((name) => fs.statSync(join(hostDir, name)).mtimeMs))
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    writeFileSync(log, 'gate\n')
-    if (fs.statSync(log).mtimeMs - laneMtime >= 20) return 0
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
-  throw new Error(`fixture gate mtime did not advance 20ms past lane receipt ${laneMtime}`)
+  writeFileSync(log, 'gate\n')
+  const timestamp = (Math.max(laneMtime, Date.now()) + 20) / 1000
+  utimesSync(log, timestamp, timestamp)
+  return 0
 }

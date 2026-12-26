@@ -1,5 +1,10 @@
 import { beforeEach, expect, it } from 'vitest'
 import { activityFixture, activityResult } from './helpers/activity-unit-fixture.mjs'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+// @ts-expect-error Runtime ESM module.
+import * as core from '../../../../plugin/bin/lib/lane-activity-core.mjs'
+import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 let fixture: ReturnType<typeof activityFixture>
 beforeEach(() => { fixture = activityFixture() })
@@ -11,6 +16,19 @@ function run(options: { withStore?: boolean, withLog?: boolean, empty?: boolean 
 
 it('exits 2 when no --worktree is given', () => {
   expect(activityResult(fixture, ['--pattern', 'anything']).exitCode).toBe(2)
+})
+
+it('reports missing worktrees with the exact usage protocol', () => {
+  const unavailable = () => { throw Error('usage must not touch a dependency') }
+  const result = inProcessCli(new URL('../../../../plugin/bin/wt-lane-activity.mjs', import.meta.url), {
+    args: ['--pattern', 'fixture'], modules: { 'node:path': path, 'node:url': { fileURLToPath },
+      'node:fs': {}, 'node:os': { homedir: unavailable, platform: () => 'linux' },
+      'node:module': { createRequire: () => unavailable }, 'node:child_process': { execFileSync: unavailable },
+      './lib/lane-activity-core.mjs': core, './lib/cli-help.mjs': { handleHelpFlag() {} } },
+  })
+  expect(result.status).toBe(2)
+  expect(result.stdout).toBe('')
+  expect(result.stderr).toBe('wt-lane-activity: at least one --worktree <abs-path> is required\n')
 })
 
 it('names the current sub-task from the log AND reports tokens/model from the store, for a worktree with no live process', () => {

@@ -55,7 +55,7 @@ export function claudeBinCandidates(envBin: string | undefined, platform: NodeJS
     // installer) but NOT a claude.cmd npm shim — for that, set CLAUDE_BIN to the real
     // executable (documented in known-issues).
     'claude',
-    join(home, '.local', 'bin', 'claude'),
+    (platform === 'win32' ? win32Path : posixPath).join(home, '.local', 'bin', 'claude'),
   ].filter((c): c is string => typeof c === 'string' && c.length > 0)
   return { candidates, rejectedRelative }
 }

@@ -1,9 +1,14 @@
-import { lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it as test } from 'vitest'
+import { afterEach, expect, it as test, vi } from 'vitest'
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
+vi.mock('node:fs', async (original) => {
+  const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
+  return lotSevenFiles(await original<typeof import('node:fs')>())
+})
 // @ts-expect-error runtime module
-import { fixture, repository, sweepModule } from '../../../test-support/worktree-sweep-fixture.mjs'
+import { sweepModule } from '../../../test-support/worktree-sweep-fixture.mjs'
 // @ts-expect-error runtime module
 import { createProcfs } from '../../../../plugin/bin/lib/host/procfs.mjs'
 const url = sweepModule('bin/lib/host/sweep-processes.mjs')
@@ -17,13 +22,40 @@ const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function setup() {
-  const f = fixture(execFileSync(process.platform === 'win32' ? 'where.exe' : 'which', ['git'], { encoding: 'utf8' }).trim().split(/\r?\n/)[0]); roots.push(f.root)
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'sweep-holders-'))); roots.push(root)
+  const project = join(root, 'project'); const source = join(project, '.claude', 'worktrees')
+  const procRoot = join(root, 'proc'); mkdirSync(source, { recursive: true }); mkdirSync(join(procRoot, 'self'), { recursive: true })
+  writeFileSync(join(procRoot, 'self', 'mountinfo'), '1 0 0:1 / / rw - tmpfs tmpfs rw\n')
+  const now = Date.UTC(2035, 0, 1)
+  const options = { project, env: { HOME: root }, now, clock: () => now, platform: 'linux',
+    procfs: createProcfs({ root: procRoot, platform: 'linux' }), hostNamespace: { status: 'known' },
+    uid: lstatSync(root).uid, gitRun: holderGit, cwd: project, pid: 42, mounts: [], statPath: undefined as undefined | (() => { dev: bigint; ino: bigint }) }
+  const f = { root, project, source, procRoot, options }
   const dir = repository(f)
   const pid = join(f.procRoot, '42'); mkdirSync(join(pid, 'fd'), { recursive: true })
-  symlinkSync(f.project, join(pid, 'cwd')); symlinkSync('/', join(pid, 'root'))
-  symlinkSync(process.execPath, join(pid, 'exe'))
+  symlinkSync(f.project, join(pid, 'cwd')); symlinkSync(f.root, join(pid, 'root'))
+  symlinkSync(f.project, join(pid, 'exe'))
   writeFileSync(join(pid, 'maps'), ''); writeFileSync(join(pid, 'cmdline'), 'node\0')
   return { ...f, dir, pid }
+}
+
+function repository(f: { source: string }, name = 'clean') {
+  const dir = join(f.source, name)
+  mkdirSync(join(dir, '.git'), { recursive: true }); writeFileSync(join(dir, 'tracked'), 'committed\n')
+  return dir
+}
+
+function holderGit(command: string, args: string[], options: { encoding: string; timeout: number }) {
+  expect(command).toBe('git'); expect(options.encoding).toBe('utf8'); expect(options.timeout).toBe(60000)
+  expect(args.slice(0, 7)).toEqual(['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '--no-optional-locks', '-c', 'core.untrackedCache=false'])
+  const dir = args[8]!
+  const verb = args[9]
+  if (verb === 'worktree') return { status: 0, stdout: `worktree ${dir}\0\0` }
+  if (verb === 'rev-parse') return { status: 0, stdout: join(dir, '.git') }
+  if (verb === 'symbolic-ref') return { status: 0, stdout: 'fixture' }
+  if (verb === 'for-each-ref') return { status: 0, stdout: 'refs/remotes/origin/main\n' }
+  if (verb === 'ls-files' || verb === 'status') return { status: 0, stdout: '' }
+  throw new Error(`unmodelled git argv: ${JSON.stringify(args)}`)
 }
 
   it('ships a host-perimeter holder scanner', () => { expect(host).not.toBeNull() })
@@ -49,10 +81,9 @@ function setup() {
   it('G15 foreign unreadable and own non-dumpable processes are counted separately', () => {
     const f = setup()
     const denied = () => { throw Object.assign(new Error('EACCES: permission denied, readlink fixture/cwd'), { code: 'EACCES', errno: -13, syscall: 'readlink' }) }
-    f.options.procfs = createProcfs({ root: f.procRoot, platform: 'linux', readlink: denied, readdir: (p: string) => {
-      if (p.endsWith('/fd')) return denied()
-      return ['1', '42', '43', '44']
-    }, stat: (p: string) => ({ uid: p.endsWith('/1') ? -1 : f.options.uid }) })
+    f.options.procfs = { ...f.options.procfs, readWorkingDirectory: denied, readRootDirectory: denied,
+      readExecutable: denied, listDescriptors: denied, listProcesses: () => ['1', '42', '43', '44'],
+      processDirectoryStat: (pid: string) => ({ uid: pid === '1' ? -1 : f.options.uid }) }
     const report = sweep!.scanProject(f.options)
     expect(report).toMatchObject({ entries: [{ verdict: 'ELIGIBLE (report only)' }], summary: { foreignUnreadable: 1, nonDumpable: 3 } })
     expect(reporting!.summaryLine(report)).toContain('3 non-dumpable, 1 foreign-unreadable')

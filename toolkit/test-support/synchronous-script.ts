@@ -26,16 +26,16 @@ class Exit {
   constructor(readonly status: number) {}
 }
 
-function execute(file: string, context: ReturnType<typeof createContext>, cache: Map<string, object>, pathApi = paths): object {
+function execute(file: string, context: ReturnType<typeof createContext>, cache: Map<string, object>, pathApi = paths, filesystem: object = files): object {
   const cached = cache.get(file)
   if (cached) return cached
   const module = { exports: {} }
   cache.set(file, module.exports)
   const require = (name: string) => {
-    if (name === 'node:fs') return files
+    if (name === 'node:fs') return filesystem
     if (name === 'node:path') return pathApi
     if (!name.startsWith('.')) throw new Error(`undeclared script dependency: ${name}`)
-    return execute(resolve(dirname(file), name), context, cache, pathApi)
+    return execute(resolve(dirname(file), name), context, cache, pathApi, filesystem)
   }
   const source = ts.transpileModule(readFileSync(file, 'utf8').replace(/^#![^\n]*/, ''), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -45,7 +45,7 @@ function execute(file: string, context: ReturnType<typeof createContext>, cache:
   return module.exports
 }
 
-export function execFileSync(binary: string, args: string[], options: { encoding: string; paths?: typeof paths }): string {
+export function execFileSync(binary: string, args: string[], options: { encoding: string; paths?: typeof paths; filesystem?: object }): string {
   if (binary !== process.execPath || options.encoding !== 'utf8') throw new Error('unexpected script invocation')
   let stdout = ''
   const context = createContext({ Date: FixtureDate, SharedArrayBuffer, Int32Array,
@@ -53,10 +53,16 @@ export function execFileSync(binary: string, args: string[], options: { encoding
     process: { argv: [binary, ...args], stdout: { write: (text: string) => { stdout += text } },
       stderr: { write: () => { throw new Error('unexpected stderr') } }, exit: (status: number) => { throw new Exit(status) } },
   })
-  const pathApi = options.paths ?? (args.slice(1).some(value => /^[A-Za-z]:[\\/]/.test(value)) ? paths.win32 : virtualFixturePaths)
-  try { execute(args[0]!, context, new Map(), pathApi) } catch (error) {
+  const pathApi = scriptPaths(args, options)
+  try { execute(args[0]!, context, new Map(), pathApi, options.filesystem) } catch (error) {
     if (!(error instanceof Exit)) throw error
     if (error.status !== 0) throw Object.assign(new Error(`script exited ${error.status}`), { status: error.status, stdout })
   }
   return stdout
+}
+
+function scriptPaths(args: string[], options: { paths?: typeof paths; filesystem?: object }) {
+  if (options.paths != null) return options.paths
+  if (options.filesystem) return paths
+  return args.slice(1).some(value => /^[A-Za-z]:[\\/]/.test(value)) ? paths.win32 : virtualFixturePaths
 }

@@ -1,31 +1,54 @@
-import { spawn, type SpawnOptions } from 'node:child_process'
+import fs from 'node:fs'
+import assert from 'node:assert/strict'
+import { tmpdir } from 'node:os'
+import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
-import { afterAll, describe, it } from 'vitest'
-import { suiteAdmissionFixture } from './helpers/suite-lock-admission-fixture.js'
-// @ts-expect-error plugin runtime module
-import * as parser from '../../../../plugin/bin/lib/suite-lock-direct-run.mjs'
-// @ts-expect-error standalone integration scenarios also run without Vitest
-import { assertDirect, assertNoWait, assertTwoFiles, assertExclusive, assertPark, assertNested, assertOverrun, assertShort, assertTimerCancelled, assertParser } from './helpers/suite-lock-direct-scenarios.mjs'
+import { afterEach, expect, it, vi } from 'vitest'
+import { memoryFiles } from './helpers/memory-files.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
-const admission = suiteAdmissionFixture(fileURLToPath(new URL('../../../../plugin', import.meta.url)))
-const cli = join(admission.plugin, 'bin/wt-suite-lock.mjs')
-afterAll(() => admission.close())
+const root = fileURLToPath(new URL('../../../..', import.meta.url))
+const forbidden = () => { throw new Error('unexpected external dependency') }
+const runtime = { execPath: '/runtime/node', platform: 'linux', env: {}, cwd: () => root,
+  stderr: { write: forbidden } }
+const modules = { 'node:fs': fs, 'node:os': { tmpdir }, 'node:assert/strict': assert,
+  'node:child_process': { spawn: forbidden }, 'node:timers/promises': { setTimeout: forbidden } }
 
-// Keep the real spawn boundary visible to the scheduling-policy census.
-function spawnChild(command: string, args: string[], options: SpawnOptions) {
-  return spawn(command, args, options)
+function parser() {
+  return moduleSandbox(modules, { process: runtime, performance, setTimeout, clearTimeout })
+    .load(`${root}/plugin/bin/lib/suite-lock-direct-run.mjs`) as {
+      runDirectCommand: (spawn: () => Promise<number>, options: unknown) => Promise<number>
+    }
 }
 
-describe('one-file Node direct runs', () => {
-  it('L1: leaves status and the journal empty while running', async () => { await assertDirect(cli, spawnChild) }, 60_000)
-  it('L1b: completes without waiting behind an exclusive holder', async () => { await assertNoWait(cli, spawnChild) }, 60_000)
-  it('L2: keeps two-file light runs in the queue', async () => { await assertTwoFiles(cli, spawnChild) }, 60_000)
-  it('L3: keeps exclusive one-file runs in the queue', async () => { await assertExclusive(cli, spawnChild) }, 60_000)
-  it('L3b: keeps valid park requests in the queue', async () => { await assertPark(cli, spawnChild) }, 60_000)
-  it('L5: lets nested exclusive work take its own ticket', async () => { await assertNested(cli, spawnChild) }, 60_000)
-  it('L6: warns once on overrun without stopping the child', async () => { await assertOverrun(cli, spawnChild) }, 60_000)
-  it('short runs exit cleanly without light-ticket wording', async () => { await assertShort(cli, spawnChild) }, 60_000)
-  it('cancels the overrun timer when a direct run ends', async () => { await assertTimerCancelled(parser) })
-  it('L4: accepts only the closed argv, filename and environment shapes', () => { assertParser(parser) })
+afterEach(() => vi.useRealTimers())
+
+// The scenario creates files named `a?.test.mjs` and `a*.test.mjs`, which no Windows filesystem accepts: it runs
+// over a memory filesystem with POSIX paths, so the parser refuses them as existing files on every host.
+it('L4: accepts only the closed argv, filename and environment shapes', () => {
+  const work = '/fixture/direct-parser', memory = memoryFiles()
+  memory.fs.mkdirSync(work, { recursive: true })
+  const sandbox = moduleSandbox({ ...modules, 'node:fs': memory.fs, 'node:path': posix, 'node:os': { tmpdir: () => work } },
+    { process: { ...runtime, cwd: () => work } })
+  const scenarios = sandbox.load(`${root}/toolkit/packages/build/test/helpers/suite-lock-direct-scenarios.mjs`)
+  const subject = sandbox.load(`${root}/plugin/bin/lib/suite-lock-direct-run.mjs`)
+  ;(scenarios.assertParser as (subject: unknown) => void)(subject)
+  const written = memory.calls.filter((call) => call.method === 'writeFileSync').map((call) => posix.basename(String(call.args[0])))
+  expect(written).toEqual(expect.arrayContaining(['a?.test.mjs', 'a*.test.mjs', 'a b.test.mjs']))
+})
+
+it('cancels the overrun timer when a direct run ends', async () => {
+  vi.useFakeTimers({ now: 1_797_120_000_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+  const subject = parser()
+  const output: string[] = []
+  const options = { env: { WT_SUITE_LOCK_DIRECT_WARN_S: '0.05' }, write: (text: string) => output.push(text) }
+  expect(await subject.runDirectCommand(async () => 0, options)).toBe(0)
+  await vi.advanceTimersByTimeAsync(300)
+  expect(output.filter((text) => text.includes('direct run still running after'))).toEqual([])
+  const pending = subject.runDirectCommand(() => new Promise((resolve) => setTimeout(() => resolve(0), 300)), options)
+  await vi.advanceTimersByTimeAsync(300)
+  expect(await pending).toBe(0)
+  expect(output.filter((text) => text.includes('direct run still running after'))).toEqual([
+    'wt-suite-lock: direct run still running after 0.1 seconds; a run this long belongs in the queue: wt-suite-lock run -- <command> [args...]\n',
+  ])
 })

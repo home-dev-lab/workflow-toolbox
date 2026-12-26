@@ -1,26 +1,41 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FixtureDate, privatePluginCli } from './helpers/private-plugin-cli.js'
 // @ts-expect-error plain ESM fixture also used by node end-to-end probes
-import { attestation, exceptionFixture, signingOwner } from './helpers/atrium-attestation-fixture.mjs'
+import type * as Attestation from './helpers/atrium-attestation-fixture.mjs'
 // @ts-expect-error plugin runtime module
-import { authorizationDestination, exceptionStatement, findOwnerException, pinOwnerKey, PIN_STATEMENT } from '../../../../plugin/bin/lib/signature-exception.mjs'
+import type * as Signature from '../../../../plugin/bin/lib/signature-exception.mjs'
 // @ts-expect-error plugin runtime module
 import { signatureCheckResult } from '../../../../plugin/bin/lib/signature-check-result.mjs'
+
+const { authorizationDestination, exceptionStatement, findOwnerException, pinOwnerKey } = privatePluginCli(
+  fileURLToPath(new URL('../../../../plugin/bin/lib/signature-exception.mjs', import.meta.url)),
+  { cwd: '/fixture' },
+).exports as typeof Signature
+const { attestation, exceptionFixture, signingOwner } = privatePluginCli(
+  fileURLToPath(new URL('./helpers/atrium-attestation-fixture.mjs', import.meta.url)),
+  { cwd: '/fixture' },
+).exports as typeof Attestation
+const PIN_STATEMENT = 'workflow-toolbox: pin the signing key of this answer as the owner key for signature exceptions'
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 const target = { destination: 'ssh://git@example.invalid/Team/Repo.git', ref: 'refs/heads/main', newSha: 'a'.repeat(40) }
 const statement = `workflow-toolbox signature exception v1: allow updating ${target.destination} ${target.ref} to ${target.newSha} once, although it carries commits without an acceptable signature`
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'wt-exception-'))
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'wt-exception-'))
   roots.push(root)
   const f = exceptionFixture(root)
-  const now = Date.now()
+  // Every file the test reads or writes is named from its own temp root; the fixture must agree with that layout.
+  const stateDir = join(root, 'exceptions'), inboxDir = join(stateDir, 'inbox'), keysFile = join(root, 'owner-keys.json')
+  expect(f.config).toEqual({ ownerKeysFile: keysFile, exceptionStateDir: stateDir, exceptionInboxDir: inboxDir })
+  const now = FixtureDate.now()
   const answer = attestation(statement, f.owner, { context: { expires_at: now + 480_000 } })
   const check = (consume = false) => findOwnerException({ statement, config: f.config, now, consume })
-  return { ...f, root, now, answer, check }
+  return { ...f, root, now, answer, check, stateDir, inboxDir, keysFile }
 }
 
 describe('signed owner signature exception', () => {
@@ -36,20 +51,20 @@ describe('signed owner signature exception', () => {
     const f = fixture()
     f.relay(f.answer)
     expect(f.check().opened).toBeTruthy()
-    expect(existsSync(join(f.config.exceptionStateDir, 'claims'))).toBe(false)
+    expect(existsSync(join(f.stateDir, 'claims'))).toBe(false)
     expect(f.check(true).opened).toBeTruthy()
-    const claim = JSON.parse(readFileSync(join(f.config.exceptionStateDir, 'claims', `${f.answer.request_id}.json`), 'utf8'))
+    const claim = JSON.parse(readFileSync(join(f.stateDir, 'claims', `${f.answer.request_id}.json`), 'utf8'))
     expect(claim.statement).toBe(statement)
     expect(claim.attestation).toEqual(f.answer)
     expect(claim.answer_id_verified).toBe(false)
-    expect(readdirSync(join(f.config.exceptionStateDir, 'used'))).toHaveLength(1)
-    expect(readFileSync(join(f.config.exceptionStateDir, 'exceptions.jsonl'), 'utf8')).toContain('opened')
+    expect(readdirSync(join(f.stateDir, 'used'))).toHaveLength(1)
+    expect(readFileSync(join(f.stateDir, 'exceptions.jsonl'), 'utf8')).toContain('opened')
     expect(f.check(true).failure.cause).toBe('already-used')
   })
   it('refuses unrecorded answers, missing pins and older install configuration', () => {
     const f = fixture()
     expect(f.check().failure.cause).toBe('no-answer')
-    rmSync(f.config.ownerKeysFile)
+    rmSync(f.keysFile)
     expect(f.check().failure.cause).toBe('no-pinned-owner-key')
     expect(findOwnerException({ statement, config: {} }).failure.cause).toBe('install-predates-exceptions')
   })
@@ -93,7 +108,7 @@ describe('signed owner signature exception identity and freshness', () => {
     f.answer.request_id = '00000000-0000-0000-0000-000000000000'
     f.relay(f.answer)
     expect(f.check(true).failure).toBeTruthy()
-    expect(readdirSync(join(f.config.exceptionStateDir, 'claims'))).toHaveLength(1)
+    expect(readdirSync(join(f.stateDir, 'claims'))).toHaveLength(1)
   })
   it('refuses an unpinned signing key and mismatched inner responder', () => {
     const f = fixture()
@@ -122,7 +137,7 @@ describe('signed owner signature exception test fixture', () => {
   it('accepts the default fixture answer when the verifier clock reads 5 s behind its producer', () => {
     const f = fixture()
     const produced = f.now
-    vi.spyOn(Date, 'now').mockReturnValue(produced)
+    vi.spyOn(FixtureDate, 'now').mockReturnValue(produced)
     let answer
     try { answer = attestation(statement, f.owner) } finally { vi.restoreAllMocks() }
     f.relay(answer)
@@ -138,11 +153,11 @@ describe('signed owner signature exception veto and recording', () => {
     f.relay(f.answer, 'a-yes.json')
     f.relay(attestation(statement, f.owner, { ...(choice === 'No' ? { choice } : { answer: { clarification: 'Wait', selections: [], text: 'Wait' } }), context: { expires_at: f.now + 480_000 } }), 'z-veto.json')
     expect(f.check(true).failure.cause).toBe('refused-by-owner')
-    expect(existsSync(join(f.config.exceptionStateDir, 'claims'))).toBe(false)
+    expect(existsSync(join(f.stateDir, 'claims'))).toBe(false)
   })
   it('rejects malformed JSON, unknown fields and traversal request ids', () => {
     const f = fixture()
-    writeFileSync(join(f.config.exceptionInboxDir, 'answer.json'), '{')
+    writeFileSync(join(f.inboxDir, 'answer.json'), '{')
     expect(f.check().failure.cause).toBe('malformed-json')
     f.relay(attestation(statement, f.owner, { context: { request_id: '../escape' } }))
     expect(f.check().failure).toBeTruthy()
@@ -159,7 +174,7 @@ describe('signed owner signature exception veto and recording', () => {
   it('leaves a claim spent after an archive or journal error', () => {
     const f = fixture()
     f.relay(f.answer)
-    writeFileSync(join(f.config.exceptionStateDir, 'used'), 'not a directory')
+    writeFileSync(join(f.stateDir, 'used'), 'not a directory')
     expect(f.check(true).failure.cause).toBe('recording-failed')
     expect(f.check().failure.cause).toBe('already-used')
   })
@@ -168,7 +183,7 @@ describe('signed owner signature exception veto and recording', () => {
 describe('signed owner signature exception pinning and destinations', () => {
   it('pins only a fresh signed Yes for the pin statement, without key additions', () => {
     const f = fixture()
-    rmSync(f.config.ownerKeysFile)
+    rmSync(f.keysFile)
     expect(pinOwnerKey({ config: f.config, answer: f.answer, now: f.now }).failure).toBeTruthy()
     const answer = attestation(PIN_STATEMENT, f.owner, { context: { expires_at: f.now + 480_000 } })
     expect(pinOwnerKey({ config: f.config, answer, now: f.now }).pinned).toBeTruthy()
@@ -185,4 +200,36 @@ describe('signed owner signature exception pinning and destinations', () => {
     expect(authorizationDestination('.', f.root)).toBe(authorizationDestination(f.root))
     for (const url of ['x::abc', 'ssh://host/a?b', './absent']) expect(() => authorizationDestination(url, f.root)).toThrow('unmeasurable-destination')
   })
+})
+
+describe('signature exception production defaults under explicit host inputs', () => {
+  it('uses the module clock when preview, consume and pin omit now', () => {
+    const f = fixture()
+    f.relay(f.answer)
+    expect(findOwnerException({ statement, config: f.config }).opened).toBeTruthy()
+    expect(findOwnerException({ statement, config: f.config, consume: true }).opened).toBeTruthy()
+    const claim = JSON.parse(readFileSync(join(f.stateDir, 'claims', `${f.answer.request_id}.json`), 'utf8'))
+    expect(claim.at).toBe('2026-08-02T12:00:00.000Z')
+    rmSync(f.keysFile)
+    const answer = attestation(PIN_STATEMENT, f.owner)
+    expect(pinOwnerKey({ config: f.config, answer }).pinned.pinnedAt).toBe('2026-08-02T12:00:00.000Z')
+  })
+
+  it('resolves an omitted base directory through the private process cwd', () => {
+    const f = fixture()
+    const module = privatePluginCli(fileURLToPath(new URL('../../../../plugin/bin/lib/signature-exception.mjs', import.meta.url)), { cwd: f.root }).exports as typeof Signature
+    expect(module.authorizationDestination('.')).toBe(f.root)
+  })
+})
+
+it('constructs and verifies fixture grants without reading the ambient clock', () => {
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => { throw new Error('ambient clock read') })
+  try {
+    const f = fixture()
+    const answer = attestation(statement, f.owner)
+    expect(answer.attestation.context.expires_at).toBe(1785672240000)
+    expect(JSON.parse(readFileSync(f.keysFile, 'utf8')).pinnedAt).toBe('2026-08-02T12:00:00.000Z')
+    f.relay(answer)
+    expect(f.check().opened).toBeTruthy()
+  } finally { clock.mockRestore() }
 })

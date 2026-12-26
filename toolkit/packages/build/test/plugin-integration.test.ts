@@ -15,11 +15,12 @@
 //      workflow-composer skill's assets/examples/toolkit/ are byte-identical
 //      to their toolkit/examples/ sources of truth (P3.9).
 //
-// The .mjs is exercised as a real child process — its CLI behaviour (exit
-// codes, report format) is the contract users see, not its internals.
+// The complete .mjs entry runs in-process with explicit imports and private argv/output.
+// Its CLI exit codes and report format remain the contract under test.
 
 import { describe, it, expect, afterAll } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,10 +33,6 @@ import { lintWorkflowSource } from '../src/lint.js'
 // ---------------------------------------------------------------------------
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const PLUGIN_LINTER = join(
-  REPO_ROOT,
-  'plugin/skills/workflow-composer/scripts/validate-workflow.mjs',
-)
 const TOOLKIT_WORKFLOWS_DIR = join(REPO_ROOT, 'toolkit/workflows')
 const TOOLKIT_EXAMPLES_DIR = join(REPO_ROOT, 'toolkit/examples')
 const SKILL_TOOLKIT_EXAMPLES_DIR = join(
@@ -58,8 +55,8 @@ afterAll(() => {
 function runPluginLinter(src: string): { passed: boolean; errorCount: number } {
   const file = join(TMP_DIR, `fixture-${fixtureCounter++}.js`)
   writeFileSync(file, src, 'utf8')
-  const res = spawnSync(process.execPath, [PLUGIN_LINTER, file], {
-    encoding: 'utf8',
+  const res = inProcessCli(new URL('../../../../plugin/skills/workflow-composer/scripts/validate-workflow.mjs', import.meta.url), {
+    args: [file], modules: { 'node:fs': fs },
   })
   const errorCount = (res.stdout.match(/^ {2}ERROR /gm) ?? []).length
   return { passed: res.status === 0, errorCount }
@@ -67,8 +64,8 @@ function runPluginLinter(src: string): { passed: boolean; errorCount: number } {
 
 /** Run the plugin's linter on an existing file path. */
 function runPluginLinterOnFile(path: string): { passed: boolean; stdout: string } {
-  const res = spawnSync(process.execPath, [PLUGIN_LINTER, path], {
-    encoding: 'utf8',
+  const res = inProcessCli(new URL('../../../../plugin/skills/workflow-composer/scripts/validate-workflow.mjs', import.meta.url), {
+    args: [path], modules: { 'node:fs': fs },
   })
   return { passed: res.status === 0, stdout: res.stdout }
 }

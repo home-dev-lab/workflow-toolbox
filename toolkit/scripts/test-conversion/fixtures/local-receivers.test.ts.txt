@@ -1,0 +1,15 @@
+import fs from 'node:fs'
+import { spawnSync } from 'node:child_process'
+function isolated(fs: { writeFileSync: Function }, Date: { now: Function }) {
+  fs.writeFileSync('/fixture/file', 'data')
+  Date.now()
+  const execFileSync = () => ''
+  execFileSync('git', [])
+}
+const harness = makeAdapters()
+const { fs: files } = harness
+const writeFileSync = (...args: unknown[]) => files.writeFileSync(...args)
+writeFileSync('/fixture/file', 'data')
+const Date = harness.Clock
+Date.now()
+isolated(harness.fs, Date)

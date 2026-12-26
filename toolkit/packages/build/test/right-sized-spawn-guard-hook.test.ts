@@ -1,38 +1,64 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import fs from 'node:fs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
-import { resolveAgentModelPin } from '../../../../plugin/bin/lib/agent-model-pin.mjs'
+import { resolveAgentModelPin as nativeModelPin } from '../../../../plugin/bin/lib/agent-model-pin.mjs'
+
+const resolveAgentModelPin = (type: unknown, options: Parameters<typeof nativeModelPin>[1]) => nativeModelPin(type, { env: {}, ...options })
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-right-sized-spawn-guard-hook.mjs')
 const MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
 const roots: string[] = []
+function hookEnvironment(root: string, env: NodeJS.ProcessEnv) {
+  return { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'claude-config'),
+    XDG_STATE_HOME: join(root, 'state'), WT_GUARD_JOURNAL_DIR: join(root, 'journal'),
+    WT_GUARD_JOURNAL_NOW: '2026-09-25T12:00:00Z', ...env }
+}
+
+function invokeHook(root: string, tool_input: unknown, env: NodeJS.ProcessEnv) {
+  let stdout = ''
+  const process = { env: hookEnvironment(root, env), cwd: () => root, platform: 'linux',
+    stdout: { write: (text: string) => { stdout += text } }, stderr: { write: () => {} }, exitCode: 0 }
+  const input = JSON.stringify({ tool_name: 'Agent', session_id: 's-1', cwd: root, tool_input })
+  const sandbox = moduleSandbox({ 'node:fs': { ...fs, readFileSync: (file: string | number, options: BufferEncoding) =>
+    file === 0 ? input : fs.readFileSync(file, options), writeSync: (fd: number, text: string) => {
+    if (fd === 1) stdout += text
+    return Buffer.byteLength(text)
+  } }, 'node:os': { homedir: () => process.env.HOME, tmpdir },
+  }, { process, Date })
+  sandbox.load(HOOK)
+  return { status: process.exitCode, stdout }
+}
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-function runToolInput(tool_input: unknown, setup?: (root: string) => void, env: NodeJS.ProcessEnv = {}) {
+// A fixture file under the case's private root: directory segments, name, and a body that may name
+// the root itself (an installed plugin's absolute installPath).
+type FixtureFile = { dir: string[]; name: string; body: (root: string) => string }
+
+function writeFixtureFiles(root: string, files: FixtureFile[]) {
+  for (const file of files) {
+    mkdirSync(join(root, ...file.dir), { recursive: true })
+    writeFileSync(join(root, ...file.dir, file.name), file.body(root))
+  }
+}
+
+function runToolInput(tool_input: unknown, setup: FixtureFile[] = [], env: NodeJS.ProcessEnv = {}) {
   const root = mkdtempSync(join(tmpdir(), 'wt-right-sized-spawn-'))
   roots.push(root)
-  setup?.(root)
+  writeFixtureFiles(root, setup)
   const journal = join(root, 'journal')
-  const result = spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({ tool_name: 'Agent', session_id: 's-1', cwd: root, tool_input }),
-    encoding: 'utf8',
-    env: sealedPluginCliEnv(root, {
-      CLAUDE_CODE_SUBAGENT_MODEL: undefined,
-      CLAUDE_CODE_SUBAGENT_MODEL_FORCE: undefined,
-      WT_GUARD_JOURNAL_DIR: journal,
-      WT_GUARD_JOURNAL_NOW: '2026-09-25T12:00:00Z',
-      ...env,
-    }),
-  })
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime('2026-09-25T12:00:00Z')
+  let result
+  try { result = invokeHook(root, tool_input, env) } finally { vi.useRealTimers() }
   const journalPath = join(journal, '2026-W39.ndjson')
   return { status: result.status, stdout: result.stdout, journal: existsSync(journalPath) ? readFileSync(journalPath, 'utf8') : '' }
 }
@@ -68,25 +94,18 @@ function runPinned(input: Record<string, unknown>) {
   return runToolInput({ prompt: 'Implement the requested change.', ...input })
 }
 
-function agentSetup(dir: string[], file: string, body: string) {
-  return (root: string) => {
-    const agents = join(root, ...dir)
-    mkdirSync(agents, { recursive: true })
-    writeFileSync(join(agents, file), body)
-  }
+function agentSetup(dir: string[], file: string, body: string): FixtureFile[] {
+  return [{ dir, name: file, body: () => body }]
 }
 
-function installedPluginSetup(workerDefinition: string) {
-  return (root: string) => {
-    const plugin = join(root, 'plugin-install')
-    const config = join(root, 'claude-config', 'plugins')
-    mkdirSync(join(plugin, 'agents'), { recursive: true })
-    mkdirSync(config, { recursive: true })
-    writeFileSync(join(plugin, 'agents', 'worker.md'), workerDefinition)
-    writeFileSync(join(config, 'installed_plugins.json'), JSON.stringify({ plugins: { 'example-plugin@market': [{ installPath: plugin }] } }))
-    mkdirSync(join(config, 'marketplaces', 'market', '.claude-plugin'), { recursive: true })
-    writeFileSync(join(config, 'marketplaces', 'market', '.claude-plugin', 'marketplace.json'), JSON.stringify({ plugins: [{ name: 'example-plugin' }] }))
-  }
+function installedPluginSetup(workerDefinition: string): FixtureFile[] {
+  const config = ['claude-config', 'plugins']
+  return [
+    { dir: ['plugin-install', 'agents'], name: 'worker.md', body: () => workerDefinition },
+    { dir: config, name: 'installed_plugins.json',
+      body: (root) => JSON.stringify({ plugins: { 'example-plugin@market': [{ installPath: join(root, 'plugin-install') }] } }) },
+    { dir: [...config, 'marketplaces', 'market', '.claude-plugin'], name: 'marketplace.json', body: () => JSON.stringify({ plugins: [{ name: 'example-plugin' }] }) },
+  ]
 }
 
 const customWorker = (dir: string[], frontmatter: string) => agentSetup(dir, 'custom-worker.md', `---\nname: custom-worker\n${frontmatter}---\nRead.\n`)

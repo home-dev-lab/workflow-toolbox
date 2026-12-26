@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawnSync as processSpawn } from 'node:child_process';
 import { appendFile, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -8,9 +8,13 @@ import { atomicLatest, qualityCheck } from './quality-check.mjs';
 import { measureStaticPrefix } from './prefix-size.mjs';
 import { appendPrefixHistory, historyRecord } from './prefix-history.mjs';
 import { assertSafeDataDir, qualityDataDir } from './rule-lifecycle-lib.mjs';
-import { provisionalPass, provisionalProjectRoots, reportExcludedProjects, checkRollbackScope, rollbackWindowArgs, mirrorDirArgs, persistRevertNotification } from './daily-provisional.mjs';
+import { provisionalPass, provisionalProjectRoots, reportExcludedProjects, checkRollbackScope as checkScope, rollbackWindowArgs, mirrorDirArgs, persistRevertNotification } from './daily-provisional.mjs';
 import { rollbackOutcomeLines } from './rollback-output.mjs';
 import { serveWindowHours } from './serve-confirmation.mjs';
+import { scriptHost } from './script-host.mjs';
+import { hostSpawnSync } from './host-spawn.mjs';
+
+const host = scriptHost(import.meta.url);
 
 async function recordStaticPrefix(target, result) {
   await mkdir(target, { recursive: true });
@@ -18,7 +22,20 @@ async function recordStaticPrefix(target, result) {
   await appendPrefixHistory(join(target, 'static-prefix-history.jsonl'), historyRecord(result.staticPrefix, result.finishedAt));
 }
 
-export async function dailyRollback(options) {
+// Spawn seam: dailyRollback below stays byte-identical, so its own spawn and scope-check names
+// resolve to these dispatchers, which follow the runner of the call in flight (process spawn otherwise).
+let activeRunner = processSpawn;
+const spawnSync = (...args) => activeRunner(...args);
+const checkRollbackScope = (result, scope, args) => checkScope(result, scope, args, { runner: activeRunner });
+
+// Every call names its runner, so no earlier call's runner can leak into the next one.
+async function dailyRollbackWithRunner(options) {
+  activeRunner = options?.runner ?? processSpawn;
+  return dailyRollback(options);
+}
+export { dailyRollbackWithRunner as dailyRollback };
+
+async function dailyRollback(options) {
   const startedAt = new Date().toISOString();
   const config = options.configDirs[0];
   // Seen before anything is created: the data dirs below would otherwise make a mistyped profile look real.
@@ -137,33 +154,35 @@ export async function dailyRollback(options) {
 }
 
 // Exit: 0 clean (including prefix warn), 1 incomplete/unknown/error, 3 refused rollback, 4 static prefix over limit.
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    const options = { configDirs: [], projectsDirs: [], mirrorDirs: [], projects: [], project: process.cwd(), days: 7, prefix: {}, apply: process.env.WT_ROD_REAL_REVERT === '1' };
+if (host.argv()[1] && resolve(host.argv()[1]) === fileURLToPath(import.meta.url)) {
+    const options = { configDirs: [], projectsDirs: [], mirrorDirs: [], projects: [], project: host.cwd(), days: 7, prefix: {}, apply: host.env().WT_ROD_REAL_REVERT === '1' };
   try {
-    for (let i = 2; i < process.argv.length; i++) {
-      const flag = process.argv[i];
-      if (flag === '--config-dir') options.configDirs.push(resolve(process.argv[++i]));
-      else if (flag === '--projects-dir') options.projectsDirs.push(resolve(process.argv[++i]));
-      else if (flag === '--mirror-dir') options.mirrorDirs.push(resolve(process.argv[++i]));
-      else if (flag === '--data-dir') options.dataDir = resolve(process.argv[++i]);
-      else if (flag === '--project') { options.project = resolve(process.argv[++i]); options.projects.push(options.project); }
-       else if (flag === '--since') options.since = process.argv[++i];
-       else if (flag === '--serve-window-hours') options.serveWindowHours = serveWindowHours(process.argv[++i] ?? NaN);
-       else if (flag === '--days') options.days = Number(process.argv[++i]);
-       else if (flag === '--prefix-limit') options.prefix.totalLimit = Number(process.argv[++i]);
-       else if (flag === '--prefix-context-tokens') options.prefix.contextTokens = Number(process.argv[++i]);
+    for (let i = 2; i < host.argv().length; i++) {
+      const flag = host.argv()[i];
+      if (flag === '--config-dir') options.configDirs.push(resolve(host.argv()[++i]));
+      else if (flag === '--projects-dir') options.projectsDirs.push(resolve(host.argv()[++i]));
+      else if (flag === '--mirror-dir') options.mirrorDirs.push(resolve(host.argv()[++i]));
+      else if (flag === '--data-dir') options.dataDir = resolve(host.argv()[++i]);
+      else if (flag === '--project') { options.project = resolve(host.argv()[++i]); options.projects.push(options.project); }
+       else if (flag === '--since') options.since = host.argv()[++i];
+       else if (flag === '--serve-window-hours') options.serveWindowHours = serveWindowHours(host.argv()[++i] ?? NaN);
+       else if (flag === '--days') options.days = Number(host.argv()[++i]);
+       else if (flag === '--prefix-limit') options.prefix.totalLimit = Number(host.argv()[++i]);
+       else if (flag === '--prefix-context-tokens') options.prefix.contextTokens = Number(host.argv()[++i]);
       else if (flag === '--apply') options.apply = true;
       else if (flag === '--json') options.json = true;
       else throw new Error(`unknown option: ${flag}`);
     }
-    if (!options.configDirs.length) options.configDirs = [resolve(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'))];
+    if (!options.configDirs.length) options.configDirs = [resolve(host.env().CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'))];
     if (!options.projectsDirs.length) options.projectsDirs = options.configDirs.map((dir) => join(dir, 'projects'));
-    const { result, code } = await dailyRollback(options);
-    if (options.json) console.log(JSON.stringify(result));
+    // The host only fills in what the command line does not set: parsed options are spread last.
+    const prefix = { ...host.prefixOptions?.(), configDirs: options.configDirs, roots: [options.project], days: options.days, ...options.prefix };
+    const { result, code } = await dailyRollbackWithRunner({ ...options, prefix, runner: hostSpawnSync(host) });
+    if (options.json) host.log(JSON.stringify(result));
     else {
-      for (const line of rollbackOutcomeLines(result)) console.log(line);
-      if (result.error) console.error(`daily-rollback: ${result.error}`);
+      for (const line of rollbackOutcomeLines(result)) host.log(line);
+      if (result.error) host.error(`daily-rollback: ${result.error}`);
     }
-    process.exitCode = code;
-  } catch (error) { console.error(`daily-rollback: ${error.message}`); process.exitCode = 1; }
+    host.setExitCode(code);
+  } catch (error) { host.error(`daily-rollback: ${error.message}`); host.setExitCode(1); }
 }

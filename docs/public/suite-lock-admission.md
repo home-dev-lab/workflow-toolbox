@@ -19,6 +19,81 @@ root; broker roots cannot enable the reservation protocol.
 Text status (including `--resources`) and JSON status retain the base output when
 the switch is off and no reservation holder remains.
 
+## Optional external light admitter
+
+A host-side lane broker can ask an external resource admitter before queueing a
+request with `light: true` and no offload request. Queue fallback is the default.
+The switch is `<lock root>/light-admitter.json`, re-read for every eligible
+request. An absent switch is silent and leaves the existing queue path in use.
+For example:
+
+```json
+{"version":1,"command":"/absolute/path/to/admitter","args":[],"timeoutS":10}
+```
+
+The command must be an executable regular file. Both it and the config must be
+owned by the broker's uid and must not be group- or world-writable. `args` is an
+array of strings; `timeoutS` is an integer from 1 to 60, defaulting to 10. An
+invalid switch falls back to the queue, with one diagnostic and one
+`config-invalid` journal row per broker process.
+The switch itself must be a regular file, never a symlink or FIFO. The broker
+opens it once with read-only, no-follow and nonblocking flags where available,
+checks owner, mode and file type on that open descriptor, then reads and closes
+the same descriptor. Platforms without `O_NOFOLLOW` retain path checks before
+opening, including a symlink check; they cannot provide atomic no-follow opening.
+The executable is still checked and spawned by path. Replacement by another
+process with the same uid is outside this trust boundary.
+
+The broker spawns the configured command without a shell, with its own
+environment, and writes one JSON line to stdin:
+
+```json
+{"version":1,"label":"lane-label","argv":["tool","argument"],"waitS":30}
+```
+
+Lane-supplied data is sent only in this line, never in the child argv or
+environment. Stdin remains open as the hold handle. The first stdout line must
+be read before the absolute deadline (spawn time plus `timeoutS`):
+`ADMITTED <id>` grants a resource hold, where the id
+matches `[A-Za-z0-9._-]{1,64}`; `QUEUE <reason>` requests normal queueing, with a
+reason of at most 200 characters. An invalid answer, process error, early exit
+or timeout also falls back to the queue. The admitter should answer immediately
+with `QUEUE` when resources do not fit; it must not wait for resources itself.
+An answer read at or after the deadline is a timeout even if the timeout timer
+has not fired yet.
+Refused children have stdin ended and receive TERM, then KILL after five seconds
+if still alive. Subsequent stdout is drained without being retained (the first
+line is capped at 64 KiB); the last 2 KiB of stderr is kept for journaling.
+
+Socket close, broker release and the existing hold-bound grace all end the
+resource hold by closing stdin. A child still alive after ten seconds receives
+TERM, then KILL five seconds later. If an admitter exits during an active hold,
+the broker records the exit and preserves the lane's grant: the command is
+already running, and there is no queue lease to lose.
+If the lane disconnects or the broker releases a request while admission is
+pending, TERM is sent immediately and stdin stays open until the child exits;
+KILL follows after five seconds if necessary. No grant is sent. Without an
+answer already read, the journal records `queued` with reason `cancelled`.
+If `ADMITTED` was already read, it records `admitted` followed by `released`
+with reason `cancelled`. Queue tracking is finished exactly once in either case.
+
+Each writer appends JSON objects to its own
+`<lock root>/light-admission.d/<pid>-<startMs>-<seq>.jsonl`, where `seq` is a
+process-wide counter that separates writers created in the same millisecond.
+Rows contain `ts`, `event`,
+`label`, and applicable `id`, `reason`, `heldMs` or `exit` fields. Events are
+`admitted`, `queued`, `released`, `admitter-error`, `config-invalid` and
+`admitter-exited-while-held`. A failed `admitted` journal write cancels the
+child hold and falls back to the queue: TERM is sent immediately, stdin stays
+open until exit, and KILL follows after five seconds if needed. An unrecorded
+resource grant is never sent.
+The first failed append, for any event, disables the external light admitter
+for the rest of the process lifetime across all writers and writes one diagnostic
+per process. Later eligible requests use the queue without spawning a child,
+even if storage recovers or another broker is created in the same process.
+Repair journal storage and restart the broker process to enable it again. This avoids
+appending new admission evidence after a potentially torn journal row.
+
 ## Workload identity
 
 Supply `run --job-class <name> -- <command>` or `WT_SUITE_LOCK_JOB_CLASS=<name>`;

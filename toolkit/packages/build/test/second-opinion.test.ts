@@ -1,22 +1,20 @@
 import { join } from 'node:path'
-import { beforeEach, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, prepareFiles, readFileSync, tempRoot, writeFileSync } from '../../../test-support/memory-hook-files.js'
-vi.mock('node:fs', async (original) => {
-  const files = (await import('../../../test-support/memory-hook-files.js')).memoryFiles
-  return { ...await original<typeof import('node:fs')>(), ...files, default: files }
-})
-vi.mock('node:os', () => ({ default: { homedir: () => '/fixture/home' } }))
+import { afterEach, expect, it, vi } from 'vitest'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 // @ts-expect-error runtime module
 import { runSecondOpinion } from '../../../../plugin/bin/lib/second-opinion-core.mjs'
-beforeEach(prepareFiles)
+const roots: string[] = []
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
 function fixture(consented: boolean) {
-  const root = mkdtempSync(join(tempRoot(), 'opinion-')), repo = join(root, 'repo'), config = join(root, 'config')
+  const root = mkdtempSync(join(tmpdir(), 'opinion-')), repo = join(root, 'repo'), config = join(root, 'config')
+  roots.push(root)
   mkdirSync(repo); mkdirSync(config)
   writeFileSync(join(config, 'settings.json'), JSON.stringify({ pluginConfigs: { 'workflow-toolbox@test': { options: { executor_lane_consent: consented } } } }))
   const request = join(root, 'request.md'), out = join(root, 'answer.log')
   writeFileSync(request, 'Question with facts and sources.')
-  return { root, repo, out, env: { CLAUDE_CONFIG_DIR: config }, options: { request, out, repo, effort: 'medium', requestRendered: true } }
+  return { root, repo, out, env: { HOME: root, CLAUDE_CONFIG_DIR: config }, options: { request, out, repo, effort: 'medium', requestRendered: true } }
 }
 function dependencies(overrides: Record<string, unknown> = {}) {
   return { resolveCodexCompanion: vi.fn(() => '/fake/codex-companion.mjs'),
@@ -49,6 +47,7 @@ it('refuses an unknown route', async () => {
   const f = fixture(true), deps = dependencies()
   expect(await runSecondOpinion({ ...f.options, route: 'Astra' }, deps, f.env)).toBe(2)
   expect(lines(f.out)).toEqual(['REFUSED: unknown route "Astra"; use auto, astra, or opus.', 'EXIT=2'])
+  expect(deps.runCodex).not.toHaveBeenCalled(); expect(deps.resolveSdkQuery).not.toHaveBeenCalled()
 })
 it('refuses missing companion without falling back', async () => {
   const f = fixture(true), deps = dependencies({ resolveCodexCompanion: () => null })

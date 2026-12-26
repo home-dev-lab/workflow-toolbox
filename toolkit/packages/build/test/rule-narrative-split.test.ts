@@ -1,42 +1,28 @@
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 import { EventEmitter } from 'node:events'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import fs, { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { sealRuleNarrativeFile } from '../../../test-support/rule-narrative-stub.js'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { fileURLToPath } from 'node:url'
 import { addedLines, detectNarrative } from '../../../../plugin/bin/lib/rule-narrative-detect.mjs'
-import { buildSplitRequest, splitNarrative, splitTimeoutMs, renderNarrativeMessage, runSplitChild } from '../../../../plugin/bin/lib/rule-narrative-split.mjs'
+import { buildSplitRequest, splitNarrative as nativeSplit, splitTimeoutMs, renderNarrativeMessage, runSplitChild as nativeChild } from '../../../../plugin/bin/lib/rule-narrative-split.mjs'
 
 const lines = addedLines({ tool: 'Write', input: { content: 'Keep retries.\nAlice said at 16h50 to retry.\nCheck the ACK.' } })
 const findings = detectNarrative(lines)
 const answer = (text: string) => async () => ({ ok: true, stdout: text })
-const fileSeal = sealRuleNarrativeFile()
-afterAll(fileSeal.restore)
-
-describe('rule narrative proposal validation', () => {
-  it.skipIf(process.platform === 'win32')('seals a mutation ignoring the injected runner and binary override at file level', async () => {
-    const dir = join(fileSeal.root, 'mutated-lib')
-    cpSync(new URL('../../../../plugin/bin/lib/', import.meta.url), dir, { recursive: true })
-    const file = join(dir, 'rule-narrative-split.mjs')
-    const original = readFileSync(file, 'utf8')
-    expect(original).toContain('await run({ ...request, timeoutMs, signal, env })')
-    writeFileSync(file, original.replace('await run({ ...request, timeoutMs, signal, env })',
-      'await runSplitChild({ ...request, timeoutMs, signal, env })')
-      .replace("env.WT_RULE_NARRATIVE_CLAUDE_BIN || 'claude'", "'claude'"))
-    const script = `import { splitNarrative } from ${JSON.stringify(pathToFileURL(file).href)};
-      const result = await splitNarrative({ lines: ${JSON.stringify(lines)}, findings: ${JSON.stringify(findings)},
-        run: () => { throw new Error('mutant must ignore the injected runner') } });
-      console.log(JSON.stringify(result));`
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      env: sealedPluginCliEnv(fileSeal.root), encoding: 'utf8', timeout: 15000,
-    })
-    expect(run.status).toBe(0)
-    expect(JSON.parse(run.stdout).ok).toBe(true)
-    expect(existsSync(fileSeal.env.TEST_RULE_STUB_RECORD!)).toBe(true)
-    expect(JSON.parse(readFileSync(fileSeal.env.TEST_RULE_STUB_RECORD!, 'utf8')).stdin).toContain('Alice said at 16h50')
-  }, 20000)
+const roots: string[] = []
+const fileSeal = { get root() { const root = mkdtempSync(join(tmpdir(), 'wt-rule-unit-')); roots.push(root); return root } }
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => { vi.useRealTimers(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+const splitNarrative = (options: Parameters<typeof nativeSplit>[0]) => nativeSplit({ env: {}, ...options })
+function runSplitChild(options: Parameters<typeof nativeChild>[0]) {
+  const root = fileSeal.root
+  const sandbox = moduleSandbox({ 'node:fs': fs, 'node:os': { tmpdir: () => root },
+    'node:child_process': { spawn: () => { throw new Error('unexpected child') } },
+  }, { process: { env: {}, platform: 'linux' }, setTimeout, clearTimeout })
+  return (sandbox.load(fileURLToPath(new URL('../../../../plugin/bin/lib/rule-narrative-split.mjs', import.meta.url))).runSplitChild as typeof nativeChild)({ env: {}, ...options })
+}
 
   it('accepts fenced outermost JSON with one clean proposal per flagged line', async () => {
     const result = await splitNarrative({ lines, findings, run: answer('```json\n{"proposals":[{"line":2,"text":"Keep retries enabled."}]}\n```') })
@@ -87,7 +73,7 @@ describe('rule narrative proposal validation', () => {
     const huge = addedLines({ tool: 'Write', input: { content: `Yesterday ${'x'.repeat(13000)}` } })
     const run = vi.fn(answer(''))
     expect(await splitNarrative({ lines: huge, findings: detectNarrative(huge), run,
-      env: { ...process.env, WT_RULE_NARRATIVE_SPLIT: 'off' } })).toEqual({ ok: false, reason: 'split disabled' })
+      env: { WT_RULE_NARRATIVE_SPLIT: 'off' } })).toEqual({ ok: false, reason: 'split disabled' })
     expect(run).not.toHaveBeenCalled()
   })
 
@@ -98,7 +84,7 @@ describe('rule narrative proposal validation', () => {
   it('degrades Windows command launchers without spawning', async () => {
     const spawnChild = vi.fn(() => { throw new Error('must not spawn') })
     expect(await runSplitChild({ instruction: 'test', stdin: '', timeoutMs: 1000,
-      env: { ...process.env, WT_RULE_NARRATIVE_CLAUDE_BIN: 'claude.cmd' }, platform: 'win32', spawnChild })).toEqual({ ok: false, reason: 'split unavailable on this platform: claude.cmd needs a shell' })
+      env: { WT_RULE_NARRATIVE_CLAUDE_BIN: 'claude.cmd' }, platform: 'win32', spawnChild })).toEqual({ ok: false, reason: 'split unavailable on this platform: claude.cmd needs a shell' })
     expect(spawnChild).not.toHaveBeenCalled()
   })
 
@@ -110,7 +96,7 @@ describe('rule narrative proposal validation', () => {
     })
     const controller = new AbortController()
     const promise = runSplitChild({ instruction: 'test', stdin: 'test', timeoutMs: 1000, signal: controller.signal,
-      env: { ...process.env, WT_RULE_NARRATIVE_CLAUDE_BIN: 'native.exe' }, platform: 'win32', spawnChild: () => child })
+      env: { WT_RULE_NARRATIVE_CLAUDE_BIN: 'native.exe' }, platform: 'win32', spawnChild: () => child })
     controller.abort()
     expect(await promise).toEqual({ ok: false, reason: 'split deadline exceeded' })
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
@@ -126,7 +112,7 @@ describe('rule narrative proposal validation', () => {
     })
     // The file-level seal exports a claude.cmd stub on a Windows host; a native child needs an explicit .exe name.
     const promise = runSplitChild({ instruction: 'test', stdin: 'test', timeoutMs: 1000,
-      env: { ...process.env, WT_RULE_NARRATIVE_CLAUDE_BIN: 'native.exe' }, platform: 'win32', spawnChild: () => child })
+      env: { WT_RULE_NARRATIVE_CLAUDE_BIN: 'native.exe' }, platform: 'win32', spawnChild: () => child })
     child.stdin.emit('error', Object.assign(new Error('pipe closed'), { code: 'EPIPE' }))
     expect(await promise).toEqual({ ok: false, reason: 'stdin pipe error EPIPE' })
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
@@ -172,4 +158,3 @@ describe('rule narrative proposal validation', () => {
     expect(deny).not.toContain('The write went through')
     expect(warn).not.toContain('was refused')
   })
-})

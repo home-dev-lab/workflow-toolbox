@@ -1,14 +1,17 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import fs, { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { lifecycleSdkFixture } from './helpers/lifecycle-sdk-fixture.js'
+import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { composeRules, composeStandingPrompt, loadRules, RULE_RECIPIENTS, RULE_TRIGGERS, validateRulesManifest } from '../../../../plugin/bin/lib/rules-manifest.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { createLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
+import { createLifecycleServer as nativeLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { independentBrief } from '../../../../plugin/bin/lib/lifecycle-brief.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -17,6 +20,58 @@ import { PHASES, phaseTransitionTriggers } from '../../../../plugin/bin/lib/life
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_ROOT = join(ROOT, 'plugin')
 const roots: string[] = []
+function spawnSync(program: string, args: string[], options: { cwd: string }) {
+  expect([program, args]).toEqual(['git', ['init', '-q']])
+  expect(fs.statSync(options.cwd).isDirectory()).toBe(true)
+  return { status: 0 }
+}
+
+function lifecycleGit(program: string, args: string[], options: { cwd: string }) {
+  expect(program).toBe('git')
+  // The server may spell the worktree as given or canonical (a symlinked temp dir); both name a fixture root.
+  const spellings = roots.flatMap((root) => [root, realpathSync(root)])
+  expect(spellings).toContain(options.cwd)
+  if (JSON.stringify(args) === '["rev-parse","HEAD"]') return '0123456789abcdef0123456789abcdef01234567\n'
+  if (JSON.stringify(args) === '["check-ignore","--no-index",".claude/reports/archive"]') return ''
+  if (args.includes('ls-files')) return ''
+  if (args.includes('show')) throw Object.assign(new Error('fixture has no committed instructions'), { status: 128 })
+  throw new Error(`unexpected git: ${JSON.stringify(args)}`)
+}
+
+function lifecycleChild(program: string, args: string[], options: { env: NodeJS.ProcessEnv; stdio: [string, number, number] }) {
+  expect(program).toBe('/fixture/node')
+  const child = new EventEmitter()
+  queueMicrotask(() => {
+    const process = { argv: [program, ...args], env: options.env, pid: 42,
+      stdout: { write: (text: string) => fs.writeSync(options.stdio[1], text) } }
+    const hostModule = new URL('../../../../plugin/bin/lib/host/lane-host-dir.mjs', import.meta.url).href
+    const laneHostDir = () => dirname(String(options.env.WT_LANE_SUPERVISION_DIR))
+    try { moduleSandbox({ 'node:fs': fs, [hostModule]: { laneHostDir } }, { process }).load(args[0]!); child.emit('close', 0, null) }
+    catch (error) { child.emit('error', error) }
+  })
+  return child
+}
+
+function createLifecycleServer(options: Parameters<typeof nativeLifecycleServer>[0]): ReturnType<typeof nativeLifecycleServer> {
+  const home = mkdtempSync(join(tmpdir(), 'wt-rules-home-')); roots.push(home)
+  let instant = 1_800_000_000_000
+  class Clock extends Date {
+    constructor(value: number | string = instant) { super(value) }
+    static override now() { return instant++ }
+  }
+  const process = { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host'), WT_LANE_SANDBOX: 'off' },
+    pid: 42, execPath: '/fixture/node', platform: globalThis.process.platform, getuid: () => fs.statSync(home).uid, cwd: () => home,
+    stdout: { write: () => {} }, stderr: { on: () => {}, write: () => {} } }
+  // The real fs rooted in the private home; only the user-namespace map (a host fact) is a seam value.
+  const sandbox = moduleSandbox({ 'node:fs': { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, options: BufferEncoding) =>
+    file === '/proc/self/uid_map' ? '0 0 4294967295\n' : fs.readFileSync(file, options) }, 'node:child_process': { execFileSync: lifecycleGit, spawn: lifecycleChild },
+    'node:os': { homedir: () => home, tmpdir, userInfo: () => ({ homedir: home }) } },
+  { process, Date: Clock, console, setTimeout: (fn: () => void, ms: number) => { instant += ms; queueMicrotask(fn); return 1 }, clearTimeout: () => {} })
+  const create = sandbox.load(join(PLUGIN_ROOT, 'bin/lib/sdk-pilot-lifecycle-server.mjs')).createLifecycleServer as typeof nativeLifecycleServer
+  const require = createRequire(import.meta.url)
+  return create({ executorEnv: {}, testFramework: 'vitest', now: () => instant++, sdk: lifecycleSdkFixture,
+    sdkRequire: Object.assign(() => lifecycleSdkFixture, { resolve: require.resolve }), ...options })
+}
 const DISCOVERY_RECORD = 'test discovery\n\n## External-source ledger\n- Claim: fixture claim\n  Source: fixture source\n  Fetched content: fixture evidence\n  Verdict: confirmed\n\nGrounding route: proceed\n'
 // Paragraph multisets per role, re-pinned after sections moved into at-act companions. A pin taken
 // from the moved tree cannot prove that move lost nothing; that was checked separately against the
@@ -55,7 +110,7 @@ describe('SDK role rules manifest', () => {
     const rules = loadRules({ shippedRoot: PLUGIN_ROOT })
     const schema = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'rules-manifest.schema.json'), 'utf8'))
     // Split Implement and verify / E2E sections each retain both delivery entries.
-    expect(rules).toHaveLength(26)
+    expect(rules).toHaveLength(27)
     expect(schema.properties.entries.items.properties.recipients.items.enum).toEqual(RULE_RECIPIENTS)
     expect(schema.properties.entries.items.properties.triggers.items.enum).toEqual(RULE_TRIGGERS)
     const punctuated = rules.find((entry: { heading: string }) => entry.heading.includes('ground'))!
@@ -88,8 +143,8 @@ describe('SDK role rules manifest', () => {
     mkdirSync(join(root, '.claude'))
     writeFileSync(join(root, '.claude', 'wt-rules-manifest.json'), JSON.stringify({ version: 1, entries: [{ source: 'rule.md', heading: '## Project rule', recipients: ['pilot'], triggers: ['standing'] }] }))
     const rules = loadRules({ projectRoot: root, shippedRoot: PLUGIN_ROOT })
-    // Project additions never displace any of the 25 shipped entries.
-    expect(rules.filter((entry: { level: string }) => entry.level === 'shipped')).toHaveLength(26)
+    // Project additions never displace any shipped entries.
+    expect(rules.filter((entry: { level: string }) => entry.level === 'shipped')).toHaveLength(27)
     expect(rules.at(-1)).toMatchObject({ level: 'project', section: '## Project rule\r\nproject bytes\r\n' })
   })
 
@@ -245,11 +300,11 @@ describe('SDK role rules manifest', () => {
     const rules = loadRules({ shippedRoot: PLUGIN_ROOT })
     for (const [role, fixture] of Object.entries(PRE_SPLIT_ROLE_FIXTURE)) {
       const paragraphs = rules
-        // The decision rule is an additive directive, locked at both new phase triggers above.
-        .filter((entry: { recipients: string[], source: string }) => entry.recipients.includes(role) && entry.source !== 'rules/wt-proactive-decision-making.md')
+        // Additive rules have their own routing and directive locks.
+        .filter((entry: { recipients: string[], source: string }) => entry.recipients.includes(role) && !['rules/wt-proactive-decision-making.md', 'rules/wt-existing-tools-first.md'].includes(entry.source))
         .flatMap((entry: { section: string }) => entry.section.trim().split(/\n\s*\n/))
       // New static twin reminder augments the pre-split paragraph multiset in the TDD recipient.
-      const historical = paragraphs.filter((paragraph: string) => !paragraph.startsWith('For ANYTHING distributed'))
+      const historical = paragraphs.filter((paragraph: string) => !paragraph.startsWith('For ANYTHING distributed') && !paragraph.startsWith('Include an `## Existing tools`'))
       expect(historical, `${role} paragraph count`).toHaveLength(fixture.count)
       expect(digest(historical.map(digest).sort().join('\n')), `${role} paragraph multiset`).toBe(fixture.union)
     }
@@ -303,3 +358,16 @@ function lifecycleWithRules(rules: unknown[], route = 'FULL', options: Record<st
   const text = async (result: Promise<{ content: Array<{ text: string }> }>) => (await result).content[0]!.text
   return { root, transition: (args: Record<string, unknown>) => text(tools.transition.handler(args)), artifact: (args: Record<string, unknown>) => text(tools.write_artifact.handler(args)), run: (args: Record<string, unknown>) => text(tools.run.handler(args)) }
 }
+
+describe('a rule named by a delivered rule', () => {
+  it('is delivered to the same recipient at the same trigger', () => {
+    const rules = loadRules({ shippedRoot: PLUGIN_ROOT })
+    const references = rules.flatMap((entry: { section: string, recipients: string[], triggers: string[] }) =>
+      (entry.section.match(/wt-[a-z-]+\.md/g) ?? []).flatMap((name) =>
+        entry.recipients.flatMap((recipient) => entry.triggers.map((trigger) => ({ name, recipient, trigger })))))
+    expect(references).not.toHaveLength(0)
+    for (const { name, recipient, trigger } of references) {
+      expect(composeRules(rules, { recipient, trigger }), `${name} for ${recipient} at ${trigger}`).toContain(`shipped:rules/${name} ::`)
+    }
+  })
+})

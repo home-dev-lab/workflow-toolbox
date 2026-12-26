@@ -1,6 +1,9 @@
+// Unit: real filesystem operations are confined to a case-owned temporary root.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fs, routing, pendingEvents as events, gateFixture } from './helpers/launcher-unit-fixtures.mjs'
+import * as realFs from 'node:fs'
+import path from 'node:path'
 
 test('completion retry retains one key after durable reservation and emits no successful diagnostics', (t) => {
   const f = gateFixture(t), reasons = [], renames = []
@@ -22,4 +25,16 @@ test('completion failure reports once even when the reporter throws', (t) => {
   assert.equal(result.status, 'failed')
   assert.equal(reasons.length, 1)
   assert.match(result.reason, /synthetic permanent failure/)
+})
+
+test('completion fixture uses the explicit native filesystem and production default rename', (t) => {
+  const f = gateFixture(t)
+  assert.throws(() => fs.writeFileSync(path.join(f.root, 'missing', 'event'), 'bytes'), { code: 'ENOENT' })
+  const result = routing.publishLauncherCompletion({ emitter: 'synthetic', cwd: f.root, exit: 0, nonce: 'native' }, f.env,
+    { stateRoot: f.stateRoot })
+  assert.equal(result.status, 'published')
+  const directory = path.join(f.root, 'wt-launcher-events', 'synthetic', 'pending')
+  const names = realFs.readdirSync(directory)
+  assert.equal(names.length, 1)
+  assert.equal(JSON.parse(realFs.readFileSync(path.join(directory, names[0]), 'utf8')).launcherAgentId, 'synthetic')
 })

@@ -15,19 +15,26 @@
 // keyed too broadly (on the config dir, say — the quota IS per account, so it is a tempting
 // key) would refuse a second PROJECT, leaving that project silently unwatched. That failure
 // looks exactly like success from inside the first project, which is why it is locked here.
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { quotaCli } from './helpers/private-quota-cli.js'
+// @ts-expect-error shared runtime fixture has no declaration
+import { fixedDate } from '../../../test-support/in-process-plugin.mjs'
 
-const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const WATCH = join(REPO_ROOT, 'plugin/bin/wt-quota-watch.mjs')
 
 const roots: string[] = []
+const process = { execPath: '/fixture/node' }
+const Date = fixedDate(1_800_000_000_000)
+// The one legacy fixture call requests an already-ended pid, not a real process.
+function spawnSync(binary: string, args: string[]) {
+  expect(binary).toBe(process.execPath)
+  expect(args).toEqual(['-e', 'process.exit(0)'])
+  return { pid: 99 }
+}
 function tmpDir(prefix: string): string {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  const d = mkdtempSync(join(realpathSync(tmpdir()), prefix));
   roots.push(d)
   return d
 }
@@ -44,9 +51,11 @@ afterEach(() => {
  *  arming was merged into the first reading, four of them failed. The fixture was wrong from the
  *  start; nothing could tell, because the assertion did not depend on the part that was broken. */
 function fakeProbe(): string {
-  const p = join(tmpDir('wt-qw-probe-'), 'fake-probe.mjs')
+  const probeDir = tmpDir('wt-qw-probe-')
+  const p = join(probeDir, 'fake-probe.mjs')
   const payload = {
-    configDir: '/fake',
+    // Another config dir than the watcher's, with no readable identity, inside this test's private tree.
+    configDir: join(probeDir, 'foreign-config'),
     quota_model: 'subscription',
     five_hour: { pct: 12, resets_at: new Date(Date.now() + 3_600_000).toISOString(), reset_local: '11:20', reset_in: '1h00' },
     seven_day: { pct: 30, resets_at: new Date(Date.now() + 86_400_000).toISOString(), reset_local: 'Fri 07/08', reset_in: '1j00h', severity: 'normal' },
@@ -59,15 +68,15 @@ function fakeProbe(): string {
 
 /** Run the watcher to completion in `cwd`, bounded to one cycle so it exits on its own. */
 function arm(configDir: string, cwd: string, probe: string, env: Record<string, string> = {}) {
-  return spawnSync(process.execPath, [WATCH, '--probe', probe, '--poll', '5', '--timeout', '3'], {
-    encoding: 'utf8',
-    timeout: 20_000,
-    cwd,
+  return quotaCli('wt-quota-watch.mjs', {
+    home: configDir, cwd, args: ['--probe', probe, '--poll', '5', '--timeout', '3'],
+    alive: (pid) => pid === 98,
+    probe: () => JSON.parse(quotaCli(probe, { home: configDir }).stdout),
     env: {
-      ...process.env,
       WT_SESSION_CONFIG_DIR_SET: '1',
       CLAUDE_CONFIG_DIR: configDir,
       WT_QUOTA_WATCH_TEST_MAX_CYCLES: '1',
+      WT_QUOTA_WATCH_TEST_SLEEP_LOG: join(configDir, 'sleeps'),
       ...env,
     },
   })
@@ -79,7 +88,7 @@ function arm(configDir: string, cwd: string, probe: string, env: Record<string, 
 function seedLiveEntry(configDir: string, cwd: string) {
   writeFileSync(
     join(configDir, '.quota-watch-instances.json'),
-    JSON.stringify([{ pid: process.pid, cwd, startedAt: new Date().toISOString() }], null, 2),
+    JSON.stringify([{ pid: 98, cwd, startedAt: new Date().toISOString() }], null, 2),
   )
 }
 
@@ -107,6 +116,9 @@ describe('quota watch single-instance guard', () => {
     expect(r.stdout).toContain('QUOTA WATCH ARMED')
   })
 
+})
+
+describe('quota watch single-instance guard: stale entries', () => {
   it('arms when the recorded pid is DEAD — a stale entry must not lock a project out', () => {
     const configDir = tmpDir('wt-qw-cfg-')
     const project = tmpDir('wt-qw-proj-')
@@ -126,6 +138,9 @@ describe('quota watch single-instance guard', () => {
     expect(after.some((e: { pid: number }) => e.pid === deadPid)).toBe(false)
   })
 
+})
+
+describe('quota watch single-instance guard: arming line', () => {
   it('emits arming and the first reading as ONE line, not two notifications', () => {
     // Every stdout line becomes a separate notification for whoever is watching. Two lines a
     // second apart, saying "armed" then "here is the state", read as a DUPLICATE — measured on a
@@ -136,12 +151,13 @@ describe('quota watch single-instance guard', () => {
     // arming line alone — correctly, and indistinguishably from a broken merge.
     const configDir = tmpDir('wt-qw-cfg-')
     const project = tmpDir('wt-qw-proj-')
-    const p = join(tmpDir('wt-qw-probe-'), 'loaded-probe.mjs')
+    const probeDir = tmpDir('wt-qw-probe-')
+    const p = join(probeDir, 'loaded-probe.mjs')
     writeFileSync(
       p,
       `console.log(${JSON.stringify(
         JSON.stringify({
-          configDir: '/fake',
+          configDir: join(probeDir, 'foreign-config'),
           quota_model: 'subscription',
           five_hour: { pct: 3, resets_at: new Date(Date.now() + 3_600_000).toISOString(), reset_local: '17:10', reset_in: '4h00' },
           seven_day: { pct: 96, resets_at: new Date(Date.now() + 86_400_000).toISOString(), reset_local: 'Fri 07/08', reset_in: '1j00h', severity: 'warning' },
@@ -160,6 +176,9 @@ describe('quota watch single-instance guard', () => {
     expect(armedLines[0]).toContain('7d 96%') // …and it genuinely carries the reading
   })
 
+})
+
+describe('quota watch single-instance guard: overrides and corruption', () => {
   it('arms anyway when the duplicate is explicitly allowed', () => {
     const configDir = tmpDir('wt-qw-cfg-')
     const project = tmpDir('wt-qw-proj-')

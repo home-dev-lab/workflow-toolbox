@@ -1,11 +1,10 @@
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { privateAdoptCli, privateAdoptEnv } from './helpers/private-adopt-cli.js'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SCRIPT = join(ROOT, 'plugin/skills/adopt/scripts/install.mjs')
@@ -64,18 +63,26 @@ const paragraphs = (file: string, generated: RegExp) => readFileSync(file, 'utf8
   .slice(1)
   .filter((paragraph) => !generated.test(paragraph))
 
+// The act-bound half of wt-verify-by-ground-truth, beside the gate file that keeps the rule's name.
+const VERIFY_FAMILY = ['wt-seam-review', 'wt-loaded-subject', 'wt-delegate-report', 'wt-claims-match-code', 'wt-hosted-platform', 'wt-shipping-verdict'] as const
 type Trigger = { kind?: string, regex?: string, tool?: string, flags?: string, 'input-regex'?: string, unconditional?: boolean, 'before-first-act'?: boolean }
-function rideAlongReason(name: string, trigger: Trigger): string | undefined {
-  if (name !== 'wt-verify-by-ground-truth') return undefined
-  if (trigger.kind === 'bash') return 'Verification guidance governs reading the result.'
-  if (trigger.kind === 'tool' && trigger.tool === '^Agent$') return 'Spawn-result guidance remains available without blocking delegation.'
-  return undefined
+const RIDE_ALONG: Record<string, (trigger: Trigger) => string | undefined> = {
+  'wt-verify-by-ground-truth': () => 'Verification guidance governs reading the result.',
+  'wt-loaded-subject': () => 'Verification guidance governs reading the result.',
+  'wt-hosted-platform': () => 'Verification guidance governs reading the result.',
+  'wt-delegate-report': () => 'Spawn-result guidance remains available without blocking delegation.',
+  'wt-sdlc': (trigger) => trigger.tool === '^(?:Write|Edit|MultiEdit|NotebookEdit)$' ? 'An edit is undone by an edit.' : undefined,
+  'wt-claims-match-code': () => 'An edit is easy to correct, so its guidance does not cost a second call.',
+  // A push of a working branch is routine; the publish and release trigger beside it refuses.
+  'wt-shipping-verdict': (trigger) => trigger['before-first-act'] ? undefined : 'A push is read beside its result.',
 }
+const rideAlongReason = (name: string, trigger: Trigger): string | undefined => RIDE_ALONG[name]?.(trigger)
 const COMMAND_HEAD = String.raw`^(?:(?:(?:[^'";&|()\n]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*(?:;|&&|\|\||\||&(?!&)|\()\s*)|(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;&|()]+))\s+|(?:timeout(?:(?:\s+(?:-s|--signal|-k|--kill-after)\s+\S+|\s+--(?:signal|kill-after)=\S+|\s+--(?:foreground|preserve-status|verbose))*)\s+\S+|nice(?:\s+(?:-[^\s]+|\d+))*|time|nohup|setsid|sudo(?:\s+(?:-[ugChpRT]\s+\S+|--(?:user|group|close-from|host|prompt|role|type)(?:=\S+|\s+\S+)|-[^\s]+))*|npx|pnpm\s+exec|env(?:\s+(?:-[uC]\s+\S+|--(?:unset|chdir)(?:=\S+|\s+\S+)|-[^\s]+|[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;&|()]+)))*)\s+|(?:ba)?sh\s+-c\s+['"]\s*|(?:if|then|do|else|elif|while|until)\s+|\{\s*|!\s*)*`
-const triggersFor = (name: typeof ACT_RULES[number]) => JSON.parse(
+type ActRule = typeof ACT_RULES[number] | typeof VERIFY_FAMILY[number]
+const triggersFor = (name: ActRule) => JSON.parse(
   readFileSync(join(ROOT, 'plugin/rules', `${name}-at-act.spec.json`), 'utf8'),
 )['on-demand'].triggers as Trigger[]
-const matchesBash = (name: typeof ACT_RULES[number], command: string) => triggersFor(name)
+const matchesBash = (name: ActRule, command: string) => triggersFor(name)
   .some((trigger) => trigger.kind === 'bash' && new RegExp(trigger.regex ?? '', trigger.flags).test(command))
 
 const MOVED_BLOCKS = [
@@ -148,7 +155,7 @@ restart the plan from scratch. For each blocking finding, state what changed.`],
 
 Classify mechanically, not by feel: the lightweight range requires at most three files, at most
 one hundred lines, no untested caller, and no risk category. Otherwise use the higher range.`],
-  ['wt-verify-by-ground-truth', 'wt-verify-by-ground-truth', `## Summary asserting a guarantee is verified against its body, SAME pass
+  ['wt-verify-by-ground-truth', 'wt-claims-match-code', `## Summary asserting a guarantee is verified against its body, SAME pass
 
 Docstring, header, comment claim a PROPERTY — "this path is literal", "cursor derive from
 acknowledgements", "return everything after X"? Read the body under it before moving on. Not
@@ -161,17 +168,17 @@ next reader trust when checking quickly. So it mislead exactly when it matter.
 
 This is a GESTURE. No suspicion needed. No knowledge of code history needed. Tell that it is
 needed: the sentence is reassuring.`],
-  ['wt-verify-by-ground-truth', 'wt-verify-by-ground-truth', `**Claim about what a PLATFORM does — CI trigger fired, webhook did not, rate limit hit, permission
+  ['wt-verify-by-ground-truth', 'wt-hosted-platform', `**Claim about what a PLATFORM does — CI trigger fired, webhook did not, rate limit hit, permission
 refused? Deciding source is THAT PLATFORM's reference.** Your repository, your logs, your event
 metadata say what YOU did. They never say what the platform does with it. So the sentence tying the
 two together is INVENTED — and invented confidently, because every fact under it is true and
 correctly read.`],
-  ['wt-verify-by-ground-truth', 'wt-verify-by-ground-truth', `⚠ **Tell is grammatical, needs no suspicion**: a sentence of the form *"it must have fired because
+  ['wt-verify-by-ground-truth', 'wt-hosted-platform', `⚠ **Tell is grammatical, needs no suspicion**: a sentence of the form *"it must have fired because
 <something I changed>"* about a system whose rules you have not read this turn.`],
-  ['wt-verify-by-ground-truth', 'wt-verify-by-ground-truth', `⚠ **Corollary, and it is what makes this expensive**: a correction built the same way inherits the
+  ['wt-verify-by-ground-truth', 'wt-hosted-platform', `⚠ **Corollary, and it is what makes this expensive**: a correction built the same way inherits the
 same defect. It READS as progress, because each version fits more evidence than the last. Two wrong
 explanations in a row is the signature — stop building the third from the same material.`],
-  ['wt-verify-by-ground-truth', 'wt-verify-by-ground-truth', `**High impact or high risk — guard, safety mechanism, money, security, data loss, availability,
+  ['wt-verify-by-ground-truth', 'wt-shipping-verdict', `**High impact or high risk — guard, safety mechanism, money, security, data loss, availability,
 published surface — answer all three:**
 1. Was the failure it prevent actually exercised? Not happy-path test written from same
    understanding as the code.
@@ -181,7 +188,7 @@ Shipping with a "no" is legitimate. Letting reader assume the questions were ask
 Say which of the three you can answer and which you cannot, SAME prominence as result.
 Check deferred to later step is NOT done until that step own record name it. Read executing
 system trace. Never a summary silence.`],
-  ['wt-verify-by-ground-truth', 'wt-verify-by-ground-truth', `**Guard with wrong model of system it protect does not degrade. It INVERTS.** It grant confidence
+  ['wt-verify-by-ground-truth', 'wt-shipping-verdict', `**Guard with wrong model of system it protect does not degrade. It INVERTS.** It grant confidence
 exactly when guarded thing is about to break. That is why question 3 check the mechanism, not the
 hazard.`],
   ['wt-delegation-ladder', 'wt-delegation-routing', `Compose pilot/orchestrator spawn (environment brief + model elevation) via
@@ -228,14 +235,11 @@ const SERVED_BEFORE_TOOL = [
   ['wt-proportionate-verification', 'Workflow', {}],
   ['wt-proportionate-verification', 'Skill', { skill: 'second-opinion' }],
   ['wt-proportionate-verification', 'Skill', { skill: 'independent-analysis' }],
-  ['wt-sdlc', 'Edit', { file_path: 'src/example.ts' }],
-  ['wt-sdlc', 'Write', { file_path: 'src/example.ts' }],
   ['wt-sdlc', 'Agent', {}],
   ['wt-sdlc', 'Task', {}],
   ['wt-sdlc', 'Workflow', {}],
   ['wt-sdlc', 'Skill', { skill: 'second-opinion' }],
   ['wt-sdlc', 'Skill', { skill: 'independent-analysis' }],
-  ['wt-verify-by-ground-truth', 'Edit', { file_path: 'src/example.ts' }],
 ] as const
 
 function triggerServesToolBeforeAct(trigger: Trigger, tool: string, input: unknown): boolean {
@@ -404,7 +408,7 @@ function checkInventoriedOrders() {
 const AT_ACT_BODY_RULES = [
   'wt-delegation-addressing', 'wt-delegation-routing', 'wt-distributed-twins',
   'wt-memory-hygiene', 'wt-memory-maintenance', 'wt-reporting-monitor',
-  'wt-workflows-as-reasoning', ...ACT_RULES,
+  'wt-workflows-as-reasoning', ...ACT_RULES, ...VERIFY_FAMILY,
 ]
 
 function checkAtActBody(name: string) {
@@ -483,7 +487,7 @@ function checkHeredocLimit() {
 }
 
 function checkCommandHeadPattern() {
-  for (const name of ACT_RULES) {
+  for (const name of [...ACT_RULES, ...VERIFY_FAMILY]) {
     for (const trigger of triggersFor(name).filter((candidate) => candidate.kind === 'bash')) {
       expect(trigger.flags, `${name} uses multiline command heads`).toContain('m')
       expect(trigger.regex, `${name} uses COMMAND_HEAD`).toMatch(new RegExp(`^${COMMAND_HEAD.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
@@ -491,7 +495,7 @@ function checkCommandHeadPattern() {
   }
 }
 
-const POSITIVE_COMMANDS: Array<[typeof ACT_RULES[number], string]> = [
+const POSITIVE_COMMANDS: Array<[ActRule, string]> = [
   ['wt-concurrent-sessions-worktree', 'git -C .claude/worktrees/p1 reset --hard tip'],
   ['wt-concurrent-sessions-worktree', 'cd x && git -C y merge branch'],
   ['wt-concurrent-sessions-worktree', 'git --git-dir=.git merge branch'],
@@ -544,9 +548,11 @@ const POSITIVE_COMMANDS: Array<[typeof ACT_RULES[number], string]> = [
   ['wt-verify-by-ground-truth', 'ruff check .'],
   ['wt-verify-by-ground-truth', 'eslint .'],
   ['wt-verify-by-ground-truth', 'cargo clippy'],
-  ['wt-verify-by-ground-truth', 'ps aux'],
-  ['wt-verify-by-ground-truth', 'curl -s http://127.0.0.1:5174/'],
-  ['wt-verify-by-ground-truth', 'node ../plugin/bin/wt-observe.mjs start'],
+  ['wt-loaded-subject', 'ps aux'],
+  ['wt-loaded-subject', 'curl -s http://127.0.0.1:5174/'],
+  ['wt-loaded-subject', 'node ../plugin/bin/wt-observe.mjs start'],
+  ['wt-seam-review', 'cd x && git -C y merge branch'],
+  ['wt-seam-review', 'gh pr merge 123'],
   ['wt-task-tracking', 'gh issue close 123'],
   ['wt-task-tracking', 'gh project item-list 1'],
   ['wt-task-tracking', 'jira issue view PROJ-1'],
@@ -595,8 +601,9 @@ function checkCommandHeadsAndCorpus() {
 
 function checkAdoptsBothHalves() {
   target = mkdtempSync(join(tmpdir(), 'wt-rule-splits-'))
-  const env = sealedPluginCliEnv(join(target, 'env'), { CLAUDE_PLUGIN_ROOT: join(ROOT, 'plugin') })
-  const install = spawnSync(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--dir', target], {
+  const env = privateAdoptEnv(join(target, 'env'), { CLAUDE_PLUGIN_ROOT: join(ROOT, 'plugin') })
+  mkdirSync(join(target, 'env')) // the in-process installer runs from here
+  const install = privateAdoptCli(process.execPath, [SCRIPT, '--set', 'rules', '--install', '--dir', target], {
     encoding: 'utf8',
     env,
   })
@@ -612,7 +619,7 @@ function checkAdoptsBothHalves() {
     expect(spec['on-demand']?.triggers?.length, `${name} trigger spec`).toBeGreaterThan(0)
   }
 
-  const check = spawnSync(process.execPath, [SCRIPT, '--set', 'rules', '--check', '--dir', target], {
+  const check = privateAdoptCli(process.execPath, [SCRIPT, '--set', 'rules', '--check', '--dir', target], {
     encoding: 'utf8',
     env,
   })
@@ -633,12 +640,12 @@ describe('shipped at-act moves', () => {
 
   it.each(SDLC_POINTERS)('keeps a core pointer that names when %s is served', checkCorePointer)
 
-  it.each(PLATFORM_AND_SHIPPING_ACTS)('serves the hosted-platform and three-answers half on %s', (command) => {
-    expect(matchesBash('wt-verify-by-ground-truth', command)).toBe(true)
+  it.each(PLATFORM_AND_SHIPPING_ACTS)('serves the hosted-platform or the three-answers file on %s', (command) => {
+    expect(matchesBash('wt-hosted-platform', command) || matchesBash('wt-shipping-verdict', command)).toBe(true)
   })
 
-  it.each(PLATFORM_AND_SHIPPING_NON_ACTS)('does not serve the hosted-platform and three-answers half on %s', (command) => {
-    expect(matchesBash('wt-verify-by-ground-truth', command)).toBe(false)
+  it.each(PLATFORM_AND_SHIPPING_NON_ACTS)('serves neither the hosted-platform nor the three-answers file on %s', (command) => {
+    expect(matchesBash('wt-hosted-platform', command) || matchesBash('wt-shipping-verdict', command)).toBe(false)
   })
 })
 

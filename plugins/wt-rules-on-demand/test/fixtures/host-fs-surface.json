@@ -2,5 +2,13 @@
   "provenance": "Claude Code 2.1.292, recorded 2026-10-07 from two instruments: the host-generated .claude-plugin/types/claude-code/index.d.ts declares $.fs with exactly these members, and a real-host probe module calling $.fs.remove, $.fs.delete, $.fs.unlink and $.fs.rm got 'TypeError: $.fs.<name> is not a function' for each while the target file stayed on disk. Re-record on a host upgrade that changes the $.fs block.",
   "hostVersion": "2.1.292",
   "fs": ["read", "write", "list", "exists", "stat", "ancestors"],
-  "absentDeletionVerbs": ["remove", "delete", "unlink", "rm"]
+  "absentDeletionVerbs": ["remove", "delete", "unlink", "rm"],
+  "listProvenance": "Claude Code 2.1.358, recorded 2026-12-24 on Linux: the answer of $.fs.list for a directory holding a 5-byte file, a directory, a link to each and a link to nothing. The file's mtimeMs was its real modification time; it is written here as null.",
+  "list": [
+    { "name": "dangling.md", "kind": "other", "size": 0, "mtimeMs": 0, "isLink": true },
+    { "name": "file.md", "kind": "file", "size": 5, "mtimeMs": null, "isLink": false },
+    { "name": "link.md", "kind": "other", "size": 0, "mtimeMs": 0, "isLink": true },
+    { "name": "linkdir", "kind": "other", "size": 0, "mtimeMs": 0, "isLink": true },
+    { "name": "sub", "kind": "dir", "size": 0, "mtimeMs": 0, "isLink": false }
+  ]
 }

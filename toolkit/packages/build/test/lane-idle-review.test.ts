@@ -1,10 +1,16 @@
 import { appendFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 
 const lib = new URL('../../../../plugin/bin/lib/', import.meta.url).href
-const { readLinuxIdleProcProcesses: readLinuxProcProcesses } = await import(new URL('host/linux.mjs', lib).href)
+const process = { pid: 4242, platform: globalThis.process.platform }
+const linux = moduleSandbox({ 'node:fs': fs }, { process, console })
+// @ts-expect-error standalone JavaScript module has no declarations
+const { readLinuxIdleProcProcesses: readLinuxProcProcesses } = linux.load(fileURLToPath(new URL('host/linux.mjs', lib))) as typeof import('../../../../plugin/bin/lib/host/linux.mjs')
 const { createIdleWatch } = await import(new URL('host/lane-idle-worker.mjs', lib).href)
 const { createLaneDeadline } = await import(new URL('host/lane-deadline-worker.mjs', lib).href)
 const { latestWorktreeWrite } = await import(new URL('lane-supervisor-core.mjs', lib).href)
@@ -14,6 +20,16 @@ const scanner = await import(new URL('host/lane-worktree-scan.mjs', lib).href)
 // Fall back only for the pre-fix red run, so the exact old scanner is exercised.
 const idleScan = scanner.scanIdleWorktree ?? scanner.scanWorktree
 afterEach(() => vi.useRealTimers())
+
+// The fake clock's current instant; every harness starts it at 0 and only the fake timers advance it.
+function fakeNowMs() { return vi.getMockedSystemTime()!.getTime() }
+
+// A path production hands back must lie inside the case's private root; rebuild it from that root.
+function inside(root: string, file: string) {
+  const rest = relative(root, file)
+  expect(rest.startsWith('..'), `${file} escapes ${root}`).toBe(false)
+  return join(root, rest)
+}
 
 function procSnapshot(childUser = '0', childSystem = '0', parent = '4', { readLink = () => String(process.pid), state = 'S' } = {}) {
   return readLinuxProcProcesses({
@@ -47,7 +63,7 @@ function harness(idleTimeout = 8, snapshot = procSnapshot('0', '0', '1')) {
   // Silent filesystem controls have no lane descendant; presence cases supply their family.
   const readSnapshot = vi.fn(() => snapshot)
   const opts = { dir: worktree, log, idleWindow: 4, idleTimeout, timeout: 2, decisionGrace: 5, maxExtensions: 3 }
-  const options = { opts, childPid: 4, launchedAtMs: 0, monotonicNow: () => performance.now(), readSnapshot, latestWrite, stop, writeState, appendLine: (line: string) => { appendFileSync(log, `${line}\n`); return true } }
+  const options = { opts, childPid: 4, launchedAtMs: 0, monotonicNow: fakeNowMs, readSnapshot, latestWrite, stop, writeState, appendLine: (line: string) => { appendFileSync(log, `${line}\n`); return true } }
   const watch = createIdleWatch(options)
   const cleanup = () => { watch.clear(); vi.useRealTimers(); rmSync(root, { recursive: true, force: true }) }
   return { root, worktree, log, stop, writeState, readSnapshot, latestWrite, watch, options, cleanup }
@@ -124,7 +140,7 @@ describe('idle review counterexamples', () => {
   it('counts CPU of reaped children between samples as progress', () => {
     const h = harness()
     try {
-      h.readSnapshot.mockImplementation(() => procSnapshot(String(performance.now()), String(performance.now() / 2)))
+      h.readSnapshot.mockImplementation(() => procSnapshot(String(fakeNowMs()), String(fakeNowMs() / 2)))
       vi.advanceTimersByTime(20_000)
       expect(readFileSync(h.log, 'utf8'), 'reaped-child CPU must prevent idle warnings').not.toContain('LANE_IDLE_WARN')
       expect(h.stop).not.toHaveBeenCalled()
@@ -154,7 +170,7 @@ describe('round-three activity union', () => {
   it('counts auto-reaped family fault counters between polls', () => {
     const h = harness()
     try {
-      h.readSnapshot.mockImplementation(() => ({ processes: [{ pid: 4, ppid: 1, cpuTicks: 0, startIdentity: 100, activityTicks: performance.now() }] }))
+      h.readSnapshot.mockImplementation(() => ({ processes: [{ pid: 4, ppid: 1, cpuTicks: 0, startIdentity: 100, activityTicks: fakeNowMs() }] }))
       vi.advanceTimersByTime(20_000)
       expect(h.stop).not.toHaveBeenCalled()
       expect(readFileSync(h.log, 'utf8')).not.toContain('LANE_IDLE_WARN')
@@ -214,7 +230,8 @@ describe('installed idle scanner wiring', () => {
     const h = harness()
     h.watch.clear()
     const state = join(h.root, 'sample.json')
-    const usage = `${h.log}.usage.json.launch.json`
+    const usage = join(h.root, 'run.log.usage.json.launch.json')
+    expect(usage).toBe(`${h.log}.usage.json.launch.json`)
     writeFileSync(state, '{}')
     writeFileSync(join(h.root, 'current.json'), '{}')
     writeFileSync(usage, '{}')
@@ -265,8 +282,8 @@ describe('idle review counterexamples', () => {
       else writeFileSync(denied, 'content')
       const fail = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }) }
       h.latestWrite.mockImplementation(() => latestWorktreeWrite(h.worktree, {
-        readDirectory: (dir: string, options: { withFileTypes: true }) => dir === denied ? fail() : readdirSync(dir, options),
-        readStat: (file: string) => file === denied && kind === 'file' ? fail() : lstatSync(file),
+        readDirectory: (dir: string, options: { withFileTypes: true }) => dir === denied ? fail() : readdirSync(inside(h.worktree, dir), options),
+        readStat: (file: string) => file === denied && kind === 'file' ? fail() : lstatSync(inside(h.worktree, file)),
       }))
       expect(h.latestWrite(), 'a partial scan must be unknown').toMatchObject({ status: 'unknown' })
       vi.advanceTimersByTime(20_000)
@@ -310,7 +327,7 @@ describe('idle review counterexamples', () => {
       const state = join(h.root, 'supervisor.json')
       writeFileSync(state, '{}')
       symlinkSync(state, join(h.worktree, 'status.json'))
-      h.writeState.mockImplementation((value) => { writeFileSync(state, JSON.stringify(value)); utimesSync(state, Date.now() / 1000, Date.now() / 1000) })
+      h.writeState.mockImplementation((value) => { writeFileSync(state, JSON.stringify(value)); utimesSync(state, fakeNowMs() / 1000, fakeNowMs() / 1000) })
       h.watch.refresh()
       vi.advanceTimersByTime(8000)
       expect(h.stop, 'supervisor writes through aliases must not postpone idle').toHaveBeenCalledTimes(1)

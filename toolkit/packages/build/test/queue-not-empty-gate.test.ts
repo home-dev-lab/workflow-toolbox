@@ -1,4 +1,6 @@
-import { spawnSync, Date, vi, registeredWorktrees, scanLiveLaneProcesses, laneHostDir, inspectProcess, fixtureProcess as process, appendFileSync, mkdirSync, writeFileSync, utimesSync } from './helpers/queue-gate-fixture.js'
+import { runHookEntry, initFixtureRepository, vi, registeredWorktrees, scanLiveLaneProcesses, laneHostDir, inspectProcess, fixtureProcess as process, appendFileSync, mkdirSync, writeFileSync, utimesSync } from './helpers/queue-gate-fixture.js'
+// @ts-expect-error shared JavaScript clock has no declarations
+import { fixedDate } from './helpers/unit-host-clock.mjs'
 import { mkdtempSync, existsSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -13,9 +15,12 @@ const HOOK = process.env.WT_QUEUE_GATE_HOOK || join(REPO_ROOT, 'plugin/bin/wt-qu
 const HELP_FILE = join(REPO_ROOT, 'plugin/bin/wt-queue-not-empty-gate-hook.help.md')
 const LANE_LIVE_SCAN = join(REPO_ROOT, 'plugin/bin/lib/lane-live-scan.mjs')
 const roots: string[] = []
+// The hook runs under the module sandbox's fixed clock (1_800_000_000_000); fixture timestamps use the same instant.
+const Date: DateConstructor = fixedDate(() => 1_800_000_000_000)
 
 afterEach(() => {
-  for (const root of roots.splice(0)) { rmSync(laneHostDir(join(root, 'project')), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }) }
+  // Each root holds its project's synthetic lane-host directory (laneHostDir(<root>/project) is <root>/synthetic-host/project).
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
 function liveHostRecord(worktree: string, name: string) {
@@ -66,7 +71,7 @@ function scaffold(tag: string): Scaffold {
   writeFileSync(join(configDir, 'plugins', 'store', 'wt-secret-guard.json'), JSON.stringify({
     salt: 'fixture-salt', detections: { entries: [] },
   }))
-  if (spawnSync('git', ['init', '--quiet'], { cwd }).status !== 0) throw new Error('git init failed')
+  if (initFixtureRepository(cwd).status !== 0) throw new Error('git init failed')
   writeFileSync(transcriptPath, '')
   // The hook's real `git worktree list` has a 1 s timeout; a loaded runner can exceed it and turn
   // every silent case into "enumeration failed". Pin the enumeration so no hook test depends on
@@ -103,7 +108,7 @@ function agePath(path: string, minutesAgo = 15): void {
 }
 
 function runHook(payload: unknown, env: NodeJS.ProcessEnv): { code: number | null; stderr: string; stdout: string } {
-  const res = spawnSync(process.execPath, [HOOK], {
+  const res = runHookEntry(process.execPath, [HOOK], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     env,
@@ -123,6 +128,13 @@ function blockText(r: { stdout: string }): string {
   } catch {
     return ''
   }
+}
+
+// File-local stand-in for the one `git init --quiet` call inside the emission-shape suite: no process starts, the
+// fixture creates the `.git` directory. Any other command or argument list is refused.
+function spawnSync(command: string, args: string[], options: { cwd: string }) {
+  expect([command, ...args]).toEqual(['git', 'init', '--quiet'])
+  return initFixtureRepository(options.cwd)
 }
 
 // The real-Git output contract lives in queue-not-empty-gate.integration.test.ts.
@@ -897,6 +909,27 @@ describe('wt-queue-not-empty-gate-hook: emission shape', () => {
     const r = runHook(payload, env)
     expect(r.code).toBe(0)
     expect(blockText(r)).toBe('')
+  })
+})
+
+describe('queue gate fixture root', () => {
+  it('treats the fixture HOME as the filesystem root: a .git above it never becomes the activity root', () => {
+    const outer = mkRoot('fixture-root-ceiling')
+    mkdirSync(join(outer, '.git'))
+    const root = join(outer, 'home')
+    const stateDir = join(root, 'queue-gate-state')
+    const procRoot = join(root, 'fake-proc')
+    const cwd = join(root, 'project')
+    const transcriptPath = join(root, 'transcript.jsonl')
+    mkdirSync(cwd, { recursive: true })
+    mkdirSync(procRoot)
+    writeFileSync(transcriptPath, '')
+    writeSnapshot(stateDir, cwd, { open: 6, at: Date.now(), next: 'activity item' })
+
+    const r = runHook({ hook_event_name: 'Stop', session_id: 'session-fixture-root-ceiling', cwd, transcript_path: transcriptPath },
+      { WT_QUEUE_GATE_DIR: stateDir, WT_QUEUE_GATE_PROC_ROOT: procRoot, HOME: root })
+    expect(r.code).toBe(0)
+    expect(blockText(r)).toContain('Worktree activity is unknown — no git root resolved')
   })
 })
 

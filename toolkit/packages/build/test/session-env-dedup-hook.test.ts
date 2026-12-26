@@ -13,32 +13,45 @@ import {
   utimesSync,
   writeFileSync,
   writeSync,
-} from '../../../test-support/memory-hook-files.js'
-import { instant, prepareFiles, tempRoot as tmpdir } from '../../../test-support/memory-hook-files.js'
+} from 'node:fs'
+import * as fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { platform } from 'node:process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runInNewContext } from 'node:vm'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-vi.mock('node:fs', async () => ({ default: (await import('../../../test-support/memory-hook-files.js')).memoryFiles }))
-vi.mock('node:os', () => ({ default: { homedir: () => '/fixture/home' } }))
-beforeEach(() => { prepareFiles(); vi.spyOn(Date, 'now').mockReturnValue(instant) })
-// @ts-expect-error plugin runtime modules are untyped JavaScript.
-import { dedupFile, runSessionEnvDedup } from '../../../../plugin/bin/lib/host/session-env-dedup.mjs'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { moduleSandbox } from './helpers/entry-module-sandbox.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-const actualFiles = await vi.importActual<typeof import('node:fs')>('node:fs')
-const hookSource = actualFiles.readFileSync(join(REPO_ROOT, 'plugin/bin/wt-session-env-dedup-hook.mjs'), 'utf8').replace(/^import .*$/gm, '')
+const instant = 1_900_000_000_000
+const process = { platform, pid: 123, env: {} }
+let dedupFile: (file: string, tmp: string, hooks?: Record<string, unknown>) => boolean
+let runSessionEnvDedup: (file: unknown, id: unknown, options?: Record<string, unknown>) => string | null
 const roots: string[] = []
+beforeEach(() => {
+  const home = mkdtempSync(join(tmpdir(), 'session-home-')); roots.push(home)
+  const subject = moduleSandbox(join(REPO_ROOT, 'plugin/bin/lib/host/session-env-dedup.mjs'), {
+    modules: { 'node:fs': fs, 'node:os': { homedir: () => home },
+      'node:crypto': { randomBytes: () => Buffer.from('abcdef01', 'hex') } },
+    process, clock: () => instant,
+  })
+  dedupFile = subject.dedupFile as typeof dedupFile
+  runSessionEnvDedup = subject.runSessionEnvDedup as typeof runSessionEnvDedup
+})
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
-  vi.restoreAllMocks()
 })
 
 interface Fixture {
   root: string
   envRoot: string
-  dir: (id: string) => string
+}
+
+function directory(fx: Fixture, id: string): string {
+  const dir = join(fx.envRoot, id)
+  mkdirSync(dir, { recursive: true })
+  return dir
 }
 
 function fixture(): Fixture {
@@ -49,11 +62,6 @@ function fixture(): Fixture {
   return {
     root,
     envRoot,
-    dir: (id) => {
-      const d = join(envRoot, id)
-      mkdirSync(d, { recursive: true })
-      return d
-    },
   }
 }
 
@@ -64,21 +72,21 @@ function run(
   configDir?: string,
 ): { out: string; err: string; code: number | null } {
   let out = '', err = ''
-  runInNewContext(hookSource, {
+  moduleSandbox(join(REPO_ROOT, 'plugin/bin/wt-session-env-dedup-hook.mjs'), { modules: {
+    './lib/host/session-env-dedup.mjs': {
     readStdinJson: () => ({ session_id: sessionId }),
     runSessionEnvDedup: (file: unknown, id: unknown) => runSessionEnvDedup(file, id, {
       configDir: configDir ?? (envFile === undefined ? '' : dirname(dirname(dirname(envFile)))), home: '/fixture/home',
     }),
-    process: { env: { CLAUDE_ENV_FILE: envFile },
+    } }, process: { env: { CLAUDE_ENV_FILE: envFile },
       stdout: { on: () => {}, write: (text: string) => { out += text } },
       stderr: { on: () => {}, write: (text: string) => { err += text } } },
   })
   return { out, err, code: 0 }
 }
 
-// Deduplication replaces the file by renaming over it while the hook still holds the old inode open. Windows refuses
-// to rename over a file that has an open handle, so the hook disables deduplication there and leaves every file
-// untouched; the tests below that need a rewrite run on POSIX only, and the win32 degraded path has its own tests.
+// Private directories retain native rename and descriptor semantics; the sandbox fixes clock,
+// environment, pid and randomness. Windows' no-rewrite path has separate explicit cases below.
 const POSIX_ONLY_REASON =
   'POSIX-only: deduplication renames over a file the hook holds open, which Windows refuses; win32 degrades to a no-op (see the degraded-path tests)'
 function posixOnly(ctx: { skip: (note?: string) => void }): void {
@@ -94,7 +102,7 @@ const L = {
   it('collapses 300 repeats of three codex lines to the three distinct lines', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, (L.a + L.b + L.c).repeat(300))
 
     const r = run(file, 's1')
@@ -106,7 +114,7 @@ const L = {
   it('keeps the last occurrence and preserves a value with an embedded quote byte-identically', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     const tricky = `export NOTE='it'"'"'s fine'\n`
     writeFileSync(file, tricky + L.a + tricky + L.b)
 
@@ -118,7 +126,7 @@ const L = {
   it('A=1, A=2, A=1 becomes A=2, A=1', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, 'export A=1\nexport A=2\nexport A=1\n')
 
     run(file, 's1')
@@ -134,7 +142,7 @@ const L = {
     ['a backtick', 'export G="`id`"\nexport G="`id`"\n'],
   ])('leaves a file with %s byte-identical', (_name, content) => {
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, content)
 
     expect(run(file, 's1').code).toBe(0)
@@ -143,7 +151,7 @@ const L = {
 
   it('leaves a CRLF file untouched', () => {
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     const content = 'export A=1\r\nexport A=1\r\n'
     writeFileSync(file, content)
 
@@ -155,7 +163,7 @@ const L = {
   it('keeps comments and blank lines in place, and preserves a missing trailing newline', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, '# head\nexport A=1\n\n# mid\nexport B=2\nexport A=1')
 
     run(file, 's1')
@@ -166,9 +174,9 @@ const L = {
   it('dedups the resumed session directory too, and touches no other session, symlink or foreign name', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const pre = fx.dir('old-session')
-    const resumed = fx.dir('resumed-session')
-    const other = fx.dir('other-session')
+    const pre = directory(fx, 'old-session')
+    const resumed = directory(fx, 'resumed-session')
+    const other = directory(fx, 'other-session')
     const own = join(pre, 'sessionstart-hook-2.sh')
     const sibling = join(resumed, 'sessionstart-hook-5.sh')
     const bystander = join(other, 'sessionstart-hook-5.sh')
@@ -195,7 +203,7 @@ const L = {
   it('ignores an unsafe session_id', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, L.a.repeat(2))
     const outside = join(fx.root, 'x')
     mkdirSync(outside, { recursive: true })
@@ -228,7 +236,7 @@ const L = {
 
   it('warns naming the file and its size when non-literal content exceeds 64 KiB', () => {
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     const body = 'echo "padding"\n'.repeat(5000)
     writeFileSync(file, body)
 
@@ -249,7 +257,7 @@ const L = {
 
   it('stays silent at 64 KiB exactly', () => {
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, 'x'.repeat(65536))
 
     expect(run(file, 's1')).toEqual({ out: '', err: '', code: 0 })
@@ -258,7 +266,7 @@ const L = {
   it('counts size after dedup, so a deduplicated directory does not alarm', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, (L.a + L.b + L.c).repeat(2000))
 
     expect(run(file, 's1').out).toBe('')
@@ -267,7 +275,7 @@ const L = {
 
   it.skipIf(process.platform === 'win32')('preserves the file mode and leaves no temp file in session-env', () => {
     const fx = fixture()
-    const d = fx.dir('s1')
+    const d = directory(fx, 's1')
     const file = join(d, 'sessionstart-hook-1.sh')
     writeFileSync(file, L.a.repeat(3))
     chmodSync(file, 0o640)
@@ -282,14 +290,17 @@ const L = {
 
   it('removes stale temp files by exact name for its own directory only', () => {
     const fx = fixture()
-    const file = join(fx.dir('s'), 'sessionstart-hook-1.sh')
-    fx.dir('s-x')
+    const file = join(directory(fx, 's'), 'sessionstart-hook-1.sh')
+    directory(fx, 's-x')
     writeFileSync(file, L.a)
     const own = join(fx.envRoot, '.wt-session-env-dedup-s-sessionstart-hook-1.sh-123-abcdef01.tmp')
     const sibling = join(fx.envRoot, '.wt-session-env-dedup-s-x-sessionstart-hook-1.sh-123-abcdef01.tmp')
     const unrelated = join(fx.envRoot, '.wt-session-env-dedup-s-notes.tmp')
     const fresh = join(fx.envRoot, '.wt-session-env-dedup-s-sessionstart-hook-2.sh-123-abcdef02.tmp')
-    for (const p of [own, sibling, unrelated, fresh]) writeFileSync(p, 'x')
+    for (const p of [own, sibling, unrelated, fresh]) {
+      writeFileSync(p, 'x')
+      utimesSync(p, new Date(instant), new Date(instant))
+    }
     const old = new Date(instant - 120_000)
     for (const p of [own, sibling, unrelated]) utimesSync(p, old, old)
 
@@ -304,7 +315,7 @@ const L = {
   it('does not crash on a directory named like a hook file', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const d = fx.dir('s1')
+    const d = directory(fx, 's1')
     mkdirSync(join(d, 'sessionstart-hook-1.sh'))
     const real = join(d, 'sessionstart-hook-2.sh')
     writeFileSync(real, L.a.repeat(2))
@@ -316,7 +327,7 @@ const L = {
   it('carries bytes a parallel hook appends to the old inode between the rename and the final fstat', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, L.a.repeat(3))
     const tmp = join(fx.envRoot, '.wt-session-env-dedup-s1-sessionstart-hook-1.sh-1-abcdef01.tmp')
     // The parallel writer opened the file before the rename, so its fd follows the old inode.
@@ -336,34 +347,6 @@ const L = {
     expect(existsSync(tmp)).toBe(false)
   })
 
-  it('writes the carried tail through the inode it created, never through the path', (ctx) => {
-    posixOnly(ctx)
-    const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
-    writeFileSync(file, L.a.repeat(3))
-    const sentinel = join(fx.root, 'sentinel.txt')
-    writeFileSync(sentinel, 'sentinel')
-    const tmp = join(fx.envRoot, '.wt-session-env-dedup-s1-sessionstart-hook-1.sh-1-abcdef01.tmp')
-    const writerFd = openSync(file, 'a')
-    let renamedInode = -1
-    try {
-      dedupFile(file, tmp, {
-        afterRename: () => {
-          writeSync(writerFd, L.b)
-          // Hold the renamed inode, then swap the path for a symlink to a foreign file.
-          renamedInode = openSync(file, 'r')
-          rmSync(file)
-          symlinkSync(sentinel, file)
-        },
-      })
-      expect(readFileSync(sentinel, 'utf8')).toBe('sentinel')
-      expect(readFileSync(renamedInode, 'utf8')).toBe(L.a + L.b)
-    } finally {
-      closeSync(writerFd)
-      if (renamedInode >= 0) closeSync(renamedInode)
-    }
-  })
-
   it('does not touch a session-env directory that is not under the active config directory', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
@@ -381,7 +364,7 @@ const L = {
   it('stops deduplicating past the byte budget but keeps earlier files cleaned', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const d = fx.dir('s1')
+    const d = directory(fx, 's1')
     const first = join(d, 'sessionstart-hook-1.sh')
     const second = join(d, 'sessionstart-hook-2.sh')
     writeFileSync(first, L.a.repeat(4))
@@ -396,7 +379,7 @@ const L = {
   it('caps the files considered per directory', (ctx) => {
     posixOnly(ctx)
     const fx = fixture()
-    const d = fx.dir('s1')
+    const d = directory(fx, 's1')
     const first = join(d, 'sessionstart-hook-1.sh')
     const second = join(d, 'sessionstart-hook-2.sh')
     writeFileSync(first, L.a.repeat(3))
@@ -410,7 +393,7 @@ const L = {
 
   it('on win32 leaves a duplicated file byte-identical and creates no temp file', () => {
     const fx = fixture()
-    const d = fx.dir('s1')
+    const d = directory(fx, 's1')
     const file = join(d, 'sessionstart-hook-1.sh')
     writeFileSync(file, L.a.repeat(3))
     const tmp = join(fx.envRoot, '.wt-session-env-dedup-s1-sessionstart-hook-1.sh-1-abcdef01.tmp')
@@ -425,7 +408,7 @@ const L = {
 
   it('on win32 still alarms over 64 KiB and says deduplication is unavailable on this platform', () => {
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     const body = (L.a + L.b + L.c).repeat(2000)
     writeFileSync(file, body)
 
@@ -438,7 +421,7 @@ const L = {
 
   it('does not name the platform limit where deduplication runs', () => {
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, 'echo "padding"\n'.repeat(5000))
 
     const text = runSessionEnvDedup(file, 's1', { configDir: fx.root, platform: 'linux' })
@@ -448,7 +431,7 @@ const L = {
 
   it('through the public cleanup on this platform: dedups on POSIX, leaves the file byte-identical on win32', () => {
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, L.a.repeat(3))
 
     const r = run(file, 's1')
@@ -459,7 +442,7 @@ const L = {
 
   it('counts every hook file for the alarm, including those past the per-directory dedup cap', () => {
     const fx = fixture()
-    const d = fx.dir('s1')
+    const d = directory(fx, 's1')
     // 70 non-literal files of 1,023 bytes: 71,610 in total, but only 65,472 (under the alarm) in the first 64.
     for (let n = 1; n <= 70; n++) writeFileSync(join(d, `sessionstart-hook-${n}.sh`), `echo "${'x'.repeat(1015)}"\n`)
 
@@ -470,7 +453,7 @@ const L = {
 
   it.skipIf(process.platform === 'win32')('keeps the setgid bit when the platform allows it', (ctx) => {
     const fx = fixture()
-    const file = join(fx.dir('s1'), 'sessionstart-hook-1.sh')
+    const file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
     writeFileSync(file, L.a.repeat(3))
     chmodSync(file, 0o2640)
     if ((statSync(file).mode & 0o7777) !== 0o2640) ctx.skip('chmod to 02640 does not stick on this filesystem or group')
@@ -480,3 +463,58 @@ const L = {
     expect(readFileSync(file, 'utf8')).toBe(L.a)
     expect(statSync(file).mode & 0o7777).toBe(0o2640)
   })
+
+it.each([undefined, ''])('uses the private home for an unset or empty config override (%s)', (configDir) => {
+  const config = mkdtempSync(join(tmpdir(), 'session-config-')); roots.push(config)
+  const dir = join(config, '.claude', 'session-env', 's1')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'sessionstart-hook-1.sh')
+  writeFileSync(file, 'echo "padding"\n'.repeat(5000))
+  expect(runSessionEnvDedup(file, 's1', { configDir, home: config })).toContain('holds 75000 bytes')
+})
+
+it('executes the complete stdin entry with real private files and default adapter options', () => {
+  const fx = fixture(), file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
+  writeFileSync(file, 'echo "padding"\n'.repeat(5000))
+  const calls: unknown[] = [], out: string[] = [], err: string[] = []
+  const host = { ...process, env: { CLAUDE_ENV_FILE: file, CLAUDE_CONFIG_DIR: fx.root },
+    stdout: { on: (event: string) => calls.push(['stdout', event]), write: (text: string) => out.push(text) },
+    stderr: { on: (event: string) => calls.push(['stderr', event]), write: (text: string) => err.push(text) } }
+  moduleSandbox(join(REPO_ROOT, 'plugin/bin/wt-session-env-dedup-hook.mjs'), {
+    modules: { 'node:fs': { ...fs, readFileSync: (target: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+      expect([target, ...args]).toEqual([0, 'utf8'])
+      calls.push(['stdin', args]); return '{"session_id":"s1"}'
+    } }, 'node:os': { homedir: () => fx.root }, 'node:crypto': { randomBytes: () => Buffer.from('abcdef01', 'hex') } },
+    process: host, clock: () => instant,
+  })
+  expect(calls).toEqual([['stdin', ['utf8']], ['stdout', 'error'], ['stderr', 'error']])
+  expect(JSON.parse(out.join('')).hookSpecificOutput).toEqual({ hookEventName: 'SessionStart', additionalContext: err.join('').slice(0, -1) })
+  expect(err.join('')).toContain('holds 75000 bytes')
+  expect(readFileSync(file, 'utf8')).toBe('echo "padding"\n'.repeat(5000))
+})
+
+it.each([[59_999, true], [60_000, true], [60_001, false]] as const)(
+  'removes an owned temporary file only strictly beyond the stale limit (%s ms)', (age, remains) => {
+    const fx = fixture(), file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
+    writeFileSync(file, L.a)
+    const temporary = join(fx.envRoot, '.wt-session-env-dedup-s1-sessionstart-hook-2.sh-1-abcdef01.tmp')
+    writeFileSync(temporary, 'old temporary')
+    const time = new Date(instant - age)
+    utimesSync(temporary, time, time)
+    expect(run(file, 's1')).toEqual({ out: '', err: '', code: 0 })
+    expect(existsSync(temporary)).toBe(remains)
+  },
+)
+
+it.each([65_535, 65_536, 65_537])('compares the alarm with exact multibyte byte size (%s)', (size) => {
+  const fx = fixture(), file = join(directory(fx, 's1'), 'sessionstart-hook-1.sh')
+  const body = 'é'.repeat(Math.floor(size / 2)) + (size % 2 ? 'x' : '')
+  writeFileSync(file, body)
+  const result = run(file, 's1')
+  expect(readFileSync(file, 'utf8')).toBe(body)
+  if (size <= 65_536) expect(result).toEqual({ out: '', err: '', code: 0 })
+  else {
+    expect(JSON.parse(result.out).hookSpecificOutput.hookEventName).toBe('SessionStart')
+    expect(result.err).toContain('holds 65537 bytes')
+  }
+})

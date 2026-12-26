@@ -1,22 +1,38 @@
-import { execFileSync, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import { hooksSelftest } from './helpers/hooks-selftest-unit.js'
 import * as fs from 'node:fs'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, win32 } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-import { expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { canonical } from './helpers/what-is-running-path.js'
+import { executeRenderJournal, laneHostDir, snapshotProcess, runSnapshotCli } from './helpers/snapshot-unit.js'
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
+vi.mock('node:fs', async (original) => {
+  const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
+  return lotSevenFiles(await original<typeof import('node:fs')>())
+})
 
 // @ts-expect-error Function-hook modules ship as host-loaded JavaScript.
 import { COLLECTOR_TIMEOUT_MS, fileUrlPath, readSnapshot, register, RENDER_JOURNAL_MAX_BYTES, renderPane } from '../../../../plugin/hooks/hooks.js'
-// @ts-expect-error ESM runtime module
-import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SELFTEST = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'hooks.selftest.mjs')
 const PHASE_COST_FIXTURE = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'phase-cost.json')
-const SNAPSHOT_CLI = join(REPO_ROOT, 'plugin', 'hooks', 'snapshot-cli')
+
+it('collects an admitted synthetic runner through an aliased temporary root', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hooks-alias-'))
+  try {
+    const target = join(root, 'target'), alias = join(root, 'alias')
+    mkdirSync(target)
+    symlinkSync(target, alias, 'junction')
+    const result = await hooksSelftest(SELFTEST, 'an admitted runner with no phase yet', alias)
+    expect(result.status, result.stdout).toBe(0)
+    expect(result.stdout).toContain('tests: 1/1')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
 
 it('matches a short-name fixture expectation to the collector canonical worktree', () => {
   const short = 'C:\\Users\\EXAMPL~1\\suite\\worktrees\\lane'
@@ -38,15 +54,25 @@ it('matches a short-name fixture expectation to the collector canonical worktree
   expect(expected).toBe(long)
 })
 
-function runSelftest(filter?: string, timeout?: number) {
-  return spawnSync(process.execPath, [SELFTEST], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    timeout,
-    // The host drift detector only warns here; strict mode is for whoever refreshes the declarations copy.
-    env: { ...process.env, WT_WIR_HOST_DRIFT_STRICT: '', ...(filter ? { WT_WIR_SELFTEST_FILTER: filter } : {}), NODE_NO_WARNINGS: '1' },
-  })
+function runSelftest(filter?: string) {
+  return hooksSelftest(SELFTEST, filter)
 }
+
+it('keeps the hardened selftest worktree identity canonical when temporary creation returns aliases', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hooks-created-alias-'))
+  let sequence = 0
+  const makeTemporary = (prefix: string) => {
+    const target = mkdtempSync(prefix)
+    const alias = join(root, `alias-${sequence++}`)
+    symlinkSync(target, alias, 'junction')
+    return alias
+  }
+  try {
+    const result = await hooksSelftest(SELFTEST, 'a nested declared symlink root is admitted by its canonical target', root, makeTemporary)
+    expect(result.status, result.stdout).toBe(0)
+    expect(result.stdout).toContain('tests: 1/1')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
 
 function collector(root: string, extra: Record<string, unknown> = {}) {
   const paths = {
@@ -67,12 +93,19 @@ function collector(root: string, extra: Record<string, unknown> = {}) {
   return paths
 }
 
-const processCapability = (env: NodeJS.ProcessEnv = process.env) => ({
-  run: async ([command, ...args]: string[]) => {
-    if (!command) throw new Error('collector command is empty')
-    return { exitCode: 0, stdout: execFileSync(command === 'node' ? process.execPath : command, args, { encoding: 'utf8', env }), stderr: '' }
-  },
+const processCapability = (env: NodeJS.ProcessEnv = {}) => snapshotProcess(env.PATH === '/missing')
+
+// One injected clock: every reading advances it by 1 ms from the fixed instant.
+const FIXED_NOW = Date.parse('2026-09-12T12:30:00Z')
+let clockMs = 0
+const clockNow = () => FIXED_NOW + clockMs++
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime('2026-09-12T12:30:00Z')
+  clockMs = 0
+  vi.spyOn(Date, 'now').mockImplementation(clockNow)
 })
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 
 async function renderedTree(snapshot: unknown, beforeFirstResult = false) {
   type Hook = (...args: unknown[]) => unknown
@@ -111,6 +144,21 @@ async function renderedText(snapshot: unknown) {
   return JSON.stringify(await renderedTree(snapshot), (_key, value) => typeof value === 'function' ? '[function]' : value)
 }
 
+// A host component; a slow one spends 2 ms of the injected clock while it renders.
+function harnessComponent(slowComponents: boolean) {
+  return (name: string) => (props: Record<string, unknown> = {}) => {
+    if (slowComponents) clockMs += 2
+    return { name, props }
+  }
+}
+
+// The render-journal call: record its entry, then run the journal program when asked.
+function journalRun(argv: string[], journal: Array<Record<string, unknown>>, executeJournal: boolean) {
+  journal.push(JSON.parse(argv[4]!))
+  if (executeJournal) executeRenderJournal(argv)
+  return { exitCode: 0, stdout: '', stderr: '' }
+}
+
 async function paneHarness(initialSnapshot: unknown, options: Record<string, unknown> = {}, slowComponents = false, executeJournal = false, collectorRun?: (init?: Record<string, unknown>) => Promise<{ exitCode: number; stdout: string; stderr: string }>) {
   type Hook = (...args: unknown[]) => unknown
   const hooks: Array<{ event: string; matcher?: Record<string, string>; hook: Hook }> = []
@@ -118,25 +166,13 @@ async function paneHarness(initialSnapshot: unknown, options: Record<string, unk
   const journal: Array<Record<string, unknown>> = []
   const runInits: Array<{ argc: number; init: Record<string, unknown> | undefined }> = []
   let snapshot = initialSnapshot
-  let opens = 0
-  let closes = 0
-  let invalidations = 0
-  const component = (name: string) => (props: Record<string, unknown> = {}) => {
-    if (slowComponents) {
-      const until = Date.now() + 2
-      while (Date.now() < until) { /* deterministic test-only render delay */ }
-    }
-    return { name, props }
-  }
+  let opens = 0, closes = 0, invalidations = 0
+  const component = harnessComponent(slowComponents)
   const $ = {
     env: { get: async () => undefined },
     process: { run: async (argv: string[], init?: Record<string, unknown>) => {
       runInits.push({ argc: argv.length, init })
-      if (argv.length === 6) {
-        journal.push(JSON.parse(argv[4]!))
-        if (executeJournal) execFileSync(argv[0] === 'node' ? process.execPath : argv[0]!, argv.slice(1))
-        return { exitCode: 0, stdout: '', stderr: '' }
-      }
+      if (argv.length === 6) return journalRun(argv, journal, executeJournal)
       if (collectorRun) return collectorRun(init)
       return { exitCode: 0, stdout: JSON.stringify(snapshot), stderr: '' }
     } },
@@ -241,22 +277,22 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
     expect(all.indexOf('CURRENT SDK RUN')).toBeLessThan(all.indexOf('OTHER PROJECT'))
   })
 
-  it('ships a documented command-line entry point that prints the collector snapshot', () => {
+  it('ships a documented command-line entry point that prints the collector snapshot', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-wir-cli-'))
     try {
       const paths = collector(root)
-      const help = spawnSync(process.execPath, [SNAPSHOT_CLI, '--help'], { encoding: 'utf8' })
+      const help = await runSnapshotCli(['--help'])
       expect(help.status, help.stderr).toBe(0)
       expect(help.stdout).toContain('--suite-root <path>')
       expect(help.stdout).toContain('--planka-base-url <url>')
-      const result = spawnSync(process.execPath, [SNAPSHOT_CLI,
+      const result = await runSnapshotCli([
         '--suite-root', paths.suiteRoot,
         '--config-dir', paths.configDir,
         '--liveness-dir', paths.livenessDir,
         '--proc-root', paths.procRoot,
         '--now', paths.now,
         '--planka-base-url', 'http://localhost:3000/',
-      ], { encoding: 'utf8' })
+      ])
       expect(result.status, result.stderr).toBe(0)
       expect(JSON.parse(result.stdout)).toMatchObject({ discovery: 'available', rows: [], sessions: [] })
     } finally { rmSync(root, { recursive: true, force: true }) }
@@ -288,11 +324,12 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
 
   it.skipIf(process.platform === 'win32')('reads bounded regular files on simulated Windows without following a redirected leaf', () => {
     // realpath: a symlinked temp dir (macOS /var -> /private/var) must not read as outside the root.
-    const root = canonical(mkdtempSync(join(tmpdir(), 'wt-wir-win-read-')))
+    const created = mkdtempSync(join(tmpdir(), 'wt-wir-win-read-'))
+    const root = canonical(created)
     const outsideRoot = mkdtempSync(join(tmpdir(), 'wt-wir-outside-'))
     try {
-      const file = join(root, 'brief.md')
-      const redirected = join(root, 'redirected.md')
+      const file = join(created, 'brief.md')
+      const redirected = join(created, 'redirected.md')
       const outside = join(outsideRoot, 'private.md')
       writeFileSync(file, 'card heading')
       writeFileSync(outside, 'private')
@@ -307,7 +344,7 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       const slice = vm.runInNewContext(`${sliceBody}; slice`, { fs, process: { platform: 'win32' }, safePath, Buffer }) as (file: string, maxBytes: number) => string | null
       expect(slice(file, 4)).toBe('card')
       expect(slice(redirected, 64)).toBeNull()
-    } finally { rmSync(root, { recursive: true, force: true }); rmSync(outsideRoot, { recursive: true, force: true }) }
+    } finally { rmSync(created, { recursive: true, force: true }); rmSync(outsideRoot, { recursive: true, force: true }) }
   })
 
   it('resolves the price table URL inside a hooks sandbox that has no process global', async () => {
@@ -334,16 +371,16 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       const lockDir = join(suiteLockRoot, 'lock.d')
       mkdirSync(lockDir, { recursive: true })
       writeFileSync(join(lockDir, 'holder.json'), JSON.stringify({
-        pid: process.pid,
+        pid: 42,
         argv: ['pnpm', 'test', '--', 'a-very-long-argument-that-makes-the-recorded-command-need-shortening-for-the-pane'],
         cwd: paths.suiteRoot,
-        startedAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+        startedAt: new Date(clockNow() - 12 * 60_000).toISOString(),
       }))
 
       const snapshot = await readSnapshot({ process: processCapability() }, paths)
       expect(snapshot.suiteLock).toMatchObject({
         status: 'running',
-        pid: process.pid,
+        pid: 42,
         command: 'pnpm test -- a-very-long-argument-that-makes-the-recorded-command-nee...',
         worktree: paths.suiteRoot,
       })
@@ -390,17 +427,18 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
 
   it('omits a suite-lock holder belonging to another project', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-wir-suite-lock-other-'))
+    const outside = mkdtempSync(join(tmpdir(), 'wt-wir-other-project-'))
     try {
       const suiteLockRoot = join(root, 'suite-lock'), paths = collector(root, { suiteLockRoot })
       const lockDir = join(suiteLockRoot, 'lock.d')
       mkdirSync(lockDir, { recursive: true })
       writeFileSync(join(lockDir, 'holder.json'), JSON.stringify({
-        pid: process.pid, argv: ['pnpm', 'test'], cwd: join(tmpdir(), 'other-project'), startedAt: paths.now,
+        pid: 42, argv: ['pnpm', 'test'], cwd: outside, startedAt: paths.now,
       }))
       const snapshot = await readSnapshot({ process: processCapability() }, paths)
       expect(snapshot.suiteLock).toEqual({ status: 'other-project' })
       expect(await renderedText(snapshot)).not.toContain('Test suite ·')
-    } finally { rmSync(root, { recursive: true, force: true }) }
+    } finally { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }) }
   })
 
   it('renders one suite row with command, elapsed age, and the worktree name', async () => {
@@ -454,8 +492,9 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
 
   it('falls back to the bounded live usage file and attributes messages by lifecycle timestamp', async () => {
     const realRoot = mkdtempSync(join(tmpdir(), 'wt-wir-live-cost-'))
-    const root = `${realRoot}-alias`
-    symlinkSync(realRoot, root, 'dir')
+    const root = join(realRoot, 'alias'), target = join(realRoot, 'target')
+    mkdirSync(target)
+    symlinkSync(target, root, 'dir')
     try {
       const paths = collector(root)
       const cardId = '1866347363803596066'
@@ -580,7 +619,10 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       const lane = join(paths.suiteRoot, 'worktrees', 'queued-pilot', '.lane')
       mkdirSync(lane, { recursive: true })
       writeFileSync(join(lane, `card-${cardId}.md`), '# Queued SDK pilot\n')
-      const host = laneHostDir(join(paths.suiteRoot, 'worktrees', 'queued-pilot'))
+      const worktree = join(paths.suiteRoot, 'worktrees', 'queued-pilot')
+      // The receipt sits where the collector looks: the host directory beside the suite root.
+      const host = join(dirname(paths.suiteRoot), '.host', createHash('sha256').update(worktree).digest('hex'))
+      expect(host).toBe(laneHostDir(worktree))
       mkdirSync(host, { recursive: true })
       writeFileSync(join(host, 'admission.json'), JSON.stringify({
         state: 'queued', cardId, position: 2, waiting: { kind: 'load', load: 14.5, cores: 12 },
@@ -620,7 +662,7 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       runCost: { usd: 1.23, models: { 'anthropic/claude-opus-5': { input: 12, output: 46, cacheRead: 206064, cacheWrite: 57558, usd: 1.23 } } },
       phaseElapsed: { tdd: '17 min' }, inspectors: { discovery: { summary: 'Route selected.' } }, gates: { test: 'pass', typecheck: 'fail (1)' }, review: {}, lanes: [],
     }
-    const snapshot = { discovery: 'available', collectedAt: new Date().toISOString(), rows: [], sessions: [{ id: 'session-layout', project: 'wt-suite', sessionId: 'd25e8b32-full', cards: [{ id: '1867464091673560164', title: 'Orphan watch: recognise staging lanes and test fixtures before warning', actors: [pilot] }], actors: [] }], services: { count: 0, items: [] }, helpers: { count: 0, items: [] } }
+    const snapshot = { discovery: 'available', collectedAt: new Date(FIXED_NOW).toISOString(), rows: [], sessions: [{ id: 'session-layout', project: 'wt-suite', sessionId: 'd25e8b32-full', cards: [{ id: '1867464091673560164', title: 'Orphan watch: recognise staging lanes and test fixtures before warning', actors: [pilot] }], actors: [] }], services: { count: 0, items: [] }, helpers: { count: 0, items: [] } }
     const render = (bodyColumns: number, expanded = new Set<string>()) => renderPane(
       { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') }, snapshot, expanded, new Map(), 'wt-suite', false,
       { close: () => undefined, switchScope: () => undefined, toggle: () => undefined, select: () => undefined, closeView: () => undefined, bodyColumns },
@@ -857,10 +899,7 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
   it('removes every control character from Text children in the captured reproducing snapshot', async () => {
-    const captured = join(REPO_ROOT, '.lane', 'snapshot-with-control-chars.json')
-    const snapshot = existsSync(captured)
-      ? JSON.parse(readFileSync(captured, 'utf8'))
-      : {
+    const snapshot = {
           discovery: 'available',
           rows: [],
           sessions: [{
@@ -970,8 +1009,8 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
   it('keeps the last snapshot through a timeout, journals the exact cause, and clears the notice after recovery', async () => {
-    const good = { discovery: 'available', collectedAt: new Date(Date.now() - 40_000).toISOString(), rows: [{ id: 'still-visible', kind: 'external', project: 'wt-suite', label: 'Lane', title: 'Visible work', outcome: 'running' }], services: { count: 0, items: [] }, helpers: { count: 0, oldest: 'none', items: [] } }
-    const recovered = { ...good, collectedAt: new Date().toISOString(), rows: [{ ...good.rows[0], title: 'Recovered work' }] }
+    const good = { discovery: 'available', collectedAt: new Date(clockNow() - 40_000).toISOString(), rows: [{ id: 'still-visible', kind: 'external', project: 'wt-suite', label: 'Lane', title: 'Visible work', outcome: 'running' }], services: { count: 0, items: [] }, helpers: { count: 0, oldest: 'none', items: [] } }
+    const recovered = { ...good, collectedAt: new Date(FIXED_NOW).toISOString(), rows: [{ ...good.rows[0], title: 'Recovered work' }] }
     let call = 0
     const harness = await paneHarness(good, { collectorTimeoutMs: 30_000 }, false, false, async () => {
       call += 1
@@ -1089,42 +1128,40 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
     expect(text).not.toContain('collector failed')
   })
 
-  it.skipIf(process.platform !== 'linux')('runs every assertion from the ported hardened selftest (requires /proc)', () => {
-    // This enumerates real /proc and launches many subprocesses. Under host load the
-    // synchronous selftest can exceed the ordinary 60 s bound; give this one workload a
-    // bounded 150 s child budget, and report its own timeout rather than a Vitest hang.
-    const result = runSelftest(undefined, 150_000)
+  // Windows measured 8.9 s nominal / 19.3 s slow; 60 s leaves over 3x the slow-run margin.
+  it('runs every assertion from the ported hardened selftest with isolated host capabilities', async () => {
+    const result = await runSelftest()
     expect(result.error, result.stderr || result.stdout).toBeUndefined()
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: ')
-  }, 180_000)
+  }, 60_000)
 
-  it('counts completed collections rather than scheduled ticks under deterministic collector delay', () => {
-    const result = runSelftest('polling is 2 seconds', 30_000)
+  it('counts completed collections rather than scheduled ticks under deterministic collector delay', async () => {
+    const result = await runSelftest('polling is 2 seconds')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 1/1')
   }, 40_000)
 
-  it.skipIf(process.platform === 'win32')('keeps a live SDK run listed and names its phase, that phase model and elapsed [synthetic Linux /proc]', () => {
-    const result = runSelftest('card 1874319379', 60_000)
+  it.skipIf(process.platform === 'win32')('keeps a live SDK run listed and names its phase, that phase model and elapsed [synthetic Linux /proc]', async () => {
+    const result = await runSelftest('card 1874319379')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 11/11')
   }, 90_000)
 
-  it('keeps pane-open state local to one session registration', () => {
-    const result = runSelftest('[per-session pane state] one registration')
+  it('keeps pane-open state local to one session registration', async () => {
+    const result = await runSelftest('[per-session pane state] one registration')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 1/1')
   })
 
-  it('redraws this session pane after the hooks module reloads without reopening it', () => {
-    const result = runSelftest('[hooks reload]')
+  it('redraws this session pane after the hooks module reloads without reopening it', async () => {
+    const result = await runSelftest('[hooks reload]')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 1/1')
   })
 
-  it('keeps a detail toggle open while a slow snapshot poll overlaps it', () => {
-    const result = runSelftest('[toggle race]')
+  it('keeps a detail toggle open while a slow snapshot poll overlaps it', async () => {
+    const result = await runSelftest('[toggle race]')
     expect(result.status, result.stderr || result.stdout).toBe(0)
     expect(result.stdout).toContain('tests: 1/1')
   })
@@ -1245,7 +1282,7 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
       writeFileSync(join(paths.procRoot, '500', 'status'), 'Name:\tcodex\nPPid:\t1\n')
       writeFileSync(join(paths.procRoot, '500', 'cmdline'), 'codex\0app-server\0')
       writeFileSync(join(paths.procRoot, '500', 'stat'), `500 (codex) S 1 ${Array(17).fill('0').join(' ')} 1880000\n`)
-      const snapshot = await readSnapshot({ process: processCapability({ ...process.env, PATH: '/missing' }) }, paths)
+      const snapshot = await readSnapshot({ process: processCapability({ PATH: '/missing' }) }, paths)
       expect(snapshot.helpers.items[0].age).toBe('unknown')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
@@ -1273,7 +1310,8 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
     type Proc = { pid: number, ppid: number, name: string, args: string[] }
-    const writeProc = (procRoot: string, { pid, ppid, name, args }: Proc) => {
+    const writeProc = (procRoot: string, proc: Proc) => {
+      const { pid, ppid, name, args } = proc
       mkdirSync(join(procRoot, String(pid)))
       writeFileSync(join(procRoot, String(pid), 'status'), `Name:\t${name}\nPPid:\t${ppid}\n`)
       writeFileSync(join(procRoot, String(pid), 'cmdline'), args.join('\0') + '\0')

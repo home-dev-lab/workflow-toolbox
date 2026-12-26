@@ -1,19 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ChildProcess, ChildProcessByStdio } from 'node:child_process'
-import { spawn, setTimeout, clearTimeout, setInterval, clearInterval } from '../../../test-support/virtual-watcher.js'
+import { setTimeout, clearTimeout, setInterval, clearInterval } from '../../../test-support/virtual-watcher.js'
+// The watcher script runs in-process on virtual time; nothing is spawned.
+import * as watcher from '../../../test-support/virtual-watcher.js'
+import * as filesystem from '../../../test-support/memory-files.js'
 import {
-  existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
   utimesSync,
-  writeFileSync,
 } from '../../../test-support/memory-files.js'
 import { tmpdir } from '../../../test-support/memory-files.js'
-import { FixtureDate as Date, loadScriptModule, scriptContext } from '../../../test-support/async-script.js'
+import { FixtureDate, FixtureDate as Date } from '../../../test-support/async-script.js'
+import { privateModule } from '../../../test-support/private-module.mjs'
 import { existsSync as committedExists } from 'node:fs'
+import { readFileSync as readSource } from 'node:fs'
 import type { Readable } from 'node:stream'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,23 +26,43 @@ import { fileURLToPath } from 'node:url'
 // stop-correlation.test.ts for the same out-of-project plain-JS reason.
 // @ts-expect-error TS7016 -- liveness.mjs has no declaration file (see note above)
 import type * as Liveness from '../../../../plugin/bin/lib/liveness.mjs'
-const { defaultLivenessDir, sanitizeLivenessKey, validateLivenessRecord, readLivenessRecord, worktreeRecentlyActive } = loadScriptModule(
-  fileURLToPath(new URL('../../../../plugin/bin/lib/liveness.mjs', import.meta.url)), scriptContext({}, [], () => {}, () => {}),
+const { defaultLivenessDir, sanitizeLivenessKey, validateLivenessRecord, readLivenessRecord, worktreeRecentlyActive } = privateModule(
+  new URL('../../../../plugin/bin/lib/liveness.mjs', import.meta.url), '/fixture', {}, undefined, { 'node:fs/promises': filesystem.promises },
 ) as typeof Liveness
 const os = { tmpdir }
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const ARC_WATCH = path.join(REPO_ROOT, 'plugin/bin/wt-arc-watch.mjs')
+const manifest = path.join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+filesystem.mkdirSync(path.dirname(manifest), { recursive: true })
+filesystem.writeFileSync(manifest, readSource(manifest, 'utf8'))
 
 const spawned: ChildProcess[] = []
 const roots: string[] = []
 const refreshTimers: ReturnType<typeof setInterval>[] = []
+
+function spawn(binary: string, args: string[], options: Parameters<typeof watcher.spawn>[2]) {
+  return watcher.spawn(binary, [...args, '--boot-at', 'unknown', '--session-started-at', 'unknown'], { ...options, filesystem })
+}
 
 function tmpRoot(tag: string): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), `${tag}-`))
   roots.push(dir)
   return dir
 }
+
+// Every fixture path this file writes or probes lies in a root made by tmpRoot during the case: each call below
+// proves it and rebuilds the path from that root, so a fixture can never touch a file outside its temp roots.
+function owned(file: string): string {
+  for (const root of roots) {
+    const rest = path.relative(root, file)
+    if (rest !== '..' && !rest.startsWith(`..${path.sep}`) && !path.isAbsolute(rest)) return path.join(root, rest)
+  }
+  throw Object.assign(new Error(`fixture path outside the test-owned temp roots: ${file}`), { code: 'ERR_FIXTURE_OUTSIDE_TEMP' })
+}
+const writeFileSync = (file: string, data: string) => filesystem.writeFileSync(owned(file), data)
+const mkdirSync = (directory: string, options?: { recursive?: boolean }) => filesystem.mkdirSync(owned(directory), options)
+const existsSync = (file: string) => filesystem.existsSync(owned(file))
 
 function projectSlug(dir: string): string {
   return path.resolve(dir).replace(/[^A-Za-z0-9-]/g, '-')
@@ -64,7 +86,7 @@ async function runIdleRegistryScenario(records: unknown[], runForMs = 11_000): P
   mkdirSync(subagentsDir, { recursive: true })
   mkdirSync(projectDir, { recursive: true })
   mkdirSync(stateDir, { recursive: true })
-  touchFile(path.join(subagentsDir, 'agent-idle.jsonl'), Date.now())
+  touchFile(path.join(subagentsDir, 'agent-idle.jsonl'), FixtureDate.now())
   writeFileSync(path.join(stateDir, `${sessionId}.jsonl`), `${records.map((record) => JSON.stringify(record)).join('\n')}\n`)
 
   const child = spawn(process.execPath, [ARC_WATCH, '--project', projectDir, '--poll', '5'], {
@@ -198,6 +220,7 @@ function writeScenarioMeta(s: ResolvedScenario, metaPath: string) {
   if (s.meta) {
     writeFileSync(metaPath, JSON.stringify(s.meta))
     if (s.metaMtimeMs !== undefined) utimesSync(metaPath, s.metaMtimeMs / 1000, s.metaMtimeMs / 1000)
+    else utimesSync(metaPath, FixtureDate.now() / 1000, FixtureDate.now() / 1000)
   } else if (s.metaName !== null) writeFileSync(metaPath, JSON.stringify(s.metaName ? { name: s.metaName } : {}))
 }
 
@@ -284,7 +307,7 @@ async function runWatchScenario(options: WatchScenarioOptions = {}): Promise<str
   const { home, configDir, projectDir, subagentsDir } = makeScenarioDirs(root)
   const transcriptPath = path.join(subagentsDir, s.transcriptName)
   const metaPath = transcriptPath.replace(/\.jsonl$/, '.meta.json')
-  const now = Date.now()
+  const now = FixtureDate.now()
   const prepareTranscript = () => {
     writeScenarioMeta(s, metaPath)
     writeScenarioTranscript(s, transcriptPath, now)
@@ -456,48 +479,51 @@ describe('worktreeRecentlyActive', () => {
   it('returns true when a regular file at the root is fresh enough', async () => {
     const dir = tmpRoot('wt-worktree-active')
     const file = path.join(dir, 'file.txt')
-    touchFile(file, Date.now())
-    expect(await worktreeRecentlyActive(dir, Date.now() - 5_000)).toBe(true)
+    touchFile(file, FixtureDate.now())
+    expect(await worktreeRecentlyActive(dir, FixtureDate.now() - 5_000)).toBe(true)
   })
 
   it('returns false when only old files exist', async () => {
     const dir = tmpRoot('wt-worktree-old')
     const file = path.join(dir, 'file.txt')
-    touchFile(file, Date.now() - 60_000)
-    expect(await worktreeRecentlyActive(dir, Date.now() - 5_000)).toBe(false)
+    touchFile(file, FixtureDate.now() - 60_000)
+    expect(await worktreeRecentlyActive(dir, FixtureDate.now() - 5_000)).toBe(false)
   })
 
   it('returns false when the scan hits maxEntries without finding a qualifying file', async () => {
     const dir = tmpRoot('wt-worktree-cap')
     for (let i = 0; i < 5; i += 1) {
-      touchFile(path.join(dir, `old-${i}.txt`), Date.now() - 60_000)
+      touchFile(path.join(dir, `old-${i}.txt`), FixtureDate.now() - 60_000)
     }
-    expect(await worktreeRecentlyActive(dir, Date.now() - 5_000, { maxEntries: 3 })).toBe(false)
+    expect(await worktreeRecentlyActive(dir, FixtureDate.now() - 5_000, { maxEntries: 3 })).toBe(false)
   })
 
   it('returns null when the path does not exist at all', async () => {
     const dir = path.join(tmpRoot('wt-worktree-missing'), 'does-not-exist')
-    expect(await worktreeRecentlyActive(dir, Date.now() - 5_000)).toBeNull()
+    expect(await worktreeRecentlyActive(dir, FixtureDate.now() - 5_000)).toBeNull()
   })
+})
 
+// Same describe name as above: the block is split only to stay within the function size limit.
+describe('worktreeRecentlyActive', () => {
   it('never descends into .git or node_modules', async () => {
     const dir = tmpRoot('wt-worktree-skip')
     const gitDir = path.join(dir, '.git')
     const depsDir = path.join(dir, 'node_modules')
     mkdirSync(gitDir, { recursive: true })
     mkdirSync(depsDir, { recursive: true })
-    touchFile(path.join(gitDir, 'fresh.txt'), Date.now())
-    touchFile(path.join(depsDir, 'fresh.txt'), Date.now())
-    expect(await worktreeRecentlyActive(dir, Date.now() - 5_000)).toBe(false)
+    touchFile(path.join(gitDir, 'fresh.txt'), FixtureDate.now())
+    touchFile(path.join(depsDir, 'fresh.txt'), FixtureDate.now())
+    expect(await worktreeRecentlyActive(dir, FixtureDate.now() - 5_000)).toBe(false)
   })
 
   it('uses lstat and never follows symlinked directories', async () => {
     const dir = tmpRoot('wt-worktree-symlink')
     const outside = tmpRoot('wt-worktree-symlink-target')
     mkdirSync(path.join(outside, 'nested'), { recursive: true })
-    touchFile(path.join(outside, 'nested', 'fresh.txt'), Date.now())
+    touchFile(path.join(outside, 'nested', 'fresh.txt'), FixtureDate.now())
     symlinkSync(outside, path.join(dir, 'linked-dir'))
-    expect(await worktreeRecentlyActive(dir, Date.now() - 5_000)).toBe(false)
+    expect(await worktreeRecentlyActive(dir, FixtureDate.now() - 5_000)).toBe(false)
   })
 })
 
@@ -834,7 +860,7 @@ async function caseInvariant3WaitingOnLaneWithARELATIVE() {
     // Fired right after ARMED, exactly like the sibling "recent real activity" test — an
     // UN-guarded relative resolution ('.' against the watcher's own cwd) would find this file
     // comfortably inside the 12s window and wrongly conclude "recently active".
-    afterArmed: () => touchFile(freshFile, Date.now()),
+    afterArmed: () => touchFile(freshFile, FixtureDate.now()),
     waitFor: null,
     runForMs: 11_000,
   })
@@ -918,7 +944,7 @@ async function caseSilencesLegitimateLaneWaitsOnlyWhenThe() {
     },
     transcriptAgeMs: 20_000,
     staleMinutes: 0.2,
-    afterArmed: () => touchFile(recentFile, Date.now()),
+    afterArmed: () => touchFile(recentFile, FixtureDate.now()),
     waitFor: null,
     runForMs: 11_000,
   })
@@ -1100,7 +1126,7 @@ function cachedRefreshSequence() {
   return {
     afterArmed: (paths: WatchPaths) => {
       // A complete first scan knows only a different local name; a later poll discovers this name.
-      touchFile(paths.transcriptPath, Date.now())
+      touchFile(paths.transcriptPath, FixtureDate.now())
       writeFileSync(paths.metaPath, JSON.stringify({ name: 'pilot/other-local' }))
       const timer = setInterval(() => {
         if (!existsSync(paths.journalPath)) return
@@ -1391,5 +1417,15 @@ describe('arc wake filtering safety: observer transcripts', () => {
 describe('test harness sanity', () => {
   it('uses the real watcher script path', () => {
     expect(committedExists(ARC_WATCH)).toBe(true)
+  })
+})
+
+describe('private filesystem activity boundary', () => {
+  it('includes an exactly equal mtime and excludes the next millisecond', async () => {
+    const root = tmpRoot('wt-liveness-equality')
+    const file = path.join(root, 'boundary.txt')
+    touchFile(file, 100_000)
+    expect(await worktreeRecentlyActive(root, 100_000)).toBe(true)
+    expect(await worktreeRecentlyActive(root, 100_001)).toBe(false)
   })
 })

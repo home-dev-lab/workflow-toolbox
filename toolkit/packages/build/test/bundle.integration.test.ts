@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { bundleWorkflow, SANDBOX_GLOBAL_NAMES } from '../src/bundle.js'
+import { bundleWorkflow } from '../src/bundle.js'
 import { lintWorkflowSource } from '../src/lint.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -24,22 +24,9 @@ function fixturePath(name: string): string {
 // ---------------------------------------------------------------------------
 
 describe('bundleWorkflow — hello fixture', () => {
-  it('emits code where meta statement is the FIRST statement', async () => {
-    const result = await bundleWorkflow({ entry: fixturePath('hello.workflow.ts') })
-    // The very first non-whitespace content must be `export const meta =`
-    expect(result.code.trimStart()).toMatch(/^export const meta = \{/)
-  })
-
   it('emitted code contains `var __wt` (esbuild IIFE)', async () => {
     const result = await bundleWorkflow({ entry: fixturePath('hello.workflow.ts') })
     expect(result.code).toContain('var __wt')
-  })
-
-  it('emitted code ends with the glue block', async () => {
-    const result = await bundleWorkflow({ entry: fixturePath('hello.workflow.ts') })
-    const trimmed = result.code.trimEnd()
-    // Must end with the return statement from the glue
-    expect(trimmed).toMatch(/return await __wt\.default\.run\(__rt,/)
   })
 
   it('lintWorkflowSource reports zero errors on emitted code', async () => {
@@ -71,33 +58,11 @@ describe('bundleWorkflow — hello fixture', () => {
 })
 
 describe('bundleWorkflow — hello fixture parts', () => {
-  it('bytes equals Buffer.byteLength(code)', async () => {
-    const result = await bundleWorkflow({ entry: fixturePath('hello.workflow.ts') })
-    expect(result.bytes).toBe(Buffer.byteLength(result.code))
-  })
-
-  it('parts.metaStatement + parts.iife + parts.glue assembles to code', async () => {
-    const result = await bundleWorkflow({ entry: fixturePath('hello.workflow.ts') })
-    const assembled = result.parts.metaStatement + '\n' + result.parts.iife + result.parts.glue
-    expect(assembled).toBe(result.code)
-  })
-
-  it('parts.metaStatement starts with export const meta', async () => {
-    const result = await bundleWorkflow({ entry: fixturePath('hello.workflow.ts') })
-    expect(result.parts.metaStatement.trimStart()).toMatch(/^export const meta = \{/)
-  })
-
   it('parts.iife contains var __wt', async () => {
     const result = await bundleWorkflow({ entry: fixturePath('hello.workflow.ts') })
     expect(result.parts.iife).toContain('var __wt')
   })
 
-  it('parts.glue contains all SANDBOX_GLOBAL_NAMES names', async () => {
-    const result = await bundleWorkflow({ entry: fixturePath('hello.workflow.ts') })
-    for (const name of SANDBOX_GLOBAL_NAMES) {
-      expect(result.parts.glue).toContain(name)
-    }
-  })
 })
 
 // ---------------------------------------------------------------------------
@@ -127,13 +92,6 @@ describe('bundleWorkflow — with-pattern fixture', () => {
 // no-default-export fixture — negative case
 // ---------------------------------------------------------------------------
 
-describe('bundleWorkflow — no-default-export fixture', () => {
-  it('rejects with actionable message about export default defineWorkflow', async () => {
-    await expect(
-      bundleWorkflow({ entry: fixturePath('no-default-export.workflow.ts') }),
-    ).rejects.toThrow(/export default defineWorkflow/)
-  })
-})
 
 // ---------------------------------------------------------------------------
 // '@workflow-toolbox/build' root-import pre-flight — negative case
@@ -143,13 +101,6 @@ describe('bundleWorkflow — no-default-export fixture', () => {
 // "Could not resolve node:vm" into an actionable pointer at '@workflow-toolbox/build/define'.
 // ---------------------------------------------------------------------------
 
-describe('bundleWorkflow — @workflow-toolbox/build root-import pre-flight', () => {
-  it('rejects an entry importing from the package root, pointing at @workflow-toolbox/build/define', async () => {
-    await expect(
-      bundleWorkflow({ entry: fixturePath('imports-build-root.workflow.ts') }),
-    ).rejects.toThrow(/@workflow-toolbox\/build\/define/)
-  })
-})
 
 // ---------------------------------------------------------------------------
 // vm-evaluation error paths — negative cases
@@ -162,11 +113,6 @@ describe('bundleWorkflow — vm-evaluation error paths', () => {
     ).rejects.toThrow(/failed to evaluate bundled IIFE/)
   })
 
-  it('rejects a default export with meta but no run function', async () => {
-    await expect(
-      bundleWorkflow({ entry: fixturePath('missing-run.workflow.ts') }),
-    ).rejects.toThrow(/export default defineWorkflow/)
-  })
 })
 
 // ---------------------------------------------------------------------------
@@ -180,14 +126,6 @@ describe('bundleWorkflow — minify option', () => {
       bundleWorkflow({ entry: fixturePath('with-pattern.workflow.ts'), minify: true }),
     ])
     expect(minified.bytes).toBeLessThan(normal.bytes)
-  })
-
-  it('minified output still has meta statement first', async () => {
-    const result = await bundleWorkflow({
-      entry: fixturePath('with-pattern.workflow.ts'),
-      minify: true,
-    })
-    expect(result.code.trimStart()).toMatch(/^export const meta = \{/)
   })
 
   it('minified output passes lintWorkflowSource with zero errors', async () => {

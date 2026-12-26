@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { mkdtemp, mkdir, writeFile, readFile, truncate, stat, readdir, rm, utimes, symlink, lstat } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { retainArchives } from '../scripts/archive-retention.mjs';
 import { ARCHIVE_RETENTION_BYTES, VERDICT_ARCHIVE, STORE_ARCHIVE, archiveName } from '../hooks/store-budget.js';
@@ -17,6 +17,14 @@ async function scope(t) {
   const directory = join(root, 'quality');
   await mkdir(directory);
   return { root, directory };
+}
+
+// The fs wrappers below only order or refuse real calls; every path they forward must lie inside the case's own
+// temporary scope, so a wrapper can never be the one to reach a file outside it.
+function inScope(root, path) {
+  const inside = relative(root, path);
+  if (inside.startsWith('..') || isAbsolute(inside)) throw new Error(`outside the test scope: ${path}`);
+  return join(root, inside);
 }
 
 async function archive(directory, family, sequence, size = 0, age = 0) {
@@ -117,14 +125,14 @@ test('concurrent retention runs tolerate archives already removed by the other s
   const ready = new Promise((resolve) => { releaseReady = resolve; });
   const removed = new Promise((resolve) => { releaseRemoved = resolve; });
   t.mock.method(fs, 'rm', async (path, options) => {
-    if (selected.length >= 2) return original(path, options);
+    if (selected.length >= 2) return original(inScope(directory, path), options);
     selected.push(path);
     const order = selected.length;
     if (order === 2) releaseReady();
     await ready;
     // Both sessions selected the same still-present victim. The second rm starts after the first finished.
     if (order === 2) await removed;
-    try { return await original(path, options); }
+    try { return await original(inScope(directory, path), options); }
     finally { if (order === 1) releaseRemoved(); }
   });
   syncBuiltinESMExports();
@@ -159,7 +167,7 @@ test('one undeletable victim does not stop the others and is reported', async (t
   const original = fs.rm, stuck = join(directory, names[0]);
   t.mock.method(fs, 'rm', async (path, options) => {
     if (path === stuck) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
-    return original(path, options);
+    return original(inScope(directory, path), options);
   });
   syncBuiltinESMExports();
   await assert.rejects(retainArchives(directory, { now: NOW }), (error) => error.message.includes(names[0]) && /EPERM|not permitted/.test(error.message));
@@ -182,4 +190,23 @@ test('retention checks protected data directories before deleting any archive', 
   const old = await archive(directory, STORE_ARCHIVE, 1, 0, GRACE + 1);
   await assert.rejects(retainArchives(directory, { now: NOW }), { code: 'UNSAFE_DATA_DIR' }, 'unsafe data directories must be refused');
   assert.deepEqual(await readdir(directory), [old], 'refusal precedes deletion');
+});
+
+// Far past any run, yet a stamp every file system stores: Windows refuses JavaScript's own last instant with EINVAL.
+const FAR_FUTURE = new Date(Date.UTC(2200, 0, 1));
+
+test('without an injected instant the sweep measures the grace against the real clock', async (t) => {
+  const { directory } = await scope(t);
+  const ancient = await archive(directory, STORE_ARCHIVE, 1);
+  await utimes(join(directory, ancient), new Date(0), new Date(0));
+  const pinned = await archive(directory, STORE_ARCHIVE, 2);
+  await utimes(join(directory, pinned), FAR_FUTURE, FAR_FUTURE);
+  assert.deepEqual(await retainArchives(directory), [ancient], 'an empty archive dated 1970 is past the grace of any real now');
+  assert.deepEqual(await readdir(directory), [pinned], 'one dated in the year 2200 is still within it');
+});
+
+test('the scope check refuses a forwarded path outside the case directory', async (t) => {
+  const { root, directory } = await scope(t);
+  assert.equal(inScope(directory, join(directory, 'a')), join(directory, 'a'));
+  assert.throws(() => inScope(directory, join(root, 'outside.jsonl')), /outside the test scope/);
 });

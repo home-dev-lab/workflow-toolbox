@@ -3,16 +3,17 @@
 // wt-guard-recurrence-hook.mjs, card 1836526445959054631 — the card's second closure criterion:
 // "crossing a threshold surfaces the count itself, not a reminder to reflect").
 //
-// Drives the REAL hook as a child process against an isolated WT_GUARD_JOURNAL_DIR, never the
-// real journal — same technique as env-prerequisite-drift-hook.test.ts and the other SessionStart
-// hook locks in this file's directory.
+// Executes the real import-time hook entry with an isolated process and clock against a private
+// WT_GUARD_JOURNAL_DIR. No child process or machine journal is involved.
 //
 // What each silence case is FOR, since a list of assertions does not say it on its own: this
 // hook runs at every session start. A false positive here (speaking when nothing crossed) gets
 // it switched off, taking its real recurrence case with it — so the silence cases are not
 // padding, they are what decides whether the mechanism survives its first week.
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+// @ts-expect-error isolated runtime host
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
+import * as fs from 'node:fs'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +22,15 @@ import { afterEach, describe, it, expect } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-guard-recurrence-hook.mjs')
+const process = { execPath: '/fixture/node', env: {} }
+
+function spawnSync(command: string, args: string[], options: { input: string; encoding: string; env: NodeJS.ProcessEnv }) {
+  expect(command).toBe('/fixture/node')
+  expect(args).toEqual([HOOK])
+  expect(options.encoding).toBe('utf8')
+  return runPlugin(HOOK, { realFilesystem: true, fs, input: options.input,
+    env: { HOME: options.env.WT_GUARD_JOURNAL_DIR, CLAUDE_CONFIG_DIR: options.env.WT_GUARD_JOURNAL_DIR, ...options.env } })
+}
 
 const dirs: string[] = []
 afterEach(() => {
@@ -44,10 +54,11 @@ function event(guard: string, opts: { decision?: string; class?: string; session
 }
 
 function run(journalDir: string | undefined, extra: Record<string, unknown> = {}, rawInput?: string): { out: string; err: string; code: number | null } {
-  const res = spawnSync(process.execPath, [HOOK], {
+  const res = runPlugin(HOOK, {
+    realFilesystem: true, fs,
     input: rawInput ?? JSON.stringify({ cwd: REPO_ROOT, ...extra }),
-    encoding: 'utf8',
-    env: { ...process.env, WT_GUARD_JOURNAL_DIR: journalDir ?? join(mkdtempSync(join(tmpdir(), 'wt-gr-empty-')), 'nope') },
+    env: { HOME: journalDir ?? '/fixture/home', CLAUDE_CONFIG_DIR: journalDir ?? '/fixture/config',
+      WT_GUARD_JOURNAL_DIR: journalDir ?? join(mkJournalDir(), 'nope') },
   })
   return { out: res.stdout ?? '', err: res.stderr ?? '', code: res.status }
 }

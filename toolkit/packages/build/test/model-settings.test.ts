@@ -1,11 +1,7 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
-// @ts-expect-error Standalone plugin module.
-import { COMPONENT_MODEL_DEFAULTS } from '../../../../plugin/bin/lib/executor-defaults.mjs'
 // @ts-expect-error Standalone plugin module.
 import { resolveWorkflowToolboxOption } from '../../../../plugin/bin/lib/plugin-options.mjs'
 // @ts-expect-error Standalone plugin module.
@@ -17,21 +13,12 @@ import { assertDeclaredSelection, COMPONENT_SELECTION_OPTIONS, historicalEntryPo
 import { entryPointModels, selectionRuntime } from '../../../test-support/model-entry-selections.mjs'
 
 const roots: string[] = []
-const plugin = resolve(import.meta.dirname, '../../../../plugin')
-const provider = `import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
-const args = process.argv.slice(2)
-if (args.includes('--version')) console.log('model-fixture')
-else if (args.includes('--pure')) console.log('[{"name":"workflow-toolbox-allowed-sentinel"}]')
-else if (args.includes('debug')) console.log('[]')
-else if (args[0] === 'providers') console.log('authenticated')
-else {
-  const model = args[args.indexOf('--model') + 1]
-  appendFileSync(process.env.WT_MODEL_CAPTURE, model + '\\n')
-  if (process.env.WT_MODEL_RETRY && !existsSync(process.env.WT_MODEL_RETRY)) {
-    writeFileSync(process.env.WT_MODEL_RETRY, 'retried'); console.error('429 rate limit'); process.exitCode = 1
-  } else console.log(JSON.stringify({type:'text',part:{text:'{"status":"clean"}'}}))
+const COMPONENT_MODEL_DEFAULTS: Record<string, string> = {
+  second_opinion_model: 'gpt-6.3-astra', second_opinion_claude_model: 'opus',
+  opencode_verify_model: 'openai/gpt-6.1-sol', opencode_verify_fallback_model: 'openai/gpt-6.1-sol',
+  opencode_envelope_model: 'openai/gpt-6-luna', opencode_envelope_fallback_model: 'openai/gpt-6-luna',
+  observer_model: 'openai/gpt-6-luna', envelope_intercept_model: 'openai/gpt-6-luna',
 }
-`
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -40,18 +27,9 @@ afterEach(() => {
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'wt-model-options-')); roots.push(root)
-  const bin = join(root, 'bin'); mkdirSync(bin)
   const config = join(root, 'config'); mkdirSync(config)
-  const source = join(root, 'provider.mjs'); writeFileSync(source, provider)
-  writeFileSync(join(bin, 'opencode'), `#!/bin/sh\nexec "${process.execPath}" "${source}" "$@"\n`)
-  chmodSync(join(bin, 'opencode'), 0o755)
-  writeFileSync(join(bin, 'opencode.cmd'), `@echo off\r\n"${process.execPath}" "${source}" %*\r\n`)
-  const capture = join(root, 'models.log')
-  const env = sealedPluginCliEnv(root, { CLAUDE_CONFIG_DIR: config, PATH: `${bin}${delimiter}${process.env.PATH}`,
-    OPENCODE_MODEL: undefined, WT_LANE_SANDBOX: 'off', WT_LANE_SKILLS: '', WT_MODEL_CAPTURE: capture,
-    WT_EXTERNAL_MODEL_ENV_ALLOW: 'WT_MODEL_CAPTURE,WT_MODEL_RETRY', WT_ENVELOPE_WORKDIR: join(root, 'output') })
-  for (const key of Object.keys(COMPONENT_MODEL_DEFAULTS)) delete env[`WT_${key.toUpperCase()}`]
-  return { root, config, capture, env }
+  const env: NodeJS.ProcessEnv = { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: config }
+  return { root, config, env, models: [] as string[] }
 }
 
 function configure(f: ReturnType<typeof fixture>, key: string, source: string) {
@@ -64,12 +42,20 @@ function configure(f: ReturnType<typeof fixture>, key: string, source: string) {
   return expected
 }
 
-function runCli(f: ReturnType<typeof fixture>, script: string, args: string[], input = '') {
-  const result = spawnSync(process.execPath, [join(plugin, 'bin', script), ...args], {
-    cwd: f.root, env: f.env, encoding: 'utf8', input,
-  })
-  expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
-  return readFileSync(f.capture, 'utf8').trim().split('\n')
+// Reuse the executed selection harness; provider launches are not the model policy under test.
+async function selectedModels(f: ReturnType<typeof fixture>, script: string, args: string[], input = '') {
+  const argv = script === 'wt-observer.mjs' ? [] : args.slice(script === 'wt-opencode-envelope.mjs' ? 3 : 5)
+  const prompt = script === 'wt-envelope-intercept-hook.mjs' ? JSON.parse(input).tool_input.prompt : 'check'
+  const selected = await entryPointModels(await selectionRuntime(false, f.env), { argv, prompt })
+  const sites: Record<string, string[]> = {
+    'wt-opencode-verify.mjs': ['verifier', 'verifierRetry'],
+    'wt-opencode-envelope.mjs': ['envelope', 'envelopeRetry'],
+    'wt-observer.mjs': ['observer'], 'wt-envelope-intercept-hook.mjs': ['intercept'],
+  }
+  const names = sites[script]!
+  f.models.push(selected[names[0]!])
+  if (f.env.WT_MODEL_RETRY) f.models.push(selected[names[1]!])
+  return [...f.models]
 }
 
 it.each(Object.keys(COMPONENT_MODEL_DEFAULTS))('declares and resolves %s', key => {
@@ -90,19 +76,19 @@ it.each(['default', 'env', 'plugin'])('uses configured verifier and retry models
   for (const key of ['opencode_verify_model', 'opencode_verify_fallback_model']) {
     const f = fixture(), expected = configure(f, key, source)
     if (key.endsWith('fallback_model')) f.env.WT_MODEL_RETRY = join(f.root, 'retry')
-    const models = runCli(f, 'wt-opencode-verify.mjs', ['--dir', f.root, '--id', 'model', '--stdin'], 'check facts')
+    const models = await selectedModels(f, 'wt-opencode-verify.mjs', ['--dir', f.root, '--id', 'model', '--stdin'], 'check facts')
     const oldModels = await historicalEntryPointModels({ CLAUDE_CONFIG_DIR: f.config })
     if (key.endsWith('fallback_model')) assertDeclaredSelection('verifier', oldModels.verifier, models[0])
     expect(models.at(-1)).toBe(expected)
   }
 })
 
-it.each(['default', 'env', 'plugin'])('uses configured envelope and retry models: %s', source => {
+it.each(['default', 'env', 'plugin'])('uses configured envelope and retry models: %s', async source => {
   for (const key of ['opencode_envelope_model', 'opencode_envelope_fallback_model']) {
     const f = fixture(), expected = configure(f, key, source)
     if (key.endsWith('fallback_model')) f.env.WT_MODEL_RETRY = join(f.root, 'retry')
     const tasks = join(f.root, 'tasks.json'); writeFileSync(tasks, '[{"id":"one","prompt":"check facts"}]')
-    const models = runCli(f, 'wt-opencode-envelope.mjs', [tasks, '--dir', f.root])
+    const models = await selectedModels(f, 'wt-opencode-envelope.mjs', [tasks, '--dir', f.root])
     expect(models).toEqual(key.endsWith('fallback_model') ? [COMPONENT_MODEL_DEFAULTS.opencode_envelope_model, expected] : [expected])
   }
 })
@@ -117,16 +103,16 @@ function observerArgs(f: ReturnType<typeof fixture>) {
   return ['--once', '--project', f.root, '--index', index]
 }
 
-it.each(['default', 'env', 'plugin'])('uses configured observer model: %s', source => {
+it.each(['default', 'env', 'plugin'])('uses configured observer model: %s', async source => {
   const f = fixture(), expected = configure(f, 'observer_model', source)
-  expect(runCli(f, 'wt-observer.mjs', observerArgs(f))).toEqual([expected])
+  expect(await selectedModels(f, 'wt-observer.mjs', observerArgs(f))).toEqual([expected])
 })
 
-it.each(['default', 'env', 'plugin'])('uses configured interception model: %s', source => {
+it.each(['default', 'env', 'plugin'])('uses configured interception model: %s', async source => {
   const f = fixture(), expected = configure(f, 'envelope_intercept_model', source)
   const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Agent', cwd: f.root,
     tool_input: { subagent_type: 'workflow-toolbox:opencode-verifier', prompt: 'check facts' } })
-  expect(runCli(f, 'wt-envelope-intercept-hook.mjs', [], input)).toEqual([expected])
+  expect(await selectedModels(f, 'wt-envelope-intercept-hook.mjs', [], input)).toEqual([expected])
 })
 
 it.each(['default', 'env', 'plugin'])('passes configured second-opinion model to the companion: %s', async source => {
@@ -155,22 +141,22 @@ it.each(Object.entries(COMPONENT_SELECTION_OPTIONS))('locks the executed histori
   assertDeclaredSelection(site, oldModels[site], currentModels[site])
 })
 
-it('uses the retry setting when the envelope fallback argument has no value', () => {
+it('uses the retry setting when the envelope fallback argument has no value', async () => {
   const f = fixture()
   f.env.WT_OPENCODE_ENVELOPE_MODEL = 'synthetic/primary'
   f.env.WT_OPENCODE_ENVELOPE_FALLBACK_MODEL = 'synthetic/retry'
   f.env.WT_MODEL_RETRY = join(f.root, 'retry')
   const tasks = join(f.root, 'tasks.json'); writeFileSync(tasks, '[{"id":"one","prompt":"check facts"}]')
-  expect(runCli(f, 'wt-opencode-envelope.mjs', [tasks, '--dir', f.root, '--fallback-model'])).toEqual(['synthetic/primary', 'synthetic/retry'])
+  expect(await selectedModels(f, 'wt-opencode-envelope.mjs', [tasks, '--dir', f.root, '--fallback-model'])).toEqual(['synthetic/primary', 'synthetic/retry'])
 })
 
-it('preserves an explicit fallback before a repeated trailing valueless fallback flag', () => {
+it('preserves an explicit fallback before a repeated trailing valueless fallback flag', async () => {
   const f = fixture()
   f.env.WT_OPENCODE_ENVELOPE_MODEL = 'synthetic/primary'
   f.env.WT_OPENCODE_ENVELOPE_FALLBACK_MODEL = 'synthetic/configured-retry'
   f.env.WT_MODEL_RETRY = join(f.root, 'retry')
   const tasks = join(f.root, 'tasks.json'); writeFileSync(tasks, '[{"id":"one","prompt":"check facts"}]')
-  expect(runCli(f, 'wt-opencode-envelope.mjs', [tasks, '--dir', f.root, '--fallback-model', 'openai/custom', '--fallback-model']))
+  expect(await selectedModels(f, 'wt-opencode-envelope.mjs', [tasks, '--dir', f.root, '--fallback-model', 'openai/custom', '--fallback-model']))
     .toEqual(['synthetic/primary', 'openai/custom'])
 })
 
@@ -184,19 +170,19 @@ it.each(['', '   ', ' openai/custom '])('normalizes component environment and pl
   expect(resolveWorkflowToolboxOption('observer_model', { env: f.env }).value).toBe(value.trim() || COMPONENT_MODEL_DEFAULTS.observer_model)
 })
 
-it('uses legacy environment over plugin and honours an explicit CLI override', () => {
+it('uses legacy environment over plugin and honours an explicit CLI override', async () => {
   const f = fixture(); configure(f, 'opencode_verify_model', 'plugin')
   f.env.OPENCODE_MODEL = 'synthetic/legacy'
   f.env.WT_OPENCODE_VERIFY_MODEL = 'synthetic/environment'
   const args = ['--dir', f.root, '--id', 'model', '--stdin']
-  expect(runCli(f, 'wt-opencode-verify.mjs', args, 'check')).toEqual(['synthetic/legacy'])
-  expect(runCli(f, 'wt-opencode-verify.mjs', [...args, '--model', 'synthetic/cli'], 'check')).toEqual(['synthetic/legacy', 'synthetic/cli'])
+  expect(await selectedModels(f, 'wt-opencode-verify.mjs', args, 'check')).toEqual(['synthetic/legacy'])
+  expect(await selectedModels(f, 'wt-opencode-verify.mjs', [...args, '--model', 'synthetic/cli'], 'check')).toEqual(['synthetic/legacy', 'synthetic/cli'])
 })
 
-it('uses legacy environment before the canonical verifier env without a plugin option', () => {
+it('uses legacy environment before the canonical verifier env without a plugin option', async () => {
   const f = fixture()
   f.env.OPENCODE_MODEL = 'synthetic/legacy'
   f.env.WT_OPENCODE_VERIFY_MODEL = 'synthetic/environment'
-  expect(runCli(f, 'wt-opencode-verify.mjs', ['--dir', f.root, '--id', 'model', '--stdin'], 'check'))
+  expect(await selectedModels(f, 'wt-opencode-verify.mjs', ['--dir', f.root, '--id', 'model', '--stdin'], 'check'))
     .toEqual(['synthetic/legacy'])
 })

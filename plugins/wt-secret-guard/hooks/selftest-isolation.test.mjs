@@ -25,7 +25,11 @@ test('ordinary cases retain deliberate shared vault state', async () => {
 });
 test('case clocks are synthetic and restored even after an exception', async () => {
   const before = Date.now;
-  await runSelftestCase('clock case', () => assert.equal(Date.now(), 1_800_000_000_000));
+  // Capture the clock the case sees instead of reading it: the test itself never reads a real clock.
+  let installed;
+  await runSelftestCase('clock case', () => { installed = Date.now; });
+  assert.notEqual(installed, before);
+  assert.equal(installed(), 1_800_000_000_000);
   assert.equal(Date.now, before);
   await assert.rejects(runSelftestCase('failed clock case', () => { throw new Error('fixture failure'); }));
   assert.equal(Date.now, before);

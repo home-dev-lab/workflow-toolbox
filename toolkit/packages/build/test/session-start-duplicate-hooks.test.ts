@@ -1,13 +1,15 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { unitHost, runEntry as executeEntry } from './helpers/unit-host.mjs'
+import { fixtureFs as fs, fixtureTmpdir as tmpdir } from './helpers/lot-memory-fs.js'
+const { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = fs
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error the dependency-free production parser is JavaScript
 import { settingsHookScripts } from '../../../../plugin/bin/lib/settings-hook-command.mjs'
 // @ts-expect-error the dependency-free production classifier is JavaScript
-import { pluginRootState } from '../../../../plugin/bin/lib/plugin-root-state.mjs'
+import type { pluginRootState as PluginRootState } from '../../../../plugin/bin/lib/plugin-root-state.mjs'
+const { pluginRootState } = moduleSandbox({ 'node:fs': fs }, { process: { env: {}, platform: 'linux' } }).load(new URL('../../../../plugin/bin/lib/plugin-root-state.mjs', import.meta.url)) as { pluginRootState: typeof PluginRootState }
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const PLUGIN_ROOT = join(REPO_ROOT, 'plugin')
@@ -70,11 +72,10 @@ const hookEntry = (event = 'SessionStart') => ({ [event]: [{ hooks: [{ type: 'co
 // there when the session later changes directory; the payload's cwd follows the directory.
 function run(configDir: string, pluginRoot: string | undefined, root: string, pluginId?: string,
   { hook = HOOK, event = 'SessionStart' as string | null, cwd = projectOf(root), projectDir = projectOf(root) as string | undefined } = {}) {
-  return spawnSync(process.execPath, [hook], {
+  return runEntry(hook, root, {
     input: JSON.stringify({ ...(event ? { hook_event_name: event } : {}), session_id: 'session-double', cwd }),
     encoding: 'utf8',
     env: {
-      ...process.env,
       CLAUDE_CONFIG_DIR: configDir,
       CLAUDE_PROJECT_DIR: projectDir,
       CLAUDE_PLUGIN_ROOT: pluginRoot,
@@ -83,6 +84,21 @@ function run(configDir: string, pluginRoot: string | undefined, root: string, pl
       WT_OUTBOUND_GUARD_DIR: join(root, 'outbound'),
     },
   })
+}
+
+function runEntry(hook: string, root: string, options: Record<string, unknown>) {
+  const host = unitHost({ nativeFs: fs, env: options.env as NodeJS.ProcessEnv })
+  ;(host.process as { execPath?: string }).execPath = '/fixture/node'
+  host.process.cwd = () => root
+  host.spawn = (command: string, args: string[], settings: unknown) => {
+    expect(command).toBe('/fixture/node')
+    expect(args).toEqual([join(hook, '../wt-spawn-registry-scan.mjs'), '--session', 'session-double', '--quiet-min', '20'])
+    expect(settings).toEqual({ encoding: 'utf8', timeout: 10_000 })
+    return { status: 2, stdout: '', stderr: '' }
+  }
+  const result = executeEntry(host, hook, options.input as string | undefined)
+  expect(result.status).toBe(0)
+  return result
 }
 
 describe('SessionStart plugin-root state', () => {
@@ -378,7 +394,7 @@ function nestingEvidence() {
 }
 
 /**
- * A plugin root on a short path, so each of the 150k registered paths costs the classifier as few
+ * A plugin root on a short path, so each registered path costs the classifier as few
  * path components to resolve as possible. Its manifest is the real one, so it declares the same hooks.
  */
 function shortOwnRoot() {
@@ -395,7 +411,10 @@ function shortOwnRoot() {
 function expectWideDuplicate(wrap: (body: string) => string) {
   const { configDir, root } = fixture()
   const ownRoot = shortOwnRoot()
-  const command = wrap(`node "${join(ownRoot, 'bin/wt-session-start-registry-hook.mjs')}" ;`.repeat(150_000))
+  // 16,384 siblings still exceed a typical recursive walker stack. The separate collector
+  // locks below retain 150,000 nodes; classification need not repeat 150,000 realpath walks.
+  const classificationWidth = 16_384
+  const command = wrap(`node "${join(ownRoot, 'bin/wt-session-start-registry-hook.mjs')}" ;`.repeat(classificationWidth))
   writeJson(join(configDir, 'settings.json'), {
     enabledPlugins: { [KEY]: true },
     hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] },
@@ -435,13 +454,24 @@ function expansionEvidence() {
       enabledPlugins: { [KEY]: true },
       hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `echo ${'${'.repeat(200_000)}` }] }] },
     })
-    const started = performance.now()
     const result = run(configDir, undefined, root, undefined, { event: null })
-    // A quadratic scan of this input takes tens of seconds; a linear one well under a second.
-    expect(performance.now() - started).toBeLessThan(5_000)
+    expectExpansionWorkBound()
     expect(result.status).toBe(0)
     expect(result.stdout).not.toContain('DUPLICATE HOOK REGISTRATION')
   })
+}
+
+function expectExpansionWorkBound() {
+  const text = `echo ${'${'.repeat(200_000)}`
+  let operations = 0
+  const counted = new Proxy(new String(text), { get: (_target, key) => {
+    operations++
+    const value = Reflect.get(Object(text), key)
+    return typeof value === 'function' ? value.bind(text) : value
+  } })
+  expect(settingsHookScripts(counted as unknown as string)).toEqual([])
+  expect(operations).toBeGreaterThan(200_000)
+  expect(operations).toBeLessThan(text.length * 10)
 }
 
 function installedEvidence() {

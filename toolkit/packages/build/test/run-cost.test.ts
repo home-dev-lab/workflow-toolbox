@@ -1,11 +1,14 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+import fs from 'node:fs'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import path from 'node:path'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { aggregateRunCosts, appendCostReport, attributePilotTurns, computeRunCost, costReportSection, formatAggregate, matchLaneSessions, unknownRunCost } from '../../../../plugin/bin/lib/run-cost-core.mjs'
+import { aggregateRunCosts, appendCostReport, attributePilotTurns, computeRunCost as nativeCompute, costReportSection, formatAggregate, matchLaneSessions, unknownRunCost } from '../../../../plugin/bin/lib/run-cost-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { priceRunCost } from '../../../../plugin/bin/lib/model-prices.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -14,6 +17,28 @@ import { resolveExecutorProfile } from '../../../../plugin/bin/lib/pilot-model-c
 import { DEFAULT_LANE_MODELS } from '../../../../plugin/bin/lib/lane-model-allowlist.mjs'
 
 const CLI = fileURLToPath(new URL('../../../../plugin/bin/wt-run-cost.mjs', import.meta.url))
+let priceEnvironment: NodeJS.ProcessEnv = {}
+class CostClock extends Date {
+  constructor(value: string | number = 1_800_000_000_000) { super(value) }
+  static override now() { return 1_800_000_000_000 }
+}
+function costModule() {
+  const home = root()
+  return moduleSandbox({ 'node:fs': fs, 'node:os': { homedir: () => home, userInfo: () => ({ homedir: home }), tmpdir },
+    'node:child_process': { execFileSync: () => { throw new Error('unexpected process') } } },
+  { process: { env: { HOME: home, WT_LANE_HOST_STATE: join(home, 'host'), ...priceEnvironment }, platform: 'linux', cwd: () => home }, Date: CostClock })
+    .load(fileURLToPath(new URL('../../../../plugin/bin/lib/run-cost-core.mjs', import.meta.url)))
+}
+const computeRunCost = (options: object): ReturnType<typeof nativeCompute> =>
+  (costModule().computeRunCost as (options: object) => never)(options)
+function spawnSync(_binary: string, args: string[], _options: { encoding: string }) {
+  expect(_binary).toBe(process.execPath)
+  expect(args[0]).toBe(CLI)
+  expect(_options).toEqual({ encoding: 'utf8' })
+  return inProcessCli(pathToFileURL(CLI), { args: args.slice(1), modules: {
+    'node:fs': fs, 'node:path': path, './lib/run-cost-core.mjs': { ...costModule(), computeRunCost },
+  } })
+}
 const OUTPUT_UNDERCOUNT_FIXTURE = new URL('./fixtures/run-cost/sdk-output-undercount.json', import.meta.url)
 const LANE_FAMILIES_FIXTURE = new URL('./fixtures/run-cost/lane-families.json', import.meta.url)
 const KNOWN_RUN_FIXTURE = new URL('./fixtures/run-cost/sdk-lite-run-20260919.cost.json', import.meta.url)
@@ -33,6 +58,8 @@ const PRICE_TABLE = new URL('../../../../plugin/pricing/model-prices.json', impo
 type LaneFixture = { phase: string, round: number | null, started_at: number, ended_at: number, [key: string]: unknown }
 
 const roots: string[] = []
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_800_000_000_000) })
+afterEach(() => vi.useRealTimers())
 const root = () => { const value = mkdtempSync(join(tmpdir(), 'wt-run-cost-')); roots.push(value); return value }
 
 afterEach(() => { for (const value of roots.splice(0)) rmSync(value, { recursive: true, force: true }) })
@@ -80,18 +107,8 @@ function pricedModel(model: string, tokens: Record<string, unknown>, priceTable?
 }
 
 function withPriceEnvironment(directory: string, action: () => unknown) {
-  const keys = ['CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_DATA', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'] as const
-  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
-  process.env.CLAUDE_CONFIG_DIR = join(directory, 'config')
-  delete process.env.CLAUDE_PLUGIN_DATA
-  process.env.XDG_CACHE_HOME = join(directory, 'cache')
-  process.env.XDG_STATE_HOME = join(directory, 'state')
-  try { return action() } finally {
-    for (const key of keys) {
-      if (previous[key] === undefined) delete process.env[key]
-      else process.env[key] = previous[key]
-    }
-  }
+  priceEnvironment = { CLAUDE_CONFIG_DIR: join(directory, 'config'), XDG_CACHE_HOME: join(directory, 'cache'), XDG_STATE_HOME: join(directory, 'state') }
+  try { return action() } finally { priceEnvironment = {} }
 }
 
 function archiveDerivedLaneCost(route: object, lanes: LaneFixture[], sessions: object[] = []) {

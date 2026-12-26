@@ -12,7 +12,9 @@
 import { hookSandbox } from './helpers/hook-sandbox.js'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { posix, win32 } from 'node:path'
+import { consentIntegrationFixture } from './helpers/consent-integration-fixture.js'
 
 let sandbox = hookSandbox()
 const { mkdirSync, writeFileSync } = {
@@ -20,7 +22,11 @@ const { mkdirSync, writeFileSync } = {
   writeFileSync: (...args: Parameters<typeof sandbox.fs.writeFileSync>) => sandbox.fs.writeFileSync(...args),
 }
 type Decision = { silent: boolean; deny?: boolean; message?: string }
-const core = (file: string) => sandbox.run('wt-lane-consent-gate-hook.mjs', {}).load(join(REPO_ROOT, 'plugin/bin/lib', file))
+let coreLoader: ReturnType<typeof sandbox.run>['load'] | undefined
+const core = (file: string) => {
+  coreLoader ??= sandbox.run('wt-lane-consent-gate-hook.mjs', {}).load
+  return coreLoader(join(REPO_ROOT, 'plugin/bin/lib', file))
+}
 const evaluateConsentGate = (payload: unknown, options?: unknown): Decision =>
   (core('lane-consent-gate-core.mjs').evaluateConsentGate as (p: unknown, o?: unknown) => Decision)(payload, options)
 const resolveConsent = (project: string, env: unknown): { outcome: string } =>
@@ -31,6 +37,7 @@ const HOOK = join(REPO_ROOT, 'plugin/bin/wt-lane-consent-gate-hook.mjs')
 const process = { execPath: 'node' }
 
 afterEach(() => {
+  coreLoader = undefined
   sandbox = hookSandbox()
 })
 
@@ -57,6 +64,43 @@ function runHook(project: string, env: NodeJS.ProcessEnv, command: string) {
 
 const spawnSync = (_binary: string, _args: string[], options: { input: string; env: NodeJS.ProcessEnv; encoding: string }) =>
   sandbox.run('wt-lane-consent-gate-hook.mjs', JSON.parse(options.input), options.env)
+
+it('loads the core graph once per test while reading each consent change', () => {
+  const f = fixture('core-reuse')
+  const run = vi.spyOn(sandbox, 'run')
+  try {
+    expect(resolveConsent(f.project, f.env).outcome).toBe('not_true')
+    writeFileSync(join(f.config, 'settings.json'), JSON.stringify({ env: { WT_EXECUTOR_LANE_CONSENT: 'true' } }))
+    expect(resolveConsent(f.project, f.env).outcome).toBe('true')
+    const payload = { tool_input: { command: LANE_COMMAND }, cwd: f.project }
+    const options = { resolveConsentImpl: resolveConsent, env: f.env }
+    expect(evaluateConsentGate(payload, options).silent).toBe(true)
+    writeFileSync(join(f.config, 'settings.json'), '{ not-json')
+    expect(evaluateConsentGate(payload, options).deny).toBe(true)
+    expect(run).toHaveBeenCalledTimes(1)
+  } finally {
+    run.mockRestore()
+  }
+})
+it.each([['posix', posix], ['win32', win32]] as const)('refuses a non-repository before consent unless explicitly allowed (%s)', async (_name, paths) => {
+  const f = consentIntegrationFixture(paths)
+  const rejected = await f.run()
+  expect(rejected.status).toBe(2)
+  expect(rejected.stderr).toContain(`--dir is not inside a git work tree: ${f.project}`)
+  expect(rejected.stderr).toContain(`git worktree add ${f.project}`)
+  expect(f.calls.some(([name]) => name === 'inspect')).toBe(false)
+  const allowed = await f.run(['--allow-no-git'])
+  expect(allowed.status).toBe(1)
+  expect(allowed.stderr).toContain('Refused:')
+  expect(allowed.stderr).toContain('account has not opted in')
+})
+it('reaches the consent gate for a committed virtual git fixture', async () => {
+  const f = consentIntegrationFixture()
+  f.commit()
+  const result = await f.run()
+  expect(result.status).toBe(1)
+  expect(result.stderr).toContain('Refused:')
+})
 
 describe('evaluateConsentGate (core decision)', () => {
   it('uses persisted plugin userConfig as the account consent source and remains split unless every level permits it', () => {

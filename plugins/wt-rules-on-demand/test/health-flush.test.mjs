@@ -4,18 +4,36 @@ import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import * as live from '../hooks/hooks.js';
 
 const mutation = process.env.ROD_HEALTH_MUTATION;
 const source = fileURLToPath(new URL('..', import.meta.url));
+// The hooks read the global Date for the health day and the flush minute; every case runs on this fixed clock.
+const START = Date.UTC(2026, 2, 4, 5, 6, 7);
+const DAY = '2026-03-04';
 
-async function hooks(t) {
-  if (!mutation) { live.resetForSelftest(); return live; }
+// Installs a settable clock for the case and restores the real Date when the case ends.
+function fakeClock(t) {
+  const RealDate = Date;
+  const clock = { now: START };
+  class ClockDate extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [clock.now])); }
+    static now() { return clock.now; }
+  }
+  globalThis.Date = ClockDate;
+  t.after(() => { globalThis.Date = RealDate; });
+  return clock;
+}
+
+// A case that moves the clock installs it first and passes it in; every other case gets the fixed one here.
+async function hooks(t, clock = null) {
+  if (!clock) fakeClock(t);
+  // Imported under the fake clock: the module reads the clock once at import for its last-flush instant.
+  if (!mutation) { const live = await import('../hooks/hooks.js'); live.resetForSelftest(); return live; }
   const root = await mkdtemp(join(tmpdir(), 'rod-health-mutation-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'hooks'));
   await cp(join(source, 'hooks'), join(root, 'hooks'), { recursive: true });
-  for (const file of ['paths.js', 'duplicate-rule.js']) await cp(join(source, file), join(root, file));
+  for (const name of ['paths.js', 'duplicate-rule.js']) await cp(join(source, name), join(root, name));
   await writeFile(join(root, 'package.json'), '{"type":"module"}\n');
   const file = join(root, 'hooks', 'hooks.js');
   let content = await readFile(file, 'utf8');
@@ -71,7 +89,7 @@ test('ten unmatched tool calls do not write health until turn completion', { ski
 
 test('failed flush retains all pending calls for a later successful flush', { skip: mutation && mutation !== 'failure' }, async (t) => {
   const { register } = await hooks(t);
-  const day = new Date().toISOString().slice(0, 10);
+  const day = DAY;
   const { stored, tool, turn } = fixture(register, { failOnce: true,
     initialHealth: { days: { [day]: { calls: 5, errors: 0, totalMs: 10, maxMs: 2, slow: 0 } }, lastErrors: [] } });
   await tool();
@@ -119,25 +137,20 @@ test('fifty pending calls flush health without a turn', { skip: mutation && muta
 });
 
 test('elapsed minute flushes pending calls on the next event', { skip: !!mutation }, async (t) => {
-  const RealDate = Date;
-  let now = RealDate.now();
-  class ClockDate extends RealDate { static now() { return now; } }
-  globalThis.Date = ClockDate;
-  try {
-    const { register } = await hooks(t);
-    const { stored, writes, tool } = fixture(register);
-    await tool();
-    assert.equal(writes.length, 0);
-    now += 60_000;
-    await tool();
-    assert.equal(writes.length, 1);
-    assert.equal(Object.values(stored.get('health').days)[0].calls, 2);
-  } finally { globalThis.Date = RealDate; }
+  const clock = fakeClock(t);
+  const { register } = await hooks(t, clock);
+  const { stored, writes, tool } = fixture(register);
+  await tool();
+  assert.equal(writes.length, 0);
+  clock.now += 60_000;
+  await tool();
+  assert.equal(writes.length, 1);
+  assert.equal(Object.values(stored.get('health').days)[0].calls, 2);
 });
 
 test('a stored day missing a counter field is merged as numbers, not NaN', { skip: !!mutation }, async (t) => {
   const { register } = await hooks(t);
-  const day = new Date().toISOString().slice(0, 10);
+  const day = DAY;
   // Entries written by an older shape: today lacks totalMs and slow, an older day lacks everything but calls.
   const { stored, writes, tool, turn } = fixture(register,
     { initialHealth: { days: { [day]: { calls: 5, errors: 1, maxMs: 2 }, '2000-01-01': { calls: 3 } }, lastErrors: [] } });
@@ -159,7 +172,7 @@ test('a stored day missing a counter field is merged as numbers, not NaN', { ski
 
 test('malformed stored error history and negative counters do not block or skew later flushes', { skip: !!mutation }, async (t) => {
   const { register } = await hooks(t);
-  const day = new Date().toISOString().slice(0, 10);
+  const day = DAY;
   const { stored, tool, turn } = fixture(register, { initialHealth: {
     days: { [day]: { calls: 5, errors: 0, totalMs: 10, maxMs: 2, slow: 0 }, '2000-01-01': { calls: -5, errors: 0, totalMs: 0, maxMs: 0, slow: 0 } },
     lastErrors: [{}, null, { at: '2000-01-01T00:00:00.000Z', message: 'kept' }] } });

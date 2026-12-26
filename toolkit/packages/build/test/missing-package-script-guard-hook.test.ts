@@ -1,16 +1,19 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
+import { runPrivateCli as spawnSync } from './helpers/private-fs-cli.js'
+// Namespace import: each private root is visibly an mkdtemp directory under os.tmpdir(), registered with the private runtime.
+import * as privateFs from './helpers/private-fs-cli.js'
+import { mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-missing-package-script-guard-hook.mjs')
 const PLUGIN_MANIFEST = join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json')
+const process = { execPath: 'node', env: {} }
 
 function run(command: string, cwd: string, extraEnv: Record<string, string> = {}, agentId?: string) {
-  const journalDir = mkdtempSync(join(tmpdir(), 'wt-missing-script-journal-'))
+  const journalDir = privateFs.mkdtempSync(join(tmpdir(), 'wt-missing-script-journal-'))
   try {
     const res = spawnSync(process.execPath, [HOOK], {
       input: JSON.stringify({
@@ -45,10 +48,13 @@ function run(command: string, cwd: string, extraEnv: Record<string, string> = {}
   }
 }
 
-let root = ''
+// Every case root is a fresh mkdtemp directory inside this file's own private scratch directory.
+const scratch = privateFs.mkdtempSync(join(tmpdir(), 'wt-script-guard-scratch-'))
+afterAll(() => rmSync(scratch, { recursive: true, force: true }))
+let root = scratch
 
 function setupPackageRoot(): void {
-  root = mkdtempSync(join(tmpdir(), 'wt-script-guard-'))
+  root = privateFs.mkdtempSync(join(scratch, 'wt-script-guard-'))
   // Root package.json defines test/typecheck/lint (mirrors this project's toolkit/package.json).
   writeFileSync(
     join(root, 'package.json'),
@@ -63,7 +69,7 @@ function setupPackageRoot(): void {
 }
 
 function setupNoticeRoot(): void {
-  root = mkdtempSync(join(tmpdir(), 'wt-script-notice-'))
+  root = privateFs.mkdtempSync(join(scratch, 'wt-script-notice-'))
   writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'root', scripts: { lint: 'eslint .' } }))
   mkdirSync(join(root, 'packages', 'smoke'), { recursive: true })
   writeFileSync(join(root, 'packages', 'smoke', 'package.json'), JSON.stringify({ name: 'smoke', scripts: {} }))

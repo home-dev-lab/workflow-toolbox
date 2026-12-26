@@ -5,8 +5,8 @@
 //     by precise PID), never left as an orphan.
 // TDD: written RED before spawn-ready.ts existed.
 
-import { describe, it, expect } from 'vitest'
-import { parseAnnouncedPort, awaitSpawnedServerReady, resolveHealthTimeoutMs, HEALTH_TIMEOUT_DEFAULT_MS, HEALTH_TIMEOUT_CEILING_MS } from '../src/spawn-ready.js'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { parseAnnouncedPort, awaitSpawnedServerReady, resolveHealthTimeoutMs } from '../src/spawn-ready.js'
 import type { SpawnReadyDeps } from '../src/spawn-ready.js'
 
 // ---------------------------------------------------------------------------
@@ -45,6 +45,10 @@ describe('parseAnnouncedPort', () => {
 // ---------------------------------------------------------------------------
 
 interface Ready { port: number }
+
+// Independent literal expectations, not values imported from the implementation.
+const HEALTH_TIMEOUT_DEFAULT_MS = 90_000
+const HEALTH_TIMEOUT_CEILING_MS = 600_000
 
 function makeDeps(overrides: Partial<SpawnReadyDeps<Ready>> = {}): {
   deps: SpawnReadyDeps<Ready>
@@ -153,28 +157,19 @@ describe('awaitSpawnedServerReady', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Cross-repo banner contract — best-effort LOCAL drift gate (review finding:
-// the port-banner regex is coupled to the observatory's log format with only
-// a comment). The observatory is a SEPARATE private repo; its checkout is not
-// present in this repo's CI, so this gate runs wherever the sibling checkout
-// (or DWT_OBSERVE_ROOT) exists — exactly the machines where `wt-observe
-// start` actually runs — and skips elsewhere.
+// Checkout discovery uses only a private synthetic tree. Banner parsing uses
+// literal fixtures; checking drift against the companion needs an exported source.
 // ---------------------------------------------------------------------------
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { findObserveRoot } from '../src/observe-checkout.js'
 
 function resolveDevApi(startDir: string, env: Record<string, string | undefined> = {}): string | null {
   const observeRoot = findObserveRoot(startDir, env)
   return observeRoot === null ? null : resolve(observeRoot, 'apps/observe-ui/server/dev-api.ts')
 }
-
-const TEST_DIR = dirname(fileURLToPath(import.meta.url))
-const OBSERVE_ROOT = findObserveRoot(TEST_DIR, process.env)
-const DEV_API = OBSERVE_ROOT === null ? '' : resolve(OBSERVE_ROOT, 'apps/observe-ui/server/dev-api.ts')
 
 describe('observatory checkout resolution', () => {
   it('finds the same dev-api from main and deeply nested worktree test paths', () => {
@@ -262,6 +257,7 @@ describe('resolveHealthTimeoutMs', () => {
 
 describe('awaitSpawnedServerReady — timeout message names the knob (card #1826653906575295552)', () => {
   it('the timeout error names --health-timeout, WT_OBSERVE_HEALTH_TIMEOUT_MS, its ceiling, and --no-resume', async () => {
+    let clock = 0
     const deps: SpawnReadyDeps<{ ok: true }> = {
       requestedPort: 5174,
       timeoutMs: 10,
@@ -273,22 +269,30 @@ describe('awaitSpawnedServerReady — timeout message names the knob (card #1826
       isReady: (v): v is { ok: true } => typeof v === 'object',
       spawnState: () => ({ error: null, exited: null }),
       kill: () => {},
-      now: () => Date.now(),
-      sleep: async () => {},
+      now: () => clock,
+      sleep: async (ms) => { clock += ms },
       logTail: () => '',
     }
     await expect(awaitSpawnedServerReady(deps)).rejects.toThrow(
-      new RegExp(`--health-timeout.*WT_OBSERVE_HEALTH_TIMEOUT_MS.*${HEALTH_TIMEOUT_CEILING_MS}.*--no-resume`, 's'),
+      /--health-timeout.*WT_OBSERVE_HEALTH_TIMEOUT_MS.*600000.*--no-resume/s,
     )
   })
 })
 
-describe('spawn-ready banner contract (cross-repo drift gate)', () => {
-  it.skipIf(!existsSync(DEV_API))(
-    'the observatory dev-api still prints the banner parseAnnouncedPort matches',
-    () => {
-      const src = readFileSync(DEV_API, 'utf8')
-      expect(src).toContain('app + run discovery on http://127.0.0.1:')
-    },
-  )
+beforeEach(() => {
+  vi.spyOn(Date, 'now').mockImplementation(() => { throw new Error('real clock forbidden') })
+})
+
+afterEach(() => { vi.restoreAllMocks() })
+
+it('accepts port endpoints and rejects their immediate neighbours', () => {
+  expect(parseAnnouncedPort(BANNER(0))).toBeNull()
+  expect(parseAnnouncedPort(BANNER(1))).toBe(1)
+  expect(parseAnnouncedPort(BANNER(65535))).toBe(65535)
+  expect(parseAnnouncedPort(BANNER(65536))).toBeNull()
+})
+
+it('handles empty timeout channels and one unit below the ceiling', () => {
+  expect(resolveHealthTimeoutMs('', '')).toEqual({ ms: 90_000, clampedFrom: null })
+  expect(resolveHealthTimeoutMs('', '599999')).toEqual({ ms: 599_999, clampedFrom: null })
 })

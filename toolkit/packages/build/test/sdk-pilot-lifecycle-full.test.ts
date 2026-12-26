@@ -1,29 +1,73 @@
 import { readFileSync as readCommittedFile } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { fullLifecycleFixture } from './helpers/full-lifecycle-fixture.js'
-import { fixtureRoot } from './helpers/fixture-path.js'
+import { privateFiles } from './helpers/private-files.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
+import { lifecycleSdkFixture } from './helpers/lifecycle-sdk-fixture.js'
+import { createRequire } from 'node:module'
 const fixture = fullLifecycleFixture(), { fs, process, Date, createLifecycleServer } = fixture
 const execFileSync = fixture.execFileSync, spawnSync = fixture.spawnSync
 const appendFileSync = fs.appendFileSync, existsSync = fs.existsSync, mkdtempSync = fs.mkdtempSync, mkdirSync = fs.mkdirSync
-const readFileSync = (file: string | URL, encoding: string): string => file instanceof URL ? readCommittedFile(file, 'utf8') : String(fs.readFileSync(file, encoding))
+const readFileSync = (file: string, encoding: string): string => String(fs.readFileSync(file, encoding as BufferEncoding))
+// Committed fixture text, resolved from this test file's own location.
+const committedFixture = (name: string): string => readCommittedFile(new URL(name, import.meta.url), 'utf8')
 const rmSync = (file: string, options: Parameters<typeof fs.rmSync>[1] & { maxRetries?: number; retryDelay?: number }) => fs.rmSync(file, options)
 const statSync = fs.statSync, writeFileSync = fs.writeFileSync
-const tmpdir = () => fixtureRoot
+const tmpdir = () => fixture.root
+afterAll(() => fixture.dispose())
 // @ts-expect-error runtime ESM constants are immutable policy values, not host operations
-import { MAX_CRITIC_ROUNDS, MAX_REVIEW_ROUNDS } from '../../../../plugin/bin/lib/lifecycle-state-machine.mjs'
+import type * as StateMachine from '../../../../plugin/bin/lib/lifecycle-state-machine.mjs'
+const { MAX_CRITIC_ROUNDS, MAX_REVIEW_ROUNDS } = fixture.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-state-machine.mjs')) as typeof StateMachine
 const phaseLaunchPlan = fixture.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/lifecycle-launch.mjs')).phaseLaunchPlan as (...args: unknown[]) => { executor: string }
 
-const plan = readFileSync(new URL('./fixtures/mechanical-cycle-plan.md', import.meta.url), 'utf8')
+const plan = committedFixture('./fixtures/mechanical-cycle-plan.md')
 const liteReport = '# report\n\n## E2E\nProcedure: run the lifecycle fixture\nVerbatim output: lifecycle fixture passed\n\n## Acceptance\n- exercise the lifecycle fixture\n  Outcome: proven\n'
 const fullReport = `${liteReport}\n## Independent Review\nLenses: correctness and regression\nConfirmed findings: none\nRefuted findings: none\n`
 const FIXTURE_LANE_TIMEOUT_SECONDS = 60
 const FIXTURE_TEST_TIMEOUT_MS = 120_000
 const FIXED_CRITIC_ROUNDS = 3
 const DISCOVERY_RECORD = 'test discovery\n\n## External-source ledger\n- Claim: fixture claim\n  Source: fixture source\n  Fetched content: fixture evidence\n  Verdict: confirmed\n\nGrounding route: proceed\n'
-const pytestFailure = readFileSync(new URL('./fixtures/failed-test-output/pytest.txt', import.meta.url), 'utf8')
-const gradleJunitFailure = readFileSync(new URL('./fixtures/failed-test-output/gradle-junit.txt', import.meta.url), 'utf8')
+const pytestFailure = committedFixture('./fixtures/failed-test-output/pytest.txt')
+const gradleJunitFailure = committedFixture('./fixtures/failed-test-output/gradle-junit.txt')
 const roots: string[] = []
+
+it('initial fixture commit fails immediately with Git stderr', () => {
+  const calls: string[][] = []
+  const stderr = 'fatal: invalid date format: not-a-git-date'
+  const git = (_program: string, args: string[]) => {
+    calls.push(args)
+    return { status: args.includes('commit') ? 128 : 0, stdout: '', stderr }
+  }
+  expect(() => root(git)).toThrow(stderr)
+  expect(calls.map(args => args[0])).toEqual(['init', 'add', '-c'])
+})
+
+it('registers the routing handler and persists its complete receipt in memory', async () => {
+  const files = privateFiles('lifecycle-routing'), { fs } = files
+  const worktree = join(files.root, 'worktree'), archiveRoot = join(files.root, 'archive')
+  roots.push(files.root)
+  fs.mkdirSync(worktree, { recursive: true }); fs.mkdirSync(archiveRoot, { recursive: true })
+  const require = createRequire(import.meta.url)
+  const git = () => 'fixture-head'
+  const sandbox = moduleSandbox({ 'node:fs': fs, 'node:child_process': { execFileSync: git },
+    'node:os': { homedir: () => '/fixture/home', tmpdir: () => '/fixture' } },
+  { process: { env: {}, platform: 'linux', pid: 42, cwd: () => worktree, getuid: () => 1000, stderr: { on() {}, write() {} } },
+    Date: class extends globalThis.Date {
+      constructor(value: string | number = 1_800_000_000_000) { super(value) }
+      static now() { return 1_800_000_000_000 }
+    }, console, queueMicrotask })
+  const create = sandbox.load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs')).createLifecycleServer as typeof createLifecycleServer
+  const server = create({ worktree, archiveRoot, route: 'FULL', models: {}, cardId: 'fixture', sessionTag: 'fixture', rules: [],
+    sdk: lifecycleSdkFixture, sdkRequire: Object.assign(require, { resolve: require.resolve }), git, testFramework: 'vitest',
+    boardContract: { boardId: 'fixture-board' }, routeFinding: async () => ({ id: 'fixture-routed', title: 'Fixture follow-up', dependencyVerified: true }) })
+  const result = await server.instance._registeredTools.route_finding!.handler({ title: 'Fixture follow-up', l4Reason: 'different subsystem: fixture reporting', risk: 'P1', effort: 'S' })
+  expect(result.content[0]!.text).toBe('routed card fixture-routed — Fixture follow-up')
+  expect(server.state()).toMatchObject({ phase: 'discovery', partial: null })
+  expect(JSON.parse(String(fs.readFileSync(join(worktree, '.lane/lifecycle.json'), 'utf8'))).routed_cards).toEqual([
+    { id: 'fixture-routed', title: 'Fixture follow-up', l4Reason: 'different subsystem: fixture reporting', dependencyVerified: true },
+  ])
+})
 const numberedAnchorPlan = plan.replace(/^## Tasks\b[\s\S]*?(?=\n## Quality coverage)/m, `## Tasks
 1. baseline. DoD: locked.
 2. regression. DoD: red first.
@@ -36,6 +80,18 @@ afterEach(() => {
   delete process.env.WT_EDGE_CONFIG
   delete process.env.WT_FULL_CALLS
   delete process.env.WT_FULL_COUNTS
+})
+
+it('stamps gate receipts from the fixture clock despite fractional lane mtimes', async () => {
+  const worktree = root()
+  const lane = join(worktree, '.lane', 'tdd-run.log')
+  writeFileSync(lane, 'lane\n')
+  fs.utimesSync(lane, 1_797_120_000.123456, 1_797_120_000.123456)
+  const log = join(worktree, '.lane', 'typecheck.log')
+  const expected = Date.now() + 20
+  expect(await writePassingGate({ log, root: worktree })).toBe(0)
+  expect(readFileSync(log, 'utf8')).toBe('gate\n')
+  expect(statSync(log).mtimeMs).toBe(expected)
 })
 
   it.each([true, false])('SDK quality plan proof lock: follows the current quality declaration %s', async (declared) => {
@@ -1210,19 +1266,19 @@ function assertFullRouteLaunches(lifecycle: ReturnType<typeof fullLifecycle>) {
   expect(calls.filter((call) => call.phase === 'tdd').every((call) => call.briefText.includes('# Write release records'))).toBe(true)
 }
 
-function root() {
+function root(git = spawnSync) {
   const value = mkdtempSync(join(tmpdir(), 'wt-lifecycle-full-')); roots.push(value)
   mkdirSync(join(value, '.lane')); mkdirSync(join(value, '.claude', 'reports'), { recursive: true })
   writeFileSync(join(value, '.gitignore'), '.lane/\n.claude/reports/\n')
-  spawnSync('git', ['init', '-q'], { cwd: value })
+  git('git', ['init', '-q'], { cwd: value })
   writeFileSync(join(value, 'tracked.txt'), 'base\n')
   writeFileSync(join(value, 'mode.txt'), 'mode fixture\n')
   writeFileSync(join(value, 'renamed.txt'), 'distinctive renamed fixture\n')
   writeFileSync(join(value, 'doomed.txt'), 'delete this fixture\n')
-  spawnSync('git', ['add', '.'], { cwd: value })
-  const commit = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base'], { cwd: value, encoding: 'utf8' })
+  git('git', ['add', '.'], { cwd: value })
+  const commit = git('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base'], { cwd: value, encoding: 'utf8' })
   expect(commit.status, commit.stderr).toBe(0)
-  spawnSync('git', ['config', 'user.email', 't@t'], { cwd: value }); spawnSync('git', ['config', 'user.name', 't'], { cwd: value })
+  git('git', ['config', 'user.email', 't@t'], { cwd: value }); git('git', ['config', 'user.name', 't'], { cwd: value })
   return value
 }
 function findingBody(finding: string) { return finding.replace(/^\[(?:blocking|non-blocking|critical|high|medium|low)\]\s*/i, '').replace(/^(?:\[(?:anchor|location):[^\]]*\]\s*)+/i, '') }
@@ -1293,7 +1349,7 @@ async function runCriticRounds(rounds: Array<string[] | null>) {
 }
 async function writePassingGate({ log, root }: { log: string, root: string }) {
   expect(log.startsWith(join(root, '.lane'))).toBe(true)
-  const laneMtime = Math.max(0, ...[...fixture.entries].filter(([name]) => /-run(?:\..+)?\.log$/.test(name)).map(([, entry]) => entry.mtimeMs))
+  const laneMtime = Date.now() // The fixture clock, not a fractional kernel timestamp.
   writeFileSync(log, 'gate\n')
   fs.utimesSync(log, new Date(laneMtime + 20), new Date(laneMtime + 20))
   expect(statSync(log).mtimeMs - laneMtime).toBe(20)

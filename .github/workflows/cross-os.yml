@@ -231,7 +231,7 @@ jobs:
       # Dispatcher step contract: names beginning "Diagnose " are diagnostic and never gate the job;
       # every other step is gating. Keep diagnostic
       # step names under that prefix so job logs can distinguish them from blocking failures.
-      # Diagnostic, never a gate: the vitest fork carrying artifact-server.test.ts has died on the hosted
+      # Diagnostic, never a gate: the vitest fork carrying artifact-server.integration.test.ts has died on the hosted
       # Windows runner without a result line since run 27 (`Worker exited unexpectedly` names no file).
       # Run that one file alone, one worker, verbose reporter, with Node tracing every exit and uncaught
       # exception, so the artifact carries the fork's last words instead of the pool's silence.
@@ -244,7 +244,7 @@ jobs:
           NODE_OPTIONS: --trace-exit --trace-uncaught --trace-warnings
         run: |
           New-Item -ItemType Directory -Force ci-diagnostics | Out-Null
-          pnpm test:shard packages/build/test/artifact-server.test.ts --reporter=verbose 2>&1 | Tee-Object ci-diagnostics/artifact-server-fork.log
+          pnpm test:shard packages/build/test/artifact-server.integration.test.ts --reporter=verbose 2>&1 | Tee-Object ci-diagnostics/artifact-server-fork.log
           exit $LASTEXITCODE
         timeout-minutes: 8
       - name: Typecheck

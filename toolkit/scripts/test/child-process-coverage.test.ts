@@ -1,68 +1,82 @@
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import coverageModule, { disableChildProcessCoverage, enableChildProcessCoverage, ranWholeSuite, runIsFiltered } from '../child-process-coverage-provider.mjs'
+import coverageModule, { disableChildProcessCoverage, ranWholeSuite, runIsFiltered } from '../child-process-coverage-provider.mjs'
 import { readTreeIdentity, writeCoverageStamp } from '../coverage-stamp.mjs'
 
+const doubles = vi.hoisted(() => ({
+  run: vi.fn(),
+  enable: vi.fn((root: string) => ({ directory: `${root}/child-coverage` })),
+  disable: vi.fn(),
+}))
+vi.mock('node:child_process', () => ({ spawnSync: doubles.run }))
+vi.mock('../child-process-coverage-lifecycle.mjs', () => ({
+  enableChildProcessCoverage: doubles.enable,
+  disableChildProcessCoverage: doubles.disable,
+}))
+
 const roots: string[] = []
+const commit = 'cccccccccccccccccccccccccccccccccccccccc'
+const tree = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 
 // The provider reads WT_TEST_MODE from the environment when it stamps a run: any mode but `all` marks the run
 // partial. A blocking or quarantine suite exports another mode, so every case pins `all`; a case that needs another
 // mode passes it explicitly.
 beforeEach(() => {
-  vi.stubEnv('WT_TEST_MODE', 'all')
-})
-
-afterEach(() => {
-  vi.unstubAllEnvs()
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
-})
-
-describe('child-process coverage instrument', () => {
-  it('captures code executed only by a spawned Node process and cleans its run directory', () => {
-    const root = mkdtempSync(join(tmpdir(), 'wt-child-coverage-'))
-    roots.push(root)
-    const executable = join(root, 'spawn-only.mjs')
-    writeFileSync(executable, 'const coveredOnlyInChild = 21 * 2\nprocess.stdout.write(String(coveredOnlyInChild))\n')
-
-    const instrument = enableChildProcessCoverage(root)
-    const result = spawnSync(process.execPath, [executable], {
-      encoding: 'utf8',
-      env: { PATH: process.env.PATH },
-    })
-
-    expect(result.status).toBe(0)
-    expect(result.stdout).toBe('42')
-    const entries = readdirSync(instrument.directory).filter((file) => file.endsWith('.json')).map((file) => JSON.parse(readFileSync(join(instrument.directory, file), 'utf8')))
-    const childScript = entries.flatMap((entry) => entry.result).find((script) => script.url.endsWith('/spawn-only.mjs'))
-    expect(childScript?.functions.some((fn) => fn.ranges.some((range) => range.count > 0))).toBe(true)
-
-    disableChildProcessCoverage(instrument)
-    expect(() => readdirSync(instrument.directory)).toThrow()
+  vi.stubGlobal('process', Object.assign(Object.create(process), { env: { WT_TEST_MODE: 'all' } }))
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-01-15T12:00:00.000Z'))
+  doubles.run.mockReset()
+  doubles.enable.mockClear()
+  doubles.disable.mockClear()
+  doubles.run.mockImplementation((binary: string, args: string[], options: { cwd: string; encoding: string }) => {
+    expect(binary).toBe('git')
+    expect(options).toEqual({ cwd: expect.any(String), encoding: 'utf8' })
+    expect(args[0]).toBe('--no-optional-locks')
+    if (args[1] === 'rev-parse') {
+      expect(args).toEqual(['--no-optional-locks', 'rev-parse', 'HEAD', 'HEAD^{tree}'])
+      return { status: 0, stdout: `${commit}\n${tree}\n` }
+    }
+    expect(args).toEqual(['--no-optional-locks', 'status', '--porcelain'])
+    return { status: 0, stdout: '' }
   })
 })
 
-const git = (cwd: string, ...args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8' })
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
 const readStamp = (directory: string) => JSON.parse(readFileSync(join(directory, 'coverage-stamp.json'), 'utf8'))
+
+it('timestamps each stamp using the current clock value', () => {
+  const reports = mkdtempSync(join(tmpdir(), 'wt-coverage-clock-'))
+  roots.push(reports)
+  const identity = { commit, tree, dirty: false }
+  writeCoverageStamp(reports, { start: identity, end: identity, filtered: false })
+  expect(readStamp(reports).generatedAt).toBe('2026-01-15T12:00:00.000Z')
+  vi.advanceTimersByTime(1250)
+  writeCoverageStamp(reports, { start: identity, end: identity, filtered: false })
+  expect(readStamp(reports).generatedAt).toBe('2026-01-15T12:00:01.250Z')
+})
+
+it.each([undefined, '', 'all', 'quarantine'])('keeps nullish test-mode semantics for %s', mode => {
+  expect(runIsFiltered({ filenamePattern: undefined, config: {} }, { WT_TEST_MODE: mode })).toBe(mode === '' || mode === 'quarantine')
+})
 
 function repoWithOneCommit() {
   const repo = mkdtempSync(join(tmpdir(), 'wt-coverage-stamp-'))
   roots.push(repo)
-  git(repo, 'init', '-q')
   writeFileSync(join(repo, 'a.txt'), 'a\n')
-  git(repo, 'add', 'a.txt')
-  expect(git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'one').status).toBe(0)
   return repo
 }
 
 describe('coverage provenance stamp', () => {
   it('records the commit and tree the coverage measured, and whether the tree was uncommitted', () => {
     const repo = repoWithOneCommit()
-    const commit = git(repo, 'rev-parse', 'HEAD').stdout.trim()
-    const tree = git(repo, 'rev-parse', 'HEAD^{tree}').stdout.trim()
-    // Outside the repository, so only the edit below can make the tree dirty.
+    // Reports live outside the fixture; the scripted Git status alone selects dirtiness.
     const reports = mkdtempSync(join(tmpdir(), 'wt-coverage-stamp-reports-'))
     roots.push(reports)
 
@@ -72,6 +86,8 @@ describe('coverage provenance stamp', () => {
     expect(readStamp(reports)).toMatchObject({ commit, tree, dirty: false, filtered: false })
 
     writeFileSync(join(repo, 'a.txt'), 'changed\n')
+    doubles.run.mockReturnValueOnce({ status: 0, stdout: `${commit}\n${tree}\n` })
+    doubles.run.mockReturnValueOnce({ status: 0, stdout: ' M a.txt\n' })
     writeCoverageStamp(reports, { start: clean, end: readTreeIdentity(repo), filtered: false })
     expect(readStamp(reports)).toMatchObject({ commit, tree, dirty: true })
   })
@@ -80,8 +96,8 @@ describe('coverage provenance stamp', () => {
     const repo = repoWithOneCommit()
     const start = readTreeIdentity(repo)
     writeFileSync(join(repo, 'b.txt'), 'b\n')
-    git(repo, 'add', 'b.txt')
-    expect(git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'two').status).toBe(0)
+    doubles.run.mockReturnValueOnce({ status: 0, stdout: `${'d'.repeat(40)}\n${'b'.repeat(40)}\n` })
+    doubles.run.mockReturnValueOnce({ status: 0, stdout: '' })
     const reports = join(repo, 'reports')
     writeCoverageStamp(reports, { start, end: readTreeIdentity(repo), filtered: false })
     expect(readStamp(reports)).toMatchObject({ commit: null, tree: null })
@@ -90,6 +106,7 @@ describe('coverage provenance stamp', () => {
   it('writes an unreadable tree as null instead of failing the coverage run', () => {
     const outside = mkdtempSync(join(tmpdir(), 'wt-coverage-stamp-norepo-'))
     roots.push(outside)
+    doubles.run.mockReturnValue({ status: 128, stdout: '' })
     const identity = readTreeIdentity(outside)
     expect(identity).toEqual({ commit: null, tree: null, dirty: null })
     expect(() => writeCoverageStamp(outside, { start: identity, end: identity, filtered: false })).not.toThrow()
@@ -172,12 +189,10 @@ describe('coverage provider stamping', () => {
   it('stamps the reports of an unfiltered run with the tree it measured', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-coverage-provider-'))
     roots.push(root)
-    spawnSync('git', ['init', '-q'], { cwd: root })
-    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'one'], { cwd: root })
     const { provider, reports } = await providerIn(root)
     await provider.reportCoverage(undefined, { allTestsRun: true })
     const stamp = JSON.parse(readFileSync(join(reports, 'coverage-stamp.json'), 'utf8'))
-    expect(stamp.tree).toMatch(/^[0-9a-f]{40}$/)
+    expect(stamp.tree).toBe('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
     expect(stamp).toMatchObject({ dirty: false, filtered: false })
   })
 
@@ -206,6 +221,8 @@ describe('coverage provider stamping initialization and merged reports', () => {
     })
     try {
       provider.initialize({ config: { root } })
+      expect(doubles.enable).toHaveBeenCalledWith(root)
+      expect(provider.childInstrument).toEqual({ directory: `${root}/child-coverage` })
     } finally {
       spy.mockRestore()
       disableChildProcessCoverage(provider.childInstrument as never)

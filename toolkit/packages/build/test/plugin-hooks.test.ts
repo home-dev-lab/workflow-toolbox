@@ -6,14 +6,47 @@
 // sends (verified on Claude Code 2.1.215: a SUBAGENT's PreToolUse stdin carries
 // top-level agent_type + agent_id; a main-session call carries neither).
 
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { lotFiles as filesystem } from './helpers/lot11-memory-files.js'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync, tmpdir } from './helpers/lot11-memory-files.js'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, it, expect } from 'vitest'
+import { afterAll, afterEach, describe, it, expect } from 'vitest'
 import { DELEGATION_EXPECTATIONS } from '@workflow-toolbox/debugger/external-delegation'
-import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { memoryRuntime } from './helpers/private-fs-cli.js'
+const allocatePrivateDirectory = mkdtempSync
+// @ts-expect-error shared ESM evaluator has no declarations
+import { runPlugin, runProgram } from '../../../test-support/in-process-plugin.mjs'
+import { pathModels, type PathModule } from './helpers/windows-path-model.js'
+
+const process = { env: {} as NodeJS.ProcessEnv, platform: 'linux' as NodeJS.Platform,
+  execPath: 'node', cwd: () => '/fixture/project' }
+const temporaryParent = allocatePrivateDirectory(join(tmpdir(), 'wt-plugin-hooks-owned-'))
+afterAll(() => rmSync(temporaryParent, { recursive: true, force: true }))
+
+function sealedPluginCliEnv(root: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return { HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'config'),
+    XDG_STATE_HOME: join(root, 'state'), TMPDIR: root, PATH: '', ...overrides }
+}
+
+function spawnSync(binary: string, args: string[], options: {
+  input?: string; encoding: string; env: NodeJS.ProcessEnv; path?: PathModule | undefined
+}) {
+  expect(binary).toBe('node')
+  expect(options.encoding).toBe('utf8')
+  const home = options.env.HOME || mkRoot('eval-home')
+  if (args[0] === '--input-type=module') return evaluateModule(args, options, home)
+  expect(args).toHaveLength(1)
+  if (args[0] === ENVELOPE_INTERCEPT_HOOK)
+    return runPlugin(args[0], { ...options, cwd: home, fs: filesystem, realFilesystem: true })
+  return memoryRuntime(filesystem, home, options.env, options.input, args).execute(args[0]!)
+}
+
+function evaluateModule(args: string[], options: { env: NodeJS.ProcessEnv; path?: PathModule | undefined }, home: string) {
+  expect(args.slice(0, 2)).toEqual(['--input-type=module', '-e'])
+  expect(args).toHaveLength(3)
+  return runProgram(args[2], { env: { HOME: home, TMPDIR: temporaryParent, ...options.env },
+    fs: filesystem, realFilesystem: true, path: options.path })
+}
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const LADDER_HOOK = join(REPO_ROOT, 'plugin/bin/wt-delegation-ladder-hook.mjs')
@@ -48,7 +81,7 @@ afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
 })
 function mkRoot(tag: string): string {
-  const r = mkdtempSync(join(tmpdir(), `wt-plugin-hooks-${tag}-`))
+  const r = mkdtempSync(join(temporaryParent, `wt-plugin-hooks-${tag}-`))
   roots.push(r)
   return r
 }
@@ -520,63 +553,68 @@ describe('wt-delegation-ladder-hook — migrated adoption and bridges', () => {
   })
 })
 
-// --------------------------------------------------------------------------
-// PreToolUse verifier-CLI guard (wt-verifier-cli-guard-hook.mjs) — card #1825163461588419933
-// Denies the terminal verdict tool (StructuredOutput) from an external cross-family verifier
-// wrapper (opencode-verifier / codex-rescue) until a REAL external-CLI invocation is present
-// in the wrapper's own transcript — killing a SELF-ANSWER before it can emit a verdict. Fail-OPEN
-// on every uncertainty (never a blanket deny). The real hook is driven as a child process (the
-// "closest to real" wiring test), with a synthetic transcript file on disk.
-// --------------------------------------------------------------------------
-describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the CLI ran', () => {
-  const bashTurn = (command: string): string =>
-    JSON.stringify({ message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash', input: { command } }] } })
+const bashTurn = (command: string): string =>
+  JSON.stringify({ message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash', input: { command } }] } })
 
-  // A REAL opencode invocation (arm 1 of the signature: an absolute-path opencode `run`).
-  const OPENCODE_RUN = '/home/x/.opencode/bin/opencode run "verify the claim" -f "$TASKFILE" < /dev/null'
-  // A REAL codex invocation (codex-companion task).
-  const CODEX_TASK = 'node /home/x/plugins/codex/lib/codex-companion.mjs task --json'
-  // A SELF-ANSWER: probes the binary + greps the repo itself, never `opencode run`.
-  const SELF_ANSWER = 'BIN=/home/x/.opencode/bin/opencode; "$BIN" providers list; grep -rn foo src/'
+// A REAL opencode invocation (arm 1 of the signature: an absolute-path opencode `run`).
+const OPENCODE_RUN = '/home/x/.opencode/bin/opencode run "verify the claim" -f "$TASKFILE" < /dev/null'
 
-  function transcriptFile(tag: string, ...lines: string[]): string {
-    const dir = mkRoot(tag)
-    const p = join(dir, 'agent-verify.jsonl')
-    writeFileSync(p, lines.join('\n'))
-    return p
-  }
-  const soPayload = (agentType: string, transcriptPath?: string, agentId: string | undefined = 'a1b2c3d4') => ({
-    hook_event_name: 'PreToolUse',
-    tool_name: 'StructuredOutput',
-    tool_input: { verdict: 'confirmed', reason: 'ok' },
-    ...(agentId !== undefined ? { agent_id: agentId } : {}),
-    agent_type: agentType,
-    ...(transcriptPath !== undefined ? { transcript_path: transcriptPath } : {}),
-  })
-  const decisionOf = (r: Run): string | undefined =>
-    (r.json?.['hookSpecificOutput'] as Record<string, unknown> | undefined)?.['permissionDecision'] as string | undefined
+// A REAL codex invocation (codex-companion task).
+const CODEX_TASK = 'node /home/x/plugins/codex/lib/codex-companion.mjs task --json'
 
-  // A VERBATIM opencode-run command form from the real probe wf_0b6cfa3f-f7a (the BIN= arm the
-  // haiku wrappers actually used). Root cause of the probe's 20 false-refusals was flush timing:
-  // this ran successfully but its Bash tool_use line was not yet in the per-subagent transcript
-  // when the StructuredOutput PreToolUse fired. The fix is a PostToolUse marker (flush-immune).
-  const PROBE_OPENCODE_RUN =
-    'BIN="/home/x/.opencode/bin/opencode"\nTASKFILE="$PWD/.oc-verify-$$.md"\nSTREAMFILE="/tmp/wt-opencode-json-stream-probe.jsonl"\n' +
-    "trap 'rm -f \"$TASKFILE\"' EXIT\ntimeout 570 \"$BIN\" run \"Adversarially verify the claim\" " +
-    '--agent plan --model openai/gpt-5.6-sol --format json -f "$TASKFILE" > "$STREAMFILE" < /dev/null\nEXIT=$?\n' +
-    'if [ "$EXIT" -eq 0 ]; then node "$CLAUDE_PLUGIN_ROOT/bin/wt-opencode-json-extractor.mjs" "$STREAMFILE"; fi'
-  const postBash = (agentType: string, command: string, transcriptPath: string, agentId = 'a1b2c3d4') => ({
-    hook_event_name: 'PostToolUse',
-    tool_name: 'Bash',
-    tool_input: { command },
-    agent_id: agentId,
-    agent_type: agentType,
-    transcript_path: transcriptPath,
-  })
-  // Fresh, ISOLATED marker dir per test so a PostToolUse write is seen by a later PreToolUse of
-  // the SAME test, and never leaks across tests (via WT_VERIFIER_MARKER_DIR).
-  const markerEnv = (tag: string): NodeJS.ProcessEnv => ({ ...process.env, WT_VERIFIER_MARKER_DIR: mkRoot(`marker-${tag}`) })
+// A SELF-ANSWER: probes the binary + greps the repo itself, never `opencode run`.
+const SELF_ANSWER = 'BIN=/home/x/.opencode/bin/opencode; "$BIN" providers list; grep -rn foo src/'
 
+function transcriptFile(tag: string, ...lines: string[]): string {
+  const dir = mkRoot(tag)
+  const p = join(dir, 'agent-verify.jsonl')
+  writeFileSync(p, lines.join('\n'))
+  return p
+}
+
+const soPayload = (agentType: string, transcriptPath?: string, agentId: string | undefined = 'a1b2c3d4') => ({
+  hook_event_name: 'PreToolUse',
+  tool_name: 'StructuredOutput',
+  tool_input: { verdict: 'confirmed', reason: 'ok' },
+  ...(agentId !== undefined ? { agent_id: agentId } : {}),
+  agent_type: agentType,
+  ...(transcriptPath !== undefined ? { transcript_path: transcriptPath } : {}),
+})
+
+const decisionOf = (r: Run): string | undefined =>
+  (r.json?.['hookSpecificOutput'] as Record<string, unknown> | undefined)?.['permissionDecision'] as string | undefined
+
+// A VERBATIM opencode-run command form from the real probe wf_0b6cfa3f-f7a (the BIN= arm the
+// haiku wrappers actually used). Root cause of the probe's 20 false-refusals was flush timing:
+// this ran successfully but its Bash tool_use line was not yet in the per-subagent transcript
+// when the StructuredOutput PreToolUse fired. The fix is a PostToolUse marker (flush-immune).
+const PROBE_OPENCODE_RUN =
+  'BIN="/home/x/.opencode/bin/opencode"\nTASKFILE="$PWD/.oc-verify-$$.md"\nSTREAMFILE="/tmp/wt-opencode-json-stream-probe.jsonl"\n' +
+  "trap 'rm -f \"$TASKFILE\"' EXIT\ntimeout 570 \"$BIN\" run \"Adversarially verify the claim\" " +
+  '--agent plan --model openai/gpt-5.6-sol --format json -f "$TASKFILE" > "$STREAMFILE" < /dev/null\nEXIT=$?\n' +
+  'if [ "$EXIT" -eq 0 ]; then node "$CLAUDE_PLUGIN_ROOT/bin/wt-opencode-json-extractor.mjs" "$STREAMFILE"; fi'
+
+const postBash = (agentType: string, command: string, transcriptPath: string, agentId = 'a1b2c3d4') => ({
+  hook_event_name: 'PostToolUse',
+  tool_name: 'Bash',
+  tool_input: { command },
+  agent_id: agentId,
+  agent_type: agentType,
+  transcript_path: transcriptPath,
+})
+
+// Fresh, ISOLATED marker dir per test so a PostToolUse write is seen by a later PreToolUse of
+// the SAME test, and never leaks across tests (via WT_VERIFIER_MARKER_DIR).
+const markerEnv = (tag: string): NodeJS.ProcessEnv => ({ ...process.env, WT_VERIFIER_MARKER_DIR: mkRoot(`marker-${tag}`) })
+
+// ── CARD #1825363023930328542 (step 2): the deny-path TERMINAL counter. A persistent no-CLI
+// self-answer is refused 1..2 with an actionable message, and its 3rd refusal is TERMINAL (stop
+// retrying, return text). A real-CLI vote is ALLOWED on its first post-run SO (step-1 fix), so it
+// never accrues a count — the cap only bites a true self-answer. ─────────────────────────────────
+const reasonOf = (r: Run): string =>
+  ((r.json?.['hookSpecificOutput'] as Record<string, string> | undefined)?.['permissionDecisionReason'] ?? '')
+
+function registerVerifierCliGuardHook1(): void {
   it('DENIES StructuredOutput from an opencode-verifier whose transcript shows NO CLI invocation (self-answer)', () => {
     const tp = transcriptFile('selfanswer', bashTurn(SELF_ANSWER))
     const r = runHook(VERIFIER_GUARD_HOOK, soPayload('workflow-toolbox:opencode-verifier', tp))
@@ -606,7 +644,9 @@ describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the 
     })
     expect(r.stdout).toBe('')
   })
+}
 
+function registerVerifierCliGuardHook2(): void {
   it('NO-OPs (silent) for the MAIN session (no agent_type AND no agent_id) even with a self-answer transcript', () => {
     const tp = transcriptFile('main', bashTurn(SELF_ANSWER))
     // A true main-session call carries NEITHER agent_type NOR agent_id → the wrapper-sig check
@@ -640,14 +680,16 @@ describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the 
       expect(r.code).toBe(0)
     })
   }
+}
 
+function registerVerifierCliGuardHook3(): void {
   it('fails OPEN (silent) when transcript_path is missing', () => {
     const r = runHook(VERIFIER_GUARD_HOOK, soPayload('workflow-toolbox:opencode-verifier', undefined))
     expect(r.stdout).toBe('')
   })
 
   it('fails OPEN (silent) when transcript_path points at a nonexistent file', () => {
-    const r = runHook(VERIFIER_GUARD_HOOK, soPayload('workflow-toolbox:opencode-verifier', join(tmpdir(), 'wt-nonexistent-xyz.jsonl')))
+    const r = runHook(VERIFIER_GUARD_HOOK, soPayload('workflow-toolbox:opencode-verifier', join(mkRoot('no-transcript'), 'wt-nonexistent-xyz.jsonl')))
     expect(r.stdout).toBe('')
   })
 
@@ -673,7 +715,9 @@ describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the 
     expect(pre.stdout).toBe('')
     expect(pre.code).toBe(0)
   })
+}
 
+function registerVerifierCliGuardHook4(): void {
   it('PostToolUse does NOT mark a non-CLI Bash command (ls), so a mid-flight self-answer STAYS denied', () => {
     const env = markerEnv('noncli')
     const tp = transcriptFile('midflight3')
@@ -706,7 +750,9 @@ describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the 
     const r = runHook(VERIFIER_GUARD_HOOK, soPayload('workflow-toolbox:opencode-verifier', tp), env)
     expect(r.stdout).toBe('') // fallback scan finds the real invocation → allowed
   })
+}
 
+function registerVerifierCliGuardHook5(): void {
   // ── FIX ROUND 3 (re-probe): the marker MUST be keyed PER-SUBAGENT (agent_id), not just by
   // transcript_path — which in Path B is the SHARED delegated-session transcript, so a
   // transcript_path-only key is ONE run-global marker and a sibling's CLI run allow-markers
@@ -738,7 +784,9 @@ describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the 
     expect(preA.stdout).toBe('')
     expect(preA.code).toBe(0)
   })
+}
 
+function registerVerifierCliGuardHook6(): void {
   it('FAIL-CLOSED: a wrapper StructuredOutput with an agent_type but NO agent_id is DENIED (a missing per-vote key never widens allow)', () => {
     const env = markerEnv('failclosed')
     const tp = transcriptFile('noaid')
@@ -752,13 +800,6 @@ describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the 
     }, env)
     expect(decisionOf(r)).toBe('deny')
   })
-
-  // ── CARD #1825363023930328542 (step 2): the deny-path TERMINAL counter. A persistent no-CLI
-  // self-answer is refused 1..2 with an actionable message, and its 3rd refusal is TERMINAL (stop
-  // retrying, return text). A real-CLI vote is ALLOWED on its first post-run SO (step-1 fix), so it
-  // never accrues a count — the cap only bites a true self-answer. ─────────────────────────────────
-  const reasonOf = (r: Run): string =>
-    ((r.json?.['hookSpecificOutput'] as Record<string, string> | undefined)?.['permissionDecisionReason'] ?? '')
 
   it('DENY COUNTER: the 3rd consecutive no-CLI deny of the SAME agent is TERMINAL (1st/2nd are not)', () => {
     const env = markerEnv('terminal') // shared counter+marker dir across the 3 calls of THIS test
@@ -775,7 +816,9 @@ describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the 
     expect(reasonOf(r3)).toContain('TERMINAL')
     expect(reasonOf(r3)).toContain('STOP')
   })
+}
 
+function registerVerifierCliGuardHook7(): void {
   it('DENY COUNTER recovery (aafb024d): a real opencode run before the 3rd attempt → ALLOWED, never terminal', () => {
     const env = markerEnv('recover')
     const tp = transcriptFile('recover-self') // empty (mid-flight)
@@ -803,7 +846,9 @@ describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the 
       expect(src, `${sig.id} commandRe drifted from the canonical registry`).toContain(sig.commandRe.source)
     }
   })
+}
 
+function registerVerifierCliGuardHook8(): void {
   it('drift-lock: the hook matchesOpencodeRun body is byte-identical to the canonical debugger copy', () => {
     // opencode detection now runs through an EXECUTABLE linear matcher, not the (ReDoS-prone,
     // display-only) commandRe. The commandRe drift-lock above no longer covers the real signal;
@@ -814,6 +859,25 @@ describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the 
     expect(hookBody).toBe(canonical)
     expect(hookBody).toContain('function matchesOpencodeRun(')
   })
+}
+
+// --------------------------------------------------------------------------
+// PreToolUse verifier-CLI guard (wt-verifier-cli-guard-hook.mjs) — card #1825163461588419933
+// Denies the terminal verdict tool (StructuredOutput) from an external cross-family verifier
+// wrapper (opencode-verifier / codex-rescue) until a REAL external-CLI invocation is present
+// in the wrapper's own transcript — killing a SELF-ANSWER before it can emit a verdict. Fail-OPEN
+// on every uncertainty (never a blanket deny). The real hook is driven as a child process (the
+// "closest to real" wiring test), with a synthetic transcript file on disk.
+// --------------------------------------------------------------------------
+describe('wt-verifier-cli-guard-hook — deny a self-answered verdict until the CLI ran', () => {
+  registerVerifierCliGuardHook1()
+  registerVerifierCliGuardHook2()
+  registerVerifierCliGuardHook3()
+  registerVerifierCliGuardHook4()
+  registerVerifierCliGuardHook5()
+  registerVerifierCliGuardHook6()
+  registerVerifierCliGuardHook7()
+  registerVerifierCliGuardHook8()
 })
 
 // --------------------------------------------------------------------------
@@ -950,57 +1014,63 @@ describe('plugin agent observer pairings resolve to a sibling def', () => {
 // which a genuine system temp dir never is. See also
 // toolkit/scripts/test/wt-suite-root-hygiene.test.ts (the whitelist sweep on the real root).
 // --------------------------------------------------------------------------
+// The evaluator's `os.tmpdir()` reads TMPDIR from the subprocess env, so an `os.tmpdir = ...` assignment
+// in the evaluated expression never reaches the hook: the test pins TMPDIR to the project root instead,
+// whatever the ambient TMPDIR is.
+interface HookHost { name: string, path: PathModule, platform: NodeJS.Platform, project: string, systemTemp: string, env: NodeJS.ProcessEnv }
+const [posix, win32] = pathModels.map((model) => model.path) as [PathModule, PathModule]
+const HOSTS: HookHost[] = [
+  { name: 'posix', path: posix, platform: 'linux', project: '/home/x/projects/wt-suite', systemTemp: '/tmp', env: {} },
+  { name: 'win32 with SystemRoot', path: win32, platform: 'win32', project: 'C:\\projects\\wt-suite', systemTemp: 'E:\\System\\Temp', env: { SystemRoot: 'E:\\System' } },
+  { name: 'win32 without SystemRoot', path: win32, platform: 'win32', project: 'C:\\projects\\wt-suite', systemTemp: 'C:\\Windows\\Temp', env: {} },
+]
 describe('wt-verifier-cli-guard-hook — safeTmpDir rejects a project-rooted os.tmpdir()', () => {
   // A plain `node` subprocess (not vite's module runner, which refuses to serve a dynamic
   // import outside its configured root) that imports the real hook file by its file:// URL
   // and drives the exported pure functions — same "closest to real" spirit as `runHook`
   // above, just for functions instead of the hook's stdin/stdout contract.
-  function evalInHook(expr: string): unknown {
+  // `host` models the OS the hook runs on: its path syntax and process.platform agree, and every
+  // fixture path is spelled in that syntax, so the Windows shape is exercised on every runner.
+  function evalInHook(expr: string, env: NodeJS.ProcessEnv = {}, host?: HookHost): unknown {
     const hookUrl = pathToFileURL(VERIFIER_GUARD_HOOK).href
     const script = `
       import * as mod from ${JSON.stringify(hookUrl)}
       import os from 'node:os'
+      ${host ? `process.platform = ${JSON.stringify(host.platform)}` : ''}
       const result = (${expr})
       process.stdout.write(JSON.stringify(result === undefined ? null : result))
     `
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      encoding: 'utf8',
-      env: { ...process.env, WT_GUARD_JOURNAL_DIR: mkRoot('guard-journal-eval') },
+      encoding: 'utf8', path: host?.path,
+      env: { ...process.env, WT_GUARD_JOURNAL_DIR: mkRoot('guard-journal-eval'), ...env },
     })
     if (res.status !== 0) throw new Error(`subprocess failed: ${res.stderr}`)
     return JSON.parse(res.stdout)
   }
 
-  it('looksLikeProjectDir: true when candidate === cwd, or is an ancestor of cwd', () => {
-    const parent = process.platform === 'win32' ? 'C:\\projects\\wt-suite' : '/home/x/projects/wt-suite'
-    const child = join(parent, 'workflow-toolbox')
-    expect(evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(parent)})`)).toBe(true)
-    expect(
-      evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(child)})`)
-    ).toBe(true)
+  it.each(HOSTS)('looksLikeProjectDir: true when candidate === cwd, or is an ancestor of cwd ($name)', (host) => {
+    const parent = host.project
+    const child = host.path.join(parent, 'workflow-toolbox')
+    expect(evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(parent)})`, {}, host)).toBe(true)
+    expect(evalInHook(`mod.looksLikeProjectDir(${JSON.stringify(parent)}, ${JSON.stringify(child)})`, {}, host)).toBe(true)
   })
 
   it('looksLikeProjectDir: false for a real temp dir unrelated to cwd', () => {
     expect(evalInHook("mod.looksLikeProjectDir('/tmp', '/home/x/projects/wt-suite/workflow-toolbox')")).toBe(false)
-    // A cwd that merely SHARES A PREFIX with the candidate (sibling dir, not a descendant)
-    // must not false-positive — this is the case a naive `startsWith` (no separator) would
-    // wrongly flag: /tmp/wt-suite-other is NOT inside /tmp/wt-suite.
+    // A sibling dir sharing a PREFIX with the candidate must not false-positive (a naive `startsWith` would).
     expect(evalInHook("mod.looksLikeProjectDir('/tmp/wt-suite', '/tmp/wt-suite-other/sub')")).toBe(false)
   })
 
-  it('safeTmpDir: falls back to the OS temp dir when os.tmpdir() would equal cwd (RED without the guard)', () => {
-    const expected = process.platform === 'win32'
-      ? (process.env['SystemRoot'] ? join(process.env['SystemRoot'], 'Temp') : 'C:\\Windows\\Temp')
-      : '/tmp'
-    const projectRoot = process.platform === 'win32' ? 'C:\\projects\\wt-suite' : '/home/x/projects/wt-suite'
-    const cwd = join(projectRoot, 'workflow-toolbox')
-    const result = evalInHook(`(() => { process.cwd = () => ${JSON.stringify(cwd)}; os.tmpdir = () => ${JSON.stringify(projectRoot)}; return mod.safeTmpDir() })()`)
+  it.each(HOSTS)('safeTmpDir: falls back to the OS temp dir when os.tmpdir() would equal cwd (RED without the guard) ($name)', (host) => {
+    const projectRoot = host.project
+    const cwd = host.path.join(projectRoot, 'workflow-toolbox')
+    const result = evalInHook(`(() => { process.cwd = () => ${JSON.stringify(cwd)}; return mod.safeTmpDir() })()`, { TMPDIR: projectRoot, ...host.env }, host)
     expect(result).not.toBe(projectRoot)
-    expect(result).toBe(expected)
+    expect(result).toBe(host.systemTemp)
   })
 
   it('safeTmpDir: passes through a real os.tmpdir() untouched', () => {
-    expect(evalInHook('mod.safeTmpDir()')).toBe(tmpdir())
+    expect(evalInHook('mod.safeTmpDir()')).toBe(temporaryParent)
   })
 })
 

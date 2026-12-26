@@ -4,43 +4,54 @@
 // a mid-session session-UUID change (auto-compaction) does NOT reset the dedup and replay every
 // still-listed finished run.
 //
-// The functions use the real $TMPDIR/wt-stop-hook dir (no injectable seam, matching the module's
-// held-out convention), so each test uses a UNIQUE cwd — the derived filename is therefore unique
-// and can never collide with a real hook's state — and cleans its file up afterwards.
+// Real filesystem semantics, with os.tmpdir supplied by the module-linking adapter.
 
-import { unlinkSync, mkdirSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
-import { afterEach, describe, it, expect } from 'vitest'
-import {
-  reportedRunsPath,
-  readReportedRuns,
-  writeReportedRuns,
-  givenUpTasksPath,
-  readGivenUpTasks,
-  writeGivenUpTasks,
-} from '../src/stop-state.js'
-import { projectSlug } from '../src/source.js'
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir as systemTmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, it, expect } from 'vitest'
+import { privateModule } from '../../../test-support/private-module.mjs'
+import type * as State from '../src/stop-state.js'
+
+let root: string
+const tmpdir = () => root
+function projectSlug(cwd: string): string {
+  expect(cwd).toBe('/home/me/projects/thing')
+  return '-home-me-projects-thing'
+}
+let reportedRunsPath: typeof State.reportedRunsPath
+let readReportedRuns: typeof State.readReportedRuns
+let writeReportedRuns: typeof State.writeReportedRuns
+let givenUpTasksPath: typeof State.givenUpTasksPath
+let readGivenUpTasks: typeof State.readGivenUpTasks
+let writeGivenUpTasks: typeof State.writeGivenUpTasks
+
+// Every case root is a private mkdtemp directory, removed after the case.
+const made: string[] = []
+function privateRoot(): string {
+  const dir = mkdtempSync(join(systemTmpdir(), 'wt-stop-state-'))
+  made.push(dir)
+  return dir
+}
+
+function loadState(dir: string): typeof State {
+  return privateModule(new URL('../src/stop-state.ts', import.meta.url), dir, {}) as typeof State
+}
+
+beforeEach(() => {
+  root = privateRoot()
+  ;({ reportedRunsPath, readReportedRuns, writeReportedRuns, givenUpTasksPath,
+    readGivenUpTasks, writeGivenUpTasks } = loadState(root))
+})
 
 // Unique per-test cwds so the derived state file never collides with a real run's.
-const cwds: string[] = []
 function uniqueCwd(tag: string): string {
   const cwd = `/tmp/wt-stop-state-test/${tag}`
-  cwds.push(cwd)
   return cwd
 }
 
 afterEach(() => {
-  for (const cwd of cwds.splice(0)) {
-    // Both durable files may have been written for a given cwd; clean up each independently.
-    for (const p of [reportedRunsPath(cwd), givenUpTasksPath(cwd)]) {
-      try {
-        unlinkSync(p)
-      } catch {
-        // never written / already gone — fine
-      }
-    }
-  }
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
 describe('reportedRunsPath — keyed by PROJECT (cwd), not session', () => {
@@ -99,16 +110,24 @@ describe('read/writeReportedRuns — durable round-trip', () => {
     writeReportedRuns(cwd, ['wf_new'])
     expect(readReportedRuns(cwd).sort()).toEqual(['wf_new', 'wf_old'])
   })
+})
 
+describe('read/writeReportedRuns — malformed state file', () => {
   it('is tolerant of a MALFORMED state file — reads [] and never throws', () => {
     const cwd = uniqueCwd('malformed')
-    mkdirSync(dirname(reportedRunsPath(cwd)), { recursive: true })
-    writeFileSync(reportedRunsPath(cwd), '{ not valid json')
-    expect(readReportedRuns(cwd)).toEqual([])
-    expect(() => readReportedRuns(cwd)).not.toThrow()
+    // The garbage goes to the literal path the store must read (case root + slug of cwd).
+    const dir = privateRoot()
+    const state = loadState(dir)
+    const stateDir = join(dir, 'wt-stop-hook')
+    const file = join(stateDir, 'reported-runs--tmp-wt-stop-state-test-malformed.json')
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(file, '{ not valid json')
+    expect(state.readReportedRuns(cwd)).toEqual([])
+    expect(() => state.readReportedRuns(cwd)).not.toThrow()
     // a subsequent write still succeeds (overwriting the garbage), merging in the new run
-    writeReportedRuns(cwd, ['wf_ok'])
-    expect(readReportedRuns(cwd)).toEqual(['wf_ok'])
+    state.writeReportedRuns(cwd, ['wf_ok'])
+    expect(state.readReportedRuns(cwd)).toEqual(['wf_ok'])
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ runs: ['wf_ok'] })
   })
 })
 

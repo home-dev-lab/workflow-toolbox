@@ -309,10 +309,10 @@ describe('node --import / --loader arguments are URLs', () => {
     }
     // Witnesses: files known to spawn with --import; a scan that misses them scanned nothing.
     expect(seen).toEqual(expect.arrayContaining([
-      'toolkit/packages/build/test/pilot-decision-store.test.ts',
-      'toolkit/packages/build/test/quota-probe-token.test.ts',
-      'toolkit/packages/build/test/service-watch.test.ts',
-      'plugins/wt-rules-on-demand/test/store-join.test.mjs',
+      'toolkit/packages/build/test/suite-lock-levels.integration.test.ts',
+      'plugin/bin/lib/host/ts-process.mjs',
+      'toolkit/packages/build/test/ts-language-server-launcher.integration.test.ts',
+      'plugins/wt-rules-on-demand/test/clean-env.mjs',
     ]))
     expect(violations).toEqual([])
   })

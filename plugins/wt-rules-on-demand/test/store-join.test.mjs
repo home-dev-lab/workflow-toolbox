@@ -2,18 +2,22 @@
 // (J2), readers read the store before listing archives (J3), unreadable archives are skipped and named (J4), archive
 // parts respect the host file limit (J5), a failing archive cannot feed health flushes without end (J6), and archive
 // names and segment ids stay distinct between module instances under one pid (J7).
+import './memory-host.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { hostStore, hookFixture, atLimitStore, readerTotals, realFs, HOST_FILE_LIMIT, HOST_STORE_LIMIT, sandboxRoot } from './store-host-fake.mjs';
+import { fileURLToPath } from 'node:url';
+import { hostStore, hookFixture, atLimitStore, settleHostOps, realFs, HOST_FILE_LIMIT, HOST_STORE_LIMIT, sandboxRoot } from './memory-store-host.mjs';
+import { readerTotals, readerEnv } from './store-budget-readers.mjs';
+import { runScript } from './memory-cli.mjs';
+import { fakeDateForTests } from './fake-date.mjs';
 import { STORE_BUDGETS, STORE_ARCHIVE, ARCHIVE_PART_BYTES, archiveTexts, jsonLength } from '../hooks/store-budget.js';
 import { sumSessions, sumServed, mergeSessions, archivedSegments } from '../scripts/delivery-join.mjs';
 import { withArchivedSessions } from '../scripts/store-archives.mjs';
 
 const failures = (logs) => logs.filter((line) => /write failed|sweep failed/.test(line));
+fakeDateForTests(settleHostOps);
 const minus = (after, before) => Object.fromEntries(Object.keys(after).map((key) => [key, after[key] - before[key]]));
 const plus = (a, b) => Object.fromEntries(Object.keys(a).map((key) => [key, a[key] + b[key]]));
 const act = (f, agentId) => f.call({ command: 'git push origin main', ...(agentId ? { agentId } : {}) });
@@ -30,9 +34,9 @@ async function actDelta(t) {
   if (measuredDelta) return measuredDelta;
   const store = hostStore();
   const f = await hookFixture(await sandbox(t, 'rod-join-delta-'), store);
-  const before = await readerTotals(f, store.snapshot());
+  const before = await readerTotals(f, store.snapshot(), { runScript });
   await act(f);
-  measuredDelta = minus(await readerTotals(f, store.snapshot()), before);
+  measuredDelta = minus(await readerTotals(f, store.snapshot(), { runScript }), before);
   return measuredDelta;
 }
 
@@ -145,22 +149,18 @@ async function readerConfig(t, prefix) {
 }
 
 // Every reader over the config dir, each a fresh process over freshly reset inputs; `env` reaches each process.
-async function readerCounts(f, env = {}) {
-  const base = { ...process.env, CLAUDE_CONFIG_DIR: f.config, HOME: dirname(f.config), CLAUDE_PLUGIN_DATA: '', CLAUDE_PLUGIN_ROOT: '', ...env };
-  const run = async (args) => {
+async function readerCounts(f, { env = {}, preload } = {}) {
+  const base = { ...readerEnv(f), ...env };
+  const run = async (scriptPath, args) => {
     await f.reset();
-    const result = spawnSync(process.execPath, args, { encoding: 'utf8', env: base, cwd: f.project, maxBuffer: 1 << 26 });
+    const result = await runScript(scriptPath, args, { env: base, preload });
     assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`);
     return { json: JSON.parse(result.stdout), stderr: result.stderr };
   };
-  const report = await run([script('compliance-report.mjs'), '--config-dir', f.config, '--rules-dir', join(f.config, 'rules-on-demand'), '--json']);
-  const reconcile = await run([script('serve-verdict-reconcile.mjs'), '--config-dir', f.config, '--json']);
-  const rollback = await run([script('rollback-check.mjs'), '--user', '--config-dir', f.config, '--dry-run', '--json']);
-  const quality = await run(['--input-type=module', '-e', `import { measureInputs } from ${JSON.stringify(pathToFileURL(script('quality-check.mjs')).href)};
-    const inputs = await measureInputs([${JSON.stringify(f.config)}], [], ${JSON.stringify(join(f.config, 'measures'))});
-    const contexts = Object.values(inputs.store.profiles[0].sessions).flatMap((session) => Object.values(session.contexts ?? {}));
-    console.log(JSON.stringify({ deliveries: contexts.reduce((n, ctx) => n + (ctx.complianceInjected?.length ?? 0), 0),
-      triggerErrors: contexts.reduce((n, ctx) => n + (ctx.triggerErrors?.length ?? 0), 0), unreadableArchives: inputs.store.unreadableArchives }));`]);
+  const report = await run(script('compliance-report.mjs'), ['--project', f.project, '--config-dir', f.config, '--rules-dir', join(f.config, 'rules-on-demand'), '--json']);
+  const reconcile = await run(script('serve-verdict-reconcile.mjs'), ['--config-dir', f.config, '--json']);
+  const rollback = await run(script('rollback-check.mjs'), ['--user', '--project', f.project, '--config-dir', f.config, '--dry-run', '--json']);
+  const quality = await run(fileURLToPath(new URL('./fixtures/quality-reader.mjs', import.meta.url)), [f.config, join(f.config, 'measures')]);
   const row = report.json['sample.md'] ?? {};
   return {
     counts: { served: row.served ?? 0, unjudged: row.unjudged ?? 0, serves: reconcile.json.result.serves, qualityDeliveries: quality.json.deliveries,
@@ -201,7 +201,7 @@ test('J2: serve-verdict-reconcile joins mirror stores and archives per segment: 
   await writeFile(paths[0], JSON.stringify(current));
   await writeFile(paths[1], JSON.stringify(mirror));
   for (const order of [paths, [...paths].reverse()]) {
-    const run = spawnSync(process.execPath, [script('serve-verdict-reconcile.mjs'), ...order.flatMap((path) => ['--store', path]), '--archives', archives, '--json'], { encoding: 'utf8' });
+    const run = await runScript(script('serve-verdict-reconcile.mjs'), [...order.flatMap((path) => ['--store', path]), '--archives', archives, '--json'], { env: readerEnv(f) });
     assert.equal(run.status, 0, run.stderr);
     assert.equal(JSON.parse(run.stdout).result.serves, 2, 'd1 from mirror and archive (one segment), d2 from the current store');
   }
@@ -213,7 +213,7 @@ test('J3: an eviction between a reader\'s store read and its archive listing cha
   const plan = { storePath: f.storePath, quality: f.quality, name: `${STORE_ARCHIVE.prefix}9999-1${STORE_ARCHIVE.suffix}`, sessionId: 's', key: 'agent:x' };
   const preload = fileURLToPath(new URL('./fixtures/evict-between-reads.mjs', import.meta.url));
   for (const moment of ['before-store-read', 'after-first-listing']) {
-    const raced = await readerCounts(f, { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, ROD_EVICT_BETWEEN_READS: JSON.stringify({ ...plan, moment }) });
+    const raced = await readerCounts(f, { preload, env: { ROD_EVICT_BETWEEN_READS: JSON.stringify({ ...plan, moment }) } });
     assert.deepEqual(raced.counts, before.counts, `eviction ${moment}`);
   }
 });
@@ -258,13 +258,13 @@ test('J5: one context larger than an archive part is split into parts of one seg
   assert.ok(Buffer.byteLength(JSON.stringify(big.sessions['sample-session'].contexts['agent:big'])) > HOST_FILE_LIMIT, 'the context alone is over 4 MiB of UTF-8');
   const store = hostStore(big);
   const f = await hookFixture(root, store);
-  const before = await readerTotals(f, store.snapshot());
+  const before = await readerTotals(f, store.snapshot(), { runScript });
   await act(f);
   assert.deepEqual(failures(f.logs), []);
   const names = (await readdir(f.quality)).filter((name) => name.startsWith(STORE_ARCHIVE.prefix));
   assert.ok(names.length >= 2);
   for (const name of names) assert.ok((await stat(join(f.quality, name))).size <= ARCHIVE_PART_BYTES, name);
-  assert.deepEqual(await readerTotals(f, store.snapshot()), plus(before, delta));
+  assert.deepEqual(await readerTotals(f, store.snapshot(), { runScript }), plus(before, delta));
 });
 
 // J6 -------------------------------------------------------------------------------------------------------------------
@@ -295,8 +295,7 @@ test('J6: archives that fail forever on a full store cost one act a small bounde
   } };
   const f = await hookFixture(root, store, { fs });
   await act(f);
-  let previous = -1;
-  for (let round = 0; round < 50 && sets + writes !== previous; round++) { previous = sets + writes; await new Promise((resolve) => setTimeout(resolve, 100)); }
+  await settleHostOps();
   assert.ok(sets <= 40 && writes <= 12, `one act: ${sets} store writes and ${writes} archive writes`);
   assert.equal(neutralisations, writes, 'each refused archive attempt gets exactly one neutralising write');
 });
@@ -309,7 +308,7 @@ test('J7: two module instances under one pid, at one clock reading, write distin
   const random = Math.random, now = Date.now;
   const load = async (value, tag) => {
     Math.random = () => value;
-    try { return await import(`../hooks/hooks.js?j7=${tag}-${process.hrtime.bigint()}`); } finally { Math.random = random; }
+    try { return await import(`../hooks/hooks.js?j7=store-join-${tag}`); } finally { Math.random = random; }
   };
   // Two draws a hair apart: a 1,000-bucket owner cannot tell them apart, 43 random bits can.
   const a = await load(0.5, 'a'), b = await load(0.5 + 2 ** -40, 'b');
@@ -319,7 +318,7 @@ test('J7: two module instances under one pid, at one clock reading, write distin
   const stores = [hostStore(atLimitStore(identity, { verdictChars: 10, sessionChars: STORE_BUDGETS.sessions + 40_000, segs: true })),
     hostStore(atLimitStore(identity, { verdictChars: 10, sessionChars: STORE_BUDGETS.sessions + 40_000, segs: true }))];
   const fixtures = [await hookFixture(root, stores[0], { fs, hooks: a }), await hookFixture(root, stores[1], { fs, hooks: b })];
-  const instant = now();
+  const instant = 1790848800000;
   Date.now = () => instant;
   try {
     for (const f of fixtures) await act(f, 'fresh');

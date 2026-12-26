@@ -6,12 +6,24 @@ import { resolvePilotModels } from './lib/pilot-model-config.mjs'
 
 function usage() {
   return [
-    'wt-pilot-models — resolve spawn-time pilot and orchestrator models',
+    'wt-pilot-models — resolve spawn-time pilot and orchestrator models and efforts',
     '',
     'Usage:',
-    '  wt-pilot-models    print pilot, pilotHard, and orchestrator resolutions',
+    '  wt-pilot-models    print the model, then the effort, of pilot, pilotHard, and orchestrator',
     '  wt-pilot-models --help',
   ].join('\n')
+}
+
+const ROLES = ['pilot', 'pilotHard', 'orchestrator']
+const EFFORT_KEYS = { pilot: 'WT_PILOT_VARIANT', pilotHard: 'WT_PILOT_HARD_VARIANT', orchestrator: 'WT_ORCHESTRATOR_VARIANT' }
+// The values the Agent tool accepts. The shared variant table also knows `none`, which only a lane can use.
+const AGENT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+
+function effortLine(role, { value, source }) {
+  if (!AGENT_EFFORTS.includes(value)) {
+    throw new Error(`${EFFORT_KEYS[role]}=${value} (source=${source}) is not an agent effort; use one of: ${AGENT_EFFORTS.join(', ')}`)
+  }
+  return `${role}Effort=${value} (source=${source === 'profile' ? 'default' : source})\n`
 }
 
 function settingsEnv() {
@@ -37,10 +49,12 @@ try {
   }
   if (args.length > 0) throw new Error(`unknown argument: ${args[0]}\n\n${usage()}`)
   const models = resolvePilotModels({ env: process.env, settingsEnv: settingsEnv() })
-  for (const role of ['pilot', 'pilotHard', 'orchestrator']) {
+  const efforts = ROLES.map((role) => effortLine(role, models[role].variant))
+  for (const role of ROLES) {
     const { value, source, effective, remappedBy } = models[role]
     process.stdout.write(`${role}=${value} (source=${source}${effective !== value ? `, effective=${effective} via ${remappedBy}` : ''})\n`)
   }
+  process.stdout.write(efforts.join(''))
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
   process.exitCode = 2

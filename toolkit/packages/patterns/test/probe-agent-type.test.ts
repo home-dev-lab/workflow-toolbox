@@ -1,10 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { isolatedMemoryFs } from '../../../test-support/isolated-memory-fs.js'
 import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { FakeRuntime, parseDigest } from '@workflow-toolbox/runtime'
 import { probeAgentType, LOCAL_AGENT_PROBE_PROMPT } from '../src/probe-agent-type.js'
 
+const { mkdtempSync, readFileSync, rmSync, writeFileSync, tmpdir } = isolatedMemoryFs()
+
+// File-backed replies read only the memory envelope; agent calls use FakeRuntime.
 // ---------------------------------------------------------------------------
 // Config validation
 // ---------------------------------------------------------------------------

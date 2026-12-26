@@ -1,26 +1,31 @@
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
+// Private-directory filesystem fixtures; the existing loader doubles process, environment and clock.
+// @ts-expect-error isolated runtime host
+import { runPlugin, runProgram } from '../../../test-support/in-process-plugin.mjs'
+import * as fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const LIB = join(REPO_ROOT, 'plugin/bin/lib/guard-journal.mjs')
 const SCAN = join(REPO_ROOT, 'plugin/bin/wt-guard-journal-scan.mjs')
 
-let journalDir: string
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'wt-guard-journal-test-'))
+let journalDir = fixtureRoot
+afterAll(() => { rmSync(fixtureRoot, { recursive: true, force: true }) })
 
 beforeEach(() => {
-  journalDir = mkdtempSync(join(tmpdir(), 'wt-guard-journal-test-'))
+  journalDir = mkdtempSync(join(fixtureRoot, 'case-'))
 })
 
 afterEach(() => {
   rmSync(journalDir, { recursive: true, force: true })
 })
 
-/** Runs a tiny inline script that imports the library and calls recordGuardEvent once. */
+/** Execute the library in an isolated process context backed by this case's private directory. */
 function record(
   args: Record<string, unknown>,
   env: Record<string, string | undefined> = {},
@@ -30,12 +35,12 @@ function record(
     import { recordGuardEvent } from ${JSON.stringify(pathToFileURL(LIB).href)}
     recordGuardEvent(${JSON.stringify(args)})
   `
-  const childEnv: NodeJS.ProcessEnv = { ...process.env, WT_GUARD_JOURNAL_DIR: journalDir, ...env }
-  for (const [key, value] of Object.entries(childEnv)) if (value === undefined) delete childEnv[key]
-  return spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-    encoding: 'utf8',
+  const childEnv: NodeJS.ProcessEnv = { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir,
+    TMPDIR: tmpdir(), WT_GUARD_JOURNAL_TEST_ORIGIN: '1', WT_GUARD_JOURNAL_DIR: journalDir, ...env }
+  return runProgram(script, {
+    realFilesystem: true, fs, now: 1_800_000_000_000,
     env: childEnv,
-    ...(spawnCwd ? { cwd: spawnCwd } : {}),
+    cwd: resolve(spawnCwd || journalDir),
   })
 }
 
@@ -45,9 +50,9 @@ function emitNotice(payload: Record<string, unknown>, options: Record<string, un
     const result = emitGuardNotice({ payload: ${JSON.stringify(payload)}, stdoutText: 'warning', ...${JSON.stringify(options)} })
     process.stderr.write('RETURN=' + result)
   `
-  return spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-    encoding: 'utf8',
-    env: { ...process.env, WT_GUARD_MODE: mode },
+  return runProgram(script, {
+    realFilesystem: true, fs,
+    env: { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir, WT_GUARD_MODE: mode },
   })
 }
 
@@ -486,9 +491,9 @@ function registerAggregationCase() {
         { guard: 'g', decision: 'blocked' },
       ].map((entry) => JSON.stringify(entry)).join('\n') + '\n',
     )
-    const result = spawnSync(process.execPath, [SCAN, '--json'], {
-      encoding: 'utf8',
-      env: { ...process.env, WT_GUARD_JOURNAL_DIR: journalDir },
+    const result = runPlugin(SCAN, {
+      realFilesystem: true, fs, args: ['--json'],
+      env: { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir, WT_GUARD_JOURNAL_DIR: journalDir },
     })
     expect(result.status).toBe(0)
     expect(JSON.parse(result.stdout).guards[0]).toMatchObject({
@@ -512,9 +517,9 @@ function registerHumanScanAndTruncationCases() {
         { guard: 'g', decision: 'blocked' },
       ].map((entry) => JSON.stringify(entry)).join('\n') + '\n',
     )
-    const result = spawnSync(process.execPath, [SCAN], {
-      encoding: 'utf8',
-      env: { ...process.env, WT_GUARD_JOURNAL_DIR: journalDir },
+    const result = runPlugin(SCAN, {
+      realFilesystem: true, fs,
+      env: { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir, WT_GUARD_JOURNAL_DIR: journalDir },
     })
     expect(result.status).toBe(0)
     expect(result.stdout).toContain('0 real firings (0 from test runs, excluded); 3 origin unknown')
