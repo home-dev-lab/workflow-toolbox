@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { extractSymbol, classifyGrep, servedExtensions, detectorEnvironment } from '../hooks/lsp-symbol.js';
 import { parseRuntimeRule, register, resetForSelftest } from '../hooks/hooks.js';
+import { nextTurn } from './compaction-clock.mjs';
 
 const rule = (extra = '') => `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Grep$'\n      detector: 'lsp-symbol-grep'\n      before-first-act: true\n  compliance:\n    kind: 'next-call'\n    tool: '^(?:LSP|Grep)$'\n    require-tool: '^LSP$'\n    window: '3'\n    on-close: 'not applicable'\n---\nUse LSP.\n${extra}`;
 
@@ -261,6 +262,38 @@ test('concurrent first symbol Greps share one availability scan', async () => {
   ]);
   assert.ok(a.deny && b.deny);
   assert.equal(scans, 1);
+});
+
+test('a symbol Grep uses the availability scan it waited for, not a newer one that replaced it', async () => {
+  const f = fake();
+  const turns = async () => { for (let i = 0; i < 200; i++) await nextTurn(); };
+  const grep = () => f.call('Grep', { pattern: 'buildEnvelope', path: '/repo/a.ts' });
+  const original = f.$.fs.read, scans = [], waits = [];
+  f.$.fs.read = async (path) => {
+    if (path === '/cfg/plugins/installed_plugins.json') await new Promise((resolve) => { scans.push(resolve); });
+    return original(path);
+  };
+  f.$.clock = { now: async () => Date.now(), sleep: (ms, { signal } = {}) => (ms === 0 ? Promise.resolve() : new Promise((resolve, reject) => {
+    waits.push({ ms, resolve });
+    signal?.addEventListener('abort', () => reject(new Error('aborted')));
+  })) };
+  const first = grep();
+  await turns();
+  waits.length = 0;
+  let answer = null;
+  const second = grep().then((result) => { answer = result; });
+  await turns();
+  const third = grep();
+  await turns();
+  assert.equal(waits.length, 2, 'the second and the third wait for the first scan');
+  waits[1].resolve();
+  await turns();
+  assert.equal(scans.length, 2, 'the third stopped waiting and started its own');
+  scans[0]();
+  await turns();
+  assert.ok(answer, 'the second goes on with the scan it waited for');
+  scans[1]();
+  await Promise.all([first, second, third]);
 });
 
 test('server resolution respects project false, project install precedence, and a canonical alias', async () => {

@@ -226,10 +226,13 @@ Every session and every sub-agent lists the rule directories when it starts, and
 keeps the rules it loaded until it ends or is compacted: an edited, added or
 removed rule applies to the next sub-agent. The rule files themselves are read
 once per version and shared by all agents of the session, whose listings must
-agree on every path, size and modification time. An edit that keeps both the size
-and the time of a file is therefore not seen; `touch` the rule file to have it
-read again by the next sub-agent. Directories named `.git`, `.hg`,
-`.svn`, `.jj`, `.bzr` or `.sl` under a rules directory are not searched.
+agree on every path, size and modification time, and on the change time and file
+id where the host gives them. Claude Code gives neither today, so an edit that
+keeps both the size and the time of a file is not seen; `touch` the rule file to
+have it read again by the next sub-agent. A file that changes while it is read
+serves that text to the call that read it, and is read again for the others.
+Directories named `.git`, `.hg`, `.svn`, `.jj`, `.bzr` or `.sl` under a rules
+directory are not searched.
 
 A separate command hook announces when the host unloads the rules-on-demand
 engine because its hooks worker was terminated: no at-act rule is then served
@@ -258,8 +261,8 @@ without its rules. All the waits of one event on work that another call started
 agent-type lookup, another prompt's rules) and on its own bookkeeping therefore share one
 allowance: 6 seconds, the last 2 of them kept for the agent-type lookup, and
 never more than the host says is left of the budget, less 2 seconds. When it is
-spent, the event goes on alone: it reads the rules itself, and serves them again
-when it cannot know whether a compaction erased them. Journal and
+spent, the event goes on alone: it reads the rules itself, and loads and serves
+them again when it cannot know whether a compaction erased them. Journal and
 verdict writes that are late are finished afterwards, one at a time, each filed
 under the moment and the conversation it belongs to. The verdicts of
 one turn, and those due in one call, are judged side by side, each written as

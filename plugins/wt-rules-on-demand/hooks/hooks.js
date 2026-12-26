@@ -237,9 +237,10 @@ async function runDetectorPlan($, plan) {
 // The calls of one context share this scan; a call that would wait too long for it runs its own. A scan already done is
 // used whatever time is left.
 async function servedScan($, ctx, wait, { env, key }) {
-  const joined = ctx.lspServed?.key === key && (ctx.lspServed.done || await within($, wait, settled(ctx.lspServed.scan)) !== LATE);
-  if (!joined || ctx.lspServed?.key !== key) ctx.lspServed = startServedScan($, key, env);
-  const { scan } = ctx.lspServed;
+  const current = ctx.lspServed;
+  // Another call may replace the scan during the wait: this one keeps the scan it waited for.
+  const joined = current?.key === key && (current.done || await within($, wait, settled(current.scan)) !== LATE);
+  const { scan } = joined ? current : ctx.lspServed = startServedScan($, key, env);
   try { return await scan; }
   catch (error) { if (ctx.lspServed?.scan === scan) { ctx.lspServed = null; } throw error; }
 }
@@ -658,9 +659,13 @@ async function entryInfo($, path, entry) {
     return await $.fs.stat(path, { resolve: true });
   } catch { await notice($, `dangling symlink ${path}`); return {}; }
 }
-// What tells one version of a file from the next; null when the host gives no usable time or size.
-const stampOf = ({ mtimeMs, size, realPath = null }) =>
-  Number.isFinite(mtimeMs) && mtimeMs > 0 && Number.isFinite(size) ? [mtimeMs, size, realPath] : null;
+// What tells one version of a file from the next; null when the host gives no usable time or size. The change time and
+// the file id are used where the host gives them, and the hosts known today give neither.
+const usable = (value) => (Number.isFinite(value) && value > 0 ? value : null);
+const stampOf = ({ mtimeMs, size, realPath = null, ctimeMs, ino }) =>
+  usable(mtimeMs) !== null && Number.isFinite(size) ? [mtimeMs, size, realPath, usable(ctimeMs), usable(ino)] : null;
+// The listing and the stat may not give the same parts: only a part both give can tell two versions apart.
+const sameVersion = (listed, now) => now !== null && listed.every((part, at) => part === null || now[at] === null || part === now[at]);
 // Version-control stores hold no rules, and one inside a rules directory can hold thousands of directories.
 const VERSION_CONTROL = new Set(['.git', '.hg', '.svn', '.jj', '.bzr', '.sl']);
 // Iteration keeps input-sized arrays out of a function's argument list.
@@ -698,12 +703,22 @@ async function linkedWorktree($, root) {
 // A rule refused for what the file holds: reading the same version again gives the same answer.
 class RuleContentError extends Error {}
 const overCap = () => new RuleContentError(`rule exceeds ${RULE_CAP} bytes`);
+// The file may change between its check and its read: checked again after it, the text of another version serves the call
+// that read it and is not shared.
+async function readListed($, file, stamp, reading) {
+  const text = await $.fs.read(file);
+  if (stamp && !sameVersion(stamp, await stampNow($, file))) reading.complete = false;
+  return text;
+}
+async function stampNow($, file) {
+  try { return stampOf(await $.fs.stat(file, { resolve: true })); } catch { return null; }
+}
 async function readCapped($, { file, stamp }, reading) {
   const info = await $.fs.stat(file, { resolve: true });
   // Edited since the scan: this text belongs to another snapshot.
-  if (stamp && (info.mtimeMs !== stamp[0] || info.size !== stamp[1])) reading.complete = false;
+  if (stamp && !sameVersion(stamp, stampOf(info))) reading.complete = false;
   if (info.size > RULE_CAP) throw overCap();
-  const text = await $.fs.read(file);
+  const text = await readListed($, file, stamp, reading);
   if (new TextEncoder().encode(text).length > RULE_CAP) throw overCap();
   return text;
 }
@@ -758,7 +773,7 @@ function* loadWinner($, { name, found, twins, physicalDir }, reading) {
     }
     let suppressed = false;
     for (const item of twins) {
-      const equal = sameRule(yield $.fs.read(item.path), text);
+      const equal = sameRule(yield readListed($, item.path, item.stamp, reading), text);
       if (equal) suppressed = true;
       yield notice($, equal ? `loaded twice: ${item.path} and ${winner.file}; the on-demand copy is not served` : `same name, different rule: ${item.path} and ${winner.file}`);
     }
@@ -1529,7 +1544,7 @@ async function detectCompaction($, ctx, loop, verify, wait) {
   await (waits ? within($, wait, step) : step);
 }
 // The checks another call runs are waited for within the allowance. Late, it is not known whether a compaction erased what
-// was served: everything is served again, once, and until that queue is empty no call waits for it or forgets again.
+// was served: the rules are read and served again, once, and until that queue is empty no call waits for it or forgets again.
 async function quietQueue($, ctx, wait) {
   while (ctx.detecting) {
     if (ctx.unconfirmed) return false;
@@ -1540,6 +1555,8 @@ async function quietQueue($, ctx, wait) {
   return true;
 }
 function forgetServed(ctx) {
+  ctx.rules = null;
+  ctx.loading = null;
   dropHeld(ctx);
   ctx.served.clear();
   ctx.unconfirmed = Boolean(ctx.detecting);
