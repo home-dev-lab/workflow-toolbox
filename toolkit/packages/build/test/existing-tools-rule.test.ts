@@ -69,7 +69,7 @@ describe('existing tools directive contract', () => {
     expect(read('rules/wt-step-back-architectural.md')).toContain('wt-existing-tools-first.md')
     expect(read('autonomy/PILOT-RUNNER.md')).toContain('checked by the critic, not by the mechanical shape gate')
     expect(JSON.parse(read('skills/adopt/scripts/rule-pairs.json'))).toContainEqual({
-      user: 'existing-tools-before-designing.md', shipped: 'wt-existing-tools-first.md', partial: false,
+      user: 'existing-tools-before-designing.md', shipped: 'wt-existing-tools-first.md', partial: true,
     })
   })
 
