@@ -6,8 +6,8 @@ first edit; otherwise the work and its review are invisible.
 
 Its act-bound half is `wt-sdlc-at-act.md`, loaded alongside this file or served on demand where
 an engine is installed.
-- Served at act, before the first edit, agent spawn or review skill: **Revise only blocking critic findings**.
-- Served at act, before the first edit, agent spawn or review skill: **Proportionality**.
+- Served at act, before the first agent spawn or review skill, and beside the first edit: **Revise only blocking critic findings**.
+- Served at act, before the first agent spawn or review skill, and beside the first edit: **Proportionality**.
 
 **UNDERSTAND → PLAN → TASK → TEST → IMPLEMENT → VERIFY → INDEPENDENT REVIEW → INDEPENDENT
 REFUTATION → IMPLEMENTER DECISION → REVERIFY → E2E → REPORT.**

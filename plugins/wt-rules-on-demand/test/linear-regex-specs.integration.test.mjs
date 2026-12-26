@@ -50,7 +50,7 @@ function assertEntry(file, entry) {
 
 test('shipped specs compile and each has a firing and non-firing trigger through the real consumer', async (_t, dir) => {
   const files = (await readdir(dir)).filter((file) => file.endsWith('.spec.json'));
-  assert.equal(files.length, 13);
+  assert.equal(files.length, 19);
   for (const file of files) {
     const spec = JSON.parse(await readFile(new URL(file, dir), 'utf8'));
     let fires = false;

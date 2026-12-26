@@ -96,7 +96,7 @@ found. Fastest guard against explanation built from quote that say opposite of c
 from it.
 
 Two wrong explanations in a row → stop building a third from the same material. Why, the tell,
-the corollary: at-act half (first file edit; test, CI, API, merge, push, publish, release commands).
+the corollary: `wt-hosted-platform-at-act.md` (hosted run, workflow, API and check-status commands).
 
 ## High-impact mechanisms require three answers
 
@@ -105,8 +105,8 @@ the corollary: at-act half (first file edit; test, CI, API, merge, push, publish
 High impact or high risk (guard, safety mechanism, money, security, data loss, availability,
 published surface): say which of the three you can answer and which you cannot — failure
 exercised? real conditions or fixtures? what can go wrong in the mechanism? — same prominence as
-result. A deferred check is not done until its own record names it. Full text: at-act half (same
-acts as above).
+result. A deferred check is not done until its own record names it. Full text:
+`wt-shipping-verdict-at-act.md` (merge, push, publish, release commands).
 
 **Evidence must OUTLIVE the process that produced it.** Check run at execution time and not
 archived is not re-verifiable. Proof die with process. Later reader left with claim alone.
@@ -129,5 +129,13 @@ longer exist"? Not a control. Find source that exist either way.
 
 ## At-act companion
 
-Its act-bound half is `wt-verify-by-ground-truth-at-act.md`, loaded alongside this file or served
-on demand where an engine is installed.
+Its act-bound half is one file per act, each loaded alongside this file or served on demand where an
+engine is installed:
+
+- reading a gate: `wt-verify-by-ground-truth-at-act.md`;
+- merging: `wt-seam-review-at-act.md`;
+- measuring a running process: `wt-loaded-subject-at-act.md`;
+- spawning a delegate or writing its brief: `wt-delegate-report-at-act.md`;
+- editing a file: `wt-claims-match-code-at-act.md`;
+- reading a hosted platform: `wt-hosted-platform-at-act.md`;
+- pushing, merging, publishing, releasing: `wt-shipping-verdict-at-act.md`.
