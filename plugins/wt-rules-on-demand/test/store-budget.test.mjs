@@ -1,13 +1,14 @@
+import './memory-host.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostStore, hookFixture, atLimitStore, HOST_STORE_LIMIT, archivedUnits, shrinkDeliveries, sandboxRoot } from './store-host-fake.mjs';
+import { hostStore, hookFixture, atLimitStore, HOST_STORE_LIMIT, archivedUnits, shrinkDeliveries, sandboxRoot } from './memory-store-host.mjs';
 import { readerTotals, readerEnv } from './store-budget-readers.mjs';
 import { withFakeDate, fakeDateForTests } from './fake-date.mjs';
-import { settleHostOps } from './store-host-fake.mjs';
-import { runScript } from './in-process-cli.mjs';
+import { settleHostOps } from './memory-store-host.mjs';
+import { runScript } from './memory-cli.mjs';
 import { STORE_LIMIT, STORE_BUDGETS, STORE_OVERHEAD, STORE_MARGIN, FOREIGN_KEYS_BUDGET, EVICT_TO, VERDICTS, ARCHIVE_RETENTION_BYTES,
   VERDICT_ARCHIVE, STORE_ARCHIVE, archiveTexts, retentionVictims, shrink, jsonLength } from '../hooks/store-budget.js';
 import { mergeSessions, sumSessions, sumServed, archivedSegments } from '../scripts/delivery-join.mjs';
@@ -33,10 +34,10 @@ const act = (f, agentId) => f.call({ command: 'git push origin main', ...(agentI
 async function actDelta(t) {
   const store = hostStore();
   const f = await hookFixture(await sandbox(t, 'rod-delta-'), store);
-  const before = await readerTotals(f, store.snapshot());
+  const before = await readerTotals(f, store.snapshot(), { runScript });
   await act(f);
   assert.deepEqual(failures(f.logs), []);
-  return minus(await readerTotals(f, store.snapshot()), before);
+  return minus(await readerTotals(f, store.snapshot(), { runScript }), before);
 }
 async function identityIn(root) { return (await hookFixture(root, hostStore())).identity; }
 
@@ -47,11 +48,11 @@ test('a store at the host limit takes the next act and every reader sees before 
   const store = hostStore(atLimitStore(await identityIn(root)));
   assert.equal(store.size(), HOST_STORE_LIMIT);
   const f = await hookFixture(root, store);
-  const before = await readerTotals(f, store.snapshot());
+  const before = await readerTotals(f, store.snapshot(), { runScript });
   await act(f);
   assert.deepEqual(failures(f.logs), [], 'no write may fail on the store size');
   assert.ok(store.size() <= HOST_STORE_LIMIT);
-  assert.deepEqual(minus(await readerTotals(f, store.snapshot()), before), delta);
+  assert.deepEqual(minus(await readerTotals(f, store.snapshot(), { runScript }), before), delta);
 });
 
 test('budgets: every key the hook writes is named, measured as JSON text, and the sum leaves the stated margin', () => {
@@ -95,14 +96,14 @@ test('a store another writer filled to the limit after the first sweep still tak
   const store = hostStore();
   const f = await hookFixture(root, store);
   await act(f);
-  const before = await readerTotals(f, store.snapshot());
+  const before = await readerTotals(f, store.snapshot(), { runScript });
   const full = atLimitStore(f.identity, { sessionId: 'other-session' });
   for (const [key, value] of Object.entries(full)) if (key !== 'sessions') store.map.set(key, value);
   store.map.set('sessions', { ...full.sessions, ...store.map.get('sessions') });
-  const grown = minus(await readerTotals(f, store.snapshot()), before);
+  const grown = minus(await readerTotals(f, store.snapshot(), { runScript }), before);
   await act(f, 'second-agent');
   assert.deepEqual(failures(f.logs), []);
-  const after = minus(await readerTotals(f, store.snapshot()), before);
+  const after = minus(await readerTotals(f, store.snapshot(), { runScript }), before);
   const delta = await actDelta(t);
   assert.deepEqual(after, Object.fromEntries(Object.keys(delta).map((key) => [key, grown[key] + delta[key]])));
 });
@@ -141,12 +142,12 @@ test('a store write refused without committing keeps the archive it wrote, and e
   const full = atLimitStore(await identityIn(root), { verdictChars: 10, sessionChars: STORE_BUDGETS.sessions + 20_000 });
   const store = hostStore({ sessions: full.sessions }, { refuse: (key) => (key === 'sessions' ? 'disk unavailable' : null) });
   const f = await hookFixture(root, store);
-  const before = await readerTotals(f, store.snapshot());
+  const before = await readerTotals(f, store.snapshot(), { runScript });
   await f.handlers.get('turn.complete')(f.$, { cwd: f.project }, async () => ({}));
   assert.match(f.logs.join('\n'), /journal write failed: disk unavailable/);
   assert.ok((await listArchives(f)).length >= 1, 'the archive stays: a rejected write may have committed');
   assert.equal(jsonLength(store.map.get('sessions')), jsonLength(full.sessions), 'the live sessions are untouched');
-  assert.deepEqual(await readerTotals(f, store.snapshot()), before);
+  assert.deepEqual(await readerTotals(f, store.snapshot(), { runScript }), before);
 });
 
 test('a single context pushed over the sessions budget by this act is still written: archived, restarted, summed by readers', async (t) => withFakeDate(1790848800000, async (clock) => {
@@ -162,18 +163,18 @@ test('a single context pushed over the sessions budget by this act is still writ
   main.triggerErrors[0].error = 'x'.repeat(STORE_BUDGETS.sessions - 50 - jsonLength(big.sessions));
   const store = hostStore(big);
   const f = await hookFixture(root, store);
-  const before = await readerTotals(f, store.snapshot());
+  const before = await readerTotals(f, store.snapshot(), { runScript });
   await act(f);
   assert.deepEqual(failures(f.logs), []);
   const live = store.map.get('sessions')['sample-session'].contexts[0];
   assert.equal(live.triggerErrors, undefined, 'the live context restarted');
   assert.ok(jsonLength(store.map.get('sessions')) <= STORE_BUDGETS.sessions);
-  const after = await readerTotals(f, store.snapshot());
+  const after = await readerTotals(f, store.snapshot(), { runScript });
   assert.deepEqual(minus(after, before), delta);
   // The restarted context is a new segment: writing it again never hides the segment that moved out.
   clock.advance(5);
   await act(f);
-  const later = await readerTotals(f, store.snapshot());
+  const later = await readerTotals(f, store.snapshot(), { runScript });
   assert.deepEqual(Object.keys(later).filter((key) => later[key] < after[key]), [], `no reader total goes down: ${JSON.stringify(minus(later, after))}`);
 }));
 

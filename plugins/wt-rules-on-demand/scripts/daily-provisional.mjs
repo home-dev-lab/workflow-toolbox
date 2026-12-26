@@ -41,9 +41,7 @@ function failedCheck(result, scope, run, error) {
   return run.status === 3 ? 3 : 1;
 }
 
-// `runner` starts the rollback-check child (node's spawnSync by default); a test hands in a double that answers it.
-export function checkRollbackScope(result, scope, args, { timeout = 120_000, maxBuffer = 16 * 1024 * 1024, runner = spawnSync } = {}) {
-  const run = runner(process.execPath, args, { encoding: 'utf8', timeout, maxBuffer });
+function settleScope(result, scope, run) {
   try {
     if (run.error) throw run.error;
     const outcomes = JSON.parse(run.stdout);
@@ -52,6 +50,13 @@ export function checkRollbackScope(result, scope, args, { timeout = 120_000, max
     if (run.status !== 0) throw new Error(run.stderr || `rollback-check exited ${run.status}`);
     return 0;
   } catch (error) { return failedCheck(result, scope, run, error); }
+}
+
+// `runner` starts the rollback-check child (node's spawnSync by default). The exit code is a number for a runner that
+// answers at once, as spawnSync does, and a promise of it for a test double that evaluates the command in process.
+export function checkRollbackScope(result, scope, args, { timeout = 120_000, maxBuffer = 16 * 1024 * 1024, runner = spawnSync } = {}) {
+  const run = runner(process.execPath, args, { encoding: 'utf8', timeout, maxBuffer });
+  return typeof run.then === 'function' ? run.then((settled) => settleScope(result, scope, settled)) : settleScope(result, scope, run);
 }
 
 export async function unresolvedProvisional(root, scope) {
@@ -138,7 +143,7 @@ export async function provisionalPass(options, active, result, journalPath) {
   let code = result.failed.length ? 1 : 0;
   for (const { scope, root, rulesDir } of scopes) {
     const args = provisionalArgs(scope, root, options, journalPath);
-    code = Math.max(code, checkRollbackScope(result, { scope, root, rulesDir }, args, { runner: options.provisionalRunner ?? options.runner }));
+    code = Math.max(code, await checkRollbackScope(result, { scope, root, rulesDir }, args, { runner: options.provisionalRunner ?? options.runner }));
   }
   return code;
 }

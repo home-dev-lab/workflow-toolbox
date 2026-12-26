@@ -7,8 +7,10 @@ import { statSync } from 'node:fs';
 // externalSource is the same guard for a file that registers its own `test` calls:
 // it returns the URL with the skip reason, and the caller must read it only in a
 // test registered with that skip.
-export function externalSource(relativePath, parentURL) {
+// A test whose files live in memory passes `mount`, which shows it that one checkout file before the guard looks.
+export function externalSource(relativePath, parentURL, { mount } = {}) {
   const url = new URL(relativePath, parentURL);
+  mount?.(url);
   let skip = false;
   try { statSync(url); }
   catch (error) {
@@ -18,7 +20,7 @@ export function externalSource(relativePath, parentURL) {
   return { url, skip };
 }
 
-export function externalTest(relativePath, parentURL) {
-  const { url, skip } = externalSource(relativePath, parentURL);
+export function externalTest(relativePath, parentURL, options) {
+  const { url, skip } = externalSource(relativePath, parentURL, options);
   return (name, callback) => test(name, { skip }, (t) => callback(t, url));
 }

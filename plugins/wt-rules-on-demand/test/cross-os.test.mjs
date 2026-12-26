@@ -1,3 +1,4 @@
+import './memory-host.mjs';
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';

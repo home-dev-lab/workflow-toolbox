@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureInputs } from '../scripts/quality-check.mjs';
-import { runScript } from './in-process-cli.mjs';
+import { runScript as runInWorker } from './in-process-cli.mjs';
 import { withFakeDate } from './fake-date.mjs';
 
 export const readerEnv = (f) => ({ CLAUDE_CONFIG_DIR: f.config, HOME: dirname(f.config),
@@ -10,8 +10,9 @@ export const readerEnv = (f) => ({ CLAUDE_CONFIG_DIR: f.config, HOME: dirname(f.
   WT_ROD_TEST_MANAGED_SETTINGS: join(dirname(f.config), 'absent-managed.json') });
 const script = (name) => fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
 
-// A scoped counterpart to the shared helper: other lanes keep its original exports.
-export async function readerTotals(f, storeObject, { clockMs = 1790848800000 } = {}) {
+// A scoped counterpart to the shared helper: other lanes keep its original exports. `runScript` runs each reader; a
+// test whose files are in memory hands in memory-cli.mjs's.
+export async function readerTotals(f, storeObject, { clockMs = 1790848800000, runScript = runInWorker } = {}) {
   const storePath = join(f.config, 'plugins', 'store', 'wt-rules-on-demand_test.json');
   await mkdir(dirname(storePath), { recursive: true });
   await writeFile(storePath, JSON.stringify(storeObject));
