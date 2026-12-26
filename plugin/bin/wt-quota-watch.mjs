@@ -65,7 +65,7 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { basename, dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { readQuotaCache, writeQuotaCacheAtomic, quotaCachePathFor } from './lib/quota-cache.mjs'
+import { readQuotaCache, writeQuotaCacheAtomic, quotaCachePathFor, statedCacheKey } from './lib/quota-cache.mjs'
 import { computeBackoffMs } from './lib/quota-backoff.mjs'
 import { computeWatcherCacheToleranceMs } from './lib/quota-cache-tolerance.mjs'
 import { isUsableReading, missingWindows, windowsInWords } from './lib/quota-window-completeness.mjs'
@@ -117,8 +117,15 @@ function sessionCacheKey(accountKey) {
   return process.env.CLAUDE_CODE_OAUTH_TOKEN ? accountKey : 'login'
 }
 
+// What the reading states about itself wins over this process's environment: the harness does not hand the session's
+// token to this watcher, while the probe finds it on the session process. Inferring 'login' from the missing variable
+// filed another account's reading as the login's, for every session of the config dir.
+function readingCacheKey(data) {
+  return statedCacheKey(data) ?? sessionCacheKey(probeAccountKey(data))
+}
+
 async function readAccountCache(state) {
-  const cacheKey = sessionCacheKey(state.accountKey)
+  const cacheKey = state.cacheKey
   if (!state.hasReading || cacheKey === null) return null
   // A refreshed partial cache must not postpone discovery of an unreported window forever.
   if (state.liveMissing && Date.now() - state.lastLiveAt >= WATCHER_CACHE_TOLERANCE_MS) return null
@@ -129,13 +136,13 @@ async function readAccountCache(state) {
     // recorded with the reading, stable across the cache read; unknown identity probes live.
     if (!fingerprint || cached?.data.accountFingerprint !== fingerprint || readAccountFingerprint(CONFIG_DIR) !== fingerprint) return null
     // The reading belongs to the identity compared around the read: never a later, separate read.
-    return { ...cached, data: { ...cached.data, accountKey: state.accountKey }, fingerprint }
+    return { ...cached, data: { ...cached.data, accountKey: state.accountKey, cacheKey }, fingerprint }
   } catch { return null /* unsafe key or cache error: continue with a live probe */ }
 }
 
 /** Stamp a live login reading with the identity read on BOTH sides of the probe (null when unknown). */
 async function refillLoginCache(data, boundFingerprint) {
-  const cacheKey = sessionCacheKey(probeAccountKey(data))
+  const cacheKey = readingCacheKey(data)
   if (cacheKey !== 'login') return
   try {
     await writeQuotaCacheAtomic(quotaCachePathFor(CONFIG_DIR, cacheKey), { ...data, accountKey: cacheKey, accountFingerprint: boundFingerprint }, CONFIG_DIR, cacheKey)
@@ -155,6 +162,7 @@ function accountChanged(state, data, currentFingerprint) {
   const key = probeAccountKey(data)
   const changed = state.accountKey !== key || (state.fingerprint !== null && currentFingerprint !== null && state.fingerprint !== currentFingerprint)
   state.accountKey = key
+  state.cacheKey = readingCacheKey(data)
   return changed
 }
 const WINDOWS = [
@@ -679,9 +687,11 @@ const state = {
   internalErrorSignaled: false,
   fingerprint: null,
   accountKey: null,
+  cacheKey: null,
   hasReading: false,
   reported: [],
   lastLiveAt: 0,
+  liveAskedAt: 0, // when the latest live reading was asked for: a cache entry older than that is not consumed
   liveMissing: false,
   unreportedSignaled: new Set(),
   consecutiveFailures: 0,
@@ -848,6 +858,7 @@ while (true) {
     let sourceData = null
     let viaCache = false
     let readingFingerprint = null
+    let askedAt = 0
 
     // Cache-first: a reading already on disk (ours from a previous poll, another
     // watcher's, or the per-turn hook's) is used as-is when it is fresh enough BY THIS
@@ -873,7 +884,8 @@ while (true) {
     // entirely would defeat SUIVI 1/2 (the whole point of this change); requiring a live
     // probe for EVERY reading was rejected for the same reason.
     const cachedReading = await readAccountCache(state)
-    if (cachedReading && cachedReading.fresh) {
+    // An entry older than the latest live reading (one from before a window reset, say) would undo that reading.
+    if (cachedReading && cachedReading.fresh && cachedReading.at >= state.liveAskedAt) {
       const cachedWindows = extractWindows(cachedReading.data)
       // A cached reading must carry every window any live reading of this account carried, so a
       // partial cache written by another process never blinds a window the live probe still reports.
@@ -890,6 +902,7 @@ while (true) {
     if (!viaCache) {
       // Read BEFORE the probe: a login switch while the request runs must not stamp A's reading as B's.
       const fingerprintBeforeProbe = readAccountFingerprint(CONFIG_DIR)
+      askedAt = Date.now()
       const { stdout: rawJson, stderr: probeStderr, spawnError, timedOut } = await runProbe(probe.path, timeout * 1000)
 
       if (timedOut) {
@@ -1027,6 +1040,7 @@ while (true) {
       state.consecutiveFailures = 0
       resetDegradedVisibility(state)
       state.lastLiveAt = Date.now()
+      state.liveAskedAt = askedAt
       state.liveMissing = missingWindows(windows).length > 0
       if (recovered && state.hasReading) writeLine(`${ARMED_LINE} | watching ${watchedLabels(windows)}`)
     }
@@ -1037,6 +1051,7 @@ while (true) {
       state.reported = reportedKeys(windows)
       state.fingerprint = readingFingerprint
       state.accountKey = probeAccountKey(sourceData)
+      state.cacheKey = readingCacheKey(sourceData)
       state.hasReading = true
       // ONE line, not two: the arming confirmation and the first reading are the same event from
       // the reader's side. `line` can legitimately be empty (nothing worth reporting yet), in

@@ -7,6 +7,10 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The quota watch of a token session no longer saves that account's usage as the usage of the profile's saved login,
+  which other sessions of the profile could then show for up to 5 minutes. It files a reading by what the quota probe
+  states about it (`cacheKey`, else `readVia` with `readKey`), and refuses a saved reading that states another
+  account's cache. A probe of your own that states neither behaves as before. The watch also no longer uses a saved reading older than its own latest live one, which could announce crossings of a window that had already reset.
 - The count of files watched by the TypeScript language server no longer fails as a whole when the server
   closes one of its handles while the count is running: that handle counts for nothing, the others are kept.
 - `wt-rules-on-demand`: sub-agents that start together share one reading of the rule files instead of each reading all of them, and version-control folders inside a rules folder are no longer searched. An edited rule still reaches the next sub-agent, unless the edit keeps both the size and the time of the file: `touch` it then.

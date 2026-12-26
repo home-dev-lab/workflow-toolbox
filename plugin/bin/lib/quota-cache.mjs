@@ -54,8 +54,22 @@ export function quotaCachePathFor(configDir, accountKey) {
   return accountKey === 'login' ? defaultQuotaCachePath(configDir) : path.join(configDir, `.quota-cache.${accountKey}.json`)
 }
 
+const TOKEN_READ_KEY = /^token-[0-9a-f]{12}$/
+
+// The cache a reading says it belongs to: its `cacheKey`, else the credential it says it was read with (`readVia`, and
+// `readKey` for a token, whose cache is named by that key). `undefined` when it states neither. It survives a caller
+// that relabels `accountKey`.
+export function statedCacheKey(data) {
+  if (data?.cacheKey != null) return data.cacheKey
+  if (data?.readVia === 'login') return 'login'
+  if (data?.readVia === 'token' && typeof data.readKey === 'string' && TOKEN_READ_KEY.test(data.readKey)) return data.readKey
+  return undefined
+}
+
 function sameAccount(data, expectedAccountKey) {
+  const stated = statedCacheKey(data)
   return safeAccountKey(expectedAccountKey) && (data?.accountKey ?? 'login') === expectedAccountKey
+    && (stated === undefined || stated === expectedAccountKey)
 }
 
 // Cross-family review (2026-08-04) flagged raw `===` on configDir strings as too strict:
