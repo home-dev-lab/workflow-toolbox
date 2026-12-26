@@ -35,7 +35,7 @@ function assertEntry(file, entry) {
   const tools = ['Agent', 'SendMessage', 'Workflow', 'Write', 'Edit', 'MultiEdit', 'Bash', 'Read', 'Task', 'Skill', 'Monitor', 'TaskOutput'];
   const candidates = [
     ...tools.flatMap((tool) => ['.lane/brief.md', 'hooks/example.js', 'MEMORY.md', 'review.md'].map((path) => ({ channel: 'tool', tool, command: 'gh issue', path, input: { command: 'gh issue' } }))),
-    ...['git worktree list', 'git merge main', 'pnpm test', 'wt-lane.mjs', 'vitest', 'jira', 'gh issue'].map((command) => ({ channel: 'tool', tool: 'Bash', command, input: { command } })),
+    ...['git worktree list', 'git merge main', 'pnpm test', 'wt-lane.mjs', 'vitest', 'jira', 'gh issue', 'gh run view 1', 'git push public main', 'curl http://localhost:5174/'].map((command) => ({ channel: 'tool', tool: 'Bash', command, input: { command } })),
     { channel: 'prompt', text: 'Please run tests and review the agent workflow' },
   ];
   let fires = false;
