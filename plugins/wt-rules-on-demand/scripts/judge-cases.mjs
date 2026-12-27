@@ -30,9 +30,9 @@ function judgeEnvironment(configDir) {
   return env;
 }
 
-function subprocess(binary, args, { cwd, env }) {
+function subprocess(binary, args, { cwd, env, spawnProcess = spawn }) {
   return new Promise((fulfil, reject) => {
-    const child = spawn(binary, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawnProcess(binary, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let stdout = '', stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; if (stdout.length > 65536) { child.kill(); reject(new Error('judge output exceeded 64 KiB')); } });
     child.stderr.on('data', (chunk) => { stderr += chunk; if (stderr.length > 65536) { child.kill(); reject(new Error('judge stderr exceeded 64 KiB')); } });
@@ -62,12 +62,12 @@ export async function cliRunner(prompt, model, options = {}) {
   const env = judgeEnvironment(configDir);
   try {
     // Verify the installed CLI's own help before invoking: no option is assumed supported.
-    const help = await subprocess(binary, ['--help'], { cwd, env });
+    const help = await subprocess(binary, ['--help'], { cwd, env, spawnProcess: options.spawnProcess });
     requireJudgeFlags(help);
     const output = await subprocess(binary, ['-p', prompt, '--output-format', 'json', '--model', model,
       '--tools', '', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--settings', '{"hooks":{},"enabledPlugins":{},"mcpServers":{}}', '--no-session-persistence'],
-    { cwd, env });
+    { cwd, env, spawnProcess: options.spawnProcess });
     const response = JSON.parse(output);
     const actualModel = reportedModel(response);
     return { answer: response.result, model: actualModel };

@@ -1,12 +1,12 @@
 // A project copy of a pilot definition is started instead of the profile's one. These tests pin who is
 // told, and when nothing is said.
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { privateNodeRun } from './helpers/private-adopt-run.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HELPER = pathToFileURL(join(REPO_ROOT, 'plugin/bin/lib/host/adopt-placement.mjs')).href
@@ -120,7 +120,7 @@ describe('where the hidden copy is reported', () => {
     return { ...f, env }
   }
   const run = (f: ReturnType<typeof conflict>, event: string, extra: object = {}): string =>
-    spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: event, cwd: f.scope.cwd, ...extra }), env: f.env, encoding: 'utf8' }).stdout
+    privateNodeRun(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: event, cwd: f.scope.cwd, ...extra }), env: f.env, encoding: 'utf8' }).stdout
 
   it('session start says it once, a push does not repeat it', () => {
     const f = conflict()
@@ -130,7 +130,7 @@ describe('where the hidden copy is reported', () => {
 
   it('the installer check run from the project says it and keeps its exit code', () => {
     const f = conflict()
-    const check = (cwd: string) => spawnSync(process.execPath, [INSTALLER, '--set', 'agents', '--check', '--global'], { cwd, env: f.env, encoding: 'utf8' })
+    const check = (cwd: string) => privateNodeRun(process.execPath, [INSTALLER, '--set', 'agents', '--check', '--global'], { cwd, env: f.env, encoding: 'utf8' })
     const here = check(f.scope.cwd)
     const elsewhere = check(f.root)
     expect(here.stdout).toContain('(v0.181.0) hides')
