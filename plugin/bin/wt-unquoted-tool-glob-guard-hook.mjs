@@ -98,8 +98,12 @@ function stripDataSpans(cmd) {
 // construct it does not model. A throw, an uncertain word or a disagreement with the detector
 // above all end in the refusal: a wrong rewrite would run a command nobody wrote.
 
-const EQ_WORD = /^--(?:include|exclude|include-dir|exclude-dir)=.*[*?[]/
-const SP_FLAG = /^-(?:name|iname|path|ipath|wholename)$/
+const TOOL_FLAGS = {
+  grep: { equals: ['--include', '--exclude', '--include-dir', '--exclude-dir'], separate: [] },
+  find: { equals: [], separate: ['-name', '-iname', '-path', '-ipath', '-wholename'] },
+}
+const EQ_WORD = new RegExp(`^(?:${Object.values(TOOL_FLAGS).flatMap(flags => flags.equals).join('|')})=.*[*?[]`)
+const SP_FLAG = new RegExp(`^(?:${Object.values(TOOL_FLAGS).flatMap(flags => flags.separate).join('|')})$`)
 const GLOB_CHARACTER = /[*?[]/
 // Single quotes keep every one of these characters literal, so nothing the shell would have
 // done to the word is lost except the glob expansion itself.
@@ -145,7 +149,7 @@ function takeQuoted(state) {
 }
 
 /** Read one word; the returned text is the part of it that no quote or escape protects. */
-function scanWord(state, previous, nested) {
+function scanWord(state, context, nested) {
   const start = state.position
   let bare = ''
   for (;;) {
@@ -157,8 +161,24 @@ function scanWord(state, previous, nested) {
   if (end === start) giveUp('character')
   if (/^\((?!\))/.test(command.slice(end, end + 2))) giveUp('parenthesis inside a word')
   if (REREADS_WORDS.test(bare)) giveUp(bare)
-  if (isFlagged(bare, previous)) state.flagged.push({ start, end, nested })
+  if (isFlagged(bare, context.previous)) {
+    state.flagged.push({ start, end, nested, role: optionRole(context, bare) })
+  }
+  updateContext(context, command.slice(start, end), bare)
   return bare
+}
+
+function optionRole(context, bare) {
+  const flags = Object.hasOwn(TOOL_FLAGS, context.head) ? TOOL_FLAGS[context.head] : null
+  if (!flags || context.ended) return false
+  return flags.equals.includes(bare.split('=')[0]) || flags.separate.includes(context.previous)
+}
+
+function updateContext(context, text, bare) {
+  if (!context.head && /^[A-Za-z_][A-Za-z0-9_]*=[^\s'"`$\\~{}]*$/.test(text)) return
+  if (!context.head) context.head = text
+  if (text === '--' || text === "'--'" || text === '"--"') context.ended = true
+  context.previous = bare
 }
 
 function isFlagged(bare, previous) {
@@ -207,14 +227,14 @@ function takeGap(state) {
 
 /** Read commands up to the end, or up to the `)` that closes them. */
 function scanCommands(state, { nested, closed }) {
-  let previous = ''
+  let context = { head: '', previous: '', ended: false }
   while (state.position < state.command.length) {
     if (take(state, /\)/y)) {
       if (!closed) giveUp('stray closing parenthesis')
       return
     }
-    if (takeSeparator(state, nested)) previous = ''
-    else if (!takeGap(state)) previous = scanWord(state, previous, nested)
+    if (takeSeparator(state, nested)) context = { head: '', previous: '', ended: false }
+    else if (!takeGap(state)) scanWord(state, context, nested)
   }
   if (closed || state.heredocs.length) giveUp('unterminated construct')
 }
@@ -222,9 +242,9 @@ function scanCommands(state, { nested, closed }) {
 function flaggedWords(command) {
   const state = { command, position: 0, flagged: [], heredocs: [] }
   scanCommands(state, { nested: false, closed: false })
-  return state.flagged.map(({ start, end, nested }) => {
+  return state.flagged.map(({ start, end, nested, role }) => {
     const text = command.slice(start, end)
-    return { start, end, text, certain: !nested && CERTAIN_TEXT.test(text) && WORD_BOUNDARY.test(command[end] ?? '') }
+    return { start, end, text, certain: role && !nested && CERTAIN_TEXT.test(text) && WORD_BOUNDARY.test(command[end] ?? '') }
   })
 }
 
@@ -237,6 +257,7 @@ function detectedCount(command) {
 
 /** The corrected command and the words quoted in it, or null when any part of it is uncertain. */
 function certainCorrection(command) {
+  if (command.includes('<<')) return null
   try {
     const words = flaggedWords(command)
     // Both readings must agree on how many words are at fault. The scanner can see one that the
@@ -257,7 +278,7 @@ function certainCorrection(command) {
 }
 
 function report(input, decision, reason, output) {
-  recordGuardEvent({
+  const written = recordGuardEvent({
     guard: 'wt-unquoted-tool-glob-guard-hook.mjs',
     decision,
     session: input.session_id,
@@ -265,7 +286,9 @@ function report(input, decision, reason, output) {
     class: 'unquoted-glob',
     reason,
   })
+  if (decision === 'corrected' && !written) return false
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { ...output, hookEventName: 'PreToolUse' } }))
+  return true
 }
 
 function refuse(input, shown, fixed) {
@@ -285,7 +308,7 @@ function refuse(input, shown, fixed) {
 // No `permissionDecision` here: an "allow" would skip the permission check of the command.
 function correct(input, { command, words }) {
   const quoted = words.map(word => `\`'${word}'\``)
-  report(input, 'corrected', words.join(' '), {
+  return report(input, 'corrected', words.join(' '), {
     updatedInput: { ...input.tool_input, command },
     additionalContext:
       `[workflow-toolbox glob guard] Quoted before running: ${quoted.join(' ')}. ` +
@@ -309,7 +332,7 @@ function main() {
   if (!eq && !sp) return
 
   const correction = input.tool_name === 'Bash' && certainCorrection(raw)
-  if (correction) return correct(input, correction)
+  if (correction && correct(input, correction)) return
 
   const [flag, glob] = eq ? [eq[1], eq[2]] : [`${sp[2].trim()} `, sp[3]]
   refuse(input, `${flag}${glob}`, `${flag}'${glob}'`)

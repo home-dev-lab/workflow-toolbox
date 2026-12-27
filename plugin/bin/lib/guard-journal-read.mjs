@@ -44,7 +44,11 @@ function listWeekFiles(dir) {
     .sort((a, b) => (a.name < b.name ? 1 : -1)) // newest ISO-week filename first, lexicographic == chronological
 }
 
-function linesOf(file) {
+function* linesOf(files) {
+  for (const file of files) yield* linesInWeek(file)
+}
+
+function linesInWeek(file) {
   try {
     return readFileSync(file.path, 'utf8').split('\n').filter((line) => line.trim())
   } catch {
@@ -123,7 +127,7 @@ function aggregate(files) {
   const perGuard = new Map()
   let unreadableLines = 0
   let totalLines = 0
-  for (const line of files.flatMap(linesOf)) {
+  for (const line of linesOf(files)) {
     totalLines += 1
     const entry = parseEntry(line)
     if (!entry) {

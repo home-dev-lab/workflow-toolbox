@@ -22,12 +22,12 @@ function run(command: string) {
   }
 }
 
-function invoke(input: string) {
+function invoke(input: string, journalWritten = true) {
   const journal: unknown[] = []
   const res = inProcessCli(new URL(`file://${HOOK}`), { modules: {
     'node:fs': { readFileSync: (fd: number, encoding: string) => { expect([fd, encoding]).toEqual([0, 'utf8']); return input } },
     './lib/fail-open-trace.mjs': { runFailOpenHook: (name: string, main: () => void) => { expect(name).toBe('wt-unquoted-tool-glob-guard-hook.mjs'); main() } },
-    './lib/guard-journal.mjs': { recordGuardEvent: (event: unknown) => journal.push(event) },
+    './lib/guard-journal.mjs': { recordGuardEvent: (event: unknown) => { journal.push(event); return journalWritten } },
   } })
   return { ...res, journal }
 }
@@ -234,7 +234,6 @@ const CORRECTED: [string, string][] = [
   ['find . -name *.ts -o -name *.js', "find . -name '*.ts' -o -name '*.js'"],
   ['find . -not -name a?b | wc -l', "find . -not -name 'a?b' | wc -l"],
   ['true; find . -name [ab]*', "true; find . -name '[ab]*'"],
-  ["grep -rn foo --include=*.ts . && cat <<'EOF'\nit's --include=*.js\nEOF", "grep -rn foo '--include=*.ts' . && cat <<'EOF'\nit's --include=*.js\nEOF"],
 ]
 
 it.each(CORRECTED)('quotes only the flagged word of %j', (before, after) => {
@@ -259,4 +258,43 @@ it('names what was quoted, on one line, and journals the original words', () => 
 it.each(['name', 'iname', 'path', 'ipath', 'wholename'])('corrects the %s alternative after a separator', flag => {
   expect(decide(`true; find . -${flag} a?b`).output.updatedInput?.command).toBe(`true; find . -${flag} 'a?b'`)
   expect(run(`find . -${flag} '[ab]'`).stdout).toBe('')
+})
+
+it.each([
+  'grep -n -- -name *.diff',
+  'for f in -name *.diff; do print -r -- "$f"; done',
+  'select f in -name *.diff; do echo "$f"; done',
+  'case x in -name *.diff) echo yes;; esac',
+  'cat <<123\nfind . -name *.md\n123',
+  "grep -rn foo --include=*.ts . && cat <<'EOF'\nit's --include=*.js\nEOF",
+  'find . -- -name *.md',
+  'find . "--" -name *.md',
+  'find . --include=*.md',
+  'grep -name *.md',
+  'sh -c \'printf "%s\\n" "$@"\' _ -name *.diff',
+  ...['sh -c \'printf "%s\\n" "$@"\' _', 'bash -c true _', 'zsh -c true _',
+    'xargs', 'env', 'eval', 'ssh example.test', 'sudo', 'time', 'watch'].map(head => `${head} find . -name *.diff`),
+])('refuses a spelling without a positively identified option role: %j', command => {
+  expectRefused(command)
+})
+
+it.each([
+  ['find . -name *.md', "find . -name '*.md'"],
+  ['grep -r --include=*.mjs x src', "grep -r '--include=*.mjs' x src"],
+  ['cd /tmp && find . -name *.md | head', "cd /tmp && find . -name '*.md' | head"],
+  ['MODE=plain find . -name *.md', "MODE=plain find . -name '*.md'"],
+])('preserves all input fields for a positively identified option: %j', (command, corrected) => {
+  const extra = { description: 'list', timeout: 5000, run_in_background: true }
+  const { output } = decide(command, extra)
+  expect(output.updatedInput).toEqual({ command: corrected, ...extra })
+  expect(output).not.toHaveProperty('permissionDecision')
+})
+
+it('refuses correction when its journal append fails', () => {
+  const result = invoke(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash',
+    tool_input: { command: 'find . -name *.md' } }), false)
+  const output = JSON.parse(result.stdout).hookSpecificOutput
+  expect(output.permissionDecision).toBe('deny')
+  expect(output).not.toHaveProperty('updatedInput')
+  expect(result.journal).toEqual([expect.objectContaining({ decision: 'corrected' }), expect.objectContaining({ decision: 'blocked' })])
 })

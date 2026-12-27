@@ -5,6 +5,8 @@
 // The notice-delivery scan covers every *-hook.mjs recording a warned decision. It cannot
 // see multi-line if conditions or silencing hidden in a helper; library tests carry behaviour.
 import * as fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -13,12 +15,43 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 // @ts-expect-error isolated runtime host
 import { runPlugin, runProgram } from '../../../test-support/in-process-plugin.mjs'
 import { pathToFileURL } from 'node:url'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BIN_DIR = join(REPO_ROOT, 'plugin/bin')
 const GUARD_JOURNAL_LIB = join(BIN_DIR, 'lib/guard-journal.mjs')
 const sealRuleNarrative = (root: string, env: NodeJS.ProcessEnv) => ({ ...env,
   CLAUDE_CONFIG_DIR: join(root, 'config'), WT_RULE_NARRATIVE_SPLIT: 'off' })
+
+it('aggregates each week before reading the next week', () => {
+  const calls: string[] = []
+  const reader = inProcessCli(pathToFileURL(join(BIN_DIR, 'lib/guard-journal-read.mjs')), { modules: {
+    'node:fs': { existsSync: () => true, readdirSync: () => ['2026-W01.ndjson', '2026-W02.ndjson'],
+      readFileSync: (file: string) => { calls.push(file); return '{"guard":"fixture","decision":"corrected"}\ninvalid\n' } },
+    'node:os': { homedir: () => '/fixture' }, 'node:path': { join },
+    './plugin-data-dir.mjs': {},
+  }, globals: { JSON: { parse: (line: string) => { calls.push(line); return JSON.parse(line) } } } })
+  const exported = reader.exports as { readGuardJournal: (options: object) => unknown }
+  expect(exported.readGuardJournal({ baseDir: '/fixture', all: true })).toMatchObject({
+    totalEvents: 2, totalLines: 4, unreadableLines: 2,
+    rows: [expect.objectContaining({ corrected: 2, total: 2 })],
+  })
+  expect(calls).toEqual(['/fixture/2026-W02.ndjson', '{"guard":"fixture","decision":"corrected"}', 'invalid',
+    '/fixture/2026-W01.ndjson', '{"guard":"fixture","decision":"corrected"}', 'invalid'])
+})
+
+it.each([true, false])('reports whether the journal append succeeded: %s', succeeds => {
+  const writer = inProcessCli(pathToFileURL(GUARD_JOURNAL_LIB), { modules: {
+    'node:fs': { ...fs, mkdirSync: () => undefined,
+      appendFileSync: () => { if (!succeeds) throw new Error('unwritable fixture') } },
+    'node:crypto': {}, 'node:os': os,
+    'node:path': path,
+    './plugin-data-dir.mjs': {},
+  }, env: { WT_GUARD_JOURNAL_DIR: '/fixture', WT_GUARD_JOURNAL_TEST_ORIGIN: '1' } })
+  const exported = writer.exports as { recordGuardEvent: (event: object) => boolean }
+  expect(exported.recordGuardEvent({ guard: 'fixture', decision: 'corrected' })).toBe(succeeds)
+  expect(exported.recordGuardEvent({ guard: 'fixture', decision: 'unknown' })).toBe(false)
+})
 
 // Files that legitimately do NOT call the shared journal, and WHY — never a silent exclusion.
 // Both are `plugin/bin/*guard*.mjs` matches, so without this list the family scan below would

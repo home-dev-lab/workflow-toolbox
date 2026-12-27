@@ -328,7 +328,7 @@ function identityField(name, value, mask) {
 }
 
 /**
- * Record ONE guard decision durably. NEVER throws, always returns.
+ * Record ONE guard decision durably. NEVER throws; returns whether the append succeeded.
  *
  * @param {object} event
  * @param {string} event.guard   - the guard's own filename (e.g. 'wt-main-guard-hook.mjs').
@@ -348,7 +348,7 @@ function identityField(name, value, mask) {
 export function recordGuardEvent(event = {}) {
   try {
     const { guard, decision, cwd, session, agent, evidence, shadow } = event || {}
-    if (!guard || !RECORDED_DECISIONS.includes(decision)) return
+    if (!guard || !RECORDED_DECISIONS.includes(decision)) return false
     // Classify from the raw target before secret masking can alter a path segment, and fall back
     // to this process's own directory when the call site omitted one — see effectiveCwd.
     const target = effectiveCwd(cwd)
@@ -372,9 +372,11 @@ export function recordGuardEvent(event = {}) {
       ...shadowField(shadow, mask),
     }
     appendFileSync(journalPath(), `${JSON.stringify(entry)}\n`)
+    return true
   } catch {
     // Journalling must NEVER be the reason a guard's own decision fails to render. Same
     // fail-open posture as writeFailOpenTrace() in fail-open-trace.mjs.
+    return false
   }
 }
 

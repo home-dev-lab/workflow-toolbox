@@ -47,7 +47,6 @@ describe.skipIf(missing.length > 0)(`a corrected command in a real zsh${reason}`
     'grep -rl foo src --include=*.mjs | wc -l',
     'cd "$(pwd)" && find src -name *.ts',
     '(find . -path */src/a* -print); echo done',
-    "grep -rn foo src --include=*.ts && cat <<'EOF'\nit's --include=*.js\nEOF",
   ])('gives in zsh what the original gives in bash: %j', command => {
     const wanted = shell('bash', ['--norc', '--noprofile'], command)
     expect(wanted).toMatchObject({ status: 0, stderr: '' })
@@ -55,4 +54,19 @@ describe.skipIf(missing.length > 0)(`a corrected command in a real zsh${reason}`
     expect(shell('zsh', ['-f'], command).stderr).toContain('no matches found')
     expect(shell('zsh', ['-f'], correct(command))).toEqual(wanted)
   })
+})
+
+it.each([
+  ["grep -rn foo src --include=*.ts && cat <<'EOF'\nit's --include=*.js\nEOF", false],
+  ['find . -name *.md', true],
+])('refuses a heredoc or an unwritable journal: %j', (command, unwritable) => {
+  const journal = join(root, unwritable ? 'not-a-directory' : 'refused-journal')
+  if (unwritable) writeFileSync(journal, 'fixture')
+  const result = spawnSync(process.execPath, [HOOK], { encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, CLAUDE_CONFIG_DIR: join(root, 'config'), WT_GUARD_JOURNAL_DIR: journal },
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }) })
+  expect(result.status).toBe(0)
+  const output = JSON.parse(result.stdout).hookSpecificOutput
+  expect(output.permissionDecision).toBe('deny')
+  expect(output).not.toHaveProperty('updatedInput')
 })
