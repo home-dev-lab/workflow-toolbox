@@ -87,6 +87,37 @@ describe('account-key cache provenance', () => {
   })
 })
 
+// What a reading states about itself (`cacheKey`, else `readVia` with `readKey`) outranks the label a caller put on it.
+describe('stated identity cache provenance', () => {
+  const token = 'token-abc123abc123'
+  const own = { configDir: OWN_CONFIG_DIR }
+  it.each([
+    ['names another cache', 'login', { ...own, accountKey: 'login', cacheKey: token }],
+    ['was read with a token', 'login', { ...own, accountKey: 'login', readVia: 'token', readKey: token }],
+    ['was read with the saved login', token, { ...own, accountKey: token, readVia: 'login' }],
+  ])('rejects on both sides a relabelled reading that %s', async (_case, key, data) => {
+    const file = quotaCachePathFor(mkRoot(), key)
+    await expect(writeQuotaCacheAtomic(file, data, OWN_CONFIG_DIR, key)).rejects.toThrow(/accountKey/)
+    writeRawCache(file, Date.now(), data)
+    expect(await readQuotaCache(file, 300_000, OWN_CONFIG_DIR, key)).toBeNull()
+  })
+  it.each([
+    ['names this cache', 'login', { ...own, cacheKey: 'login' }],
+    ['was read with the token of this cache', token, { ...own, accountKey: token, readVia: 'token', readKey: token }],
+    ['states a token key that is no cache name', 'login', { ...own, readVia: 'token', readKey: '../escape' }],
+  ])('keeps a reading that %s', async (_case, key, data) => {
+    const file = quotaCachePathFor(mkRoot(), key)
+    await writeQuotaCacheAtomic(file, data, OWN_CONFIG_DIR, key)
+    expect(await readQuotaCache(file, 300_000, OWN_CONFIG_DIR, key)).not.toBeNull()
+  })
+  it('ignores a token key that is not a string', async () => {
+    const file = quotaCachePathFor(mkRoot(), 'login')
+    const data = { ...own, readVia: 'token', readKey: { toString: null } }
+    await writeQuotaCacheAtomic(file, data, OWN_CONFIG_DIR)
+    expect(await readQuotaCache(file, 300_000, OWN_CONFIG_DIR)).not.toBeNull()
+  })
+})
+
 describe('readQuotaCache — provenance', () => {
   it('rejects an entry naming a DIFFERENT config dir — the exact poisoned-entry shape observed 2026-08-04', async () => {
     const root = mkRoot()

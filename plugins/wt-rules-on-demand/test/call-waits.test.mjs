@@ -186,6 +186,20 @@ test('a compaction check that is late has the rules served again, once', async (
   assert.deepEqual(retry, {}, 'the retry goes through while the check is still stuck');
 });
 
+test('a call that finds the compaction check late reads the rules again and serves their text of now', async () => {
+  const h = host();
+  await mainServed(h);
+  await stuckCheck(h);
+  const edited = toolRule('Agent').replace('Rule text.', 'Edited rule text.');
+  h.on.read = async () => edited;
+  h.on.list = async (dir) => (dir === DIR ? [{ name: 'r.md', kind: 'file', isLink: false, size: edited.length, mtimeMs: 6 }] : []);
+  const waiting = h.raise('tool.call', { tool: 'Agent' });
+  await turns();
+  h.expire(WAIT);
+  assert.match(String((await settledNow(waiting))?.deny), /Edited rule text\./);
+  assert.deepEqual(await settledNow(h.raise('tool.call', { tool: 'Agent' })), {}, 'once');
+});
+
 test('a turn end that stops waiting leaves the next call to serve the rules again', async () => {
   const h = host();
   await mainServed(h);

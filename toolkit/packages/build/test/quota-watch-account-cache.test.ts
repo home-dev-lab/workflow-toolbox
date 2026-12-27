@@ -12,7 +12,8 @@ const roots: string[] = []
 const Date = fixedDate(1_800_000_000_000)
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
-type Seed = { key: string, fileKey: string, uuid?: string }
+// `age`: the entry already exists when the watcher starts, that many ms old. Without it, it appears after the baseline.
+type Seed = { key: string, fileKey: string, uuid?: string, age?: number }
 type Session = { configSet?: boolean, sessionFlag?: string | undefined, switchDuringProbe?: boolean, differentOsHome?: boolean, osHomeOnly?: boolean }
 
 function competingHome(home: string) {
@@ -50,9 +51,10 @@ function fixture(session: Session) {
   return { root, env, home, competing }
 }
 
-async function run(keys: Array<string | null>, seed?: Seed, tokenEnv = '', session: Session = {}) {
+async function run(keys: Array<string | null>, seed?: Seed, tokenEnv = '', session: Session = {}, stated: Record<string, unknown> = {}) {
   const { root, env, home, competing } = fixture(session)
   const competingCache = session.differentOsHome ? readFileSync(join(competing, '.claude', '.quota-cache.json'), 'utf8') : undefined
+  if (seed?.age !== undefined) seedCache(root, seed)
   const sleep = join(root, 'sleep')
   let count = 0, childFlag = '', childConfigDir = '', cycle = 0
   let initialCaches: string[] = [], initialLogin: Record<string, unknown> = {}
@@ -63,14 +65,14 @@ async function run(keys: Array<string | null>, seed?: Seed, tokenEnv = '', sessi
       childFlag = childEnv.WT_SESSION_CONFIG_DIR_SET!; childConfigDir = childEnv.CLAUDE_CONFIG_DIR!
       const n = count++, key = keys[Math.min(n, keys.length - 1)]
       if (session.switchDuringProbe && n === 0) writeFileSync(join(root, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'changed-account' } }))
-      return { configDir: childConfigDir, ...(key === null ? {} : { accountKey: key }), five_hour: { pct: n ? 10 : 40 }, seven_day: { pct: n ? 10 : 40 } }
+      return { configDir: childConfigDir, ...(key === null ? {} : { accountKey: key }), ...stated, five_hour: { pct: n ? 10 : 40 }, seven_day: { pct: n ? 10 : 40 } }
     },
     fs: { appendFileSync: afterEachCall(writeSleep, () => {
       if (cycle++ !== 0) return
       initialCaches = cacheFiles(root)
       initialLogin = initialCaches.includes('.quota-cache.json') ? JSON.parse(readFileSync(join(root, '.quota-cache.json'), 'utf8')).data : {}
-      if (seed) seedCache(root, seed)
-      else for (const name of cacheFiles(root)) rmSync(join(root, name))
+      if (!seed) for (const name of cacheFiles(root)) rmSync(join(root, name))
+      else if (seed.age === undefined) seedCache(root, seed)
     }) },
   })
   expect(result.status).toBe(0)
@@ -86,7 +88,7 @@ function afterEachCall(append: typeof writeSleep, after: () => void): typeof wri
 import { appendFileSync as writeSleep } from 'node:fs'
 const cacheFiles = (root: string) => readdirSync(root).filter((name) => /^\.quota-cache.*\.json$/.test(name))
 function seedCache(root: string, seed: Seed) {
-  writeFileSync(join(root, seed.fileKey === 'login' ? '.quota-cache.json' : `.quota-cache.${seed.fileKey}.json`), JSON.stringify({ at: Date.now(), data: {
+  writeFileSync(join(root, seed.fileKey === 'login' ? '.quota-cache.json' : `.quota-cache.${seed.fileKey}.json`), JSON.stringify({ at: Date.now() - (seed.age ?? 0), data: {
     configDir: root, accountKey: seed.key, accountFingerprint: createHash('sha256').update(seed.uuid ?? 'quota-fixture-account').digest('hex').slice(0, 8), five_hour: { pct: 99 }, seven_day: { pct: 99 },
   } }))
 }
@@ -125,6 +127,53 @@ describe('quota watcher account cache', () => {
     expect(result.caches).toEqual([])
     expect(result.stdout).toContain('QUOTA WATCH ARMED:')
     expect(result.stdout).not.toContain('internal watcher error')
+  })
+})
+
+// The harness strips CLAUDE_CODE_OAUTH_TOKEN from what it starts, so the watcher of a token session runs without it
+// while the probe still finds the token on the session process. These are the fields a user probe states on each path:
+// the token path names the credential and no cache, the login path names both.
+const TOKEN_PATH = { readVia: 'token', readKey: TOKEN, identity: TOKEN, askedAt: 1_800_000_000_000, source: 'ratelimit-headers (setup-token session)' }
+const LOGIN_PATH = { readVia: 'login', cacheKey: 'login', identity: 'login-identity', askedAt: 1_800_000_000_000 }
+
+describe('quota watcher of a token session, token absent from its own environment', () => {
+  it('never files the token reading as the login reading', async () => {
+    const result = await run([TOKEN], undefined, '', {}, TOKEN_PATH)
+    expect(result.initialCaches).toEqual([])
+    expect(result.caches).toEqual([])
+  })
+  it('does not take the login cache for its own reading', async () => {
+    const result = await run([TOKEN], { key: 'login', fileKey: 'login' }, '', {}, TOKEN_PATH)
+    expect(result.count).toBe(2)
+    expect(result.stdout).not.toMatch(/^QUOTA .*99%/m)
+  })
+  it('reads the token file of the key its probe states', async () => {
+    const result = await run([TOKEN], { key: TOKEN, fileKey: TOKEN }, '', {}, TOKEN_PATH)
+    expect(result.count).toBe(1)
+    expect(result.stdout).toContain('99%')
+  })
+})
+
+describe('quota watcher and a reading cached before its own live reading', () => {
+  it.each([
+    { session: 'token absent from its environment', tokenEnv: '', stated: TOKEN_PATH },
+    { session: 'token in its environment', tokenEnv: 'fixture-token', stated: {} },
+  ])('announces no crossing from it: $session', async ({ tokenEnv, stated }) => {
+    const result = await run([TOKEN], { key: TOKEN, fileKey: TOKEN, age: 60_000 }, tokenEnv, {}, stated)
+    expect(result.stdout).not.toMatch(/crossed the (80|90|95)% threshold/)
+    expect(result.count).toBe(2)
+  })
+})
+
+describe('quota watcher of a login reading that states its path', () => {
+  it('control: a pool-keyed login reading still refills the login cache', async () => {
+    const result = await run([TOKEN], { key: 'login', fileKey: 'login' }, '', {}, LOGIN_PATH)
+    expect(result.initialCaches).toEqual(['.quota-cache.json'])
+    expect(result.count).toBe(1)
+  })
+  it('files it in the login cache even when the environment holds a token', async () => {
+    const result = await run([TOKEN], undefined, 'fixture-token', {}, { readVia: 'login' })
+    expect(result.initialCaches).toEqual(['.quota-cache.json'])
   })
 })
 

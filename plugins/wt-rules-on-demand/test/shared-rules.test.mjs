@@ -21,7 +21,7 @@ const gate = () => { let open; const passed = new Promise((resolve) => { open = 
 // Files in memory, each with its own modification time; `before(op, path, agent)` runs ahead of every file call.
 class Files {
   constructor(texts) { this.time = 1_700_000_000_000; this.tree = new Map(); for (const [path, text] of Object.entries(texts)) this.set(path, text); }
-  set(path, text, more = {}) { this.tree.set(path, { text, mtimeMs: ++this.time, ...more }); }
+  set(path, text, more = {}) { this.tree.set(path, { text, mtimeMs: ++this.time, ctimeMs: this.time, ino: this.time, ...more }); }
   delete(path) { this.tree.delete(path); }
   isDir(path) { return [...this.tree.keys()].some((file) => file.startsWith(`${path}/`)); }
   missing(op, path) { return new Error(`${op} ${path} failed: ENOENT`); }
@@ -29,7 +29,7 @@ class Files {
     const file = this.tree.get(path);
     if (!file) return this.isDir(path) ? { kind: 'dir', size: 0, mtimeMs: 0 } : null;
     if (file.link) return { kind: 'other', isLink: true, size: 0, mtimeMs: 0 };
-    return { kind: 'file', size: file.text.length, mtimeMs: file.mtimeMs };
+    return { kind: 'file', size: file.text.length, mtimeMs: file.mtimeMs, ctimeMs: file.ctimeMs, ino: file.ino };
   }
   target(path) { const file = this.tree.get(path); return file?.link ?? path; }
   list(dir) {
@@ -49,20 +49,21 @@ class Files {
   }
 }
 
-function host(texts, { config = '/sample-config', times = true, sessionRoot = true, clock = true } = {}) {
+// `ids`: which calls give a change time and a file id. The host of today gives them in none.
+function host(texts, { config = '/sample-config', times = true, ids = [], sessionRoot = true, clock = true } = {}) {
   resetForSelftest();
   const handlers = new Map();
   register((event, handler) => handlers.set(event, handler), { enabled: true });
   const files = new Files(texts);
   const h = { files, reads: [], listed: [], logs: [], sleeps: [], before: async () => {}, logLine: async (line) => { h.logs.push(line); } };
   const stored = new Map();
-  const bare = ({ mtimeMs, ...info }) => (times ? { mtimeMs, ...info } : info);
+  const given = (op) => ({ mtimeMs, ctimeMs, ino, ...info }) => ({ ...info, ...(times && { mtimeMs }), ...(ids.includes(op) && { ctimeMs, ino }) });
   // One `$` per invocation, as in the real host: `agent` and `root` belong to the caller.
   const handle = (agent, root, profile) => ({
     env: { get: async (name) => ({ CLAUDE_CONFIG_DIR: profile, HOME: '/sample-home' })[name] },
     fs: {
-      list: async (dir) => { h.listed.push(dir); await h.before('list', dir, agent); return files.list(dir).map(bare); },
-      stat: async (path) => { await h.before('stat', path, agent); return bare(files.stat(path)); },
+      list: async (dir) => { h.listed.push(dir); await h.before('list', dir, agent); return files.list(dir).map(given('list')); },
+      stat: async (path) => { await h.before('stat', path, agent); return given('stat')(files.stat(path)); },
       read: async (path) => { h.reads.push(path); await h.before('read', path, agent); const text = files.read(path); await h.after?.('read', path, agent); return text; },
     },
     clock: { now: async () => Date.now(), sleep: (ms, { signal } = {}) => {
@@ -131,6 +132,26 @@ test('an edit that keeps size and time is not seen until the file is touched', a
   assert.match((await h.call('a3')).deny, /project rule\./);
 });
 
+for (const [name, change] of [['change time', { ctimeMs: 1 }], ['file id', { ino: 1 }]])
+  test(`an edit that keeps size and time is seen by its ${name} where the host gives one`, async () => {
+    const h = host(SET, { ids: ['list', 'stat'] });
+    const path = `${PROJECT}/p.md`;
+    await h.call('a1');
+    await h.call('a2');
+    assert.equal(h.readsOf(path), 1, 'one reading while nothing changes');
+    Object.assign(h.files.tree.get(path), { text: ruleText('Project tule.'), ...change });
+    assert.match((await h.call('a3')).deny, /Project tule\./);
+  });
+
+test('a host that gives a change time and a file id in one call only still shares the reading', async () => {
+  for (const op of ['list', 'stat']) {
+    const h = host(SET, { ids: [op] });
+    await h.call('a1');
+    await h.call('a2');
+    assert.equal(h.readsOf(`${PROJECT}/p.md`), 1, op);
+  }
+});
+
 test('an added, removed or renamed rule and a new or edited static twin reach the next agent', async () => {
   const h = host(SET);
   assert.deepEqual(served(await h.call('a1')), ['u.md', 'p.md', 'q.md']);
@@ -185,6 +206,35 @@ test('a text read after an edit is never kept for the version listed before it',
   h.before = async () => {};
   h.files.tree.set(path, old);
   assert.match((await h.call('a2')).deny, /Project rule\./);
+});
+
+test('a text edited between its check and its read is never kept for the version listed before it', async () => {
+  const h = host(SET);
+  const path = `${PROJECT}/p.md`;
+  const old = { ...h.files.tree.get(path) };
+  h.before = async (op, file) => { if (op === 'read' && file === path) h.files.set(path, ruleText('Passing edit.')); };
+  assert.match((await h.call('a1')).deny, /Passing edit\./, 'it serves the call that read it');
+  h.before = async () => {};
+  h.files.tree.set(path, old);
+  assert.match((await h.call('a2')).deny, /Project rule\./);
+});
+
+test('a static twin edited before its read never removes the rule for the agents after it', async () => {
+  const twin = `${USER_STATIC}/p.md`;
+  const h = host({ ...SET, [twin]: 'Another rule.\n' });
+  const old = { ...h.files.tree.get(twin) };
+  h.before = async (op, file) => { if (op === 'read' && file === twin) h.files.set(twin, 'Project rule.\n'); };
+  assert.deepEqual(served(await h.call('a1')), ['u.md', 'q.md']);
+  h.before = async () => {};
+  h.files.tree.set(twin, old);
+  assert.deepEqual(served(await h.call('a2')), ['u.md', 'p.md', 'q.md']);
+});
+
+test('a rule removed just after its read still serves the call that read it', async () => {
+  const h = host(SET);
+  const path = `${PROJECT}/p.md`;
+  h.after = async (op, file) => { if (file === path) h.files.delete(path); };
+  assert.deepEqual(served(await h.call('a1')), ['u.md', 'p.md', 'q.md']);
 });
 
 for (const [name, op, path] of [
