@@ -7,6 +7,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- Worktree sweep runs start with the entries not yet tried, then those tried longest ago (an unfinished scan counts as a try), reread every verdict, and avoid repeated shared-repository reads; session starts continue to use detached scans.
 - The quota watch of a token session no longer saves that account's usage as the usage of the profile's saved login,
   which other sessions of the profile could then show for up to 5 minutes. It files a reading by what the quota probe
   states about it (`cacheKey`, else `readVia` with `readKey`), and refuses a saved reading that states another

@@ -44,7 +44,7 @@ const sweep = await import(/* @vite-ignore */ moduleUrl).catch(() => null)
 
 function virtualGitVerdict() {
   const module = sweepModule('bin/lib/worktree-sweep/git.mjs')
-  const names = ['readOnlyGitEnv', 'readGit', 'statusPaths', 'filterRisk', 'statusRisk', 'changedCount', 'branchFor', 'headPreserved', 'gitVerdict']
+  const names = ['readOnlyGitEnv', 'readGit', 'statusPaths', 'filterRisk', 'statusRisk', 'changedCount', 'branchFor', 'headPreserved', 'verdictGitDirectory', 'gitVerdict']
   return sourceFunctions(module, names, {
     path, SAFE_CONFIG_ENV: new Set(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM']),
     INDEX_UNAVAILABLE: 'git index unavailable for read-only status', ATTRIBUTES_UNAVAILABLE: 'git attributes unavailable for read-only status',
