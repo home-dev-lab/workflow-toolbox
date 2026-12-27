@@ -204,7 +204,37 @@ it('observe hook journals a silent event that the shipped scan counts in-process
   })])
 })
 
-describe('guard-journal — live wiring proof across the code-shape spread', () => {
+describe('guard-journal — the shipped scan counts a correction', () => {
+  const GUARD = 'wt-unquoted-tool-glob-guard-hook.mjs'
+
+  function correctThenScan(...args: string[]) {
+    runHook(GUARD, { hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's1', tool_input: { command: 'find . -name *.txt' } })
+    const [corrected] = journalEntries()
+    expect(corrected).toMatchObject({ guard: GUARD, decision: 'corrected' })
+    const [file] = readdirSync(journalDir).filter(name => name.endsWith('.ndjson'))
+    // Same row, a decision no version of the journal writes: the scan must not count it.
+    fs.appendFileSync(join(journalDir, file!), `${JSON.stringify({ ...corrected, decision: 'rewritten' })}\n`)
+    return runPlugin(join(BIN_DIR, 'wt-guard-journal-scan.mjs'), { realFilesystem: true, fs,
+      env: { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir, WT_GUARD_JOURNAL_DIR: journalDir }, args: ['--all', ...args] })
+  }
+
+  it('as one firing with its own counter in the JSON output; an unknown decision counts nowhere', () => {
+    const scan = correctThenScan('--json')
+    expect(scan.status).toBe(0)
+    const [row, ...others] = JSON.parse(scan.stdout).guards
+    expect(others).toEqual([])
+    expect(row).toMatchObject({ guard: GUARD, blocked: 0, warned: 0, silent: 0, corrected: 1, total: 1 })
+    expect(Object.values(row.origins as Record<string, number>).reduce((sum, count) => sum + count, 0)).toBe(1)
+  })
+
+  it('in its own column of the text table', () => {
+    const lines: string[] = correctThenScan().stdout.split('\n')
+    expect(lines.find(line => line.startsWith('guard '))?.trim().split(/ +/)).toEqual(['guard', 'blocked', 'warned', 'corrected', 'total'])
+    expect(lines.find(line => line.startsWith(GUARD))?.split('—')[0]?.trim().split(/ +/)).toEqual([GUARD, '0', '0', '1', '1'])
+  })
+})
+
+describe('guard-journal — live wiring proof across the code-shape spread: unscoped warnings and refusals', () => {
   it('WARN shape (additionalContext): wt-git-commit-backtick-guard-hook.mjs journals a warned event', () => {
     const r = runHook('wt-git-commit-backtick-guard-hook.mjs', {
       hook_event_name: 'PreToolUse',
@@ -234,14 +264,16 @@ describe('guard-journal — live wiring proof across the code-shape spread', () 
     const r = runHook('wt-unquoted-tool-glob-guard-hook.mjs', {
       hook_event_name: 'PreToolUse',
       tool_name: 'Bash',
-      tool_input: { command: 'find . -name *.txt' },
+      tool_input: { command: 'find . -name *.$EXT' },
     })
     expect(r.status).toBe(0)
     const entries = journalEntries()
     expect(entries).toHaveLength(1)
     expect(entries[0]).toMatchObject({ guard: 'wt-unquoted-tool-glob-guard-hook.mjs', decision: 'blocked' })
   })
+})
 
+describe('guard-journal — live wiring proof across the code-shape spread: scoped refusals', () => {
   it('DENY shape, sub-agent-scoped (agent_id required): wt-pilot-guard-hook.mjs journals a blocked event', () => {
     const r = runHook('wt-pilot-guard-hook.mjs', {
       hook_event_name: 'PreToolUse',
@@ -272,7 +304,9 @@ describe('guard-journal — live wiring proof across the code-shape spread', () 
       rmSync(sandboxHome, { recursive: true, force: true })
     }
   })
+})
 
+describe('guard-journal — live wiring proof across the code-shape spread: firing origin and a missing repository', () => {
   it("RED proof: a guard's marked selftest firing is test-origin while its genuine control is real", () => {
     const home = mkdtempSync(join(tmpdir(), 'wt-main-guard-origin-home-'))
     const payload = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm publish' }, cwd: REPO_ROOT }
@@ -311,7 +345,9 @@ describe('guard-journal — live wiring proof across the code-shape spread', () 
       rmSync(cwd, { recursive: true, force: true })
     }
   })
+})
 
+describe('guard-journal — live wiring proof across the code-shape spread: inside a repository', () => {
   it('DENY shape: wt-spawn-shape-guard-hook.mjs journals a blocked event when named-without-isolation INSIDE a git repo', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'wt-spawn-shape-live-git-'))
     initGitRepo(cwd)
@@ -330,7 +366,9 @@ describe('guard-journal — live wiring proof across the code-shape spread', () 
       rmSync(cwd, { recursive: true, force: true })
     }
   })
+})
 
+describe('guard-journal — live wiring proof across the code-shape spread: rule refusals and true silence', () => {
   it('DENY shape: wt-rule-convention-guard-hook.mjs journals a blocked event on a dated rule directive', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-rule-convention-live-'))
     const home = join(root, 'home')
@@ -406,7 +444,7 @@ describe('guard-journal — FAIL-OPEN: a broken journal never breaks the guard d
     try {
       const r = runHook(
         'wt-unquoted-tool-glob-guard-hook.mjs',
-        { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'find . -name *.txt' } },
+        { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'find . -name *.$EXT' } },
         { WT_GUARD_JOURNAL_DIR: join(blockerFile, 'journal') },
       )
       expect(r.status).toBe(0)

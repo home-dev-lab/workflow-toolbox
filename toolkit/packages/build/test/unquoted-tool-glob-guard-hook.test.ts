@@ -32,22 +32,7 @@ function invoke(input: string) {
   return { ...res, journal }
 }
 
-describe('wt-unquoted-tool-glob-guard-hook', () => {
-  it('RED: denies a real option-value glob', () => {
-    const r = run("grep -rn 'foo' --include=*.ts .")
-    expect(r.denied).toBe(true)
-    expect(r.stdout).toContain('Unquoted glob passed to a tool flag')
-    expect(r.stdout).toContain("--include='*.ts'")
-    expect(r.status).toBe(0)
-  })
-
-  it('RED: denies find -name with an unquoted glob', () => {
-    const r = run('find . -name *.mjs')
-    expect(r.denied).toBe(true)
-    expect(r.stdout).toContain('name')
-    expect(r.status).toBe(0)
-  })
-
+describe('unquoted glob guard: quoted and uncovered globs', () => {
   it('GREEN: stays silent on a single-quoted glob', () => {
     const r = run("grep -rn 'foo' --include='*.ts' .")
     expect(r.denied).toBe(false)
@@ -65,7 +50,9 @@ describe('wt-unquoted-tool-glob-guard-hook', () => {
     expect(r.denied).toBe(false)
     expect(r.stdout).toBe('')
   })
+})
 
+describe('unquoted glob guard: text that only describes the shape', () => {
   it('GREEN: stays silent when the glob shape sits inside an unrelated quoted span', () => {
     // The dangerous form is `--include=*.ts` with the glob directly unquoted. Here the WHOLE
     // flag=value pair is embedded inside a double-quoted echo argument, so nothing the shell
@@ -95,21 +82,24 @@ describe('wt-unquoted-tool-glob-guard-hook', () => {
     expect(r.denied).toBe(false)
     expect(r.stdout).toBe('')
   })
+})
 
+describe('unquoted glob guard: wiring', () => {
   it('stays out of the way for an ordinary command with no glob flags', () => {
     const r = run('git status')
     expect(r.denied).toBe(false)
     expect(r.stdout).toBe('')
   })
 
-  it('is registered as a PreToolUse hook on Bash in the plugin manifest', () => {
+  // Under a plain `Bash` matcher the host also runs the hook for Monitor commands, hands it a
+  // Bash call, and ignores the correction: the matcher must name Monitor for the guard to know.
+  it('is registered as a PreToolUse hook on Bash and Monitor, and nowhere else, in the plugin manifest', () => {
     const manifest = JSON.parse(readFileSync(PLUGIN_MANIFEST, 'utf8'))
     const entries = manifest.hooks?.PreToolUse ?? []
-    const wired = entries
-      .filter((e: { matcher?: string }) => e.matcher === 'Bash')
-      .flatMap((e: { hooks?: { command?: string }[] }) => e.hooks ?? [])
-      .some((h: { command?: string }) => h.command?.includes('wt-unquoted-tool-glob-guard-hook.mjs'))
-    expect(wired).toBe(true)
+    const matchers = entries
+      .filter((e: { hooks?: { command?: string }[] }) => e.hooks?.some(h => h.command?.includes('wt-unquoted-tool-glob-guard-hook.mjs')))
+      .map((e: { matcher?: string }) => e.matcher)
+    expect(matchers).toEqual(['Bash|Monitor'])
   })
 })
 
@@ -123,16 +113,150 @@ it.each([
   expect(invoke(JSON.stringify(input))).toMatchObject({ stdout: '', stderr: '', status: 0, journal: [] })
 })
 
-it.each(['--include', '--exclude', '--include-dir', '--exclude-dir'])('records the complete deny envelope and journal for %s', flag => {
-  const result = invoke(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 'session', agent_id: 'agent', tool_input: { command: `grep ${flag}=*.ts .` } }))
-  const payload = JSON.parse(result.stdout).hookSpecificOutput
-  expect(payload).toEqual({ hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining(`Quote it: \`${flag}='*.ts'\`.`) })
-  expect(result.journal).toEqual([{ guard: 'wt-unquoted-tool-glob-guard-hook.mjs', decision: 'blocked', session: 'session', agent: 'agent', class: 'unquoted-glob', reason: `${flag}=*.ts` }])
-  expect(result.status).toBe(0)
-  expect(result.stderr).toBe('')
+const EQUALS_FLAGS = ['--include', '--exclude', '--include-dir', '--exclude-dir']
+
+function decide(command: string, extra: Record<string, unknown> = {}) {
+  const result = invoke(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 'session', agent_id: 'agent',
+    tool_input: { command, ...extra } }))
+  expect(result).toMatchObject({ status: 0, stderr: '' })
+  return { output: result.stdout ? JSON.parse(result.stdout).hookSpecificOutput : null, journal: result.journal }
+}
+
+function expectRefused(command: string) {
+  const { output, journal } = decide(command)
+  expect(output).toEqual({ hookEventName: 'PreToolUse', permissionDecision: 'deny',
+    permissionDecisionReason: expect.stringContaining('Refused: Unquoted glob passed to a tool flag') })
+  expect(journal).toEqual([expect.objectContaining({ decision: 'blocked', class: 'unquoted-glob' })])
+}
+
+it.each(EQUALS_FLAGS)('records the complete deny envelope and journal for %s', flag => {
+  const { output, journal } = decide(`grep ${flag}=*.$ext .`)
+  expect(output).toEqual({ hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining(`Quote it: \`${flag}='*.$ext'\`.`) })
+  expect(journal).toEqual([{ guard: 'wt-unquoted-tool-glob-guard-hook.mjs', decision: 'blocked', session: 'session', agent: 'agent', class: 'unquoted-glob', reason: `${flag}=*.$ext` }])
 })
 
-it.each(['name', 'iname', 'path', 'ipath', 'wholename'])('denies the %s alternative after a separator', flag => {
-  expect(run(`true; find . -${flag} a?b`).denied).toBe(true)
+function monitor(tool_input: Record<string, unknown>) {
+  const result = invoke(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Monitor', session_id: 'session', agent_id: 'agent', tool_input }))
+  expect(result).toMatchObject({ status: 0, stderr: '' })
+  return { output: result.stdout ? JSON.parse(result.stdout).hookSpecificOutput : null, journal: result.journal }
+}
+
+describe('unquoted glob guard: Monitor commands', () => {
+  it('refuses a glob it would correct under Bash, with the same text as an uncertain one', () => {
+    const command = 'grep -rn foo --include=*.ts .'
+    expect(decide(command).output).toHaveProperty('updatedInput')
+    const { output, journal } = monitor({ command, description: 'watch', timeout_ms: 1000 })
+    const uncertain = decide('grep -rn foo --include=*.$ext .').output.permissionDecisionReason
+    expect(output).toEqual({ hookEventName: 'PreToolUse', permissionDecision: 'deny',
+      permissionDecisionReason: uncertain.replaceAll('*.$ext', '*.ts') })
+    expect(output.permissionDecisionReason).toContain("Quote it: `--include='*.ts'`.")
+    expect(journal).toEqual([{ guard: 'wt-unquoted-tool-glob-guard-hook.mjs', decision: 'blocked', session: 'session', agent: 'agent', class: 'unquoted-glob', reason: '--include=*.ts' }])
+  })
+
+  it.each([
+    ['a separate option value', 'find . -name *.ts'],
+    ['an uncertain word', 'grep --include=*.$ext foo .'],
+  ])('refuses %s without a rewrite', (_name, command) => {
+    const { output } = monitor({ command })
+    expect(output.permissionDecision).toBe('deny')
+    expect(output).not.toHaveProperty('updatedInput')
+  })
+
+  it.each([
+    ['a quoted glob', { command: "grep -rn foo --include='*.ts' ." }],
+    ['a WebSocket watch, which has no command', { ws: { url: 'wss://example.test/?--include=*.ts' } }],
+  ])('stays silent on %s', (_name, input) => {
+    expect(monitor(input)).toEqual({ output: null, journal: [] })
+  })
+})
+
+const REFUSED: [string, string][] = [
+  ['a variable', 'grep --include=*.$ext foo .'],
+  ['a braced variable', 'grep --include=*.${ext} foo .'],
+  ['a brace expansion', 'grep --include=*.{js,ts} foo .'],
+  ['a backslash', 'find . -name \\*.ts*'],
+  ['a home prefix', 'find . -path ~/src/*'],
+  ['a quote inside the word', "grep --include=*.t's' foo ."],
+  ['a backtick inside the word', 'grep --include=*.`echo ts` foo .'],
+  ['a glob qualifier', 'find . -name *.ts(.)'],
+  ['a numeric glob', 'find . -name *<1-9>'],
+  ['a newline inside the word', 'grep --include=*.t\\\ns foo .'],
+  ['a command substitution', 'x=$(grep -rn foo --include=*.ts .)'],
+  ['a nested subshell in a substitution', 'x=$( (find . -name *.ts) )'],
+  ['a process substitution', 'cat <(find . -name *.ts)'],
+  ['a comment', 'ls # find . -name *.ts'],
+  ['an array', 'args=(--include=*.ts)'],
+  ['a second evaluation', 'eval find . -name *.ts'],
+  ['a remote shell that expands it again', 'ssh host find . -name *.ts'],
+  ['a pattern test', '[[ $x == --include=*.ts ]]'],
+  ['an assignment', 'flag=--include=*.ts'],
+  ['an unterminated heredoc', 'find . -name *.ts; cat <<EOF\nopen'],
+  ['a second word the detector does not see', 'grep --include=*.ts foo . <<E\nx\nE\nfind . -name *.js'],
+  ['an unterminated quote', "find . -name *.ts; echo 'open"],
+  ['an unterminated substitution', 'find . -name *.ts; echo $(ls'],
+  ['a stray closing parenthesis', 'find . -name *.ts) x'],
+  ['one certain word beside an uncertain one', 'grep --include=*.ts --include=*.$ext foo .'],
+  ['one certain word beside a substituted one', 'x=$(find . -name *.js); find . -name *.ts'],
+  ['a certain word that would hide an uncertain one', "x=$(grep don\\'t --include=*.js) --include=*.ts"],
+  ['an apostrophe that defeats the second judgement', 'grep "don\'t" --include=*.ts'],
+]
+
+it.each(REFUSED)('refuses as before when the correction is not certain: %s', (_name, command) => { expectRefused(command) })
+
+/** Each command with the exact text it must become. */
+const CORRECTED: [string, string][] = [
+  ['grep -rn foo src --include=*.mjs', "grep -rn foo src '--include=*.mjs'"],
+  ['cd x && grep -rn foo src --include=*.mjs', "cd x && grep -rn foo src '--include=*.mjs'"],
+  ['grep -rn foo src --include=*.mjs --include=*.ts', "grep -rn foo src '--include=*.mjs' '--include=*.ts'"],
+  ['grep -rn foo src --include=*.mjs | head -5', "grep -rn foo src '--include=*.mjs' | head -5"],
+  ['grep -rn foo src --include=*.mjs|head -5', "grep -rn foo src '--include=*.mjs'|head -5"],
+  ["grep -rn 'foo' --include=*.ts .", "grep -rn 'foo' '--include=*.ts' ."],
+  ['grep -rn foo --include=*.ts . 2>/dev/null', "grep -rn foo '--include=*.ts' . 2>/dev/null"],
+  ['grep -rn foo --include=*.ts . 2>&1 | tail -3', "grep -rn foo '--include=*.ts' . 2>&1 | tail -3"],
+  ['grep -rn "a b" --include=*.ts . > out.txt', "grep -rn \"a b\" '--include=*.ts' . > out.txt"],
+  ['grep -rn foo --exclude=*.log .', "grep -rn foo '--exclude=*.log' ."],
+  ['grep -rn foo --exclude-dir=node_* .', "grep -rn foo '--exclude-dir=node_*' ."],
+  ['grep -rn foo --include-dir=sr? .', "grep -rn foo '--include-dir=sr?' ."],
+  ['grep -rn foo --include=*.[ch] .', "grep -rn foo '--include=*.[ch]' ."],
+  ['grep -rn foo --include=*.ts; echo done', "grep -rn foo '--include=*.ts'; echo done"],
+  ['grep -rn foo --include=*.ts;echo done', "grep -rn foo '--include=*.ts';echo done"],
+  ['grep -q foo --include=*.ts -r . || echo none', "grep -q foo '--include=*.ts' -r . || echo none"],
+  ['(cd x && grep -rn foo --include=*.ts)', "(cd x && grep -rn foo '--include=*.ts')"],
+  ['cd "$(pwd)" && grep -rn foo --include=*.ts .', "cd \"$(pwd)\" && grep -rn foo '--include=*.ts' ."],
+  ['cd $(pwd) && grep -rn foo --include=*.ts .', "cd $(pwd) && grep -rn foo '--include=*.ts' ."],
+  ['grep -rn "$HOME/${x}" --include=*.ts .', "grep -rn \"$HOME/${x}\" '--include=*.ts' ."],
+  ['grep -rn foo \\\n  --include=*.ts \\\n  .', "grep -rn foo \\\n  '--include=*.ts' \\\n  ."],
+  ['find . -name *.mjs', "find . -name '*.mjs'"],
+  ['find . -iname *.MD -print', "find . -iname '*.MD' -print"],
+  ['find . -path */node_modules/* -prune', "find . -path '*/node_modules/*' -prune"],
+  ['find . -ipath */SRC/*', "find . -ipath '*/SRC/*'"],
+  ['find . -wholename ./src/*', "find . -wholename './src/*'"],
+  ['find . -name *.ts -o -name *.js', "find . -name '*.ts' -o -name '*.js'"],
+  ['find . -not -name a?b | wc -l', "find . -not -name 'a?b' | wc -l"],
+  ['true; find . -name [ab]*', "true; find . -name '[ab]*'"],
+  ["grep -rn foo --include=*.ts . && cat <<'EOF'\nit's --include=*.js\nEOF", "grep -rn foo '--include=*.ts' . && cat <<'EOF'\nit's --include=*.js\nEOF"],
+]
+
+it.each(CORRECTED)('quotes only the flagged word of %j', (before, after) => {
+  const { output, journal } = decide(before)
+  expect(output).toEqual({ hookEventName: 'PreToolUse', updatedInput: { command: after }, additionalContext: expect.any(String) })
+  expect(journal).toEqual([expect.objectContaining({ decision: 'corrected', class: 'unquoted-glob' })])
+  expect(decide(after)).toEqual({ output: null, journal: [] })
+})
+
+it('keeps every other field of the tool input and never approves the command', () => {
+  const { output } = decide('find . -name *.ts', { description: 'List', timeout: 5000, run_in_background: true })
+  expect(output.updatedInput).toEqual({ command: "find . -name '*.ts'", description: 'List', timeout: 5000, run_in_background: true })
+  expect(output).not.toHaveProperty('permissionDecision')
+})
+
+it('names what was quoted, on one line, and journals the original words', () => {
+  const { output, journal } = decide('grep -r x --include=*.a --include=*.b .')
+  expect(output.additionalContext).toBe("[workflow-toolbox glob guard] Quoted before running: `'--include=*.a'` `'--include=*.b'`. Quote it yourself next time: unquoted, zsh aborts the command when no file matches.")
+  expect(journal).toEqual([{ guard: 'wt-unquoted-tool-glob-guard-hook.mjs', decision: 'corrected', session: 'session', agent: 'agent', class: 'unquoted-glob', reason: '--include=*.a --include=*.b' }])
+})
+
+it.each(['name', 'iname', 'path', 'ipath', 'wholename'])('corrects the %s alternative after a separator', flag => {
+  expect(decide(`true; find . -${flag} a?b`).output.updatedInput?.command).toBe(`true; find . -${flag} 'a?b'`)
   expect(run(`find . -${flag} '[ab]'`).stdout).toBe('')
 })
