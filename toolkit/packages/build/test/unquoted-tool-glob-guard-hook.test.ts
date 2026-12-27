@@ -216,7 +216,6 @@ const CORRECTED: [string, string][] = [
   ['grep -rn "a b" --include=*.ts . > out.txt', "grep -rn \"a b\" '--include=*.ts' . > out.txt"],
   ['grep -rn foo --exclude=*.log .', "grep -rn foo '--exclude=*.log' ."],
   ['grep -rn foo --exclude-dir=node_* .', "grep -rn foo '--exclude-dir=node_*' ."],
-  ['grep -rn foo --include-dir=sr? .', "grep -rn foo '--include-dir=sr?' ."],
   ['grep -rn foo --include=*.[ch] .', "grep -rn foo '--include=*.[ch]' ."],
   ['grep -rn foo --include=*.ts; echo done', "grep -rn foo '--include=*.ts'; echo done"],
   ['grep -rn foo --include=*.ts;echo done', "grep -rn foo '--include=*.ts';echo done"],
@@ -225,7 +224,6 @@ const CORRECTED: [string, string][] = [
   ['cd "$(pwd)" && grep -rn foo --include=*.ts .', "cd \"$(pwd)\" && grep -rn foo '--include=*.ts' ."],
   ['cd $(pwd) && grep -rn foo --include=*.ts .', "cd $(pwd) && grep -rn foo '--include=*.ts' ."],
   ['grep -rn "$HOME/${x}" --include=*.ts .', "grep -rn \"$HOME/${x}\" '--include=*.ts' ."],
-  ['grep -rn foo \\\n  --include=*.ts \\\n  .', "grep -rn foo \\\n  '--include=*.ts' \\\n  ."],
   ['find . -name *.mjs', "find . -name '*.mjs'"],
   ['find . -iname *.MD -print', "find . -iname '*.MD' -print"],
   ['find . -path */node_modules/* -prune', "find . -path '*/node_modules/*' -prune"],
@@ -297,4 +295,33 @@ it('refuses correction when its journal append fails', () => {
   expect(output.permissionDecision).toBe('deny')
   expect(output).not.toHaveProperty('updatedInput')
   expect(result.journal).toEqual([expect.objectContaining({ decision: 'corrected' }), expect.objectContaining({ decision: 'blocked' })])
+})
+
+it.each([
+  "find . -maxdepth 0 -exec printf '%s\\n' -name *.diff \\;",
+  'find . -exec sh -c \'printf "%s\\n" "$@"\' _ -name *.diff \\;',
+  ...['-execdir', '-ok', '-okdir'].map(flag => `find . ${flag} printf x -name *.diff`),
+  ...['>', '<', '>>', '2>', '&>'].map(operator => `grep x ${operator} --include=*.diff change.diff`),
+  ...['-e', '-f', '-m', '-A', '-rnA', '-Q', '--unknown'].map(flag => `grep ${flag} --include=*.diff change.diff`),
+  'grep \\-- x --include=*.diff',
+  'grep -r --include-dir=src* foo .',
+  'grep -rn foo --include-dir=sr? .',
+  'grep --include-dir=src --include=*.diff x .',
+  'grep -rn foo \\\n  --include=*.ts \\\n  .',
+])('refuses correction after an unrecognized prefix: %j', command => {
+  expectRefused(command)
+})
+
+it.each([
+  ['find . -type f -not -path *node_modules* -name *.mjs', "find . -type f -not -path '*node_modules*' -name '*.mjs'"],
+  ['find . -name *.md 2>/dev/null', "find . -name '*.md' 2>/dev/null"],
+  ['grep -rn --include=*.mjs x src', "grep -rn '--include=*.mjs' x src"],
+  ['grep -rln x --include=*.mjs src', "grep -rln x '--include=*.mjs' src"],
+  ['MODE=plain LC_ALL=C grep --recursive --ignore-case --line-number --files-with-matches --include=*.mjs x src',
+    "MODE=plain LC_ALL=C grep --recursive --ignore-case --line-number --files-with-matches '--include=*.mjs' x src"],
+  ['grep --color=never --include=*.mjs x src', "grep --color=never '--include=*.mjs' x src"],
+  ['grep "\\--" --include=*.mjs src', 'grep "\\--" \'--include=*.mjs\' src'],
+])('corrects an understood prefix and preserves input fields: %j', (command, corrected) => {
+  const extra = { description: 'list', timeout: 5000, run_in_background: true }
+  expect(decide(command, extra).output.updatedInput).toEqual({ command: corrected, ...extra })
 })

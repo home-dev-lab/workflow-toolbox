@@ -111,6 +111,7 @@ const CERTAIN_TEXT = /^[^\s'"`$\\~{}]+$/
 const WORD_BOUNDARY = /^[ \t\n;|&)]?$/
 // Commands and keywords that read their words again (a second evaluation) or as patterns.
 const REREADS_WORDS = /^(?:.*\/)?(?:eval|ssh|watch|wsl(?:\.exe)?|case|\[\[)$/
+const GREP_NO_ARGUMENT = /^(?:-[EFGPivwxclLqsbHhnoTzZaIrRUy]+|--(?:recursive|ignore-case|line-number|files-with-matches))$/
 
 function giveUp(construct) {
   throw new Error(`not modelled: ${construct}`)
@@ -170,14 +171,27 @@ function scanWord(state, context, nested) {
 
 function optionRole(context, bare) {
   const flags = Object.hasOwn(TOOL_FLAGS, context.head) ? TOOL_FLAGS[context.head] : null
-  if (!flags || context.ended) return false
-  return flags.equals.includes(bare.split('=')[0]) || flags.separate.includes(context.previous)
+  if (!flags || context.understood === false) return false
+  return (context.head === 'grep' && bare !== '--include-dir' && !bare.startsWith('--include-dir=') &&
+    flags.equals.includes(bare.split('=')[0])) || flags.separate.includes(context.previous)
+}
+
+/** A prefix is certain only while each word has a known role in this tool's grammar. */
+function understoodWord(context, text) {
+  const unquoted = text.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g, '')
+  if (unquoted.includes('\\')) return false
+  if (!context.head) return /^[A-Za-z_][A-Za-z0-9_]*=[^\s'"`$\\~{}]*$/.test(text) || /^(grep|find)$/.test(text)
+  const spelling = text.replace(/^['"]|['"]$/g, '')
+  if (spelling === '--') return false
+  if (context.head === 'find') return !/^(?:-exec|-execdir|-ok|-okdir)$/.test(spelling)
+  if (context.head !== 'grep' || spelling.startsWith('--include-dir')) return false
+  return !spelling.startsWith('-') || GREP_NO_ARGUMENT.test(text) || /^--[a-z][a-z-]*=/.test(text)
 }
 
 function updateContext(context, text, bare) {
+  if (!understoodWord(context, text)) context.understood = false
   if (!context.head && /^[A-Za-z_][A-Za-z0-9_]*=[^\s'"`$\\~{}]*$/.test(text)) return
   if (!context.head) context.head = text
-  if (text === '--' || text === "'--'" || text === '"--"') context.ended = true
   context.previous = bare
 }
 
@@ -208,33 +222,37 @@ function takeSeparator(state, nested) {
     skipHeredocBodies(state)
     return true
   }
-  if (take(state, /[;|&]/y)) return true
+  if (take(state, /[;|]|&(?!>)/y)) return true
   if (!take(state, /\((?!\))/y)) return false
   scanCommands(state, { nested, closed: true })
   return true
 }
 
 /** Consume what may stand between two words of one command: blanks, comments, redirections. */
-function takeGap(state) {
-  if (take(state, /[ \t]+|\\\n|#[^\n]*|\(\)|<<</y) || openHeredoc(state)) return true
+function takeGap(state, context) {
+  if (take(state, /[ \t]+|#[^\n]*|\(\)/y) || openHeredoc(state)) return true
   if (take(state, /[<>=]\(/y)) {
+    context.understood = false
     scanCommands(state, { nested: true, closed: true })
     return true
   }
-  if (take(state, /<</y)) giveUp('heredoc delimiter')
-  return Boolean(take(state, /[<>]/y))
+  if (take(state, /\\\n|&?>|</y)) {
+    context.understood = false
+    return true
+  }
+  return false
 }
 
 /** Read commands up to the end, or up to the `)` that closes them. */
 function scanCommands(state, { nested, closed }) {
-  let context = { head: '', previous: '', ended: false }
+  let context = { head: '', previous: '' }
   while (state.position < state.command.length) {
     if (take(state, /\)/y)) {
       if (!closed) giveUp('stray closing parenthesis')
       return
     }
-    if (takeSeparator(state, nested)) context = { head: '', previous: '', ended: false }
-    else if (!takeGap(state)) scanWord(state, context, nested)
+    if (takeSeparator(state, nested)) context = { head: '', previous: '' }
+    else if (!takeGap(state, context)) scanWord(state, context, nested)
   }
   if (closed || state.heredocs.length) giveUp('unterminated construct')
 }
