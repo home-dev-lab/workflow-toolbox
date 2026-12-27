@@ -1,9 +1,17 @@
-import { test } from 'node:test';
+import './memory-host.mjs';
+import { test, beforeEach } from 'node:test';
+import files from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { replayTranscript } from '../scripts/replay-transcript.mjs';
+
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 9, 1) });
+  t.mock.method(performance, 'now', () => 0);
+});
 
 test('replay finds rules using the same project/config directory contract', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rod-replay-'));
@@ -39,16 +47,21 @@ test('replay of a session rooted in a worktree nested in its main checkout leave
   assert.deepEqual(Object.keys(result.store.served).sort(), ['own.md']);
 });
 
-test('replay reports a .git that is neither a file nor a directory as such, never reads it', { skip: process.platform === 'win32' && 'unix sockets stand in for a special file' }, async (t) => {
-  const { createServer } = await import('node:net');
+test('replay reports a .git that is neither a file nor a directory as such, never reads it', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rod-rs-'));
-  const server = createServer();
-  t.after(async () => { await new Promise((resolve) => server.close(resolve)); await rm(root, { recursive: true, force: true }); });
+  t.after(() => rm(root, { recursive: true, force: true }));
   const project = join(root, 'p');
   const config = join(root, 'c');
   await mkdir(join(project, '.claude/rules-on-demand'), { recursive: true });
   await mkdir(config, { recursive: true });
-  await new Promise((resolve) => server.listen(join(project, '.git'), resolve));
+  const special = join(project, '.git');
+  const memoryStat = files.stat;
+  const entry = { isFile: () => false, isDirectory: () => false, size: 0 };
+  t.mock.method(files, 'stat', (path, ...args) => path === special ? Promise.resolve(entry) : memoryStat(path, ...args));
+  const memoryRealpath = files.realpath;
+  t.mock.method(files, 'realpath', (path, ...args) => path === special ? Promise.resolve(special) : memoryRealpath(path, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const row = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'fixture-use', name: 'Agent', input: {} }] }, sessionId: 'fixture-session' };
   const result = await replayTranscript({ transcriptText: JSON.stringify(row), configDir: config, projectRoot: project });
   assert.ok(result.logs.some((line) => /nested-worktree check unknown: .*\.git is neither a file nor a directory/.test(line)), result.logs.join('\n'));

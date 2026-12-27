@@ -1,14 +1,22 @@
-import test from 'node:test';
+import './memory-host.mjs';
+import test, { beforeEach } from 'node:test';
+import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, symlink, stat, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { extractCases } from '../scripts/judge-extract.mjs';
 import { judgeCases, scoreCases, cliRunner } from '../scripts/judge-cases.mjs';
 import { normalize } from '../scripts/transcript-verdicts.mjs';
 import { RULE_CAP } from '../hooks/evidence.js';
 import { gitDouble, committedRule } from './git-double.mjs';
+import { runScript } from './script-run.mjs';
+
+const NOW = Date.UTC(2026, 9, 1);
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  t.mock.method(performance, 'now', () => 0);
+});
 
 const toolRule = (tool = 'Agent') => `---\non-demand:\n  triggers:\n    - kind: tool\n      tool: '^${tool}$'\n      unconditional: true\n---\nDo it.`;
 const promptRule = `---\non-demand:\n  triggers:\n    - kind: prompt\n      regex: 'checkpoint'\n---\nRemember.`;
@@ -221,42 +229,45 @@ test('judge writer refuses store, archive, symlink and nonjudge file; rollback u
   await assert.rejects(() => judgeCases({ casesFile: f.casesFile, out: defaultStore }), /directory/);
   assert.equal(await readFile(store, 'utf8'), storeBytes);
   assert.equal(await readFile(archive, 'utf8'), archiveBytes);
-  const { spawnSync } = await import('node:child_process');
-  const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
+  const rollback = new URL('../scripts/rollback-check.mjs', import.meta.url);
   const projectRules = join(f.root, '.claude', 'rules-on-demand'); await mkdir(projectRules, { recursive: true });
   await writeFile(join(projectRules, 'r.md'), toolRule());
   const verdicts = join(f.root, 'verdicts.jsonl'); await writeFile(verdicts, '');
-  const run = (mechanical) => spawnSync(process.execPath, [rollback, '--project', f.root, '--store', store, '--verdicts', verdicts, '--dry-run', '--json', ...(mechanical ? ['--mechanical-only'] : [])], { encoding: 'utf8' });
-  const before = [run(false), run(true)];
+  const run = (mechanical) => runScript(rollback, ['--project', f.root, '--store', store, '--verdicts', verdicts, '--dry-run', '--json', ...(mechanical ? ['--mechanical-only'] : [])], { cwd: f.root, env: { HOME: f.root, CLAUDE_CONFIG_DIR: join(f.root, 'config') }, now: () => new Date(NOW) });
+  const before = [await run(false), await run(true)];
   for (const value of before) assert.equal(value.status, 0, value.stderr);
   const out = join(f.root, 'plugins', 'data', 'wt-rules-on-demand', 'judge', 'judgments.jsonl');
   await judgeCases({ casesFile: f.casesFile, out });
   for (const [index, mode] of [false, true].entries()) {
-    const after = run(mode); assert.equal(after.status, 0, after.stderr);
+    const after = await run(mode); assert.equal(after.status, 0, after.stderr);
     assert.equal(after.stdout, before[index].stdout);
   }
 });
 
 test('CLI help and judge both use dedicated isolated profile and allow-listed environment', async (t) => {
-  if (process.platform === 'win32') return t.skip('POSIX executable fixture');
   const f = await setup(t, []), fake = join(f.root, 'fake-cli');
-  const { chmod } = await import('node:fs/promises');
-  await writeFile(fake, `#!/usr/bin/env node
-const fs = require('node:fs'); fs.appendFileSync(process.env.CLAUDE_CONFIG_DIR + '/observed', JSON.stringify({env:process.env, args:process.argv.slice(2)}) + '\\n');
-if (process.argv.includes('--help')) console.log('-p --output-format --model --tools --setting-sources --strict-mcp-config --mcp-config --settings --no-session-persistence');
-else console.log(JSON.stringify({result:'{"verdict":"followed","reason":"ok"}',model:'m'}));
-`); await chmod(fake, 0o755);
+  const observed = [];
+  const spawnProcess = (_binary, args, { env }) => {
+    observed.push({ env, args });
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill() {} });
+    queueMicrotask(() => {
+      child.stdout.emit('data', args.includes('--help')
+        ? '-p --output-format --model --tools --setting-sources --strict-mcp-config --mcp-config --settings --no-session-persistence'
+        : JSON.stringify({ result: '{"verdict":"followed","reason":"ok"}', model: 'm' }));
+      child.emit('close', 0);
+    });
+    return child;
+  };
   const profile = join(f.root, 'judge-profile'); await mkdir(profile);
   const previous = { ...process.env };
   Object.assign(process.env, { CLAUDE_CONFIG_DIR: join(f.root, 'caller'), ANTHROPIC_MODEL: 'poison', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'poison', CLAUDE_CODE_SUBAGENT_MODEL: 'poison', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1', WT_ROD_JUDGE_CONFIG_DIR: profile });
-  try { await cliRunner('prompt', 'haiku', { binary: fake }); }
+  try { await cliRunner('prompt', 'haiku', { binary: fake, spawnProcess }); }
   finally {
     for (const key of Object.keys(process.env)) {
       if (!(key in previous)) delete process.env[key];
     }
     Object.assign(process.env, previous);
   }
-  const observed = await rows(join(profile, 'observed'));
   assert.equal(observed.length, 2);
   for (const { env } of observed) {
     assert.equal(env.CLAUDE_CONFIG_DIR, profile);
