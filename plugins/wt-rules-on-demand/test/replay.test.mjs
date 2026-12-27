@@ -55,11 +55,14 @@ test('replay reports a .git that is neither a file nor a directory as such, neve
   await mkdir(join(project, '.claude/rules-on-demand'), { recursive: true });
   await mkdir(config, { recursive: true });
   const special = join(project, '.git');
+  // The plugin writes every path with forward slashes, on Windows too.
+  const slashed = (path) => String(path).replaceAll('\\', '/');
+  const isSpecial = (path) => slashed(path) === slashed(special);
   const memoryStat = files.stat;
   const entry = { isFile: () => false, isDirectory: () => false, size: 0 };
-  t.mock.method(files, 'stat', (path, ...args) => path === special ? Promise.resolve(entry) : memoryStat(path, ...args));
+  t.mock.method(files, 'stat', (path, ...args) => isSpecial(path) ? Promise.resolve(entry) : memoryStat(path, ...args));
   const memoryRealpath = files.realpath;
-  t.mock.method(files, 'realpath', (path, ...args) => path === special ? Promise.resolve(special) : memoryRealpath(path, ...args));
+  t.mock.method(files, 'realpath', (path, ...args) => isSpecial(path) ? Promise.resolve(special) : memoryRealpath(path, ...args));
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const row = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'fixture-use', name: 'Agent', input: {} }] }, sessionId: 'fixture-session' };
