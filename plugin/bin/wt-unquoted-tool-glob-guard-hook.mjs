@@ -179,7 +179,7 @@ function optionRole(context, bare) {
 /** A prefix is certain only while each word has a known role in this tool's grammar. */
 function understoodWord(context, text) {
   const unquoted = text.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g, '')
-  if (unquoted.includes('\\')) return false
+  if (/\\/.test(unquoted)) return false
   if (!context.head) return /^[A-Za-z_][A-Za-z0-9_]*=[^\s'"`$\\~{}]*$/.test(text) || /^(grep|find)$/.test(text)
   const spelling = text.replace(/^['"]|['"]$/g, '')
   if (spelling === '--') return false

@@ -1,11 +1,12 @@
-import { spawnSync } from 'node:child_process'
+import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 
 const HOOK = resolve(import.meta.dirname, '../../../../plugin/bin/wt-unquoted-tool-glob-guard-hook.mjs')
-const present = (shell: string) => spawnSync(shell, ['-c', 'exit 0'], { timeout: 10_000 }).status === 0
+const present = (shell: string) => spawnSync(shell, ['-c', 'exit 0']).status === 0
 const missing = process.platform === 'win32' ? ['POSIX shells'] : ['zsh', 'bash'].filter(shell => !present(shell))
 const reason = missing.length ? ` (SKIPPED: this host has no ${missing.join(', no ')})` : ''
 let root = ''
@@ -20,15 +21,15 @@ beforeAll(() => {
 afterAll(() => { rmSync(root, { recursive: true, force: true }) })
 
 function shell(name: string, args: string[], command: string) {
-  const { status, stdout, stderr } = spawnSync(name, [...args, '-c', command], { cwd: work, encoding: 'utf8', timeout: 10_000,
+  const { status, stdout, stderr } = spawnSync(name, [...args, '-c', command], { cwd: work, encoding: 'utf8',
     env: { PATH: process.env.PATH, HOME: root, LC_ALL: 'C' } })
   return { status, stdout, stderr }
 }
 
 function correct(command: string): string {
   const journal = join(root, 'journal')
-  const result = spawnSync(process.execPath, [HOOK], { encoding: 'utf8', timeout: 10_000,
-    env: { ...process.env, WT_GUARD_JOURNAL_DIR: journal },
+  const result = spawnSync(process.execPath, [HOOK], { encoding: 'utf8',
+    env: sealedPluginCliEnv(root, { WT_GUARD_JOURNAL_DIR: journal }),
     input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }) })
   const output = JSON.parse(result.stdout).hookSpecificOutput
   expect(output).toHaveProperty('updatedInput')
@@ -62,8 +63,8 @@ it.each([
 ])('refuses a heredoc or an unwritable journal: %j', (command, unwritable) => {
   const journal = join(root, unwritable ? 'not-a-directory' : 'refused-journal')
   if (unwritable) writeFileSync(journal, 'fixture')
-  const result = spawnSync(process.execPath, [HOOK], { encoding: 'utf8', timeout: 10_000,
-    env: { ...process.env, CLAUDE_CONFIG_DIR: join(root, 'config'), WT_GUARD_JOURNAL_DIR: journal },
+  const result = spawnSync(process.execPath, [HOOK], { encoding: 'utf8',
+    env: sealedPluginCliEnv(root, { WT_GUARD_JOURNAL_DIR: journal }),
     input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }) })
   expect(result.status).toBe(0)
   const output = JSON.parse(result.stdout).hookSpecificOutput
