@@ -4,6 +4,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,6 +18,17 @@ const { linkFixtureDependency } = await import(dependencyHelper) as {
   linkFixtureDependency: (directory: string, name: string, resolveTarget: () => string) => void
 }
 let root: string
+let port: number
+
+// Port 0 cannot stand for "any port" here: the launcher first asks whether the port answers, and
+// Windows and macOS do not refuse a connection to port 0 the way Linux does.
+async function freePort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port: free } = server.address() as AddressInfo
+  await new Promise((resolve) => server.close(resolve))
+  return free
+}
 
 function write(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true })
@@ -34,7 +46,7 @@ function run(...args: string[]) {
     env: {
       ...process.env,
       DWT_OBSERVE_ROOT: root,
-      OBSERVE_UI_SERVER_PORT: '0',
+      OBSERVE_UI_SERVER_PORT: String(port),
       XDG_STATE_HOME: join(root, 'state'),
       XDG_CONFIG_HOME: join(root, 'config'),
       HOME: join(root, 'home'),
@@ -43,7 +55,8 @@ function run(...args: string[]) {
   })
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  port = await freePort()
   root = mkdtempSync(join(tmpdir(), 'wt-observe-orientation-real-'))
   write(join(root, 'package.json'), '{}\n')
   write(join(root, 'apps/observe-ui/package.json'), '{"name":"@workflow-toolbox/observe-ui"}\n')
