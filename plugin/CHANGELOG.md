@@ -5,8 +5,22 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- "What is running" shows what a finished test left behind as a dimmed "test leftover" row, with its age and number of
+  processes: a process from a test's temporary folder, one given a path in a test folder that was removed, or a test
+  runner whose temporary folder was deleted, with no parent left and older than one hour. A test runner in a project
+  folder is still shown as running. The row belongs to no project, so it shows under all projects only, unless the
+  process works in a project folder. The option `testLeftoverLabel` changes the wording.
+- The changed-code quality check that `wt-lane integrate` runs keeps the new optional complexity scale off in a project
+  that has no `toolkit/package.json`, so a lane accepted before is still accepted.
+
 ### Fixed
 
+- The two end-of-turn hooks no longer walk every report and worktree at each turn. Each looks for under a second,
+  keeps its place per folder for the whole project, and goes on from there at the next turn, whichever session ends
+  it. On a project with thousands of folders the lesson hook was stopped at its time limit every turn and showed
+  nothing; it now answers in under a second. A look that has not seen every folder in one turn says so instead of
+  reporting that nothing runs, a running lane's log is checked every turn, and a report moved into place with an
+  older date is shown once.
 - The unquoted-glob guard no longer refuses a command it can correct with certainty. `grep -rn foo src
   --include=*.mjs` now runs with `'--include=*.mjs'` in quotes, after the usual permission check, and the
   model is told in one line what was quoted. A word with a variable, a brace expansion or a quote, a word

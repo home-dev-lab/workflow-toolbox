@@ -67,10 +67,15 @@ export const functionEvidence = {
       const signatureNode = propertyTypes.has(node.parent?.type) ? node.parent : node
       const signature = source.getTokens(signatureNode).filter((token) => token.range[0] < node.body.range[0]).map((token) => token.value).join('')
       const hash = createHash('sha256').update(signature + source.getText(node.body)).digest('hex')
-      context.report({ node, message: JSON.stringify({ key, group, ordinal, id, hash, start: diagnosticStart(node), end: node.loc.end }) })
+      const scaleHash = scaleFingerprint(node, source)
+      context.report({ node, message: JSON.stringify({ key, group, ordinal, id, hash, scaleHash, start: diagnosticStart(node), end: node.loc.end }) })
     }
     return Object.fromEntries([...functionTypes].map((type) => [type, record]))
   },
+}
+function scaleFingerprint(node, source) {
+  const text = source.text.slice(node.id?.range[1] ?? node.range[0], node.range[1])
+  return createHash('sha256').update(text.split(/\r\n|[\r\n\u2028\u2029]/).map((line) => line.trim()).filter(Boolean).join('\n')).digest('hex')
 }
 export function enclosingIdentity(messages, message) {
   const contains = ({ start, end }) => (start.line < message.line || (start.line === message.line && start.column < message.column))
