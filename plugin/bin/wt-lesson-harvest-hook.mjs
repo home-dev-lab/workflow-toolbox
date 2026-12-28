@@ -34,6 +34,7 @@ import { pluginName, resolvePluginDataDir } from './lib/plugin-data-dir.mjs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { harvest as harvestMarkdown } from '../skills/lesson-harvest/scripts/harvest-lessons.mjs'
+import { loadScanState } from './lib/host/stop-scan-files.mjs'
 import { projectScan, mergeShownReports, lessonNotice } from './lib/stop-scan.mjs'
 
 // A hook that throws is a hook that breaks the turn it was meant to help. Every failure below
@@ -105,12 +106,8 @@ function resolveStatePath(start, coldStartAncestor) {
 const statePath = process.env.WT_LESSON_HARVEST_STATE || resolveStatePath(cwd, resolvedDefaults?.ancestor)
 
 function loadSeen() {
-  try {
-    const parsed = JSON.parse(readFileSync(statePath, 'utf8'))
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
+  const parsed = loadScanState(statePath)
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
 }
 
 

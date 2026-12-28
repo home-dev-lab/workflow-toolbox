@@ -1,20 +1,7 @@
-import { readdirSync, readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { loadScanState, saveScanState, scanEntries } from './host/stop-scan-files.mjs'
 
 export const STOP_SCAN_BUDGET_MS = 900
-
-export function loadScanState(file) {
-  try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return {} }
-}
-
-export function saveScanState(file, state) {
-  const temporary = `${file}.${process.pid}.tmp`
-  try {
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(temporary, JSON.stringify(state), 'utf8')
-    renameSync(temporary, file)
-  } catch { /* Bookkeeping failure repeats work. */ }
-}
 
 function readDirectory(item, options) {
   options.onDirectory(item.path, item.depth)
@@ -49,7 +36,7 @@ function step(record, options) {
 }
 
 const DEFAULTS = { state: {}, skip: () => false, depth: Infinity, now: Date.now,
-  budgetMs: STOP_SCAN_BUDGET_MS, maxSteps: 2000, readdir: readdirSync, onDirectory: () => {} }
+  budgetMs: STOP_SCAN_BUDGET_MS, maxSteps: 2000, readdir: scanEntries, onDirectory: () => {} }
 
 function orderedRoots(roots, folders) {
   return [...new Set(roots)].sort((a, b) => (folders[a]?.lastFull ?? -1) - (folders[b]?.lastFull ?? -1))
