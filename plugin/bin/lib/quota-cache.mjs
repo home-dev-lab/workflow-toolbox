@@ -66,9 +66,11 @@ export function statedCacheKey(data) {
   return undefined
 }
 
+// `accountKey` names the session: a login the account pool knows by a token's key keeps that name in the login's cache.
+// The cache a reading states therefore wins over that name.
 function sameAccount(data, expectedAccountKey) {
   const stated = statedCacheKey(data)
-  return safeAccountKey(expectedAccountKey) && (data?.accountKey ?? 'login') === expectedAccountKey
+  return safeAccountKey(expectedAccountKey) && (data?.cacheKey ?? data?.accountKey ?? 'login') === expectedAccountKey
     && (stated === undefined || stated === expectedAccountKey)
 }
 

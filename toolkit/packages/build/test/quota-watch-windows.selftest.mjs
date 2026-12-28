@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
+import { files } from '../../../test-support/virtual-file-operations.mjs'
+import { readFileSync as readSource } from 'node:fs'
+const { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } = files
+const tmpdir = () => '/virtual/tmp'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
 const WATCH = process.env.WT_QUOTA_WATCH_TEST_SCRIPT || fileURLToPath(new URL('../../../../plugin/bin/wt-quota-watch.mjs', import.meta.url))
-// Card 1899394115301279304 (develop): a window the probe does not report is named ONCE, in words.
+// A window the probe does not report is named ONCE, in words.
 const FIVE_HOUR_NOT_REPORTED = 'QUOTA WATCH: the 5-hour window is not reported by the probe'
 const absentOptionalWindows = [
   ['missing', {}],
@@ -16,6 +18,7 @@ const absentOptionalWindows = [
 ]
 
 function runReadings(readings) {
+  mkdirSync(tmpdir(), { recursive: true })
   const cfg = mkdtempSync(join(tmpdir(), 'wt-quota-windows-'))
   try {
     const probe = join(cfg, 'probe.mjs')
@@ -29,12 +32,12 @@ writeFileSync(counter, String(n + 1))
 const readings = ${JSON.stringify(readings)}
 console.log(JSON.stringify({ configDir: process.env.CLAUDE_CONFIG_DIR, accountKey: 'token-fixture123fixture123', ...readings[Math.min(n, readings.length - 1)] }))
 `)
-    const result = spawnSync(process.execPath, [WATCH, '--probe', probe, '--poll', '5', '--timeout', '3'], {
+    const result = runWatcher(['--probe', probe, '--poll', '5', '--timeout', '3'], {
       encoding: 'utf8', timeout: 30_000,
       // A token-launched session: its token-keyed cache file belongs to the hook, so the watcher
       // never refills it and every cycle reaches the probe. With an empty token the same key is a
       // pool login session, cached under the login file the watcher refills itself.
-      env: { ...process.env, WT_SESSION_CONFIG_DIR_SET: '1', ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '', WT_SESSION_ROLE: '',
+      env: { WT_SESSION_CONFIG_DIR_SET: '1', ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '', WT_SESSION_ROLE: '',
         CLAUDE_CONFIG_DIR: cfg, CLAUDE_CODE_OAUTH_TOKEN: 'fixture-token', WT_QUOTA_WATCH_ALLOW_DUPLICATE: '1',
         WT_QUOTA_WATCH_TEST_SLEEP_LOG: sleepLog, WT_QUOTA_WATCH_TEST_SLEEP_BARRIER: '',
         WT_QUOTA_WATCH_TEST_MAX_CYCLES: String(readings.length) },
@@ -101,9 +104,6 @@ fs.readFileSync = function(path, ...args) {
   return read.call(this, path, ...args)
 }
 syncBuiltinESMExports()
-// No real timers: probe/fetch deadlines never fire; zero-delay sleeps resolve as microtasks.
-globalThis.setTimeout = (fn, ms) => { if (ms === 0) queueMicrotask(fn); return {} }
-globalThis.clearTimeout = () => {}
 const readings = ${JSON.stringify(readings)}
 let index = 0
 // A reading may carry nowMs: the multi-family route then sees that clock from this reading on.
@@ -114,7 +114,7 @@ globalThis.fetch = async () => ({ status: 200, json: async () => {
     used_percent: reading.pct, resets_at: reading.resetsAt }] }
 } })
 `)
-  return `--import=${pathToFileURL(preload).href}`
+  return preload
 }
 
 function hysteresisProbe(root, readings) {
@@ -132,12 +132,14 @@ console.log(JSON.stringify({ configDir: process.env.CLAUDE_CONFIG_DIR, accountKe
 }
 
 function runHysteresis(values, { proxy = false, args = [], reset = FUTURE_RESET } = {}) {
+  mkdirSync(tmpdir(), { recursive: true })
   const root = mkdtempSync(join(tmpdir(), 'wt-quota-hysteresis-'))
   const readings = values.map((value) => typeof value === 'number' ? { pct: value, resetsAt: reset } : value)
   try {
-    const result = spawnSync(process.execPath, [WATCH, '--probe', hysteresisProbe(root, readings), '--poll', '5', '--timeout', '3', ...args], {
+    const result = runWatcher(['--probe', hysteresisProbe(root, readings), '--poll', '5', '--timeout', '3', ...args], {
       encoding: 'utf8', timeout: 30_000,
-      env: { ...process.env, NODE_OPTIONS: hysteresisPreload(root, readings),
+      preload: hysteresisPreload(root, readings),
+      env: {
         WT_SESSION_CONFIG_DIR_SET: '1', CLAUDE_CONFIG_DIR: root, CLAUDE_CODE_OAUTH_TOKEN: 'fixture-token',
         WT_SESSION_ROLE: '', CLAUDE_CODE_SESSION_ID: 'fixture', ANTHROPIC_MODEL: 'fixture-model',
         ANTHROPIC_BASE_URL: proxy ? 'http://127.0.0.1:8317' : '', ANTHROPIC_AUTH_TOKEN: 'fixture',
@@ -147,6 +149,30 @@ function runHysteresis(values, { proxy = false, args = [], reset = FUTURE_RESET 
     })
     return result
   } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+function runWatcher(args, options) {
+  const preload = options.preload ?? join(options.env.CLAUDE_CONFIG_DIR, 'logical-timers.mjs')
+  const existing = options.preload ? readFileSync(preload, 'utf8') : ''
+  writeFileSync(preload, `globalThis.setTimeout = (fn, ms) => { if (ms === 0) Promise.resolve().then(fn); return {} }
+globalThis.clearTimeout = () => {}
+globalThis.AbortController = class { signal = {}; abort() {} }
+${existing}`)
+  const entry = join(options.env.CLAUDE_CONFIG_DIR, 'watch.mjs')
+  const canonical = new URL('../../../../plugin/bin/wt-quota-watch.mjs', import.meta.url)
+  writeFileSync(entry, readSource(WATCH, 'utf8').replace(/from '(\.[^']+)'/g,
+    (_, specifier) => `from ${JSON.stringify(new URL(specifier, canonical).href)}`))
+  return runPlugin(entry, { ...options, preload, args, now: FIXED_NOW,
+    spawn: (_binary, [probe], settings) => {
+      const result = runPlugin(probe, { env: settings.env, now: FIXED_NOW })
+      return {
+        stdout: { on: (_event, callback) => callback(Buffer.from(result.stdout)) },
+        stderr: { on: (_event, callback) => callback(Buffer.from(result.stderr)) },
+        on: (event, callback) => { if (event === 'close') callback(result.status) },
+        kill: () => { throw new Error('unexpected probe termination') },
+      }
+    },
+  })
 }
 
 for (const proxy of [false, true]) {

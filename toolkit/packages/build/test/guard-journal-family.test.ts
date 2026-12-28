@@ -5,6 +5,8 @@
 // The notice-delivery scan covers every *-hook.mjs recording a warned decision. It cannot
 // see multi-line if conditions or silencing hidden in a helper; library tests carry behaviour.
 import * as fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -13,12 +15,43 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 // @ts-expect-error isolated runtime host
 import { runPlugin, runProgram } from '../../../test-support/in-process-plugin.mjs'
 import { pathToFileURL } from 'node:url'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const BIN_DIR = join(REPO_ROOT, 'plugin/bin')
 const GUARD_JOURNAL_LIB = join(BIN_DIR, 'lib/guard-journal.mjs')
 const sealRuleNarrative = (root: string, env: NodeJS.ProcessEnv) => ({ ...env,
   CLAUDE_CONFIG_DIR: join(root, 'config'), WT_RULE_NARRATIVE_SPLIT: 'off' })
+
+it('aggregates each week before reading the next week', () => {
+  const calls: string[] = []
+  const reader = inProcessCli(pathToFileURL(join(BIN_DIR, 'lib/guard-journal-read.mjs')), { modules: {
+    'node:fs': { existsSync: () => true, readdirSync: () => ['2026-W01.ndjson', '2026-W02.ndjson'],
+      readFileSync: (file: string) => { calls.push(file); return '{"guard":"fixture","decision":"corrected"}\ninvalid\n' } },
+    'node:os': { homedir: () => '/fixture' }, 'node:path': { join },
+    './plugin-data-dir.mjs': {},
+  }, globals: { JSON: { parse: (line: string) => { calls.push(line); return JSON.parse(line) } } } })
+  const exported = reader.exports as { readGuardJournal: (options: object) => unknown }
+  expect(exported.readGuardJournal({ baseDir: '/fixture', all: true })).toMatchObject({
+    totalEvents: 2, totalLines: 4, unreadableLines: 2,
+    rows: [expect.objectContaining({ corrected: 2, total: 2 })],
+  })
+  expect(calls).toEqual(['/fixture/2026-W02.ndjson', '{"guard":"fixture","decision":"corrected"}', 'invalid',
+    '/fixture/2026-W01.ndjson', '{"guard":"fixture","decision":"corrected"}', 'invalid'])
+})
+
+it.each([true, false])('reports whether the journal append succeeded: %s', succeeds => {
+  const writer = inProcessCli(pathToFileURL(GUARD_JOURNAL_LIB), { modules: {
+    'node:fs': { ...fs, mkdirSync: () => undefined,
+      appendFileSync: () => { if (!succeeds) throw new Error('unwritable fixture') } },
+    'node:crypto': {}, 'node:os': os,
+    'node:path': path,
+    './plugin-data-dir.mjs': {},
+  }, env: { WT_GUARD_JOURNAL_DIR: '/fixture', WT_GUARD_JOURNAL_TEST_ORIGIN: '1' } })
+  const exported = writer.exports as { recordGuardEvent: (event: object) => boolean }
+  expect(exported.recordGuardEvent({ guard: 'fixture', decision: 'corrected' })).toBe(succeeds)
+  expect(exported.recordGuardEvent({ guard: 'fixture', decision: 'unknown' })).toBe(false)
+})
 
 // Files that legitimately do NOT call the shared journal, and WHY — never a silent exclusion.
 // Both are `plugin/bin/*guard*.mjs` matches, so without this list the family scan below would
@@ -204,7 +237,37 @@ it('observe hook journals a silent event that the shipped scan counts in-process
   })])
 })
 
-describe('guard-journal — live wiring proof across the code-shape spread', () => {
+describe('guard-journal — the shipped scan counts a correction', () => {
+  const GUARD = 'wt-unquoted-tool-glob-guard-hook.mjs'
+
+  function correctThenScan(...args: string[]) {
+    runHook(GUARD, { hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's1', tool_input: { command: 'find . -name *.txt' } })
+    const [corrected] = journalEntries()
+    expect(corrected).toMatchObject({ guard: GUARD, decision: 'corrected' })
+    const [file] = readdirSync(journalDir).filter(name => name.endsWith('.ndjson'))
+    // Same row, a decision no version of the journal writes: the scan must not count it.
+    fs.appendFileSync(join(journalDir, file!), `${JSON.stringify({ ...corrected, decision: 'rewritten' })}\n`)
+    return runPlugin(join(BIN_DIR, 'wt-guard-journal-scan.mjs'), { realFilesystem: true, fs,
+      env: { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir, WT_GUARD_JOURNAL_DIR: journalDir }, args: ['--all', ...args] })
+  }
+
+  it('as one firing with its own counter in the JSON output; an unknown decision counts nowhere', () => {
+    const scan = correctThenScan('--json')
+    expect(scan.status).toBe(0)
+    const [row, ...others] = JSON.parse(scan.stdout).guards
+    expect(others).toEqual([])
+    expect(row).toMatchObject({ guard: GUARD, blocked: 0, warned: 0, silent: 0, corrected: 1, total: 1 })
+    expect(Object.values(row.origins as Record<string, number>).reduce((sum, count) => sum + count, 0)).toBe(1)
+  })
+
+  it('in its own column of the text table', () => {
+    const lines: string[] = correctThenScan().stdout.split('\n')
+    expect(lines.find(line => line.startsWith('guard '))?.trim().split(/ +/)).toEqual(['guard', 'blocked', 'warned', 'corrected', 'total'])
+    expect(lines.find(line => line.startsWith(GUARD))?.split('—')[0]?.trim().split(/ +/)).toEqual([GUARD, '0', '0', '1', '1'])
+  })
+})
+
+describe('guard-journal — live wiring proof across the code-shape spread: unscoped warnings and refusals', () => {
   it('WARN shape (additionalContext): wt-git-commit-backtick-guard-hook.mjs journals a warned event', () => {
     const r = runHook('wt-git-commit-backtick-guard-hook.mjs', {
       hook_event_name: 'PreToolUse',
@@ -234,14 +297,16 @@ describe('guard-journal — live wiring proof across the code-shape spread', () 
     const r = runHook('wt-unquoted-tool-glob-guard-hook.mjs', {
       hook_event_name: 'PreToolUse',
       tool_name: 'Bash',
-      tool_input: { command: 'find . -name *.txt' },
+      tool_input: { command: 'find . -name *.$EXT' },
     })
     expect(r.status).toBe(0)
     const entries = journalEntries()
     expect(entries).toHaveLength(1)
     expect(entries[0]).toMatchObject({ guard: 'wt-unquoted-tool-glob-guard-hook.mjs', decision: 'blocked' })
   })
+})
 
+describe('guard-journal — live wiring proof across the code-shape spread: scoped refusals', () => {
   it('DENY shape, sub-agent-scoped (agent_id required): wt-pilot-guard-hook.mjs journals a blocked event', () => {
     const r = runHook('wt-pilot-guard-hook.mjs', {
       hook_event_name: 'PreToolUse',
@@ -272,7 +337,9 @@ describe('guard-journal — live wiring proof across the code-shape spread', () 
       rmSync(sandboxHome, { recursive: true, force: true })
     }
   })
+})
 
+describe('guard-journal — live wiring proof across the code-shape spread: firing origin and a missing repository', () => {
   it("RED proof: a guard's marked selftest firing is test-origin while its genuine control is real", () => {
     const home = mkdtempSync(join(tmpdir(), 'wt-main-guard-origin-home-'))
     const payload = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm publish' }, cwd: REPO_ROOT }
@@ -311,7 +378,9 @@ describe('guard-journal — live wiring proof across the code-shape spread', () 
       rmSync(cwd, { recursive: true, force: true })
     }
   })
+})
 
+describe('guard-journal — live wiring proof across the code-shape spread: inside a repository', () => {
   it('DENY shape: wt-spawn-shape-guard-hook.mjs journals a blocked event when named-without-isolation INSIDE a git repo', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'wt-spawn-shape-live-git-'))
     initGitRepo(cwd)
@@ -330,7 +399,9 @@ describe('guard-journal — live wiring proof across the code-shape spread', () 
       rmSync(cwd, { recursive: true, force: true })
     }
   })
+})
 
+describe('guard-journal — live wiring proof across the code-shape spread: rule refusals and true silence', () => {
   it('DENY shape: wt-rule-convention-guard-hook.mjs journals a blocked event on a dated rule directive', () => {
     const root = mkdtempSync(join(tmpdir(), 'wt-rule-convention-live-'))
     const home = join(root, 'home')
@@ -406,7 +477,7 @@ describe('guard-journal — FAIL-OPEN: a broken journal never breaks the guard d
     try {
       const r = runHook(
         'wt-unquoted-tool-glob-guard-hook.mjs',
-        { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'find . -name *.txt' } },
+        { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'find . -name *.$EXT' } },
         { WT_GUARD_JOURNAL_DIR: join(blockerFile, 'journal') },
       )
       expect(r.status).toBe(0)
