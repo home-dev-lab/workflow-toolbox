@@ -7,6 +7,15 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- Artifact links now text-scan UTF-8 `.html`/`.htm` targets (including symlink targets) for executable
+  scripts, inline modules and `on...=` handlers blocked by the served policy. Refusals explain the
+  blank content or dead controls and suggest a suitable first-line mode marker. Scripts with an
+  absolute address, including `//host/x.js`, must be embedded; pages already allowing inline scripts
+  receive only that advice. Read failures include the system error code. `url --allow-locked`
+  explicitly prints the link anyway and accepts `--help`. Data scripts, comments, escaped text,
+  script-like text inside `style`/`textarea`/`title`, and non-HTML targets do not trigger the script
+  check. This remains a text scan, not a full HTML parser; serving policies and modes are unchanged.
+
 - The unquoted-glob guard no longer refuses a command it can correct with certainty. `grep -rn foo src
   --include=*.mjs` now runs with `'--include=*.mjs'` in quotes, after the usual permission check, and the
   model is told in one line what was quoted. A word with a variable, a brace expansion or a quote, a word

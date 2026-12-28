@@ -32,6 +32,7 @@ async function serviceConstructor() {
     'node:fs': files, 'node:fs/promises': {}, 'node:path': paths, 'node:url': { fileURLToPath },
     './lib/artifact-server.mjs': { ...library, detectTailscale: () => ({}) },
     './lib/cli-help.mjs': {}, './lib/artifact-markdown-title.mjs': {}, './lib/artifact-mermaid.mjs': {},
+    './lib/artifact-script-check.mjs': {}, './lib/host/artifact-script-source.mjs': {},
     './lib/host/artifact-assets.mjs': {}, './lib/artifact-tailnet.mjs': {}, './lib/host/procfs.mjs': {},
     './lib/artifact-tailnet-admission.mjs': { ArtifactTailnetAdmission: class {} },
     './lib/host/adapter.mjs': {}, './lib/host/artifact-control-claim.mjs': {},
