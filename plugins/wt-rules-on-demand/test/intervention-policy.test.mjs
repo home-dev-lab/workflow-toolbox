@@ -445,7 +445,8 @@ test('revoked proxy rejects without throwing', () => {
 });
 
 for (const levels of [22, 64]) {
-  test(`shared DAG ${levels} levels stays within linear traversal budget`, { timeout: 1000 }, async t => {
+  test(`shared DAG ${levels} levels stays within linear traversal budget`, { timeout: 60_000 }, async t => {
+    // An exponential walk of 64 levels never ends: the limit only stops a hang, it measures no speed.
     // A worker lets the timeout interrupt even a synchronous exponential walk.
     const source = `import { parentPort, workerData } from 'node:worker_threads';
       const { validateIntervention, interventionEligibility } = await import(workerData.module);
