@@ -11,6 +11,7 @@ import { fakeDateForTests } from './fake-date.mjs';
 import { migrateRule } from '../scripts/rule-lifecycle-lib.mjs';
 import { readVerdicts } from '../scripts/verdict-record.mjs';
 
+const clockPreload = fileURLToPath(new URL('./verdict-record-clock.mjs', import.meta.url));
 const onboard = fileURLToPath(new URL('../scripts/onboard-project.mjs', import.meta.url));
 const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
 const hash = (text) => createHash('sha256').update(text).digest('hex');
@@ -32,7 +33,7 @@ async function fixture(t) {
   await writeFile(join(rules, 'nested', 'alpha.md'), 'Original alpha\n');
   await writeFile(join(transcripts, 'session.jsonl'), JSON.stringify({ type: 'user', message: { content: 'deploy now' } }) + '\n');
   const env = { HOME: root, CLAUDE_CONFIG_DIR: config, WT_ROD_TEST_MANAGED_SETTINGS: join(root, 'absent-managed.json'),
-    NODE_OPTIONS: `--import=${new URL('./verdict-record-clock.mjs', import.meta.url).href}` };
+    NODE_OPTIONS: `--import=${pathToFileURL(clockPreload).href}` };
   const run = (command, ...extra) => runScript(onboard, [command, '--project', project, '--out', out, '--config-dir', config, ...extra], { env });
   const decide = async (name, decision = 'whole') => {
     const dir = join(out, 'items', name.replace(/\.md$/, '').replaceAll('/', '__'));
