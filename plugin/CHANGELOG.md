@@ -15,6 +15,12 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- The two end-of-turn hooks no longer walk every report and worktree at each turn. Each looks for under a second,
+  keeps its place per folder for the whole project, and goes on from there at the next turn, whichever session ends
+  it. On a project with thousands of folders the lesson hook was stopped at its time limit every turn and showed
+  nothing; it now answers in under a second. A look that has not seen every folder in one turn says so instead of
+  reporting that nothing runs, a running lane's log is checked every turn, and a report moved into place with an
+  older date is shown once.
 - The unquoted-glob guard no longer refuses a command it can correct with certainty. `grep -rn foo src
   --include=*.mjs` now runs with `'--include=*.mjs'` in quotes, after the usual permission check, and the
   model is told in one line what was quoted. A word with a variable, a brace expansion or a quote, a word

@@ -28,16 +28,13 @@
 //   WT_LESSON_HARVEST_STATE  state file path (default: under the shared wt state root)
 //   WT_LESSON_HARVEST_OFF    any non-empty value disables it entirely
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
+import { readFileSync, existsSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { pluginName, resolvePluginDataDir } from './lib/plugin-data-dir.mjs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-const HARVESTER = path.join(HERE, '..', 'skills', 'lesson-harvest', 'scripts', 'harvest-lessons.mjs')
+import { harvest as harvestMarkdown } from '../skills/lesson-harvest/scripts/harvest-lessons.mjs'
+import { projectScan, mergeShownReports, lessonNotice } from './lib/stop-scan.mjs'
 
 // A hook that throws is a hook that breaks the turn it was meant to help. Every failure below
 // exits 0 in silence: this is an advisory, and an advisory that can break a session is not worth
@@ -116,42 +113,12 @@ function loadSeen() {
   }
 }
 
-function saveSeen(seen) {
-  try {
-    mkdirSync(path.dirname(statePath), { recursive: true })
-    writeFileSync(statePath, `${JSON.stringify(seen, null, 2)}\n`, 'utf8')
-  } catch {
-    // A state file that cannot be written means the same report is offered again next turn.
-    // Repeating is a far better failure than losing the only chance to surface it.
-  }
-}
 
 // Bounded: a report tree grows without limit, and a hook that walks an unbounded tree at every turn
 // end pays that cost forever. Depth 3 covers <dir>/<wave>/<report>.md, which is the shape in use.
-function collectReports(dir, depth = 0, out = []) {
-  if (depth > 3 || out.length > 400) return out
-  let entries
-  try {
-    entries = readdirSync(dir, { withFileTypes: true })
-  } catch {
-    return out
-  }
-  for (const e of entries) {
-    const full = path.join(dir, e.name)
-    if (e.isDirectory()) collectReports(full, depth + 1, out)
-    else if (e.isFile() && e.name.endsWith('.md')) out.push(full)
-  }
-  return out
-}
-
 function harvest(file) {
   try {
-    const raw = execFileSync(process.execPath, [HARVESTER, file, '--json'], {
-      encoding: 'utf8',
-      timeout: 10_000,
-      maxBuffer: 8 * 1024 * 1024,
-    })
-    return JSON.parse(raw)
+    return harvestMarkdown(readFileSync(file, 'utf8'))
   } catch {
     // Exit 2 (no section at all) and exit 1 (unreadable) both land here. Both stay SILENT by
     // design: a markdown file with no lessons section is the overwhelming majority of what this
@@ -181,45 +148,60 @@ function reportFingerprint(file) {
 }
 
 const seen = loadSeen()
+const examined = {}
 const fresh = []
 
-for (const dir of searchDirs) {
-  for (const file of collectReports(dir)) {
+function examineReport(file) {
     let mtime
     try {
       mtime = statSync(file).mtimeMs
     } catch {
-      continue
+      return
     }
-    const previous = seen[file]
-    if (previous === mtime || previous?.mtime === mtime) continue
+    const previous = examined[file] ?? seen[file]
+    if (unchangedReport(previous, mtime)) return
     const fingerprint = reportFingerprint(file)
     if (fingerprint && previous?.fingerprint === fingerprint) {
-      seen[file] = { mtime, fingerprint }
-      continue
+      examined[file] = { mtime, fingerprint }
+      return
     }
     const result = harvest(file)
     // Record every file examined, not only the ones that yielded lessons — otherwise a report
     // without lessons is re-harvested at every single turn end, forever.
-    seen[file] = fingerprint ? { mtime, fingerprint } : mtime
-    if (result?.hasLessons && Array.isArray(result.items) && result.items.length) {
+    examined[file] = fingerprint ? { mtime, fingerprint } : mtime
+    if (hasLessonItems(result)) {
       fresh.push({ file, count: result.items.length })
     }
-  }
 }
 
-saveSeen(seen)
+function unchangedReport(previous, mtime) {
+  return previous === mtime || previous?.mtime === mtime
+}
 
-if (!fresh.length) quit()
+function hasLessonItems(result) {
+  return result?.hasLessons && Array.isArray(result.items) && result.items.length
+}
+
+const sessionKey = createHash('sha256').update(String(input.session_id || 'default')).digest('hex').slice(0, 16)
+const scanPath = `${statePath}.scan`
+const discovery = projectScan(scanPath, { roots: searchDirs, depth: 3,
+  visit: (file, entry) => { if (entry.file && entry.name.endsWith('.md')) examineReport(file) },
+})
+mergeShownReports(statePath, examined)
+
+if (!lessonNotice({ complete: discovery.complete, fresh: fresh.length > 0,
+  session: sessionKey, file: `${statePath}.notices` })) quit()
 
 // ⚠ It names the reports and their counts, NOT the lessons themselves. A Stop hook's output is
 // visible to the human as well as the model, and injecting several verbatim lessons at every turn
 // end would be heavy enough to become the thing people want silenced. The path is the actionable
 // part: whoever integrates the card opens it.
 const lines = fresh.map((f) => `  ${f.count} lesson(s) — ${f.file}`).join('\n')
-const context =
-  `[for Claude, not the user] Unharvested lessons in ${fresh.length} closure report(s):\n${lines}\n` +
-  'Read them and decide what becomes a durable note — this hook only surfaces; it never writes to the knowledge base.'
+const context = (fresh.length
+  ? `[for Claude, not the user] Unharvested lessons in ${fresh.length} closure report(s):\n${lines}\n` +
+    'Read them and decide what becomes a durable note — this hook only surfaces; it never writes to the knowledge base.'
+  : '[for Claude, not the user] Lesson discovery is unknown — scan bounded out; continuing next turn.') +
+  (!discovery.complete && fresh.length ? '\nLesson discovery is unknown — scan bounded out; continuing next turn.' : '')
 
 process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'Stop', additionalContext: context } })}\n`)
 process.exit(0)
