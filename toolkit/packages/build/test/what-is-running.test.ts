@@ -69,10 +69,21 @@ it.each([
   ['a renamed vitest', ['node (vitest 1)']],
 ])('calls a test runner a leftover only in a deleted temporary folder: %s', async (_name, args) => {
   expect((await leftoverSnapshot([{ args, cwd: DELETED_FOLDER }])).rows).toEqual([
-    expect.objectContaining({ outcome: 'test-leftover', title: 'tmp.fixture/tree (deleted)', project: null }),
+    expect.objectContaining({ outcome: 'test-leftover', title: join('tmp.fixture', 'tree (deleted)'), project: null }),
   ])
   expect(await outcomes([{ args, cwd: join(tmpdir(), 'tmp.fixture/tree') }])).toEqual([])
   expect(await outcomes([{ args, cwd: '/elsewhere/tree (deleted)' }])).toEqual([])
+})
+
+// The mark of a deleted folder comes from the Linux process table. Without that table the pane lists no process at
+// all and says so: a test runner there, live or not, has no row and is never called a leftover.
+it.each(['win32', 'darwin'])('lists no process, hence no leftover, where the process table does not exist: %s', async (platform) => {
+  const records = [{ args: RUNNER, cwd: join(tmpdir(), 'tmp.fixture/tree') }, { pid: 502, args: RUNNER, cwd: DELETED_FOLDER }, { ...POLLING_SHELL, pid: 503 }]
+  expect(await outcomes(records)).toEqual(['test-leftover', 'test-leftover'])
+  const snapshot = await leftoverSnapshot(records, [], { platform })
+  expect(snapshot.rows).toEqual([])
+  expect(snapshot.collectors.processes.availability).toEqual({ status: 'unknown', reason: 'unavailable on this platform' })
+  expect(paneText(snapshot, true)).toContain('The plugin could not list background processes (unavailable on this platform)')
 })
 
 it.each([

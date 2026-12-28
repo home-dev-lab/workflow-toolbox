@@ -1,6 +1,6 @@
-import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { ACTIVITY_SKIP_DIRS, hasActiveLaneLog } from './lane-live-scan.mjs'
+import { scanStat } from './host/stop-scan-files.mjs'
 import { projectScan } from './stop-scan.mjs'
 
 function modificationTime(path, stat) {
@@ -8,7 +8,7 @@ function modificationTime(path, stat) {
 }
 
 export function stopActivityScan(worktrees, cutoff, file, options = {}) {
-  const { stat = statSync, laneCheck = hasActiveLaneLog } = options
+  const { stat = scanStat, laneCheck = hasActiveLaneLog } = options
   // Liveness is independent of persisted traversal progress and covers every root each turn.
   const discovered = worktrees.status === 'bounded' ? { ...worktrees, status: 'known' } : worktrees
   if (laneCheck(discovered, cutoff)) return 'recent'
@@ -25,5 +25,6 @@ export function stopActivityScan(worktrees, cutoff, file, options = {}) {
       if (modificationTime(path, stat) >= cutoff) recent = true
     },
   })
-  return recent ? 'recent' : result.complete ? 'idle' : 'bounded'
+  if (recent) return 'recent'
+  return result.complete ? 'idle' : 'bounded'
 }

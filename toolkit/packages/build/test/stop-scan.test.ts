@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 const disk = vi.hoisted(() => new Map<string, string>())
 vi.mock('node:fs', async (original) => ({
@@ -27,7 +28,7 @@ describe('Stop scan regressions', () => {
     const trees = { status: 'known', worktrees: ['/project'] }
     expect(stopActivityScan(trees, 50, '/state', options)).toBe('bounded')
     changed = true
-    const stat = (file: string) => ({ mtimeMs: changed && file === '/project/0' ? 100 : 0 })
+    const stat = (file: string) => ({ mtimeMs: changed && file === join('/project', '0') ? 100 : 0 })
     expect(stopActivityScan(trees, 50, '/state', { ...options, stat })).toBe('bounded')
   })
 
@@ -36,7 +37,7 @@ describe('Stop scan regressions', () => {
     for (let turn = 0; turn < 5; turn++) {
       const result = scan.scanTurn({ ...quiet, roots: ['/first', '/persistent', `/new-${turn}`], state,
         maxSteps: 2, readdir: (dir: string) => dir === '/first' ? [entry('a'), entry('b')] : [entry('file')],
-        visit: (file: string) => { if (file.startsWith('/persistent/')) reached = true } })
+        visit: (file: string) => { if (file === join('/persistent', 'file')) reached = true } })
       state = result.state
     }
     expect(reached).toBe(true)
@@ -61,7 +62,7 @@ describe('Stop scan session sharing', () => {
       scan.projectScan('/project.scan', { ...quiet, roots: ['/a', '/b', '/reports'], maxSteps: 2,
         visit: (file: string) => paths.push(file) })
     }
-    expect(paths).toContain('/reports/file')
+    expect(paths).toContain(join('/reports', 'file'))
   })
 
   it('preserves a shown report another session recorded before publication', () => {
