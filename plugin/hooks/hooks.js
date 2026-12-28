@@ -261,13 +261,13 @@ function panePrimitives(ui, actions) {
 }
 
 const projectOf = (item) => typeof item?.project === 'string' && item.project.trim() && item.project !== 'unknown' ? item.project.trim() : null;
-const workCount = (session) => (session.cards?.filter((card) => !card.actors?.length || card.actors.some((actor) => actor.outcome !== 'test-leftover')).length || 0) + (session.actors?.filter((actor) => actor.outcome !== 'test-leftover').length || 0);
+const workCount = (session) => (session.cards?.length || 0) + (session.actors?.length || 0);
 
 function scopePaneSnapshot(snapshot, currentProject, allProjects) {
   const sameProject = (item) => projectOf(item)?.toLowerCase() === currentProject.toLowerCase();
   const candidates = Array.isArray(snapshot.sessions) ? snapshot.sessions : snapshot.rows || [];
   const hidden = allProjects ? [] : candidates.filter((item) => !sameProject(item));
-  const hiddenCount = Array.isArray(snapshot.sessions) ? hidden.reduce((count, session) => count + workCount(session), 0) : hidden.filter((row) => row.outcome !== 'test-leftover').length;
+  const hiddenCount = Array.isArray(snapshot.sessions) ? hidden.reduce((count, session) => count + workCount(session), 0) : hidden.length;
   const unattributedCount = Array.isArray(snapshot.sessions)
     ? hidden.filter((session) => !projectOf(session)).reduce((count, session) => count + workCount(session), 0)
     : hidden.filter((row) => !projectOf(row)).length;
@@ -441,7 +441,7 @@ function externalStatus(row) {
     const failed = /^(?:error|failed|fail)/i.test(String(row.outcome || ''));
     if (failed) outcomeLabel = '⚠ ✗ ERROR';
     else if (row.outcome === 'done') outcomeLabel = '✓ done';
-    else if (row.outcome === 'test-leftover') outcomeLabel = `${row.leftoverLabel} · ${row.processCount} ${row.processCount === 1 ? 'process' : 'processes'}`;
+    else if (row.outcome === 'test-leftover') outcomeLabel = `${row.processCount} ${row.processCount === 1 ? 'process' : 'processes'}`;
     const owner = row.launcherSessionId ? `session ${String(row.launcherSessionId).slice(0, 8)}` : 'session';
     const duration = row.elapsed && row.elapsed !== 'unknown' ? ' · ' + row.elapsed : '';
     const details = externalDetails(row);
@@ -475,21 +475,13 @@ function externalWorktreeLine(ctx, row, data) {
   return node(ctx.Text, { color: COLORS.external, wrap: 'wrap' }, base);
 }
 
-function leftoverContext(ctx) {
-  const { Text, fixedText } = ctx;
-  return { ...ctx, Text: (props) => Text({ ...props, dimColor: true }), fixedText: (props, text) => fixedText({ ...props, dimColor: true }, text) };
-}
-
 function renderExternal(ctx, row, indent = 0, showCard = true, treeGlyph = null) {
     const { Box, Text } = ctx;
-    const leftover = row.outcome === 'test-leftover';
-    if (leftover) ctx = leftoverContext(ctx);
-    const shown = leftover ? { ...row, label: row.leftoverLabel } : row;
-    const data = { ...externalIdentity(ctx, shown), ...externalStatus(row) };
+    const data = { ...externalIdentity(ctx, row), ...externalStatus(row) };
     const { failed, outcomeLabel, duration, label } = data;
     return node(Box, { key: row.id, flexDirection: 'column', paddingLeft: indent },
-      externalHeader(ctx, shown, data, showCard, treeGlyph),
-      node(Text, { dimColor: leftover, color: failed ? COLORS.error : COLORS.external, bold: failed || row.outcome === 'running' }, `◇ external · ${outcomeLabel.padEnd(9)}${duration}`),
+      externalHeader(ctx, row, data, showCard, treeGlyph),
+      node(Text, { color: failed ? COLORS.error : COLORS.external, bold: failed || row.outcome === 'running' }, `◇ external · ${outcomeLabel.padEnd(9)}${duration}`),
       row.title && row.title !== label ? node(Text, { color: COLORS.external, wrap: 'wrap' }, row.title) : null,
       externalWorktreeLine(ctx, row, data),
       externalOpenDetail(ctx, row, data, showCard),

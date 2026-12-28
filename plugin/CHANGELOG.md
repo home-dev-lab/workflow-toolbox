@@ -6,9 +6,10 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 ## [Unreleased]
 
 - "What is running" shows what a finished test left behind as a dimmed "test leftover" row, with its age and number of
-  processes: a test runner, or a process from a test's temporary folder, with no parent left and older than one hour.
-  One in a temporary folder belongs to no project, so it shows under all projects only. The option `testLeftoverLabel`
-  changes the wording.
+  processes: a process from a test's temporary folder, one given a path in a test folder that was removed, or a test
+  runner whose temporary folder was deleted, with no parent left and older than one hour. A test runner in a project
+  folder is still shown as running. The row belongs to no project, so it shows under all projects only, unless the
+  process works in a project folder. The option `testLeftoverLabel` changes the wording.
 
 ### Fixed
 

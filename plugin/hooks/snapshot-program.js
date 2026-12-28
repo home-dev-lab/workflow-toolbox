@@ -1048,8 +1048,6 @@ const worktreeByProcess = new Map();
 const processes = new Map();
 let companionTasks = null;
 const liveProcessesByWorktree = new Map();
-const allProcessesByWorktree = new Map();
-const processesByTemporaryFolder = new Map();
 function shellChainRoot(args) {
   const options = new Set(['--rcfile', '--init-file']);
   for (let i = 1; i < args.length; i += 1) {
@@ -1139,25 +1137,24 @@ function markedTestFolder(candidate) {
   const name = below?.relative.split(path.sep)[0];
   return name && /^wt-test-tmp-./.test(name) ? path.join(below.root, name) : null;
 }
-// A working folder that only a finished test leaves behind: a marked test folder, or a deleted temporary one.
-function temporaryFolder(cwd) {
-  return markedTestFolder(cwd) || (typeof cwd === 'string' && cwd.endsWith(' (deleted)') && belowTemporaryRoot(cwd) ? cwd : null);
-}
-function appendTo(index, key, record) {
-  const entries = index.get(key) || [];
-  entries.push(record);
-  index.set(key, entries);
+// The removed test folder a path points into: while the folder exists, its test may still run.
+function removedTestFolder(candidate) {
+  const below = belowTemporaryRoot(candidate);
+  const [name, inside] = below?.relative.split(path.sep) || [];
+  if (!inside || !/-test-./.test(name)) return null;
+  const folder = path.join(below.root, name);
+  try { fs.lstatSync(folder); } catch (error) { if (error?.code === 'ENOENT') return folder; }
+  return null;
 }
 function discoverProcessWorktree(record) {
   let cwd;
-  try { cwd = procfs.readWorkingDirectory(record.pid); }
-  catch (error) { record.vanished = error?.code === 'ENOENT'; return; }
+  try { cwd = procfs.readWorkingDirectory(record.pid); } catch { return; }
   record.cwd = cwd;
   const worktree = topLevelWorktree(cwd);
-  const folder = worktree || temporaryFolder(cwd);
-  if (!folder || collectorLineage(record)) return;
-  appendTo(worktree ? allProcessesByWorktree : processesByTemporaryFolder, folder, record);
-  if (worktree && liveWorkProcess(record)) appendTo(liveProcessesByWorktree, worktree, record);
+  if (!worktree || !liveWorkProcess(record)) return;
+  const entries = liveProcessesByWorktree.get(worktree) || [];
+  entries.push(record);
+  liveProcessesByWorktree.set(worktree, entries);
 }
 function briefFromArgs(args) {
   const briefAt = args.findIndex(arg => arg === '--brief');
@@ -1191,6 +1188,7 @@ if (processScanAvailable) for (const pid of listedPids) {
     const dirAt = args.findIndex(arg => arg === '--dir');
     const sdkRunner = args.some(arg => scriptIs(arg, 'pilotRunner')) && dirAt >= 0;
     if (!runner && !laneWorker && !sdkRunner) continue;
+    record.lane = true;
     const modelAt = args.findIndex(arg => arg === '--model');
     const argumentWorktree = dirAt >= 0 ? args[dirAt + 1] : args.find(arg => arg.startsWith('--dir='))?.slice(6) || null;
     let rawWorktree = argumentWorktree;
@@ -1670,9 +1668,10 @@ function worktreeProcessLabel(worktree, records) {
 // The options a runtime was given for itself, and the program it was told to run. What follows the
 // program's own name belongs to that program: a queue client is not the test it will start.
 function runtimeInvocation(record) {
-  const takesValue = /^(?:-r|-C|--require|--import|--loader|--conditions|--title|--.*-(?:loader|dir|file|path|config|pattern|reporter|destination))$/;
   const options = [];
-  for (let i = 1; i < record.args.length; i += 1) {
+  const runtime = /^(?:node|bun|deno|tsx|python(?:\d+(?:\.\d+)*)?)$/.test(executableOf(record.args[0])) || shellProcess(record);
+  const takesValue = /^(?:-r|-C|--require|--import|--loader|--conditions|--title|--.*-(?:loader|dir|file|path|config|pattern|reporter|destination))$/;
+  for (let i = 1; runtime && i < record.args.length; i += 1) {
     const arg = record.args[i];
     if (!arg.startsWith('-')) return { options, script: arg };
     options.push(arg);
@@ -1681,50 +1680,35 @@ function runtimeInvocation(record) {
   }
   return { options, script: null };
 }
-function runtimeName(record) {
-  const name = executableOf(record.args[0]).replace(/^-/, '');
-  return /^(?:node|bun|deno|tsx|python(?:\d+(?:\.\d+)*)?)$/.test(name) || shellProcess(record) ? name : null;
-}
+// The runner of node hands its own --test-... options to each test file it starts.
 function testRunnerProcess(record) {
-  const runtime = runtimeName(record);
-  const invocation = runtime ? runtimeInvocation(record) : { options: [], script: null };
-  return [record.args[0], invocation.script].some(name => name && /^(?:vitest|jest)(?:\.m?js)?$/.test(path.basename(name)))
+  const { options, script } = runtimeInvocation(record);
+  return [record.args[0], script].some(name => name && /^(?:vitest|jest)(?:\.m?js)?$/.test(path.basename(name)))
     || /^(?:node \()?vitest(?: \d+)?\)?$/.test(record.args[0])
-    || (runtime === 'node' && invocation.options.includes('--test'));
+    || options.some(option => /^--test(?:[-=]|$)/.test(option));
 }
 function adoptedProcess(record) {
   if (record.ppid === 1) return true;
   const parent = processes.get(record.ppid);
   return Boolean(parent && programNames(parent)[0] === 'systemd' && parent.args.includes('--user'));
 }
-// Proof of origin: where a process works or where its program lies, never what its command looks like.
-function temporaryTestProcess(record) {
-  const script = runtimeName(record) ? runtimeInvocation(record).script : null;
-  return Boolean(temporaryFolder(record.cwd) || markedTestFolder(record.args[0]) || markedTestFolder(script));
+// The folder that proves a process comes from a finished test: the marked test folder it works in or
+// its program lies in, the removed test folder an argument points into, or the deleted temporary folder
+// a test runner works in.
+function testOrigin(record) {
+  if (!record.cwd) return null;
+  const folder = [record.cwd, record.args[0], runtimeInvocation(record).script].map(markedTestFolder).find(Boolean)
+    || record.args.map(removedTestFolder).find(Boolean);
+  if (folder) return folder;
+  return record.cwd.endsWith(' (deleted)') && belowTemporaryRoot(record.cwd) && testRunnerProcess(record) ? record.cwd : null;
 }
-function namedLeftoverProcess(record) {
-  if (hostProcess(record) || excludedWorkProcess(record)) return true;
-  if ([processByWorktree, sdkRunnerByWorktree, laneWorkerByWorktree].some(index => [...index.values()].some(runner => runner.pid === record.pid))) return true;
-  return deepActors(rows).some(actor => actor.processPid === record.pid);
+function knownProcess(record) {
+  return record.lane || hostProcess(record) || claimedProcess(record) || suiteLockClient(record);
 }
-function descendantsOf(record) {
-  return [...processes.values()].filter(other => ancestryDistance(other.pid, record.pid) !== null);
-}
-function testLeftoverProcess(record) {
-  if (!adoptedProcess(record) || !(processAge(record.pid).seconds > TEST_LEFTOVER_SECONDS)) return false;
-  const temporary = temporaryTestProcess(record);
-  if ((!temporary && !testRunnerProcess(record)) || namedLeftoverProcess(record)) return false;
-  // Origin proven by the folder: a short-lived child that ends during the reading changes nothing.
-  if (temporary) return descendantsOf(record).every(other => other.vanished || (temporaryTestProcess(other) && !namedLeftoverProcess(other)));
-  // Otherwise a live child means a run in progress, and a process that ended during the reading may have been one.
-  return processVanished === 0 && descendantsOf(record).length === 0;
-}
-// Every process the decision used, or null when one of the folder's processes is not proven left behind.
-function testLeftoverRecords(records) {
-  if (!processListing.readable || processListing.capped || processReadFailures.length) return null;
-  const roots = records.filter(testLeftoverProcess);
-  const used = new Set(roots.flatMap(root => [root, ...descendantsOf(root).filter(other => !other.vanished)]));
-  return used.size && records.every(record => used.has(record)) ? [...used] : null;
+// Decided on the top process alone; below it, only a process the panel knows by name has a say.
+function testLeftover(record) {
+  return adoptedProcess(record) && testOrigin(record) !== null && processAge(record.pid).seconds > TEST_LEFTOVER_SECONDS
+    && ![...processes.values()].some(other => (other === record || ancestryDistance(other.pid, record.pid) !== null) && knownProcess(other));
 }
 function specificWorktreeProcess(records) {
   const commandScore = record => {
@@ -1735,49 +1719,44 @@ function specificWorktreeProcess(records) {
   };
   return [...records].sort((left, right) => commandScore(right) - commandScore(left) || right.args.length - left.args.length || left.pid - right.pid)[0];
 }
-function outcomeFields(leftovers) {
-  if (!leftovers) return { outcome: 'running' };
-  return { outcome: 'test-leftover', leftoverLabel: config.testLeftoverLabel || ${JSON.stringify(DEFAULT_TEST_LEFTOVER_LABEL)}, processCount: leftovers.length };
-}
-function oldestAge(records) {
-  return records.map(item => processAge(item.pid)).filter(age => age.seconds !== null).sort((left, right) => right.seconds - left.seconds)[0]?.text || UNKNOWN;
-}
 function shortActivity(record) {
   const activity = redactCommand(record.args);
   return activity.length > 72 ? activity.slice(0, 69) + '...' : activity;
 }
-function processOnlyWorktreeRow(worktree, records, leftovers) {
+function processOnlyWorktreeRow(worktree, records) {
   const record = specificWorktreeProcess(records);
   const receipt = laneCardReceipt(worktree);
   const brief = head(lanePath(worktree, 'brief.md'));
   const id = receipt?.id || briefCard(brief);
   const runner = processByWorktree.get(worktree);
+  const oldest = records.map(item => processAge(item.pid)).filter(age => age.seconds !== null).sort((left, right) => right.seconds - left.seconds)[0];
   return {
     id: 'worktree:' + worktree, kind: 'external', label: worktreeProcessLabel(worktree, records),
     title: receipt?.title || cleanCardTitle(externalTitle(brief), id) || path.basename(worktree),
-    cardId: id, cardUrl: cardUrl(id), worktree, ...outcomeFields(leftovers),
+    cardId: id, cardUrl: cardUrl(id), outcome: 'running', worktree,
     model: runner?.model,
     showModel: true,
     activity: shortActivity(record),
-    elapsed: oldestAge(leftovers || records), processPid: record.pid, sessionPid: sessionPidFor(record.pid),
+    elapsed: oldest?.text || UNKNOWN, processPid: record.pid, sessionPid: sessionPidFor(record.pid),
     launcherSessionId: laneSessionId(worktree),
   };
 }
 const representedWorktrees = new Set(deepActors(rows).map(row => row.worktree));
-// What a test left behind outside every known worktree names no project: its row stays unattributed.
-function temporaryFolderRow(folder, leftovers) {
-  const record = specificWorktreeProcess(leftovers);
-  return { id: 'temporary:' + folder, kind: 'external', label: 'Temporary test folder', title: belowTemporaryRoot(folder).relative,
-    ...outcomeFields(leftovers), activity: shortActivity(record), elapsed: oldestAge(leftovers), processPid: record.pid };
+const leftovers = [...processes.values()].filter(testLeftover);
+for (const [worktree, records] of liveProcessesByWorktree) {
+  const working = records.filter(record => !leftovers.some(top => top === record || ancestryDistance(record.pid, top.pid) !== null));
+  if (working.length && !representedWorktrees.has(worktree)) rows.push(processOnlyWorktreeRow(worktree, working));
 }
-for (const worktree of new Set([...liveProcessesByWorktree.keys(), ...allProcessesByWorktree.keys()])) {
-  if (representedWorktrees.has(worktree)) continue;
-  const live = liveProcessesByWorktree.get(worktree), leftovers = testLeftoverRecords(allProcessesByWorktree.get(worktree));
-  if (live || leftovers) rows.push(processOnlyWorktreeRow(worktree, live || leftovers, leftovers));
+function testLeftoverRow(folder, tops) {
+  const oldest = [...tops].sort((left, right) => processAge(right.pid).seconds - processAge(left.pid).seconds)[0];
+  return {
+    id: 'temporary:' + folder, kind: 'external', label: config.testLeftoverLabel || ${JSON.stringify(DEFAULT_TEST_LEFTOVER_LABEL)},
+    title: belowTemporaryRoot(folder).relative, outcome: 'test-leftover', processCount: tops.length,
+    worktree: topLevelWorktree(oldest.cwd), activity: shortActivity(oldest), elapsed: processAge(oldest.pid).text, processPid: oldest.pid,
+  };
 }
-for (const [folder, records] of processesByTemporaryFolder) {
-  const leftovers = testLeftoverRecords(records);
-  if (leftovers) rows.push(temporaryFolderRow(folder, leftovers));
+for (const folder of new Set(leftovers.map(testOrigin))) {
+  rows.push(testLeftoverRow(folder, leftovers.filter(record => testOrigin(record) === folder)));
 }
 
 function branchMerged(worktree, id) {
