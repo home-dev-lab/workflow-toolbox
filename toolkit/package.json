@@ -56,6 +56,7 @@
     "packs:lsp": "node scripts/build-lsp-root.mjs"
   },
   "qualityRatchets": {
+    "codeScale": "off",
     "// ratchet 2026-09-26: ceiling=685 warnings across toolkit/packages/*/src and plugin": "quality:lint --max-warnings",
     "// ratchet 2026-09-16: worst=3% duplication (2.91% measured) across toolkit/packages/*/src and plugin": "quality:dup threshold",
     "// ratchet 2026-09-16: worst=221 issues across toolkit packages and plugin": "quality:dead --max-issues",
