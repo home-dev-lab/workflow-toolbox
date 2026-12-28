@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
+import { lanePrivateHost } from '../packages/build/test/helpers/lane-private-host.mjs'
+import { resourceTimerCases } from './suite-lock-resources.integration.test.mjs'
 
 const lockUrl = process.env.SUITE_RESOURCE_LOCK_MODULE ?? new URL('../../plugin/bin/lib/suite-lock.mjs', import.meta.url).href
 const resourceUrl = new URL('../../plugin/bin/lib/suite-lock-resources.mjs', import.meta.url).href
@@ -134,25 +135,7 @@ async function admissionUnchanged() {
   assert.deepEqual(expected, ['light', 'heavy'], 'reference admission must preserve bounded light bypass')
 }
 
-function runChild(source, timeout = 3000) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', source], { stdio: ['ignore', 'pipe', 'pipe'] })
-    let output = ''
-    child.stderr.on('data', (chunk) => { output += chunk })
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('sampler kept event loop alive after job exit')) }, timeout)
-    child.once('error', reject)
-    child.once('exit', (code) => {
-      clearTimeout(timer)
-      if (code === 0) resolve()
-      else reject(new Error(`child exit ${code}: ${output}`))
-    })
-  })
-}
-
 async function timerStops() {
-  await runChild(`import { createSuiteResourceSampler } from ${JSON.stringify(hostUrl)};
-    const sampler = createSuiteResourceSampler({readTree: async()=>({processes:[${JSON.stringify(row(1, 0, 0, 1))}]}), intervalMs:10});
-    await sampler.ready; sampler.stop();`)
   const fake = await fakeSampler(async () => ({ processes: [row(1, 0, 0, 1)] }))
   const count = fake.counts().scheduled
   const cancelled = fake.counts().cancelled
@@ -321,19 +304,24 @@ async function legacyBrokerSignalFrames() {
 
 async function statusResourcesFlag() {
   const root = scratch()
-  const cli = fileURLToPath(new URL('../../plugin/bin/wt-suite-lock.mjs', import.meta.url))
-  const env = { ...process.env, WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '', WT_SUITE_LOCK_STATIC_LANE: '0' }
-  const run = (...flags) => spawnSync(process.execPath, [cli, 'status', ...flags], { env, encoding: 'utf8', timeout: 5000 })
+  const run = async (...flags) => {
+    const host = lanePrivateHost(root)
+    const entry = new URL('../../plugin/bin/wt-suite-lock.mjs', import.meta.url)
+    host.sources.set(entry.href, readFileSync(entry, 'utf8').replace('if (isInvokedDirectly(import.meta.url)) process.exitCode = await runSuiteLockCliEntrypoint()', ''))
+    Object.assign(host.process.env, { WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LEASE: '', WT_SUITE_LOCK_STATIC_LANE: '0' })
+    const status = await host.load('wt-suite-lock.mjs').runSuiteLockCli(['status', ...flags])
+    return { status, ...host.output }
+  }
   try {
     const event = { leaseId: 'flag-fixture', event: 'release', cmd: 'test', kind: 'exclusive', ts: '2026-01-01T00:00:00Z' }
     writeFileSync(join(root, 'journal.jsonl'), JSON.stringify(event) + '\n')
-    const plain = run()
+    const plain = await run()
     assert.equal(plain.status, 0, plain.stderr)
     assert.equal(plain.stdout, 'suite lock free\n', 'default status CLI must keep its original bytes')
-    const detailed = run('--resources')
+    const detailed = await run('--resources')
     assert.equal(detailed.status, 0, 'status --resources must be accepted')
     assert.equal(detailed.stdout, plain.stdout + 'resources test: heavy, unknown cores, unknown MiB (declared)\n')
-    const json = run('--json')
+    const json = await run('--json')
     assert.equal(json.status, 0, json.stderr)
     assert.deepEqual(JSON.parse(json.stdout).resourceClasses.test, { class: 'heavy', cores: 'unknown', memMiB: 'unknown', basis: 'declared' })
   } finally { rmSync(root, { recursive: true, force: true }) }
@@ -377,7 +365,7 @@ async function samplerStopFailure() {
     assert.equal(validSuiteResources(events.at(-1).resources), true, 'sampler error must preserve a valid unknown resource row')
     let wire
     let released = false
-    releaseSuiteLock({ broker: 'fixture', resourceStarted: performance.now(), resourceSampler: resourceSampler(), markReleased: () => { released = true },
+    releaseSuiteLock({ broker: 'fixture', resourceStarted: 0, resourceSampler: resourceSampler(), markReleased: () => { released = true },
       socket: { end: (line) => { wire = line } } }, { exit: 9 })
     assert.equal(released, true, 'broker lease must be marked released despite a sampler error')
     const frames = wire.trim().split('\n').map(JSON.parse)
@@ -457,20 +445,6 @@ async function acquisitionDoesNotSpawn() {
   }
 }
 
-async function heldLeaseTimerExits() {
-  const root = scratch()
-  try {
-    await runChild(`import assert from 'node:assert/strict';
-      import { acquireSuiteLock } from ${JSON.stringify(lockUrl)};
-      import { createSuiteResourceSampler } from ${JSON.stringify(hostUrl)};
-      let initial;
-      await acquireSuiteLock({root:${JSON.stringify(root)},env:{},argv:['held-fixture'],
-        resourceSampler:()=>createSuiteResourceSampler({schedule:callback=>(initial=setTimeout(callback,10000)),
-          readTree:async()=>({processes:[${JSON.stringify(row(1, 0, 0, 1))}]})})});
-      assert.equal(initial.hasRef(),false,'initial census timer must be unrefed while a lease is held');`)
-  } finally { rmSync(root, { recursive: true, force: true }) }
-}
-
 async function retainedIdentityLoss() {
   const { createSuiteResourceReader } = await hostModule()
   for (const mode of ['reused', 'absent', 'regressed', 'empty-transfer']) {
@@ -499,7 +473,7 @@ async function retainedIdentityLoss() {
 
 async function malformedResourceSchema() {
   const { finishSuiteResourceSample } = await import(new URL('../../plugin/bin/lib/suite-lock-journal-lifecycle.mjs', import.meta.url))
-  const normalize = (value) => finishSuiteResourceSample({ resourceStarted: performance.now(), resourceSampler: { stop: () => value } }, {}).resources
+  const normalize = (value) => finishSuiteResourceSample({ resourceStarted: 0, resourceSampler: { stop: () => value } }, {}).resources
   for (const value of [null, { ...resources(), unknownReasons: 'abc' }, { ...resources(), peakCores: Infinity },
     { ...resources(), peakMemMiB: -1 }, { ...resources(), unknownReasons: [42] }, { get peakCores() { throw new Error('getter failure') } }]) {
     assertNormalizedResources(normalize(value), false)
@@ -730,15 +704,6 @@ async function firstCensusIsImmediate() {
     assert.equal(reads, 1)
     assert.equal(scheduled[1].delay, 1000, 'the later census cadence must remain one second')
   } finally { sampler.stop() }
-  await runChild(`import assert from 'node:assert/strict';
-    import {createSuiteResourceSampler} from ${JSON.stringify(hostUrl)};
-    let sampler;
-    await new Promise(resolve=>{
-      const deadline=setTimeout(()=>assert.fail('short job must be observed before the first one-second tick'),900);
-      sampler=createSuiteResourceSampler({readTree:async()=>{
-        clearTimeout(deadline);resolve();return {processes:[${JSON.stringify(row(1, 0, 0, 1))}]};
-      }});
-    });sampler.stop();`)
 }
 
 async function malformedSamplerRelease() {
@@ -757,7 +722,7 @@ async function malformedSamplerRelease() {
       assertNormalizedResources(events.at(-1).resources, valid)
       let wire
       let released = false
-      assert.doesNotThrow(() => releaseSuiteLock({ broker: 'fixture', resourceStarted: performance.now(), resourceSampler: resourceSampler(),
+      assert.doesNotThrow(() => releaseSuiteLock({ broker: 'fixture', resourceStarted: 0, resourceSampler: resourceSampler(),
         markReleased: () => { released = true }, socket: { end: (line) => { wire = line } } }), 'circular sampler output must not block broker release')
       assert.equal(released, true, 'circular sampler output must release the broker lease')
       assert.equal(typeof wire, 'string', 'circular sampler output must end the broker socket')
@@ -797,7 +762,7 @@ async function telemetrySerializationFailure() {
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
-export const resourceCases = [
+const unitResourceCases = [
   ['SIGCHLD bit uses Linux numbering when the host signal table lacks it', childSignalNumbering],
   ['fake process tree peak reaches the release journal', knownPeakJournal],
   ['missing source is named unknown', missingSource],
@@ -821,7 +786,6 @@ export const resourceCases = [
   ['non-atomic child reap preserves already observed CPU', incoherentCensus],
   ['PID reuse between stat and RSS drops the sample', reusedPidRss],
   ['acquisition defers platform commands and caches clock ticks', acquisitionDoesNotSpawn],
-  ['held lease sampler timer never keeps the child alive', heldLeaseTimerExits],
   ['retained disappearance stays measurable; PID reuse and regression stay unknown', retainedIdentityLoss],
   ['observed reap into parent counters stays measurable', observedReap],
   ['failed clock lookups recover across readers', clockLookupRecovers],
@@ -842,8 +806,16 @@ export const resourceCases = [
   ['parent-before-child reads prevent mixed-time CPU double counting', parentBeforeChildCounters],
 ]
 
+// Existing Vitest integration importers retain their named cases; the standalone unit entry runs the doubles only.
+export const resourceCases = unitResourceCases.map(([name, run]) => {
+  const realTimer = resourceTimerCases.find(([timerName]) => timerName === name)?.[1]
+  return [name, realTimer ? async () => { await run(); await realTimer() } : run]
+})
+const heldTimerCase = resourceTimerCases.find(([name]) => name === 'held lease sampler timer never keeps the child alive')
+resourceCases.splice(resourceCases.findIndex(([name]) => name === 'retained disappearance stays measurable; PID reuse and regression stay unknown'), 0, heldTimerCase)
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  for (const [name, test] of resourceCases) {
+  for (const [name, test] of unitResourceCases) {
     try { await test(); console.log(`PASS ${name} EXIT=0`) }
     catch (error) { console.error(`FAIL ${name} EXIT=1\n${error.stack}`); process.exitCode = 1 }
   }
