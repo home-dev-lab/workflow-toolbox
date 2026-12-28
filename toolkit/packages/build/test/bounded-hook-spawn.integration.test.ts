@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 
 // A real OS child is necessary to prove termination, rather than only option forwarding.
 it('kills a stalled synchronous hook child at the OS boundary', () => {
-  const script = fileURLToPath(new URL('./bounded-hook-spawn.selftest.mjs', import.meta.url))
+  const script = fileURLToPath(new URL('./bounded-hook-spawn.integration.test.mjs', import.meta.url))
   const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^an explicit shorter deadline', script], {
     encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL',
   })
