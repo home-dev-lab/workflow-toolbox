@@ -63,6 +63,22 @@ it('a failed private acquisition removes its directory and rethrows the original
   expect(fs.existsSync(underRoot(f.root, f.env.WT_SUITE_LOCK_DIR!))).toBe(false)
 })
 
+it('resolved queue test files redirect setup even without a typed bypass', async () => {
+  const f = fixture(undefined)
+  delete f.env.WT_SUITE_LOCK_DIR
+  await f.setup({ vitest: { state: { getPaths: () => ['/project/test/suite-lock-admission.integration.test.ts'] } } })
+  expect(f.env.WT_SUITE_LOCK_DIR, 'resolved queue tests must use a private directory').toBeTruthy()
+  expect(f.env.WT_SUITE_LOCK_BROKER).toBeUndefined()
+  f.runtime.emit('exit', 0)
+})
+
+it('queue test files keep the lock directory their caller chose', async () => {
+  const f = fixture(undefined)
+  await f.setup({ vitest: { state: { getPaths: () => ['/project/test/suite-lock.test.ts'] } } })
+  expect(f.env.WT_SUITE_LOCK_DIR).toBe(join(f.root, 'host'))
+  f.runtime.emit('exit', 0)
+})
+
 it.each([undefined, '', '1'])('without bypass (%j), setup preserves the caller directory and restores its lease', async (bypass) => {
   const f = fixture(bypass)
   const teardown = await f.setup({ config: { watch: false } })
