@@ -119,9 +119,25 @@ function sessionCacheKey(accountKey) {
 
 // What the reading states about itself wins over this process's environment: the harness does not hand the session's
 // token to this watcher, while the probe finds it on the session process. Inferring 'login' from the missing variable
-// filed another account's reading as the login's, for every session of the config dir.
+// filed another account's reading as the login's, for every session of the config dir. A token named as the reading's
+// identity wins over every label: that credential measured it, so it is never the login's.
 function readingCacheKey(data) {
+  if (typeof data?.identity === 'string' && TOKEN_IDENTITY.test(data.identity)) return data.identity
   return statedCacheKey(data) ?? sessionCacheKey(probeAccountKey(data))
+}
+
+const TOKEN_IDENTITY = /^token-[0-9a-f]{12}$/
+
+/**
+ * Whether a stored reading was measured on the watched account: `cacheKey` for a token, the saved login's `fingerprint`
+ * otherwise. It must carry that login's fingerprint, then the `identity` it states decides. A file name, a label or the
+ * login fingerprint proves less: a writer can file another account's figures under them. A reading without `identity`
+ * (the bundled probe states none) is refused as soon as one of its labels names another account.
+ */
+function isWatchedAccountReading(data, cacheKey, fingerprint) {
+  if (data?.accountFingerprint !== fingerprint) return false
+  if (data.identity != null) return data.identity === (cacheKey === 'login' ? fingerprint : cacheKey)
+  return [data.accountKey, data.sourceAccountKey].every((label) => label == null || label === cacheKey)
 }
 
 async function readAccountCache(state) {
@@ -134,7 +150,7 @@ async function readAccountCache(state) {
     const cached = await readQuotaCache(quotaCachePathFor(CONFIG_DIR, cacheKey), WATCHER_CACHE_TOLERANCE_MS, CONFIG_DIR, cacheKey)
     // A cache key selects a file, not the account currently logged in. Require a fingerprint
     // recorded with the reading, stable across the cache read; unknown identity probes live.
-    if (!fingerprint || cached?.data.accountFingerprint !== fingerprint || readAccountFingerprint(CONFIG_DIR) !== fingerprint) return null
+    if (!fingerprint || !isWatchedAccountReading(cached?.data, cacheKey, fingerprint) || readAccountFingerprint(CONFIG_DIR) !== fingerprint) return null
     // The reading belongs to the identity compared around the read: never a later, separate read.
     return { ...cached, data: { ...cached.data, accountKey: state.accountKey, cacheKey }, fingerprint }
   } catch { return null /* unsafe key or cache error: continue with a live probe */ }
@@ -144,6 +160,7 @@ async function readAccountCache(state) {
 async function refillLoginCache(data, boundFingerprint) {
   const cacheKey = readingCacheKey(data)
   if (cacheKey !== 'login') return
+  if (data.identity != null && data.identity !== boundFingerprint) return // measured on another login, or on one not known to be ours
   try {
     await writeQuotaCacheAtomic(quotaCachePathFor(CONFIG_DIR, cacheKey), { ...data, accountKey: cacheKey, accountFingerprint: boundFingerprint }, CONFIG_DIR, cacheKey)
   } catch { /* best effort: cache errors must never stop live monitoring */ }
