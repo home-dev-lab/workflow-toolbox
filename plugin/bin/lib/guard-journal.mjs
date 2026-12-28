@@ -8,8 +8,9 @@
 // into "this guard fired 3 times this week" (a number). This module is the write side of that
 // count; wt-guard-journal-scan.mjs (its sibling in plugin/bin/) is the read side.
 //
-// WHAT IT RECORDS, DELIBERATELY NARROW. Only decision === 'blocked' | 'warned' | 'silent' — a
-// refusal, a warning surfaced through the hook payload, or an intentional journal-only detection.
+// WHAT IT RECORDS, DELIBERATELY NARROW. Only decision === 'blocked' | 'warned' | 'silent' |
+// 'corrected' — a refusal, a warning surfaced through the hook payload, an intentional
+// journal-only detection, or a tool input the guard rewrote instead of refusing it.
 // Anything else is not this module's concern — recordGuardEvent() no-ops on an unknown value, so a
 // caller that passes the wrong string fails silently rather than polluting the count.
 //
@@ -302,13 +303,37 @@ function shadowField(shadow, mask) {
   return names.length ? { shadow: names.map((name) => mask(name)) } : {}
 }
 
+const RECORDED_DECISIONS = ['blocked', 'warned', 'silent', 'corrected']
+
+// Observe mode keeps the detector and the record but the guard said nothing to the model:
+// the recorded decision is then `silent`, never `warned` — a downstream reader that counts
+// `warned` as "the hook spoke" must not see one for a guard that was muted.
+function recordedDecision(decision, mode) {
+  return mode === 'observe' && decision === 'warned' ? 'silent' : decision
+}
+
+/** What the guard matched, and where: each field is present only when it has a value. */
+function matchFields({ class: cls, reason }, target, mask) {
+  return {
+    ...(cls ? { class: mask(String(cls)) } : {}),
+    ...(reason ? { reason: mask(String(reason)).slice(0, MAX_REASON_LEN) } : {}),
+    ...(target ? { cwd: mask(String(target)) } : {}),
+  }
+}
+
+/** One caller identity (`session` or `agent`), or nothing when it is absent or not a string. */
+function identityField(name, value, mask) {
+  const safe = typeof value === 'string' ? sanitiseValue(value, mask) : null
+  return safe ? { [name]: safe } : {}
+}
+
 /**
- * Record ONE guard decision durably. NEVER throws, always returns.
+ * Record ONE guard decision durably. NEVER throws; returns whether the append succeeded.
  *
  * @param {object} event
  * @param {string} event.guard   - the guard's own filename (e.g. 'wt-main-guard-hook.mjs').
  *                                 Required — no guard name, no write.
- * @param {'blocked'|'warned'|'silent'} event.decision - required, and the ONLY values recorded.
+ * @param {'blocked'|'warned'|'silent'|'corrected'} event.decision - required, and the ONLY values recorded.
  *                                 Any other value (including a guard's own internal
  *                                 'allowed-journaled'/'override-allow' bookkeeping) is a no-op
  *                                 here by design.
@@ -322,43 +347,36 @@ function shadowField(shadow, mask) {
  */
 export function recordGuardEvent(event = {}) {
   try {
-    const { guard, decision, class: cls, reason, cwd, session, agent, evidence, shadow } = event || {}
-    if (!guard || !['blocked', 'warned', 'silent'].includes(decision)) return
+    const { guard, decision, cwd, session, agent, evidence, shadow } = event || {}
+    if (!guard || !RECORDED_DECISIONS.includes(decision)) return false
     // Classify from the raw target before secret masking can alter a path segment, and fall back
     // to this process's own directory when the call site omitted one — see effectiveCwd.
     const target = effectiveCwd(cwd)
     const origin = firingOrigin(target)
     const mask = secretGuardMasker()
-    const dir = baseDir()
-    mkdirSync(dir, { recursive: true })
-    const safeSession = typeof session === 'string' ? sanitiseValue(session, mask) : null
-    const safeAgent = typeof agent === 'string' ? sanitiseValue(agent, mask) : null
+    mkdirSync(baseDir(), { recursive: true })
     const safeEvidence = sanitiseEvidence(evidence, mask)
     const mode = guardMode()
-    // Observe mode keeps the detector and the record but the guard said nothing to the model:
-    // the recorded decision is then `silent`, never `warned` — a downstream reader that counts
-    // `warned` as "the hook spoke" must not see one for a guard that was muted.
-    const recorded = mode === 'observe' && decision === 'warned' ? 'silent' : decision
     const entry = {
       ts: now().toISOString(),
       guard,
-      decision: recorded,
+      decision: recordedDecision(decision, mode),
       mode,
       origin,
-      ...(cls ? { class: mask(String(cls)) } : {}),
-      ...(reason ? { reason: mask(String(reason)).slice(0, MAX_REASON_LEN) } : {}),
-      ...(target ? { cwd: mask(String(target)) } : {}),
-      ...(safeSession ? { session: safeSession } : {}),
-      ...(safeAgent ? { agent: safeAgent } : {}),
+      ...matchFields(event, target, mask),
+      ...identityField('session', session, mask),
+      ...identityField('agent', agent, mask),
       pid: process.pid,
       ppid: process.ppid,
       ...(safeEvidence ? { evidence: safeEvidence } : {}),
       ...shadowField(shadow, mask),
     }
     appendFileSync(journalPath(), `${JSON.stringify(entry)}\n`)
+    return true
   } catch {
     // Journalling must NEVER be the reason a guard's own decision fails to render. Same
     // fail-open posture as writeFailOpenTrace() in fail-open-trace.mjs.
+    return false
   }
 }
 
