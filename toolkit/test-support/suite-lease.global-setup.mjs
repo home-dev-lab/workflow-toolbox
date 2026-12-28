@@ -66,7 +66,8 @@ function skipSuiteLeaseSetup(project) {
 // skip the code under test. The run takes its lease from a fresh private lock directory instead, so workers see the
 // same shape as a queued run (a held lease, no bypass) while the shared queue is never touched.
 export function redirectBypassToPrivateLock(env = process.env, queueTests = false) {
-  if (env.WT_SUITE_LOCK !== '0' && !queueTests) return null
+  // A caller that names its own directory is already away from the shared queue: queue tests keep it.
+  if (env.WT_SUITE_LOCK !== '0' && (!queueTests || env.WT_SUITE_LOCK_DIR)) return null
   for (const key of ['WT_SUITE_LOCK', 'WT_SUITE_LOCK_BROKER', 'WT_SUITE_LEASE']) delete env[key]
   env.WT_SUITE_LOCK_DIR = mkdtempSync(join(tmpdir(), 'wt-suite-bypass-'))
   return env.WT_SUITE_LOCK_DIR
