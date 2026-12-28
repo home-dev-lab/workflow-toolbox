@@ -65,11 +65,18 @@ function skipSuiteLeaseSetup(project) {
 // at all), workers and their children must not inherit it: the suite-lock tests run the lock in child processes, and an inherited bypass makes every one of them
 // skip the code under test. The run takes its lease from a fresh private lock directory instead, so workers see the
 // same shape as a queued run (a held lease, no bypass) while the shared queue is never touched.
-export function redirectBypassToPrivateLock(env = process.env) {
-  if (env.WT_SUITE_LOCK !== '0') return null
+export function redirectBypassToPrivateLock(env = process.env, queueTests = false) {
+  if (env.WT_SUITE_LOCK !== '0' && !queueTests) return null
   for (const key of ['WT_SUITE_LOCK', 'WT_SUITE_LOCK_BROKER', 'WT_SUITE_LEASE']) delete env[key]
   env.WT_SUITE_LOCK_DIR = mkdtempSync(join(tmpdir(), 'wt-suite-bypass-'))
   return env.WT_SUITE_LOCK_DIR
+}
+
+export function suiteLockTestsSelected(project) {
+  try {
+    const paths = selectedPaths(project)
+    return Array.isArray(paths) && paths.some((file) => /(?:^|[/\\])suite-lock[^/\\]*\.(?:test|spec)\.[cm]?[jt]sx?$/.test(String(file)))
+  } catch { return false }
 }
 
 function removeOnExit(directory) {
@@ -121,7 +128,7 @@ function failSetup(error, privateLock) {
 
 export default async function setup(project) {
   if (skipSuiteLeaseSetup(project)) return
-  const privateLock = redirectBypassToPrivateLock()
+  const privateLock = redirectBypassToPrivateLock(process.env, suiteLockTestsSelected(project))
   let lease
   let scopeGuard = null
   try {
