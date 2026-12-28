@@ -1,18 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runScript } from './in-process-cli.mjs';
+import { runScript as runInProcess } from './script-run.mjs';
 import { fakeDateForTests } from './fake-date.mjs';
 import { migrateRule } from '../scripts/rule-lifecycle-lib.mjs';
 import { readVerdicts } from '../scripts/verdict-record.mjs';
 
-const onboard = resolve('scripts/onboard-project.mjs');
-const rollback = resolve('scripts/rollback-check.mjs');
+const clockPreload = fileURLToPath(new URL('./verdict-record-clock.mjs', import.meta.url));
+const onboard = fileURLToPath(new URL('../scripts/onboard-project.mjs', import.meta.url));
+const rollback = fileURLToPath(new URL('../scripts/rollback-check.mjs', import.meta.url));
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'));
 const ok = (run) => assert.equal(run.status, 0, run.stderr || run.stdout);
@@ -32,7 +33,7 @@ async function fixture(t) {
   await writeFile(join(rules, 'nested', 'alpha.md'), 'Original alpha\n');
   await writeFile(join(transcripts, 'session.jsonl'), JSON.stringify({ type: 'user', message: { content: 'deploy now' } }) + '\n');
   const env = { HOME: root, CLAUDE_CONFIG_DIR: config, WT_ROD_TEST_MANAGED_SETTINGS: join(root, 'absent-managed.json'),
-    NODE_OPTIONS: `--import=${pathToFileURL(resolve('test/verdict-record-clock.mjs')).href}` };
+    NODE_OPTIONS: `--import=${pathToFileURL(clockPreload).href}` };
   const run = (command, ...extra) => runScript(onboard, [command, '--project', project, '--out', out, '--config-dir', config, ...extra], { env });
   const decide = async (name, decision = 'whole') => {
     const dir = join(out, 'items', name.replace(/\.md$/, '').replaceAll('/', '__'));
@@ -198,13 +199,13 @@ test('project daily rollback records reverted nested source and rate, dry run do
   const before = new Date(Date.now() - 3600000).toISOString();
   const after = new Date(Date.now() + 1000).toISOString();
   await writeFile(verdicts, comparativeVerdicts(rulesDir, before, after));
-  const run = (...args) => spawnSync(process.execPath, [rollback, '--project', f.project, '--store', store, '--verdicts', verdicts, ...args], { encoding: 'utf8', env: f.env });
-  const dry = run('--dry-run', '--json');
+  const run = (...args) => runInProcess(pathToFileURL(rollback), ['--project', f.project, '--store', store, '--verdicts', verdicts, ...args], { cwd: f.project, env: f.env, now: () => new Date() });
+  const dry = await run('--dry-run', '--json');
   ok(dry);
   assert.ok(Array.isArray(JSON.parse(dry.stdout)), 'dry-run JSON must remain the results array');
   assert.match(dry.stderr, /rollback-check: pending new\.md: new/);
   assert.equal((await json(f.record)).rules['nested/alpha.md'], undefined);
-  const result = run('--json');
+  const result = await run('--json');
   ok(result);
   const report = JSON.parse(result.stdout);
   assert.ok(Array.isArray(report), 'JSON must remain the results array');
@@ -213,7 +214,7 @@ test('project daily rollback records reverted nested source and rate, dry run do
   assert.match(result.stderr, /rollback-check: pending new\.md: new/);
   const saved = (await json(f.record)).rules['nested/alpha.md'];
   assertRolledBackRecord(saved);
-  const plain = run();
+  const plain = await run();
   ok(plain);
   assert.match(plain.stderr, /rollback-check: pending changed\.md/);
   assert.match(plain.stderr, /rollback-check: pending new\.md/);
@@ -362,7 +363,7 @@ test('revert of one out directory preserves another out directory migration', as
   await f.decide('nested/alpha.md');
   ok(await f.run('prove', '--transcripts', f.transcripts));
   ok(await f.run('apply', '--confirm'));
-  const engine = resolve('scripts/rules.mjs');
+  const engine = fileURLToPath(new URL('../scripts/rules.mjs', import.meta.url));
   ok(await runScript(engine, ['revert', 'nested/alpha.md', '--project', f.project], { env: f.env }));
   // The first out directory still has applied.json, while a fresh onboarding run can
   // migrate the restored source from a second out directory.

@@ -9,6 +9,7 @@ import { fixedDate } from '../../../test-support/in-process-plugin.mjs'
 
 const TOKEN = 'token-abc123abc123'
 const roots: string[] = []
+const fingerprintOf = (uuid: string) => createHash('sha256').update(uuid).digest('hex').slice(0, 8)
 const Date = fixedDate(1_800_000_000_000)
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
@@ -134,7 +135,7 @@ describe('quota watcher account cache', () => {
 // while the probe still finds the token on the session process. These are the fields a user probe states on each path:
 // the token path names the credential and no cache, the login path names both.
 const TOKEN_PATH = { readVia: 'token', readKey: TOKEN, identity: TOKEN, askedAt: 1_800_000_000_000, source: 'ratelimit-headers (setup-token session)' }
-const LOGIN_PATH = { readVia: 'login', cacheKey: 'login', identity: 'login-identity', askedAt: 1_800_000_000_000 }
+const LOGIN_PATH = { readVia: 'login', cacheKey: 'login', identity: fingerprintOf('quota-fixture-account'), askedAt: 1_800_000_000_000 }
 
 describe('quota watcher of a token session, token absent from its own environment', () => {
   it('never files the token reading as the login reading', async () => {
@@ -258,5 +259,79 @@ describe('quota watcher home resolution under injected win32 semantics', () => {
     expect(result.stdout).not.toMatch(/^QUOTA .*77%/m)
     expect(result.initialLogin.accountFingerprint).toBe(createHash('sha256').update('home-account').digest('hex').slice(0, 8))
     expect(result.childConfigDir).toBe(result.root)
+  })
+})
+
+const OWN_LOGIN = fingerprintOf('quota-fixture-account')
+const OTHER_TOKEN = 'token-def456def456'
+const RESET_AT = new Date(1_800_400_000_000).toISOString()
+const bothWindows = (pct: number) => ({ five_hour: { pct, resets_at: RESET_AT }, seven_day: { pct, resets_at: RESET_AT } })
+
+/** A login session measures `live`; `entry` then appears in the login cache file before each later poll. */
+function watchStored(entry: Record<string, unknown>, live: (call: number) => Record<string, unknown>, cycles = 2) {
+  const { root, env, home } = fixture({})
+  const cache = join(root, '.quota-cache.json')
+  let count = 0
+  const store = () => writeFileSync(cache, JSON.stringify({ at: Date.now(), data: { configDir: root, accountFingerprint: OWN_LOGIN, ...entry } }))
+  const result = quotaCli('wt-quota-watch.mjs', {
+    home, args: ['--poll', '5', '--timeout', '3'],
+    env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: '', WT_QUOTA_WATCH_TEST_SLEEP_LOG: join(root, 'sleep'), WT_QUOTA_WATCH_TEST_MAX_CYCLES: String(cycles) },
+    probe: () => ({ configDir: root, ...live(count++) }),
+    fs: { appendFileSync: afterEachCall(writeSleep, store) },
+  })
+  expect(result.status).toBe(0)
+  return { stdout: result.stdout, count }
+}
+
+// Every shape says in one of its own fields that another account was measured; the file and the login fingerprint are ours.
+const FOREIGN_LOGIN_ENTRIES = [
+  { mark: 'identity', entry: { accountKey: 'login', identity: OTHER_TOKEN } },
+  { mark: 'the key it was relabelled from', entry: { accountKey: 'login', sourceAccountKey: OTHER_TOKEN } },
+  { mark: 'the identity of another login', entry: { accountKey: 'login', cacheKey: 'login', readVia: 'login', identity: fingerprintOf('another-account') } },
+  { mark: 'a pool name and another identity', entry: { accountKey: TOKEN, sourceAccountKey: TOKEN, cacheKey: 'login', readVia: 'login', identity: OTHER_TOKEN } },
+]
+const ownLive = () => ({ accountKey: 'login', ...bothWindows(40) })
+
+describe('quota watcher and a stored reading of another account', () => {
+  it.each(FOREIGN_LOGIN_ENTRIES)('keeps its own figure when the foreign one is lower: $mark', ({ entry }) => {
+    const result = watchStored({ ...entry, ...bothWindows(12) }, ownLive)
+    expect(result.stdout).not.toMatch(/QUOTA (DROP|RESET)|12%/)
+    expect(result.count).toBe(2)
+  })
+  it.each(FOREIGN_LOGIN_ENTRIES)('keeps its own figure when the foreign one is higher: $mark', ({ entry }) => {
+    const result = watchStored({ ...entry, ...bothWindows(99) }, ownLive)
+    expect(result.stdout).not.toMatch(/crossed the|99%/)
+    expect(result.count).toBe(2)
+  })
+  it('reports no reading, and no figure, when only foreign readings are left', () => {
+    const result = watchStored({ accountKey: 'login', identity: OTHER_TOKEN, ...bothWindows(12) }, (call) => call === 0 ? ownLive() : {}, 4)
+    expect(result.stdout).toContain('QUOTA WATCH DEGRADED: probe output INVALID (missing window(s): five_hour,seven_day)')
+    expect(result.stdout).not.toMatch(/QUOTA (DROP|RESET)|12%/)
+  })
+  it.each([
+    { reading: 'measured with a token', stated: { identity: OTHER_TOKEN } },
+    { reading: 'measured with a token and labelled login', stated: { ...LOGIN_PATH, identity: OTHER_TOKEN } },
+    { reading: 'of another login', stated: { ...LOGIN_PATH, identity: fingerprintOf('another-account') } },
+  ])('never files under the login a live reading $reading', async ({ stated }) => {
+    const result = await run(['login'], undefined, '', {}, stated)
+    expect(result.initialCaches).toEqual([])
+  })
+  it('does not take the login figure for a session whose live reading was measured with a token', () => {
+    const result = watchStored({ accountKey: 'login', identity: OWN_LOGIN, ...bothWindows(12) }, () => ({ ...ownLive(), identity: OTHER_TOKEN }))
+    expect(result.stdout).not.toMatch(/QUOTA (DROP|RESET)|12%/)
+    expect(result.count).toBe(2)
+  })
+})
+
+describe('quota watcher and its own account read by a second session', () => {
+  it.each([
+    { shape: 'the bundled probe, no identity', entry: { accountKey: 'login' } },
+    { shape: 'a probe that states the identity', entry: { accountKey: 'login', cacheKey: 'login', readVia: 'login', identity: OWN_LOGIN } },
+    { shape: 'a login known by its pool name', entry: { accountKey: TOKEN, sourceAccountKey: TOKEN, cacheKey: 'login', readVia: 'login', identity: OWN_LOGIN } },
+  ])('uses that reading without a gap: $shape', ({ entry }) => {
+    const result = watchStored({ ...entry, ...bothWindows(82) }, ownLive)
+    expect(result.count, 'the stored reading replaces the second live probe').toBe(1)
+    expect(result.stdout).toContain('QUOTA 5h: 82% — crossed the 80% threshold')
+    expect(result.stdout).not.toContain('DEGRADED')
   })
 })

@@ -32,9 +32,10 @@ test('captured diagnostics wait for close after exit and final data', async () =
   assert.equal(output, 'legacy release')
 })
 
-test('memory fixture retries busy publication and advances only its injected clock', async () => {
+test('memory fixture retries busy publication and advances only its injected clock', async (t) => {
+  t.mock.method(Date, 'now', () => 1000)
   const holder = { leaseId: 'fixture' }
-  const state = { holders: [holder], lastStopConfirmedAt: Date.now() + 100000 }
+  const state = { holders: [holder], lastStopConfirmedAt: 101000 }
   let now
   let calls = 0
   await requestMemoryStop({ read: () => state, advance: (value) => { now = value },

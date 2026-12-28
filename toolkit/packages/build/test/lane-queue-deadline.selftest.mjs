@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
-import { inspectProcess, supervisionPaths, writeJsonAtomic } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
+import * as supervisor from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
+import { supervisionPaths, writeJsonAtomic } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
+import { inProcessCli } from './helpers/in-process-cli.mjs'
+import path from 'node:path'
+import { fixedDate } from './helpers/unit-host-clock.mjs'
 import { harness } from './fixtures/broker-deadline-harness.mjs'
 
 const control = process.env.WT_LANE_CONTROL_MODULE ?? fileURLToPath(new URL('../../../../plugin/bin/wt-lane-control.mjs', import.meta.url))
@@ -15,23 +18,35 @@ function ownerRecord(h) {
   const env = { ...process.env, HOME: join(h.scratch, 'home'), WT_LANE_HOST_STATE: join(h.scratch, 'host'), WT_SUITE_LOCK_BROKER: undefined, WT_SUITE_LEASE: undefined, WT_LANE_SUPERVISION_SLOT: undefined }
   const previous = process.env.WT_LANE_HOST_STATE, userInfo = os.userInfo
   process.env.WT_LANE_HOST_STATE = env.WT_LANE_HOST_STATE
-  os.userInfo = () => ({ ...userInfo(), homedir: env.HOME })
+  os.userInfo = () => ({ homedir: env.HOME })
   let paths
   try { paths = supervisionPaths(h.root, '1-1', null) } finally {
     os.userInfo = userInfo
     if (previous === undefined) delete process.env.WT_LANE_HOST_STATE
     else process.env.WT_LANE_HOST_STATE = previous
   }
-  const identity = inspectProcess(process.pid)
+  const identity = { argv: ['fixture'], startTime: 123 }
   writeJsonAtomic(paths.pointer, { runId: '1-1' })
   writeJsonAtomic(paths.record, { ...h.current(), owner: 'pilot', ownerToken: 'fixture-owner', workerPid: process.pid, childPid: process.pid, workerArgv: identity.argv, childArgv: identity.argv, workerStartTime: identity.startTime, childStartTime: identity.startTime, maxExtensions: h.opts.maxExtensions })
   return { env, paths }
 }
 
 function runControl(h, env, decision, seconds) {
-  const argv = [control, '--dir', h.root, '--owner-token', 'fixture-owner', '--decision', decision, ...(seconds ? ['--extend', String(seconds)] : [])]
-  const script = `import os from 'node:os'; import { pathToFileURL } from 'node:url'; os.userInfo = () => ({ homedir: process.env.HOME }); process.argv = [process.execPath, ...${JSON.stringify(argv)}]; await import(pathToFileURL(process.argv[1]).href)`
-  return spawnSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8' })
+  const paths = ownerRecord(h).paths
+  const core = { ...supervisor, supervisionPaths: () => paths,
+    readCurrentSupervision: () => JSON.parse(fs.readFileSync(paths.record, 'utf8')),
+    classifyLane: () => ({ status: h.current().state }) }
+  const globals = { Date: fixedDate(() => Date.now()) }
+  const extension = inProcessCli(new URL('../../../../plugin/bin/lib/host/lane-extension-control.mjs', import.meta.url), {
+    modules: { 'node:crypto': { randomUUID: () => 'fixture-request' }, '../lane-supervisor-core.mjs': core }, globals,
+  })
+  const result = inProcessCli(pathToFileURL(control), { env, globals,
+    args: ['--dir', h.root, '--owner-token', 'fixture-owner', '--decision', decision, ...(seconds ? ['--extend', String(seconds)] : [])],
+    modules: { 'node:fs': fs, 'node:path': path, './lib/lane-supervisor-core.mjs': core,
+      './lib/plugin-data-dir.mjs': {}, './lib/host/lane-host-dir.mjs': {},
+      './lib/host/lane-extension-control.mjs': extension.exports, 'node:crypto': { randomUUID: () => 'fixture-request' } },
+  })
+  return { ...result, stdout: result.stdout + extension.stdout, stderr: result.stderr + extension.stderr }
 }
 
 function pending(h, requestId, extra = {}) {

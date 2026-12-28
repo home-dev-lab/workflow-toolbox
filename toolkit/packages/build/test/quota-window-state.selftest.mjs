@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { runPlugin } from '../../../test-support/in-process-plugin.mjs'
+import { files } from '../../../test-support/virtual-file-operations.mjs'
+import { readFileSync as readSource } from 'node:fs'
+const { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } = files
+const tmpdir = () => '/virtual/tmp'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
@@ -11,8 +13,8 @@ const ACCOUNT_KEY = 'token-fixture123fixture123'
 
 // Observe the real event maps at every sleep boundary, without adding a shipped test seam.
 function instrumentWatcher(cfg) {
-  const source = readFileSync(WATCH, 'utf8').replace(/from '(\.[^']+)'/g,
-    (_, specifier) => `from ${JSON.stringify(new URL(specifier, pathToFileURL(WATCH)).href)}`)
+  const source = readSource(WATCH, 'utf8').replace(/from '(\.[^']+)'/g,
+    (_, specifier) => `from ${JSON.stringify(new URL(specifier, new URL('../../../../plugin/bin/wt-quota-watch.mjs', import.meta.url)).href)}`)
   const instrumented = source.replace('async function sleep(ms) {',
     `async function sleep(ms) {\n  pollFinished(state)`)
   assert.notEqual(instrumented, source, 'the poll-boundary observation seam must be installed')
@@ -42,7 +44,7 @@ export function pollFinished(state) {
   writeFileSync(join(cfg, 'cycle'), String(next))
   if (next >= readings.length) return
   prepare(next)
-  // The watcher uses a cached reading only when it carries the login's fingerprint (card 1899394115301279304):
+   // The watcher uses a cached reading only when it carries the login's fingerprint:
   // without it every cache case would silently fall through to a live probe and prove nothing.
   if (${cache}) writeFileSync(join(cfg, '.quota-cache.${ACCOUNT_KEY}.json'), JSON.stringify({ at: Date.now(), data: { ...reading(next), accountFingerprint: fingerprintOf(next) } }))
 }
@@ -54,6 +56,7 @@ prepare(0)
 }
 
 function runPolls(readings, { cache = false, fingerprint = true } = {}) {
+  mkdirSync(tmpdir(), { recursive: true })
   const cfg = mkdtempSync(join(tmpdir(), 'wt-quota-state-'))
   try {
     writeFileSync(join(cfg, 'fixture.mjs'), fixtureSource(cfg, readings, cache, fingerprint))
@@ -63,11 +66,11 @@ import { index, reading, prepare } from './fixture.mjs'
 appendFileSync(${JSON.stringify(join(cfg, 'probes'))}, 'probe\\n')
 prepare(index())
 console.log(JSON.stringify(reading(index())))`)
-    const result = spawnSync(process.execPath, [instrumentWatcher(cfg), '--probe', probe, '--poll', '5', '--timeout', '3'], {
+    const result = runWatcher(instrumentWatcher(cfg), ['--probe', probe, '--poll', '5', '--timeout', '3'], {
       encoding: 'utf8', timeout: 60_000,
       // A token-launched session: the watcher reads the token-keyed file the fixture seeds and
       // never refills it, so a reading the fixture does not seed is measured live.
-      env: { ...process.env, WT_SESSION_CONFIG_DIR_SET: '1', ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '', WT_SESSION_ROLE: '',
+      env: { WT_SESSION_CONFIG_DIR_SET: '1', ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '', WT_SESSION_ROLE: '',
         CLAUDE_CONFIG_DIR: cfg, CLAUDE_CODE_OAUTH_TOKEN: 'fixture-token', WT_QUOTA_WATCH_ALLOW_DUPLICATE: '1',
         WT_QUOTA_WATCH_TEST_SLEEP_LOG: join(cfg, 'sleeps'), WT_QUOTA_WATCH_TEST_SLEEP_BARRIER: '',
         WT_QUOTA_WATCH_TEST_MAX_CYCLES: String(readings.length) },
@@ -77,6 +80,31 @@ console.log(JSON.stringify(reading(index())))`)
       snapshots: readFileSync(join(cfg, 'snapshots'), 'utf8').trim().split('\n').map(line => JSON.parse(line)),
       probes: readFileSync(join(cfg, 'probes'), 'utf8').trim().split('\n').length }
   } finally { rmSync(cfg, { recursive: true, force: true }) }
+}
+
+function runWatcher(entry, args, options = {}) {
+  const root = options.env?.CLAUDE_CONFIG_DIR ?? '/virtual/tmp'
+  mkdirSync(root, { recursive: true })
+  const preload = join(root, 'logical-timers.mjs')
+  writeFileSync(preload, `globalThis.setTimeout = (fn, ms) => { if (ms === 0) Promise.resolve().then(fn); return {} }
+globalThis.clearTimeout = () => {}`)
+  if (entry === WATCH) {
+    const canonical = new URL('../../../../plugin/bin/wt-quota-watch.mjs', import.meta.url)
+    entry = join(root, 'help-watch.mjs')
+    writeFileSync(entry, readSource(WATCH, 'utf8').replace(/from '(\.[^']+)'/g,
+      (_, specifier) => `from ${JSON.stringify(new URL(specifier, canonical).href)}`))
+  }
+  return runPlugin(entry, { ...options, preload, args,
+    spawn: (_binary, [probe], settings) => {
+      const result = runPlugin(probe, { env: settings.env })
+      return {
+        stdout: { on: (_event, callback) => callback(Buffer.from(result.stdout)) },
+        stderr: { on: (_event, callback) => callback(Buffer.from(result.stderr)) },
+        on: (event, callback) => { if (event === 'close') callback(result.status) },
+        kill: () => { throw new Error('unexpected probe termination') },
+      }
+    },
+  })
 }
 
 test('control: a complete cached reading is used, so the cache path is really exercised', () => {
@@ -115,7 +143,7 @@ for (const [variant, rejected] of rejectedSevenDay) {
 }
 
 test('help explicitly describes five-hour usage as optional', () => {
-  const result = spawnSync(process.execPath, [WATCH, '--help'], { encoding: 'utf8' })
+  const result = runWatcher(WATCH, ['--help'])
   assert.equal(result.status, 0)
   assert.match(result.stdout, /optional five-hour/, 'help must name the optional five-hour window')
 })

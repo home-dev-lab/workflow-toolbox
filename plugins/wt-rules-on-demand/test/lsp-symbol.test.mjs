@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { extractSymbol, classifyGrep, servedExtensions, detectorEnvironment } from '../hooks/lsp-symbol.js';
 import { parseRuntimeRule, register, resetForSelftest } from '../hooks/hooks.js';
 import { nextTurn } from './compaction-clock.mjs';
+import { fakeDateForTests } from './fake-date.mjs';
+
+fakeDateForTests();
 
 const rule = (extra = '') => `---\non-demand:\n  triggers:\n    - kind: 'tool'\n      tool: '^Grep$'\n      detector: 'lsp-symbol-grep'\n      before-first-act: true\n  compliance:\n    kind: 'next-call'\n    tool: '^(?:LSP|Grep)$'\n    require-tool: '^LSP$'\n    window: '3'\n    on-close: 'not applicable'\n---\nUse LSP.\n${extra}`;
 
