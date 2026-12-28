@@ -28,7 +28,7 @@ it('aggregates each week before reading the next week', () => {
   const reader = inProcessCli(pathToFileURL(join(BIN_DIR, 'lib/guard-journal-read.mjs')), { modules: {
     'node:fs': { existsSync: () => true, readdirSync: () => ['2026-W01.ndjson', '2026-W02.ndjson'],
       readFileSync: (file: string) => { calls.push(file); return '{"guard":"fixture","decision":"corrected"}\ninvalid\n' } },
-    'node:os': { homedir: () => '/fixture' }, 'node:path': { join },
+    'node:os': { homedir: () => '/fixture' }, 'node:path': { join: path.posix.join },
     './plugin-data-dir.mjs': {},
   }, globals: { JSON: { parse: (line: string) => { calls.push(line); return JSON.parse(line) } } } })
   const exported = reader.exports as { readGuardJournal: (options: object) => unknown }
