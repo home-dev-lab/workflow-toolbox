@@ -63,11 +63,15 @@ it.skipIf(process.platform !== 'linux')('a failed documented shell includes labe
 // Integration reason: the published shell/bootstrap/CLI success path must avoid collecting failure-only evidence.
 it('a successful documented launch never reads failure-only command evidence', async () => {
   const f = fixture()
-  Object.defineProperty(f, 'launch', { configurable: true, set(step: object) {
-    Object.defineProperty(step, 'command', { get() { throw new Error('failure evidence was read on success') } })
+  let evidenceReads = 0
+  // Count the read and still answer it: a launch that really fails must keep its own diagnostics.
+  Object.defineProperty(f, 'launch', { configurable: true, set(step: { command: string }) {
+    const { command } = step
+    Object.defineProperty(step, 'command', { get() { evidenceReads += 1; return command } })
     Object.defineProperty(f, 'launch', { configurable: true, writable: true, value: step })
   } })
   const result = await documentedLaunch(f, { env: { WT_PLUGIN_ROOT: pluginRoot } })
+  expect(evidenceReads, 'failure evidence was read on success').toBe(0)
   expect(result.out, outEvidence(f, result, REFUSAL)).toBe(REFUSAL)
 })
 
