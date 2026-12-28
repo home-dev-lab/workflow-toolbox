@@ -13,6 +13,69 @@ import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 import { archiveLifecycle } from '../../../../plugin/bin/lib/lifecycle-report-edge.mjs'
 import { observeBlockedRun, finalizePilotLifecycle } from '../../../../plugin/bin/lib/pilot-blocked-run.mjs'
 import { createLifecycleServer } from '../../../../plugin/bin/lib/sdk-pilot-lifecycle-server.mjs'
+import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
+import ts from 'typescript'
+
+const require = createRequire(import.meta.url)
+let logicalNow = Date.parse('2030-01-01T00:00:00Z')
+const NativeDate = Date
+class LogicalDate extends NativeDate {
+  constructor(...args) { super(...(args.length ? args : [logicalNow++])) }
+  static now() { return logicalNow }
+}
+
+function offlineGit(_command, args, options = {}) {
+  if (_command !== 'git') throw new Error(`unscripted command: ${_command}`)
+  if (args[0] === 'rev-parse') {
+    if (args.includes('--show-toplevel')) return `${options.cwd}\n`
+    if (args.includes('--is-inside-work-tree')) return 'true\n'
+    return `${'a'.repeat(40)}\n`
+  }
+  if (['init', 'status', 'ls-files', 'ls-tree', 'diff', 'check-ignore'].includes(args[0])) return ''
+  throw new Error(`unscripted git: ${JSON.stringify(args)}`)
+}
+
+function launchDouble(_command, args, options = {}) {
+  const child = new EventEmitter()
+  child.pid = 49001
+  queueMicrotask(() => {
+    if (args[0] === '-e') { child.emit('exit', 0); return }
+    try {
+      const source = ts.transpileModule(fs.readFileSync(args[0], 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+      }).outputText
+      const runtime = { argv: [process.execPath, ...args], env: options.env,
+        stdout: { write: text => fs.writeSync(options.stdio[1], text) } }
+      new Function('require', 'exports', 'process', source)(require, {}, runtime)
+      child.emit('close', 0, null)
+    } catch (error) {
+      fs.writeSync(options.stdio[2], String(error))
+      child.emit('close', 1, null)
+    }
+  })
+  return child
+}
+
+function installLogicalHost() {
+  const originals = { spawn: childProcess.spawn, exec: childProcess.execFileSync, Date: globalThis.Date,
+    timeout: globalThis.setTimeout, kill: process.kill }
+  childProcess.spawn = launchDouble
+  childProcess.execFileSync = offlineGit
+  globalThis.Date = LogicalDate
+  globalThis.setTimeout = (callback, ms) => { logicalNow += ms; queueMicrotask(callback); return {} }
+  process.kill = pid => {
+    if (pid === 49001) throw Object.assign(new Error('gone'), { code: 'ESRCH' })
+    if (pid !== process.pid) throw new Error(`unscripted process check: ${pid}`)
+    return true
+  }
+  syncBuiltinESMExports()
+  return () => {
+    childProcess.spawn = originals.spawn; childProcess.execFileSync = originals.exec
+    globalThis.Date = originals.Date; globalThis.setTimeout = originals.timeout; process.kill = originals.kill
+    syncBuiltinESMExports()
+  }
+}
 
 function launcherSource(root, phase, immediate, workerPid = 42001, includeRunId = true) {
   const paths = Object.fromEntries([null, 'critic-A', 'critic-B'].map((slot) => [slot ?? phase, supervisionPaths(root, '123-1', slot)]))
@@ -59,12 +122,14 @@ function fixture(phase = 'tdd', immediate = false) {
 }
 
 async function withFixture(phase, immediate, check) {
+  const restoreHost = installLogicalHost()
   const f = fixture(phase, immediate)
   const originalExec = childProcess.execFileSync; const originalCopy = fs.copyFileSync; const originalRename = fs.renameSync; const originalOpen = fs.openSync; const originalExists = fs.existsSync
   try { await check(f) } finally {
     childProcess.execFileSync = originalExec; fs.copyFileSync = originalCopy; fs.renameSync = originalRename; fs.openSync = originalOpen; fs.existsSync = originalExists; syncBuiltinESMExports()
     for (const snapshot of f.snapshots) fs.rmSync(snapshot, { recursive: true, force: true })
     fs.rmSync(laneHostDir(f.root), { recursive: true, force: true }); fs.rmSync(f.root, { recursive: true, force: true })
+    restoreHost()
   }
 }
 
