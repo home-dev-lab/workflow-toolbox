@@ -27,7 +27,10 @@ export function launchFixture() {
   const request = join(root, 'request.md')
   writeFileSync(request, 'A model must never be called for this consent-refusal check.')
   // Seal the profile, never the OS: PowerShell resolves the documented bare `node` through PATH and PATHEXT.
+  // Without LOCALAPPDATA, PowerShell has no module cache and indexes every module at each launch (about 20 s):
+  // the fixtures share one cache file, which holds module names only.
   const env = { PATH: process.env.PATH, PATHEXT: process.env.PATHEXT, SystemRoot: process.env.SystemRoot,
+    PSModuleAnalysisCachePath: join(tmpdir(), 'wt-launch-module-analysis-cache'),
     HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config, WT_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_ROOT: plugin }
   return { root, config, repo, plugin, request, out: join(root, 'answer.log'), env }
 }
@@ -70,7 +73,7 @@ export async function documentedLaunch(f, options = {}) {
   const shell = windows ? 'powershell.exe' : '/bin/bash'
   const args = windows ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command]
   const result = await runShell(f, shell, args, { env: { ...f.env, ...options.env }, command,
-    shellTimeoutMs: options.shellTimeoutMs ?? (windows ? 60_000 : 10_000) })
+    shellTimeoutMs: options.shellTimeoutMs ?? (windows ? 120_000 : 10_000) })
   assertShellLaunch(f, result)
   await waitForLaunch(f, options.completionTimeoutMs ?? (windows ? 120_000 : 10_000))
   return { out: existsSync(f.out) ? readFileSync(f.out, 'utf8') : null,
