@@ -62,6 +62,7 @@ const DEFINITIONS = Object.freeze({
   pollMs: { envKey: null, type: 'number', defaultValue: 2000 },
   collectorTimeoutMs: { envKey: null, type: 'number', defaultValue: 30000 },
   activeWindowMin: { envKey: null, type: 'number', defaultValue: 10 },
+  testLeftoverLabel: { envKey: null, type: 'string', defaultValue: 'test leftover' },
   linkBase: { envKey: null, type: 'string', defaultValue: '' },
   plankaBaseUrl: { envKey: null, type: 'string', defaultValue: '' },
   plankaConfigFile: { envKey: null, type: 'string', defaultValue: '' },

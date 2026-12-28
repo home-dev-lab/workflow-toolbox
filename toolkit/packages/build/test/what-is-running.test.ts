@@ -2,10 +2,11 @@ import { hooksSelftest } from './helpers/hooks-selftest-unit.js'
 import * as fs from 'node:fs'
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, win32 } from 'node:path'
+import { dirname, join, relative, sep, win32 } from 'node:path'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import ts from 'typescript'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { canonical } from './helpers/what-is-running-path.js'
 import { executeRenderJournal, laneHostDir, snapshotProcess, runSnapshotCli } from './helpers/snapshot-unit.js'
@@ -21,6 +22,212 @@ import { COLLECTOR_TIMEOUT_MS, fileUrlPath, readSnapshot, register, RENDER_JOURN
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const SELFTEST = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'hooks.selftest.mjs')
 const PHASE_COST_FIXTURE = join(REPO_ROOT, 'toolkit', 'packages', 'build', 'test', 'fixtures', 'what-is-running', 'phase-cost.json')
+
+type LeftoverProcess = { pid?: number, ppid?: number, args: string[], seconds?: number, cwd?: string }
+const TEST_FOLDER = join(tmpdir(), 'wt-test-tmp-fixture')
+const PROJECT_FOLDER = '<project worktree>'
+
+function writeProcess(procRoot: string, worktree: string, { pid = 501, ppid = 1, args, seconds = 9000, cwd }: LeftoverProcess) {
+  const dir = join(procRoot, String(pid))
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'status'), `Name:\tprogram\nPPid:\t${ppid}\n`)
+  writeFileSync(join(dir, 'cmdline'), args.join('\0') + '\0')
+  writeFileSync(join(dir, 'stat'), `${pid} (program) ` + ['S', '1', ...Array(17).fill('0'), String((100000 - seconds) * 100)].join(' '))
+  if (cwd) symlinkSync(cwd === PROJECT_FOLDER ? worktree : cwd, join(dir, 'cwd'))
+}
+
+// A synthetic process listing read by the real collector. A process without a working folder ended while it was read;
+// a pid in `vanished` was listed, then gone before its first read; one in `unreadable` is there but cannot be read.
+async function leftoverSnapshot(records: LeftoverProcess[], vanished: number[] = [], config: Record<string, unknown> = {}, unreadable: number[] = []) {
+  const root = mkdtempSync(join(tmpdir(), 'wir-leftover-'))
+  try {
+    const paths = collector(root, { clockTicks: 100, ...config })
+    const worktree = join(paths.suiteRoot, 'worktrees', 'finished')
+    mkdirSync(worktree)
+    writeFileSync(join(paths.procRoot, 'uptime'), '100000 0\n')
+    for (const pid of vanished) symlinkSync(join(root, 'gone'), join(paths.procRoot, String(pid)))
+    for (const pid of unreadable) mkdirSync(join(paths.procRoot, String(pid), 'cmdline'), { recursive: true })
+    for (const record of records) writeProcess(paths.procRoot, worktree, record)
+    const snapshot = await readSnapshot({ process: processCapability() }, paths)
+    // A collector that failed has no row either: never read it as a refusal to call something a leftover.
+    expect(snapshot.discovery).not.toBe('unknown')
+    return snapshot
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+const outcomes = async (...args: Parameters<typeof leftoverSnapshot>) => (await leftoverSnapshot(...args)).rows.map((row: { outcome: string }) => row.outcome)
+const RUNNER = { args: ['/usr/bin/node', '--test', 'a.test.mjs'], cwd: PROJECT_FOLDER }
+
+it.each([
+  ['node --test', RUNNER.args],
+  ['node with other options of its own', ['/usr/bin/node', '--import', './setup.mjs', '--test', 'a.test.mjs']],
+  ['vitest', ['node', '/tools/vitest/vitest.mjs', 'run']],
+  ['a renamed vitest', ['node (vitest 1)']],
+])('calls an old adopted test runner in a project folder a leftover: %s', async (_name, args) => {
+  expect(await outcomes([{ ...RUNNER, args }])).toEqual(['test-leftover'])
+})
+
+it.each([
+  ['exactly one hour old', { seconds: 3600 }],
+  ['still under its parent', { ppid: 400 }],
+])('never calls a runner a leftover when it is %s', async (_name, changed) => {
+  expect(await outcomes([{ ...RUNNER, ...changed }, { pid: 400, args: ['bash', 'gate.sh'], cwd: '/elsewhere' }])).toEqual(['running'])
+})
+
+it('recognizes adoption by the service manager of the user', async () => {
+  const manager = { pid: 99, args: ['/usr/lib/systemd/systemd', '--user'], cwd: '/' }
+  expect(await outcomes([manager, { ...RUNNER, ppid: 99 }])).toEqual(['test-leftover'])
+})
+
+it('keeps a gate waiting in the queue running: the options of the test it will start are not its own', async () => {
+  const args = ['node', '/plugin/bin/wt-suite-lock.mjs', 'run', '--wait-s', '7200', '--', 'node', '--test', 'a.test.mjs']
+  const { rows } = await leftoverSnapshot([{ args, cwd: PROJECT_FOLDER }])
+  expect(rows).toEqual([expect.objectContaining({ outcome: 'running', label: 'Tests waiting in the queue' })])
+})
+
+it.each([
+  ['a watcher written inline', ['node', '-e', 'setInterval(() => {}, 1000)', 'watch']],
+  ['a shell written inline', ['bash', '-c', 'read answer']],
+  ['a script given a temporary test path as data', ['node', 'worker.mjs', join(TEST_FOLDER, 'data')]],
+])('keeps detached work in a project folder running: %s', async (_name, args) => {
+  expect(await outcomes([{ args, cwd: PROJECT_FOLDER }])).toEqual(['running'])
+})
+
+it('does not turn a polling shell into a leftover when its child ends during the reading', async () => {
+  const shell = { args: ['bash', '-c', 'while ! test -f done; do sleep 5; done'], cwd: PROJECT_FOLDER }
+  expect(await outcomes([shell, { pid: 502, ppid: 501, args: ['sleep', '5'], seconds: 2, cwd: PROJECT_FOLDER }])).toEqual(['running'])
+  expect(await outcomes([shell], [502])).toEqual(['running'])
+})
+
+it('does not know whether a runner still works when a process ended during the reading', async () => {
+  expect(await outcomes([RUNNER], [502])).toEqual(['running'])
+  expect(await outcomes([RUNNER, { pid: 502, ppid: 501, args: ['node', 'a.test.mjs'], seconds: 2 }])).toEqual(['running'])
+  expect(await outcomes([RUNNER, { pid: 502, ppid: 501, args: ['curl', 'example.invalid'], cwd: '/elsewhere' }])).toEqual(['running'])
+})
+
+it('calls nothing a leftover while a process of the listing cannot be read', async () => {
+  expect(await outcomes([RUNNER], [], {}, [502])).toEqual(['running'])
+  expect(await outcomes([{ args: ['bash', '-c', 'work'], cwd: TEST_FOLDER }], [], {}, [502])).toEqual([])
+})
+
+it.each([600, 9000])('creates no row for an orphan sleep of %s seconds in a project folder', async (seconds) => {
+  expect(await outcomes([{ args: ['sleep', '99999'], seconds, cwd: PROJECT_FOLDER }])).toEqual([])
+})
+
+it('recognizes the polling stand-in of a test folder on every refresh, whatever its short-lived child does', async () => {
+  const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'plugin/.claude-plugin/plugin.json'), 'utf8'))
+  const cwd = join(TEST_FOLDER, 'gate-e2e/runs/l1/src/toolkit')
+  const standIn = { args: ['/bin/sh', join(TEST_FOLDER, 'gate-e2e/bin/pnpm'), 'run', 'typecheck'], cwd }
+  const child = { pid: 502, ppid: 501, args: ['sleep', '0.02'], seconds: 0 }
+  const leftover = { outcome: 'test-leftover', title: 'wt-test-tmp-fixture', project: null, elapsed: '2 h 30 min', leftoverLabel: manifest.userConfig.testLeftoverLabel.default }
+  expect((await leftoverSnapshot([standIn])).rows).toEqual([expect.objectContaining({ ...leftover, processCount: 1 })])
+  expect((await leftoverSnapshot([standIn], [502])).rows).toEqual([expect.objectContaining({ ...leftover, processCount: 1 })])
+  expect((await leftoverSnapshot([standIn, child])).rows).toEqual([expect.objectContaining({ ...leftover, processCount: 1 })])
+  expect((await leftoverSnapshot([standIn, { ...child, cwd }])).rows).toEqual([expect.objectContaining({ ...leftover, processCount: 2 })])
+})
+
+it('recognizes a process whose temporary working folder was deleted', async () => {
+  const cwd = join(tmpdir(), 'tmp.fixture/tree/scripts')
+  const args = ['/usr/bin/node', '--test-concurrency=0', '--stack-trace-limit=10', 'soak.integration.test.mjs']
+  expect((await leftoverSnapshot([{ args, cwd: cwd + ' (deleted)' }])).rows).toEqual([
+    expect.objectContaining({ outcome: 'test-leftover', title: join('tmp.fixture/tree/scripts (deleted)') }),
+  ])
+  expect(await outcomes([{ args, cwd }])).toEqual([])
+  expect(await outcomes([{ args, cwd: '/elsewhere/tree/scripts (deleted)' }])).toEqual([])
+  expect(await outcomes([{ args, cwd: cwd + ' (deleted)', seconds: 3600 }])).toEqual([])
+})
+
+it('accepts a marked test folder only directly under the temporary root', async () => {
+  for (const cwd of ['/elsewhere/wt-test-tmp-fixture', join(tmpdir(), 'nested/wt-test-tmp-fixture'), join(tmpdir(), 'wt-test-tmp-')]) {
+    expect(await outcomes([{ args: ['custom-program'], cwd }])).toEqual([])
+  }
+})
+
+it('refuses a test folder where a real program works, beside or below a stand-in', async () => {
+  const standIn = { args: ['bash', '-c', 'work'], cwd: TEST_FOLDER }
+  expect(await outcomes([standIn, { pid: 502, args: ['node', 'server.mjs'], seconds: 60, cwd: TEST_FOLDER }])).toEqual([])
+  expect(await outcomes([standIn, { pid: 502, ppid: 501, args: ['curl', 'example.invalid'], cwd: '/elsewhere' }])).toEqual([])
+  expect(await outcomes([{ args: ['claude'], cwd: TEST_FOLDER }])).toEqual([])
+})
+
+it('counts every process the decision used and shows the age of the oldest, across folders', async () => {
+  const { rows } = await leftoverSnapshot([
+    { args: ['/bin/sh', join(TEST_FOLDER, 'bin/pnpm'), 'test'], seconds: 7200, cwd: PROJECT_FOLDER },
+    { pid: 502, args: [join(TEST_FOLDER, 'bin/holder')], seconds: 10800, cwd: PROJECT_FOLDER },
+    { pid: 503, ppid: 501, args: ['sleep', '9'], seconds: 5, cwd: TEST_FOLDER },
+  ])
+  expect(rows).toEqual([expect.objectContaining({ outcome: 'test-leftover', processCount: 3, elapsed: '3 h 0 min', label: 'Running in worktree' })])
+})
+
+it('names a leftover with the wording of the user', async () => {
+  const { rows } = await leftoverSnapshot([RUNNER], [], { testLeftoverLabel: 'reste de test' })
+  expect(rows).toEqual([expect.objectContaining({ leftoverLabel: 'reste de test' })])
+})
+
+// The configuration the pane hands to its collector when a session starts with these plugin options.
+async function collectorConfig(options?: Record<string, unknown>) {
+  const configs: Array<Record<string, unknown>> = []
+  const hooks = new Map<string, (...args: unknown[]) => unknown>()
+  const component = () => null
+  const $ = {
+    env: { get: async () => undefined }, command: { register: async () => undefined }, clock: { every: () => ({ cancel: () => undefined }) },
+    process: { run: async (argv: string[]) => { configs.push(JSON.parse(argv.at(-1)!)); return { exitCode: 0, stdout: '{"rows":[]}', stderr: '' } } },
+    ui: { open: async () => undefined, close: async () => undefined, invalidate: () => undefined, log: async () => undefined,
+      resolve: async () => ({ Box: component, Text: component, Button: component, Link: component }) },
+  }
+  register((event: string, ...rest: unknown[]) => hooks.set(event, rest.at(-1) as (...args: unknown[]) => unknown), options)
+  await hooks.get('session.start')!($, { cwd: '/workspace/project' }, async () => ({}))
+  await hooks.get('command.run')!($, { command: 'wir' }, async () => ({}))
+  return configs[0]
+}
+
+it('hands the wording of the user to the collector, and starts without any option', async () => {
+  expect(await collectorConfig({ testLeftoverLabel: ' reste de test ' })).toMatchObject({ testLeftoverLabel: 'reste de test' })
+  for (const options of [undefined, {}, { testLeftoverLabel: ' ' }]) expect(await collectorConfig(options)).not.toHaveProperty('testLeftoverLabel')
+})
+
+// Every import of the hooks modules as they load today, as "file -> specifier".
+const HOST_ACCEPTED_IMPORTS = [
+  'hooks/hooks.js -> ../bin/lib/host/pane-paths.mjs', 'hooks/hooks.js -> ./lifecycle-phases.js', 'hooks/hooks.js -> ./pane-design.js',
+  'hooks/hooks.js -> ./snapshot-program.js', 'hooks/hooks.js -> ./text-sanitize.js',
+  'hooks/snapshot-program.js -> ../bin/lib/resolved-binary.mjs', 'hooks/snapshot-program.js -> ./lifecycle-phases.js',
+  'hooks/snapshot-program.js -> ./text-sanitize.js',
+]
+// Read from the syntax tree: the collector's own program is a string here, and its imports run in another process.
+function importedNames(node: ts.Node): string[] {
+  const dynamic = ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
+  const name = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier : dynamic ? node.arguments[0] : undefined
+  const nested: string[] = []
+  node.forEachChild(child => { nested.push(...importedNames(child)) })
+  return name ? [name.getText().slice(1, -1), ...nested] : nested
+}
+function reachableImports(file: string, seen = new Set<string>()): string[] {
+  if (seen.has(file)) return []
+  seen.add(file)
+  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  const name = relative(join(REPO_ROOT, 'plugin'), file).split(sep).join('/')
+  return importedNames(source).flatMap(imported => [
+    `${name} -> ${imported}`, ...(/\.(?:js|mjs)$/.test(imported) ? reachableImports(join(dirname(file), imported), seen) : []),
+  ])
+}
+
+it('imports from the hooks module only what the host accepts: code files, and only the known ones', () => {
+  const imports = reachableImports(join(REPO_ROOT, 'plugin/hooks/hooks.js'))
+  expect(imports.filter(entry => !/\.(?:js|mjs)$/.test(entry))).toEqual([])
+  expect(imports.sort()).toEqual([...HOST_ACCEPTED_IMPORTS].sort())
+})
+
+it('renders a dimmed localized leftover with its age and process count', () => {
+  const component = (name: string) => (props: Record<string, unknown>) => ({ name, props })
+  const ui = { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') }
+  const row = { id: 'leftover', kind: 'external', label: 'Running in worktree', worktree: '/workspace/worktrees/finished', outcome: 'test-leftover', leftoverLabel: 'reste de test', processCount: 2, elapsed: '2 h 0 min' }
+  const tree = renderPane(ui, { discovery: 'available', rows: [row], collectedAt: '2026-09-12T12:30:00Z' }, new Set(), {}, 'project', true, { bodyColumns: 60 })
+  const text = JSON.stringify(tree)
+  expect(text).toContain('reste de test · 2 processes')
+  expect(text).toContain('2 h 0 min')
+  expect(text).not.toContain('● running')
+  expect(text).not.toContain('Running in worktree')
+  expect(text).toContain('"color":"#b8b8b8"')
+})
 
 it('collects an admitted synthetic runner through an aliased temporary root', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hooks-alias-'))

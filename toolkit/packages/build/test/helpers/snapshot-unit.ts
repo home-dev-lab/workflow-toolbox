@@ -1,5 +1,6 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -61,7 +62,7 @@ function collectorRequire(root: string, missingClock: boolean, git?: GitProbe) {
   return (name: string) => {
     if (name === 'node:fs') return { ...fs, accessSync: () => { throw Object.assign(new Error('not executable'), { code: 'ENOENT' }) } }
     if (name === 'node:path') return path
-    if (name === 'node:os') return { homedir: () => path.join(root, 'home') }
+    if (name === 'node:os') return { homedir: () => path.join(root, 'home'), tmpdir }
     if (name === 'node:child_process') return { spawnSync: (command: string, args: string[], options: { cwd: string }) => {
       expect(['git', 'getconf']).toContain(command)
       if (command === 'getconf') { expect(args).toEqual(['CLK_TCK']); return { status: missingClock ? 1 : 0, stdout: missingClock ? '' : '100\n', stderr: '' } }

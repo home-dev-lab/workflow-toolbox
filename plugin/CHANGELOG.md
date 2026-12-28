@@ -5,6 +5,11 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- "What is running" shows what a finished test left behind as a dimmed "test leftover" row, with its age and number of
+  processes: a test runner, or a process from a test's temporary folder, with no parent left and older than one hour.
+  One in a temporary folder belongs to no project, so it shows under all projects only. The option `testLeftoverLabel`
+  changes the wording.
+
 ### Fixed
 
 - The unquoted-glob guard no longer refuses a command it can correct with certainty. `grep -rn foo src

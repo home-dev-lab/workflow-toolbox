@@ -24,6 +24,12 @@ const MARKET_PLUGIN = ['workflow-toolbox', 'market'].join('@')
 const INSTALLED_PLUGIN = ['installed', 'market'].join('@')
 const ORPHANED_PLUGIN = ['wt-what-is-running', 'inline'].join('@')
 const roots: string[] = []
+it('resolves the test-leftover wording from the single plugin default and user setting', () => {
+  const f = fixture({})
+  expect(resolveWorkflowToolboxOption('testLeftoverLabel', { env: f.env }).value).toBe(manifest.userConfig.testLeftoverLabel.default)
+  writeFileSync(join(f.config, 'settings.json'), JSON.stringify({ pluginConfigs: { [SYNTHETIC_PLUGIN]: { options: { testLeftoverLabel: 'reste de test' } } } }))
+  expect(resolveWorkflowToolboxOption('testLeftoverLabel', { env: f.env })).toEqual({ value: 'reste de test', source: 'plugin option' })
+})
 it.each(['second_opinion', 'opencode_envelope', 'opencode_verify'])('displays the admission env-first precedence for %s', prefix => {
   const option = `${prefix}_admission`
   const envKey = `WT_${prefix.toUpperCase()}_ADMISSION`
