@@ -180,15 +180,24 @@ export function hasActiveLaneLog(worktreeScan, cutoff) {
 // A suite checkout can be an umbrella directory rather than a repository. Its worktrees have a
 // stable, project-owned location, so discovering only Git entries directly below that location
 // preserves project scope without treating arbitrary sibling directories as activity.
-export function suiteUmbrellaWorktrees(root) {
+function umbrellaEntries(worktreesDir, { deadline, now, readdir, exists }) {
+  const worktrees = []
+  for (const entry of readdir(worktreesDir, { withFileTypes: true })) {
+    if (now() >= deadline) return { status: 'bounded', worktrees }
+    if (entry.isDirectory() && exists(join(worktreesDir, entry.name, '.git'))) {
+      worktrees.push(join(worktreesDir, entry.name))
+    }
+  }
+  if (now() >= deadline) return { status: 'bounded', worktrees }
+  return { status: worktrees.length ? 'known' : 'no-root', worktrees }
+}
+
+export function suiteUmbrellaWorktrees(root, { deadline = Infinity, now = Date.now,
+  readdir = readdirSync, exists = existsSync } = {}) {
   if (!root) return { status: 'no-root', worktrees: [] }
   const worktreesDir = join(root, '.claude', 'worktrees')
   try {
-    const worktrees = readdirSync(worktreesDir, { withFileTypes: true })
-      .slice(0, 200)
-      .filter((entry) => entry.isDirectory() && existsSync(join(worktreesDir, entry.name, '.git')))
-      .map((entry) => join(worktreesDir, entry.name))
-    return worktrees.length > 0 ? { status: 'known', worktrees } : { status: 'no-root', worktrees: [] }
+    return umbrellaEntries(worktreesDir, { deadline, now, readdir, exists })
   } catch {
     return { status: 'no-root', worktrees: [] }
   }

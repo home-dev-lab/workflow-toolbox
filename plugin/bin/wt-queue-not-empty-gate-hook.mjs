@@ -136,7 +136,9 @@ import { homedir } from 'node:os'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { queueSnapshotFileName, queueSnapshotSlug, resolveQueueSnapshotPath } from './lib/queue-snapshot-path.mjs'
 import { recordGuardEvent } from './lib/guard-journal.mjs'
-import { ACTIVITY_WINDOW_MIN, hasActiveLaneLog, registeredWorktrees, registeredWorktreeActivity, scanLiveLaneProcesses, suiteUmbrellaWorktrees } from './lib/lane-live-scan.mjs'
+import { ACTIVITY_WINDOW_MIN, registeredWorktrees, scanLiveLaneProcesses, suiteUmbrellaWorktrees } from './lib/lane-live-scan.mjs'
+import { stopActivityScan } from './lib/stop-activity-scan.mjs'
+import { decisionActivity, STOP_SCAN_BUDGET_MS } from './lib/stop-scan.mjs'
 import { expireMarker, expireOwnedMarkers } from './lib/queue-gate-marker-expiry.mjs'
 import { parseQueueSnapshot } from './lib/queue-snapshot-contract.mjs'
 import { positiveMilliseconds, proposalAge } from './lib/proposal-age.mjs'
@@ -238,13 +240,14 @@ const backgroundLiveCount = backgroundTasksVisible ? input.background_tasks.filt
 // are therefore diagnostic context only; filesystem and process evidence decide whether work runs.
 
 const activityRoot = resolveActivityRoot(cwd)
+const scanDeadline = Date.now() + STOP_SCAN_BUDGET_MS
 const activityCutoff = Date.now() - ACTIVITY_WINDOW_MIN * 60_000
 const worktreeScan = activityRoot
   ? registeredWorktrees(activityRoot, { porcelainFile: process.env.WT_QUEUE_GATE_WORKTREE_LIST_FILE || null })
-  : suiteUmbrellaWorktrees(cwd)
-const activityStatus = registeredWorktreeActivity(worktreeScan, activityCutoff)
+  : suiteUmbrellaWorktrees(cwd, { deadline: scanDeadline })
+const activityScanFile = join(STATE_DIR, `activity-${queueSnapshotSlug(activityRoot || cwd)}.scan`)
+const activityStatus = stopActivityScan(worktreeScan, activityCutoff, activityScanFile, { deadline: scanDeadline })
 if (activityStatus === 'recent') runningBail()
-if (hasActiveLaneLog(worktreeScan, activityCutoff)) runningBail()
 
 const processScan = scanLiveLaneProcesses({
   procRoot: process.env.WT_QUEUE_GATE_PROC_ROOT || undefined,
@@ -384,7 +387,7 @@ if (openCount === 0) runningBail() // the queue really is empty — stopping nee
 // project sharing the same session_id. session_id is normally unique per session per project
 // for its whole lifetime, so this was low-probability, but the fix is free.
 const decisionState = JSON.stringify({
-  activityStatus,
+  activityStatus: decisionActivity(activityStatus),
   processStatus: processScan.status,
   backgroundTasksVisible,
   backgroundLiveCount,
