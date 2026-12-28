@@ -63,7 +63,7 @@ const USER_MANAGER = { pid: 99, args: ['/usr/lib/systemd/systemd', '--user'], cw
 
 it.each([
   ['node --test', RUNNER],
-  ['node with other options of its own', ['/usr/bin/node', '--import', './setup.mjs', '--test', 'a.test.mjs']],
+  ['node with other options of its own', ['/usr/bin/node', '--import', 'file:///work/setup.mjs', '--test', 'a.test.mjs']],
   ['a test file started by the runner of node', ['/usr/bin/node', '--test-isolation=process', '--stack-trace-limit=10', 'a.test.mjs']],
   ['vitest', ['node', '/tools/vitest/vitest.mjs', 'run']],
   ['a renamed vitest', ['node (vitest 1)']],

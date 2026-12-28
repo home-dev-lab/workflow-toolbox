@@ -10,6 +10,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   runner whose temporary folder was deleted, with no parent left and older than one hour. A test runner in a project
   folder is still shown as running. The row belongs to no project, so it shows under all projects only, unless the
   process works in a project folder. The option `testLeftoverLabel` changes the wording.
+- The changed-code quality check that `wt-lane integrate` runs keeps the new optional complexity scale off in a project
+  that has no `toolkit/package.json`, so a lane accepted before is still accepted.
 
 ### Fixed
 

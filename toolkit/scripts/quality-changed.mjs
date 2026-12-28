@@ -9,8 +9,13 @@ import { selectChangedScope } from './quality-changed-scope.mjs'
 import { scaleConfig } from './quality-code-scale-lint.mjs'
 import { judgeScale, scaleSection } from './quality-code-scale.mjs'
 
+// The scale is opt-in: a project with no toolkit/package.json has not switched it on.
+function readPackage() {
+  try { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) }
+  catch (error) { if (error.code === 'ENOENT') return {}; throw error }
+}
 function readScaleMode() {
-  const mode = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).qualityRatchets?.codeScale ?? 'off'
+  const mode = readPackage().qualityRatchets?.codeScale ?? 'off'
   if (!['off', 'warn', 'enforce'].includes(mode)) throw new Error('codeScale must be off, warn, or enforce')
   return mode
 }

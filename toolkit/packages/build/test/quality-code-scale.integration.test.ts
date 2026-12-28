@@ -17,7 +17,7 @@ function copyModule(from: string, to: string, seen = new Set<string>()) {
   }
 }
 function git(root: string, ...args: string[]) {
-  return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: { ...process.env,
+  return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: { ...process.env, HOME: root,
     GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_LAZY_FETCH: '1' } })
 }
 function setup(root: string) {
@@ -72,5 +72,18 @@ it.each(['warn', 'enforce'])('integration: %s excludes deleted non-code but keep
       expect(result.stdout).toContain('quality:changed 1 files checked; 0 regressions; 0 files skipped')
       expect(result.stdout).not.toContain('LICENSE')
     }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+it('integration: a project without toolkit/package.json is judged with the scale off', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'quality-scale-'))
+  try {
+    setup(root)
+    rmSync(join(root, 'toolkit/package.json'))
+    writeFileSync(join(root, 'plugin/example.mjs'), 'export const ready = true\n')
+    const result = await runQualityFixture(root, ['--base', 'HEAD'], process.env)
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('quality:changed 1 files checked; 0 regressions')
+    expect(result.stdout).not.toContain('code scale')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
