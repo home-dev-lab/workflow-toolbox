@@ -3,6 +3,7 @@
 // A command line is only searched for path-shaped elements; it is never returned or printed, and a
 // match counts only when it lands in a real profile's plugins/cache tree.
 import path from 'node:path'
+import { processStateEnded } from '../process-signals.mjs'
 import { UnjudgeableError, errorCode, parseStat, readLive, readOrGone } from './census.mjs'
 
 const SESSION_ID = /^\/.*\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/tasks$/
@@ -66,7 +67,7 @@ function matchElement(file, plugin, files) {
 function exitedOrEmpty(procfs, pid) {
   const text = readLive(procfs, pid, () => procfs.readProcessStat(pid, 'utf8'), `stat of pid ${pid} unreadable`)
   const state = text === null ? 'X' : parseStat(text)?.state
-  if (state === 'Z' || state === 'X') return null
+  if (processStateEnded(state)) return null
   throw new UnjudgeableError(`command line of pid ${pid} is empty`)
 }
 

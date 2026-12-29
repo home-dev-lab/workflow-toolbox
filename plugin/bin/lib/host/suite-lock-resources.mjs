@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { readFile, readdir } from 'node:fs/promises'
 import { constants } from 'node:os'
 import { createProcfs } from './procfs.mjs'
+import { processStateEnded } from './process-signals.mjs'
 import { unknownSuiteResources } from '../suite-lock-resources.mjs'
 
 // An asynchronous first census, then at most one per second; never awaited on release.
@@ -29,7 +30,7 @@ function linuxStat(pid, stat, ticks) {
   const [ppid, user, system, birth, childUser, childSystem] = [fields[1], fields[11], fields[12], fields[19], fields[13], fields[14]].map(Number)
   if (fields.length < 20 || ![ppid, user, system, birth, childUser, childSystem].every(nonnegative)) throw new Error('invalid stat')
   return { pid: Number(pid), ppid, identity: `${pid}:${birth}`, cpuMs: (user + system + childUser + childSystem) / ticks * 1000,
-    childCpuMs: (childUser + childSystem) / ticks * 1000, zombie: fields[0] === 'Z' }
+    childCpuMs: (childUser + childSystem) / ticks * 1000, zombie: processStateEnded(fields[0]) }
 }
 
 async function linuxRows(procfs, ticks, signal) {

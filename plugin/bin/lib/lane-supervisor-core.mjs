@@ -5,6 +5,7 @@ import { ensureLaneHostDir, laneHostDir, readWorktreeRegular } from './host/lane
 import { createProcfs, DEFAULT_PROC_ROOT, procfsProcessExists } from './host/procfs.mjs'
 import { quoteRemedyWord } from './remedy-quote.mjs'
 import { signalProcess } from './host/process-signal-boundary.mjs'
+import { processStateEnded } from './host/process-signals.mjs'
 import { scanWorktree } from './host/lane-worktree-scan.mjs'
 import { bestEffortLaneDiagnostic } from './host/lane-diagnostics.mjs'
 
@@ -182,7 +183,7 @@ function processState(pid, { platform = process.platform, procRoot = DEFAULT_PRO
 }
 
 function identityStatus(expected, { inspect, platform, procRoot, processExists: exists, processState: state }) {
-  if (!Number.isSafeInteger(expected?.pid) || expected.pid <= 1 || !Array.isArray(expected.argv) || !Number.isFinite(expected.startTime)) return 'unknown'
+  if (!validExpectedIdentity(expected)) return 'unknown'
   const actual = inspect(expected.pid, { platform, procRoot, captureCwd: false, recordedArgv: expected.argv })
   if (actual) {
     if (sameIdentity(expected, actual)) return 'running'
@@ -191,8 +192,16 @@ function identityStatus(expected, { inspect, platform, procRoot, processExists: 
   const existence = exists(expected.pid, { platform, procRoot })
   if (existence === false) return 'gone'
   if (existence === null) return 'unknown'
-  if (state(expected.pid, { platform, procRoot }) === 'Z') return 'gone'
+  if (identityStateEnded(state(expected.pid, { platform, procRoot }), platform)) return 'gone'
   return 'unknown'
+}
+
+function validExpectedIdentity(expected) {
+  return Number.isSafeInteger(expected?.pid) && expected.pid > 1 && Array.isArray(expected.argv) && Number.isFinite(expected.startTime)
+}
+
+function identityStateEnded(state, platform) {
+  return platform === 'linux' ? processStateEnded(state) : state === 'Z'
 }
 
 export function classifyLane(record, { inspect = inspectProcess, platform = process.platform, procRoot = DEFAULT_PROC_ROOT, processExists: exists = processExists, processState: state = processState } = {}) {
@@ -440,14 +449,14 @@ function inspectLinuxProcess(pid, procfs) {
     const cwd = procfs.readWorkingDirectory(pid)
     const stat = procfs.readProcessStat(pid, 'utf8')
     const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-    if (rest[0] === 'Z') return null
+    if (processStateEnded(rest[0])) return null
     return { pid: Number(pid), argv, cwd, groupId: Number(rest[2]), startTime: Number(rest[19]) }
   } catch {
     try {
       const argv = procfs.readCommandLine(pid).toString().split('\0').filter(Boolean)
       const stat = procfs.readProcessStat(pid, 'utf8')
       const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-      if (rest[0] === 'Z') return null
+      if (processStateEnded(rest[0])) return null
       return { pid: Number(pid), argv, cwd: null, groupId: Number(rest[2]), startTime: Number(rest[19]) }
     } catch { return null }
   }

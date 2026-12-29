@@ -1,4 +1,5 @@
 // Pure deadline and activity decisions; timestamps stay at full precision until rendered.
+import { processStateEnded } from './host/process-signals.mjs'
 export function unattendedMaxSeconds({ timeout, decisionGrace, maxExtensions }) {
   return (maxExtensions + 1) * (timeout + decisionGrace)
 }
@@ -62,7 +63,7 @@ function processActivity(snapshot, rootPid, requireCpu) {
 function familyActivity(snapshot, rows, rootPid, requireCpu) {
   const usable = rows.filter((row) => Number.isSafeInteger(row.pid) && Number.isSafeInteger(row.ppid ?? row.parentPid))
   if (!usable.some((row) => row.pid === rootPid)) return { status: 'unknown', reason: snapshot?.reason ?? 'process snapshot missing child' }
-  const descendants = liveDescendants(requireCpu ? usable.filter((row) => row.state !== 'Z' && row.state !== 'X') : usable, rootPid)
+  const descendants = liveDescendants(requireCpu ? usable.filter((row) => !processStateEnded(row.state)) : usable, rootPid)
   // Deadline defaults consume presence only; opt-in idle evidence also validates counters.
   if (!requireCpu) return { status: 'known', descendants }
   if (usable.length !== rows.length) return { status: 'unknown', reason: 'process snapshot contains unreadable ancestry' }

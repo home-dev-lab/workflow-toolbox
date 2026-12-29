@@ -15,6 +15,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- Linux process readers consistently recognize zombie and dead states (`Z`, `X`, `x`) as ended,
+  including lane supervision, helper watchdogs, process censuses and resource sampling.
 - The two end-of-turn hooks no longer walk every report and worktree at each turn. Each looks for under a second,
   keeps its place per folder for the whole project, and goes on from there at the next turn, whichever session ends
   it. On a project with thousands of folders the lesson hook was stopped at its time limit every turn and showed

@@ -1,5 +1,6 @@
 // The process census the loaded-version check runs on: Linux /proc only, living rows only.
 // A failure to read is never turned into an empty census: it raises a named reason instead.
+import { processStateEnded } from '../process-signals.mjs'
 
 const GONE_CODES = new Set(['ENOENT', 'ESRCH'])
 
@@ -52,7 +53,7 @@ function readRow(procfs, pid) {
   if (text === null) return null
   const stat = parseStat(text)
   if (stat === null) throw new UnjudgeableError(`stat of pid ${pid} unparseable`)
-  if (stat.state === 'Z' || stat.state === 'X') return null
+  if (processStateEnded(stat.state)) return null
   return { pid, comm: stat.comm, ppid: stat.ppid, uid: owner }
 }
 
