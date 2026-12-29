@@ -2,6 +2,7 @@ import { CHECKS } from './act-checks.js';
 import { DETECTORS } from './lsp-symbol.js';
 import { RULE_CAP, safeRegex } from './evidence.js';
 import { SERVED_STAMP_RE } from '../adopt-banner.js';
+import { servingFrontmatter } from './serving-mode.js';
 
 export function servedText(body) {
   // A synthetic terminal break lets a stamp-only body match without changing
@@ -121,14 +122,16 @@ function parseCompliance(lines, complianceAt, name) {
   throw new Error(`unknown compliance kind: ${data.kind ?? '(missing)'}`);
 }
 
-export function parseRuntimeRule(name, text, { rawTriggers = false } = {}) {
+function ruleFrontmatter(name, text) {
   if (new TextEncoder().encode(text).length > RULE_CAP) throw new Error(`${name}: rule exceeds ${RULE_CAP} bytes`);
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (!match) throw new Error('missing YAML frontmatter');
-  const lines = match[1].split(/\r?\n/);
-  if (lines[0] !== 'on-demand:' || lines[1] !== '  triggers:') throw new Error('expected on-demand.triggers list');
-  const complianceAt = lines.indexOf('  compliance:');
-  const triggerLines = complianceAt === -1 ? lines.slice(2) : lines.slice(2, complianceAt);
+  const read = servingFrontmatter(match[1].split(/\r?\n/), name);
+  if (read.lines[0] !== 'on-demand:' || read.lines[1] !== '  triggers:') throw new Error('expected on-demand.triggers list');
+  return { ...read, bodyAt: match[0].length };
+}
+
+function triggerRecords(triggerLines) {
   const records = [];
   let record;
   for (const line of triggerLines) {
@@ -144,6 +147,14 @@ export function parseRuntimeRule(name, text, { rawTriggers = false } = {}) {
       throw new Error(`unsupported frontmatter line: ${line.trim()}`);
     }
   }
+  return records;
+}
+
+export function parseRuntimeRule(name, text, { rawTriggers = false } = {}) {
+  const { bodyAt, lines, ...serving } = ruleFrontmatter(name, text);
+  const complianceAt = lines.indexOf('  compliance:');
+  const triggerLines = complianceAt === -1 ? lines.slice(2) : lines.slice(2, complianceAt);
+  const records = triggerRecords(triggerLines);
   if (!records.length) throw new Error('on-demand.triggers must not be empty');
   const triggers = records.map((entry) => {
     assertKnownKeys(Object.keys(entry), TRIGGER_KEYS, 'trigger');
@@ -177,6 +188,6 @@ export function parseRuntimeRule(name, text, { rawTriggers = false } = {}) {
        commandHead: entry['command-head'] === 'true',
     };
   });
-  return { name, ...ruleBody(text, match[0].length), triggers, compliance: parseCompliance(lines, complianceAt, name),
-    ...(rawTriggers ? { rawTriggers: records } : {}) };
+  return { name, ...ruleBody(text, bodyAt), triggers, compliance: parseCompliance(lines, complianceAt, name),
+    ...serving, ...(rawTriggers ? { rawTriggers: records } : {}) };
 }

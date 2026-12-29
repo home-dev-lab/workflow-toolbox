@@ -31,6 +31,9 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   explicitly prints the link anyway and accepts `--help`. Data scripts, comments, escaped text,
   script-like text inside `style`/`textarea`/`title`, and non-HTML targets do not trigger the script
   check. This remains a text scan, not a full HTML parser; serving policies and modes are unchanged.
+- `wt-rules-on-demand`: a rule with `serving: serve` in its frontmatter is given beside the tool's result instead of
+  refusing the call. An invalid value is ignored and named in a warning.
+- `wt-rules-on-demand`: rules on trial are no longer blocked when a disk is renumbered.
 
 - The unquoted-glob guard no longer refuses a command it can correct with certainty. `grep -rn foo src
   --include=*.mjs` now runs with `'--include=*.mjs'` in quotes, after the usual permission check, and the
