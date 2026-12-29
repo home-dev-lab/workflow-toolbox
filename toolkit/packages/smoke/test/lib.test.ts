@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   annotateAuth,
   checkSmokeResult,
@@ -323,17 +323,34 @@ describe('live-runner helpers', () => {
   })
 })
 
-describe('peelLaunch', () => {
-  // Build a user tool_result message the way readToolResult expects it.
-  const toolResultMsg = (text: string, isError = false): unknown => ({
-    type: 'user',
-    message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_peel', is_error: isError, content: text }] },
+describe('peelLaunch deadline', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it('rejects with LaunchTimeoutError when no tool_result arrives within the deadline', async () => {
+    vi.useFakeTimers()
+    const neverIter: AsyncIterator<unknown> = { next: () => new Promise<never>(() => {}) }
+    let err: unknown = 'still waiting'
+    void peelLaunch(neverIter, 30).catch((e: unknown) => { err = e })
+    await vi.advanceTimersByTimeAsync(29)
+    expect(err, 'the deadline has not passed yet').toBe('still waiting')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(err).toBeInstanceOf(LaunchTimeoutError)
+    expect((err as LaunchTimeoutError).timeoutMs).toBe(30)
   })
-  // A finite async iterator over a fixed list (mimics the SDK stream iterator).
-  const iterOf = (items: readonly unknown[]): AsyncIterator<unknown> => {
-    let i = 0
-    return { next: () => Promise.resolve(i < items.length ? { value: items[i++], done: false } : { value: undefined, done: true }) }
-  }
+})
+
+// Build a user tool_result message the way readToolResult expects it.
+const toolResultMsg = (text: string, isError = false): unknown => ({
+  type: 'user',
+  message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_peel', is_error: isError, content: text }] },
+})
+// A finite async iterator over a fixed list (mimics the SDK stream iterator).
+const iterOf = (items: readonly unknown[]): AsyncIterator<unknown> => {
+  let i = 0
+  return { next: () => Promise.resolve(i < items.length ? { value: items[i++], done: false } : { value: undefined, done: true }) }
+}
+
+describe('peelLaunch', () => {
   const LAUNCH_TEXT =
     'Workflow launched in background. Task ID: w1\n' +
     'Transcript dir: /tmp/subagents/workflows/wf_peel-1\nRun ID: wf_peel-1\n'
@@ -358,13 +375,6 @@ describe('peelLaunch', () => {
   it('yields sessionId null when no init precedes the launch tool_result', async () => {
     const it = iterOf([toolResultMsg(LAUNCH_TEXT)])
     await expect(peelLaunch(it, 1000)).resolves.toMatchObject({ runId: 'wf_peel-1', sessionId: null })
-  })
-
-  it('rejects with LaunchTimeoutError when no tool_result arrives within the deadline', async () => {
-    const neverIter: AsyncIterator<unknown> = { next: () => new Promise<never>(() => {}) }
-    const err = await peelLaunch(neverIter, 30).catch((e: unknown) => e)
-    expect(err).toBeInstanceOf(LaunchTimeoutError)
-    expect((err as LaunchTimeoutError).timeoutMs).toBe(30)
   })
 
   it('throws when the launch tool_result is an error (syntax rejection)', async () => {

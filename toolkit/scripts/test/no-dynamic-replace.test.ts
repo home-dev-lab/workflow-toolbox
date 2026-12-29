@@ -1,17 +1,26 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ESLint } from 'eslint'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { eslintGit } from '../../packages/build/test/helpers/eslint-git-double.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
+
+// The config asks git for the ignored files when it loads. It is imported here, through Vitest, because ESLint
+// would load a config FILE itself, outside the reach of this double.
+vi.mock('node:child_process', async () => (await import('../../packages/build/test/helpers/eslint-git-double.js')).eslintGit.childProcess)
 const CONFIG = join(REPO_ROOT, 'toolkit/eslint.config.mjs')
+const eslintConfig = (await import(pathToFileURL(CONFIG).href)).default as ESLint.Options['overrideConfig']
 const RULE = 'workflow-toolbox/no-dynamic-replace'
 
 function checker() {
-  return new ESLint({ cwd: REPO_ROOT, overrideConfigFile: CONFIG })
+  return new ESLint({ cwd: REPO_ROOT, overrideConfigFile: true, overrideConfig: eslintConfig })
 }
+
+afterEach(() => { expect(eslintGit.refused.splice(0), 'no other program is started').toEqual([]) })
 
 describe('no dynamic String.replace replacements', () => {
   it('reports the verbatim old bench expression', async () => {

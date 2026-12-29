@@ -1,18 +1,24 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ESLint } from 'eslint'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // @ts-expect-error -- plain .mjs script without type declarations
 import { lintPasses, PLUGIN_LINT_TARGETS } from '../../../scripts/lint-gate.mjs'
 // @ts-expect-error -- plain .js plugin module without type declarations
 import { SNAPSHOT_PROGRAM } from '../../../../plugin/hooks/snapshot-program.js'
+import { eslintGit } from './helpers/eslint-git-double.js'
 
 const REPO_ROOT = dirname(fileURLToPath(new URL('../../../../package.json', import.meta.url)))
 const TOOLKIT_ROOT = join(REPO_ROOT, 'toolkit')
+
+// The config and the gate list git's files when they load. The config is imported here, through Vitest, because ESLint
+// would load a config FILE itself, outside the reach of this double.
+vi.mock('node:child_process', async () => (await import('./helpers/eslint-git-double.js')).eslintGit.childProcess)
 const CONFIG_FILE = join(TOOLKIT_ROOT, 'eslint.config.mjs')
+const eslintConfig = (await import(pathToFileURL(CONFIG_FILE).href)).default as ESLint.Options['overrideConfig']
 
 // The plugin scripts are `.mjs`/`.js` files that live OUTSIDE the toolkit, and adopters run
 // them as they are: no type checker reads them, and `node --check` sees syntax only, so an
@@ -57,13 +63,15 @@ function pluginScriptsOnDisk(): string[] {
 }
 
 function rootLinter() {
-  return new ESLint({ cwd: REPO_ROOT, overrideConfigFile: CONFIG_FILE })
+  return new ESLint({ cwd: REPO_ROOT, overrideConfigFile: true, overrideConfig: eslintConfig })
 }
 
 function severity(setting: unknown): number {
   const level = Array.isArray(setting) ? setting[0] : setting
   return level === 'error' || level === 2 ? 2 : level === 'warn' || level === 1 ? 1 : 0
 }
+
+afterEach(() => { expect(eslintGit.refused.splice(0), 'no other program is started').toEqual([]) })
 
 describe('the lint gate covers every shipped plugin script', () => {
   it('runs a second pass from the repository root with the toolkit config', () => {

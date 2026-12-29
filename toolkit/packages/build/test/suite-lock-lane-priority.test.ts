@@ -8,11 +8,13 @@ import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { withoutRealDeps } from './helpers/no-real-deps.js'
+import { refusedPrograms } from './helpers/refused-programs.js'
 // Long-running test: the root performance fix is tracked separately.
 const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const RESOLVER = join(ROOT, 'plugin/bin/lib/suite-lock-priority.mjs')
+const programs = refusedPrograms()
 let load = (file: string) => import(file)
 let warning: ReturnType<typeof vi.fn>
 let transport: ReturnType<typeof privateTransport>
@@ -30,6 +32,8 @@ beforeEach(() => {
     './pid-namespace.mjs': identity, './host/pid-namespace.mjs': identity,
     './platform.mjs': platform, './host/platform.mjs': platform,
     './host/suite-lock-resources.mjs': { startSuiteResourceSampler: () => undefined },
+    './host/suite-lock-project.mjs': { defaultSuiteLockProject: () => 'fixture' },
+    'node:child_process': programs.childProcess,
   }, { process: { env: {}, pid: 4242, platform: 'linux', argv: ['node', 'fixture'], cwd: () => root,
     stderr: Object.assign(new EventEmitter(), { write: warning }) }, Date, performance,
     setTimeout, clearTimeout, AbortController, queueMicrotask })
@@ -41,6 +45,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  expect(programs.refused.splice(0), 'no case starts a program').toEqual([])
 })
 
 describe('one lane priority policy', () => {

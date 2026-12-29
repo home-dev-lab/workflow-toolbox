@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { refusedPrograms } from './helpers/refused-programs.js'
 
 const roots: string[] = []
+const programs = refusedPrograms()
 // Captured once from a static acquisition: the static family's holder lives under its own lane directory.
 const STATIC_LOCK_DIR = ['static-lane', 'lock.d']
 const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'wt-journal-')); roots.push(root); return root }
@@ -53,6 +55,8 @@ function runtime(root: string, { paths, files }: { paths: typeof nativePath; fil
     './platform.mjs': platform, './host/platform.mjs': platform,
     './lane-sandbox.mjs': { insideChildUserNamespace: () => false },
     './host/suite-lock-resources.mjs': { startSuiteResourceSampler: () => undefined },
+    './host/suite-lock-project.mjs': { defaultSuiteLockProject: () => 'fixture' },
+    'node:child_process': programs.childProcess,
   }, { process, AbortController, performance: { now: () => 1000 },
     setTimeout: () => ({ unref() {} }), clearTimeout: () => {}, Date: class extends Date {
     constructor(value: string | number = 1_800_000_000_000) { super(value) }
@@ -71,7 +75,10 @@ it('keeps precedence changes as replay events without counting them as leases', 
   expect(result.invalidLines).toBe(0)
   expect(result.tickets).toHaveLength(0)
 })
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  expect(programs.refused.splice(0), 'no case starts a program').toEqual([])
+})
 
 it('journals request grant release with one leaseId and the command exit', async () => {
   const root = scratch()
