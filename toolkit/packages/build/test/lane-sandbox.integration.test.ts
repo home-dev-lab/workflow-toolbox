@@ -578,7 +578,8 @@ describe.skipIf(!BWRAP_WORKS)('real bubblewrap children (skips on a host without
     const result = skillFence.verifyOpencodeSkillFence('opencode', { stateDir, platform: 'linux', env: { ...process.env, PATH: hermeticPath([dirname(OPENCODE)]) } })
     expect(result.cached).toBe(false)
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, allowOk: true })
-  })
+    // The fence bounds each of its two opencode calls at 30 s: this only guards against a hang.
+  }, 75_000)
 })
 
 // Card 1872293505129252765 (L2b): a host socat relay ran `UNIX-LISTEN:...,fork`, and its forked
