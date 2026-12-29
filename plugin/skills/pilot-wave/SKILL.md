@@ -136,7 +136,11 @@ The spawn prompt must carry:
    its basename does NOT start with `report`/`summary`/`findings`/`analysis` (e.g.
    `<cardId>-report.md`, then `<cardId>-r2-report.md` for the next round); your final message is ONE line: REPORT WRITTEN: <verdict>".
 6. "Address escalations to <the spawning agent> via SendMessage."
-7. `LIVENESS_AGENT_ID` is deliberately NOT in this list's prompt text — the raw agent id does
+7. Every user-level rule that must bind the wave, quoted: the agents start without
+   `~/.claude/CLAUDE.md` and `~/.claude/rules/`, and nothing warns you when one is missing. If you
+   open a push of a work branch or a merge into an integration branch, name that branch; a brief
+   opens no other act of the main session, never a publish or a merge into the main branch.
+8. `LIVENESS_AGENT_ID` is deliberately NOT in this list's prompt text — the raw agent id does
    not exist until the spawn call returns, one step after the prompt is composed. See the
    subsection right below for how it actually reaches the delegate.
 

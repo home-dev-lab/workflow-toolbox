@@ -12,6 +12,15 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   process works in a project folder. The option `testLeftoverLabel` changes the wording.
 - The changed-code quality check that `wt-lane integrate` runs keeps the new optional complexity scale off in a project
   that has no `toolkit/package.json`, so a lane accepted before is still accepted.
+- The adopted `pilot-orchestrator` now runs without the CLAUDE.md and rules prefix (`omitClaudeMd: true`), as the
+  `pilot` already does, which keeps each of its calls smaller. Its definition carries what it no longer inherits: it
+  reads the project's instruction files and the rules that apply to the wave at intake (in its start directory, each
+  parent, and the main checkout of each work repo), leaves merging, pushing and publishing to the main session (its
+  spawn brief can open the push of a named work branch, or the merge into a named integration branch), never starts a
+  conversation with the user but answers one who writes to it, and acts only on a permission the user gave the main
+  session. If you relied on a user-level rule to steer a wave, put it in the spawn brief or in
+  `.claude/pilot-project.md`; the `pilot-wave` skill now reminds you to. Repeated passages were condensed. Re-adopt the
+  agents to get it.
 
 ### Fixed
 
