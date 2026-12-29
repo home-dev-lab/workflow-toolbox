@@ -9,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
+import { processStateEnded } from '../../../../plugin/bin/lib/host/process-signals.mjs'
+// @ts-expect-error plugin runtime modules are untyped JavaScript.
 import { assignArtifactMounts, chooseRemoteUrl, deriveArtifactPort, detectTailscale, parseTailscaleServeUrl, parseWindowsCheck, windowsCheckScript } from '../../../../plugin/bin/lib/artifact-server.mjs'
 import { artifactPageRequest, registerArtifactPage, resetArtifactPages } from './helpers/artifact-page.js'
 import { isolatedModule } from './helpers/isolated-module.js'
@@ -411,6 +413,7 @@ async function supervisorFixture() {
     'node:child_process': {}, 'node:path': privatePath, './host/lane-host-dir.mjs': {},
     './host/procfs.mjs': {}, './remedy-quote.mjs': {}, './host/process-signal-boundary.mjs': {},
     './host/lane-worktree-scan.mjs': {}, './host/lane-diagnostics.mjs': {},
+    './host/process-signals.mjs': { processStateEnded },
   }, { process: { platform: 'linux', env: {} }, Date: UTCDate }) as Supervisor
 }
 
