@@ -4,6 +4,17 @@ import { dirname } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 
+// Cache text only: every invocation still reads its source and creates a private VM.
+const compiled = new Map()
+
+function compile(filename, input) {
+  const cached = compiled.get(filename)
+  if (cached?.input === input) return cached.code
+  const code = ts.transpileModule(input, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, transformers: { before: [renameRequire] } }).outputText
+  compiled.set(filename, { input, code })
+  return code
+}
+
 function renameRequire(context) {
   const visit = node => {
     if (ts.isIdentifier(node) && node.text === 'require') return context.factory.createIdentifier('moduleRequire')
@@ -26,7 +37,7 @@ export function inProcessCli(url, { args = [], modules, globals = {}, env = {}, 
   const input = (source ?? readFileSync(url, 'utf8'))
     .replaceAll('import.meta.url', JSON.stringify(String(url)))
     .replaceAll('import.meta.dirname', JSON.stringify(dirname(filename)))
-  const code = ts.transpileModule(input, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, transformers: { before: [renameRequire] } }).outputText
+  const code = compile(filename, input)
   const result = { status: 0, stdout: '', stderr: '', exports: {} }
   const stopped = Object.assign(new Error('fixture process exited'), { fixtureExit: true })
   const process = {
