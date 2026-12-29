@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 // @ts-expect-error plugin runtime module
 import { runSuiteLockCli } from '../../../../plugin/bin/wt-suite-lock.mjs'
 
@@ -10,12 +10,17 @@ vi.mock('../../../../plugin/bin/lib/host/suite-lock-host.mjs', async (original) 
 
 class Socket extends EventEmitter {
   destroyed = false
-  write = vi.fn()
+  private reportWritten!: () => void
+  // Settles when the client sends its request, the moment both cases wait for.
+  written = new Promise<void>((resolve) => { this.reportWritten = resolve })
+  write = vi.fn(() => { this.reportWritten() })
   end = vi.fn<(line?: string) => void>(() => { this.destroy() })
   destroy() { this.destroyed = true; this.emit('close') }
 }
 
-afterEach(() => { vi.unstubAllEnvs(); connect.mockReset() })
+// The resource sampler takes its first sample on a zero-delay timer; on a clock nobody advances it never starts.
+beforeEach(() => { vi.useFakeTimers() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); connect.mockReset() })
 
 function brokerRun() {
   vi.stubEnv('WT_SUITE_LOCK', '1')
@@ -31,7 +36,7 @@ function brokerRun() {
 it('closes a waiting broker connection and returns the signal exit', async () => {
   const before = process.listenerCount('SIGTERM')
   const { socket, result } = brokerRun()
-  await vi.waitFor(() => expect(socket.write).toHaveBeenCalled())
+  await socket.written
   try {
     expect(process.listenerCount('SIGTERM')).toBeGreaterThan(before)
     process.emit('SIGTERM')
@@ -44,7 +49,7 @@ it('closes a waiting broker connection and returns the signal exit', async () =>
 it('closes a granted broker connection without spawning after a signal', async () => {
   const before = process.listenerCount('SIGHUP')
   const { socket, result } = brokerRun()
-  await vi.waitFor(() => expect(socket.write).toHaveBeenCalled())
+  await socket.written
   try {
     expect(process.listenerCount('SIGHUP')).toBeGreaterThan(before)
     socket.emit('data', 'granted broker-lease\n')
