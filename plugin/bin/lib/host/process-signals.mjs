@@ -9,6 +9,11 @@ function signalFailure(error) {
 
 function validPid(pid) { return Number.isSafeInteger(pid) && pid > 0 }
 
+// Linux execution has ended in zombie or dead states; unreadable evidence is not ended.
+export function processStateEnded(state) {
+  return state === 'Z' || state === 'X' || state === 'x'
+}
+
 export function sendProcessSignal(invoke, pid, signal) {
   if (!validPid(pid)) return { status: 'unknown', reason: 'EINVAL' }
   return invokeSignal(invoke, pid, signal)
@@ -43,7 +48,7 @@ function linuxExecutionState(invoke, pid) {
     if (stat.status !== 'read') return { status: 'unknown', reason: `PROCESS_STATE_UNAVAILABLE: ${stat.reason}` }
     const state = stat.value.slice(stat.value.lastIndexOf(')') + 1).match(/^ ([RSDZTtXxKWPI]) /)?.[1]
     if (!stat.value.startsWith(`${pid} (`) || !state) return { status: 'unknown', reason: 'PROCESS_STATE_INVALID' }
-    if (state === 'Z' || state === 'X' || state === 'x') return { status: 'gone' }
+    if (processStateEnded(state)) return { status: 'gone' }
     return { status: 'alive' }
   } catch (error) {
     return { status: 'unknown', reason: `PROCESS_STATE_UNAVAILABLE: ${signalFailure(error).reason}` }

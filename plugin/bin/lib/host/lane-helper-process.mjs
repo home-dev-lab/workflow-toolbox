@@ -1,4 +1,5 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { processStateEnded } from './process-signals.mjs'
 
 // A host-side helper of a sandboxed lane (the egress proxy, the suite-lock broker) serves ONE unix
 // socket for the lane and must not outlive the process that started it: every helper shares the
@@ -22,10 +23,10 @@ function processState(pid, readFile = (file) => readFileSync(file, 'utf8')) {
 }
 
 // A SIGKILLed parent its own parent has not reaped yet is a zombie: kill(pid, 0) still succeeds on
-// it, so state `Z` counts as dead. An unreadable state falls back to the pid and start-time checks.
+// it, so ended states count as dead. An unreadable state falls back to pid and start-time checks.
 export function parentAlive(pid, startTicks, { kill = process.kill, readStart = processStartTicks, readState = processState } = {}) {
   try { kill(pid, 0) } catch { return false }
-  if (readState(pid) === 'Z') return false
+  if (processStateEnded(readState(pid))) return false
   return startTicks === null || readStart(pid) === startTicks
 }
 

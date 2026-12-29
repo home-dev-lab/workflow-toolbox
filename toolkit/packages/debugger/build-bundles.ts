@@ -1,5 +1,5 @@
 // Pure, side-effect-free bundling of the debugger's shipped node CLIs. The ship-time writer
-// (build.ts) and the freshness gate (test/build-freshness.test.ts) BOTH call this, so the
+// (build.ts) and the freshness gate (test/build-freshness.integration.test.ts) BOTH call this, so the
 // esbuild config lives in ONE place — a committed bin/*.mjs can't silently drift from source.
 //
 // absWorkingDir is pinned to toolkitRoot on purpose: esbuild writes module-path comments
@@ -18,7 +18,7 @@ const toolkitRoot = join(here, '..', '..') // toolkit
 
 // The single source of truth for what CLIs ship: each src entry → its emitted artifact name.
 // `as const` freezes it (mirrors SANDBOX_GLOBAL_NAMES in build/src/bundle.ts) so no consumer can
-// mutate the shared reference. BOTH test gates derive from it — build-freshness.test.ts (source
+// mutate the shared reference. BOTH test gates derive from it — build-freshness.integration.test.ts (source
 // drift) and integrity.test.ts (toolkit/bin ↔ plugin/bin twin) — so "single source of truth" is
 // enforced, not just asserted: adding a CLI here wires up every gate with no parallel list to sync.
 export const DEBUGGER_ENTRIES = [
