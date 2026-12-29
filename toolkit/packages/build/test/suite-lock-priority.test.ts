@@ -14,6 +14,13 @@ import { currentPidNamespace } from '../../../../plugin/bin/lib/host/pid-namespa
 // @ts-expect-error runtime JavaScript under toolkit/test-support/
 import { suiteLeaseArgvForProject, suiteLeaseClassFor, suiteLeaseClassForProject } from '../../../test-support/suite-lease.global-setup.mjs'
 
+// The lock samples its own process tree (`getconf`, on a zero-delay timer) and names the project with git. No case here
+// is about either, so both answer from memory; suite-lock-resources and suite-lock-rank tests cover their behaviour.
+vi.mock('../../../../plugin/bin/lib/host/suite-lock-resources.mjs', async (original) => ({
+  ...await original<object>(), startSuiteResourceSampler: () => undefined,
+}))
+vi.mock('../../../../plugin/bin/lib/host/suite-lock-project.mjs', () => ({ defaultSuiteLockProject: () => 'fixture' }))
+
 // The in-process cases of suite-lock priority: light, release and older-client ordering, counters, reclaim and the
 // package-script classification, each against a private temporary root. Every case runs on a fake clock (Date and
 // timers), and every wait advances it; no case starts a process or opens a socket. The cases that run the lock CLI,
@@ -455,10 +462,10 @@ describe('direct release-holder watchdog renewal', () => {
       onHandover: (id: string) => handovers.push(id),
     }).then((lease: { holder: unknown }) => { releaseSuiteLock(lease); return { acquired: true } }, (error: { code?: string }) => ({ error }))
     try {
-      await vi.waitFor(() => expect(progress.some((place) => place.aheadExcludingRelease === 1)).toBe(true), { interval: 10 })
+      await waitFor(() => progress.some((place) => place.aheadExcludingRelease === 1))
       await vi.advanceTimersByTimeAsync(beforeMs)
       const release = await acquireSuiteLock({ root, env: isolatedEnv(root), priority: 'release', pollMs: 10 })
-      await vi.waitFor(() => expect(handovers).toContain(release.holder.leaseId), { interval: 10 })
+      await waitFor(() => handovers.includes(release.holder.leaseId))
       await vi.advanceTimersByTimeAsync(holdMs)
       releaseSuiteLock(release); removeTicket(join(root, 'queue.d'), ticket)
       await vi.advanceTimersByTimeAsync(20)

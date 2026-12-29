@@ -5,16 +5,22 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { refusedPrograms } from './helpers/refused-programs.js'
 import { installSuiteCommandDouble, suiteLockPrivateHost } from './helpers/suite-lock-private-host.js'
 // @ts-expect-error plugin runtime module
 import type * as Lock from '../../../../plugin/bin/lib/suite-lock.mjs'
 
 const roots: string[] = []
+const programs = refusedPrograms()
 const { files: fs, tmpdir } = memoryHost(1_700_000_000_000)
 const { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } = fs
 const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'wt-static-')); roots.push(root); return root }
 const envFor = (root: string) => ({ WT_SUITE_LEASE: '', WT_SUITE_LOCK: '1', WT_SUITE_LOCK_DIR: root, WT_SUITE_LOCK_BROKER: '', WT_SUITE_LOCK_PRIORITY: 'P1', WT_SUITE_LOCK_STATIC_LANE: '1', HOME: root })
-afterEach(() => { vi.useRealTimers(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
+afterEach(() => {
+  vi.useRealTimers()
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  expect(programs.refused.splice(0), 'no case starts a program').toEqual([])
+})
 
 let host: ReturnType<typeof suiteLockPrivateHost>
 beforeEach(() => {
@@ -165,6 +171,8 @@ function brokerFixture(root: string, maxHoldS = 2700) {
   const sandbox = moduleSandbox({
     'node:net': { createServer: (callback: typeof accept) => { accept = callback; return server } },
     'node:fs': host.files,
+    'node:child_process': programs.childProcess,
+    './host/suite-lock-project.mjs': { defaultSuiteLockProject: () => 'fixture' },
     '../artifact-server.mjs': { pidAlive: (pid: number) => host.starts.has(pid) },
     './pid-namespace.mjs': host.identity,
     './adapter.mjs': { hostAdapter: host.adapter },

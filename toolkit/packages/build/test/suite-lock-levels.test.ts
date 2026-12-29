@@ -22,6 +22,13 @@ import * as priorityApi from '../../../../plugin/bin/lib/suite-lock-priority.mjs
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { renewBrokerFixture, suiteBrokerAddress } from './helpers/suite-broker-fixture.js'
 
+// The lock samples its own process tree (`getconf`, on a zero-delay timer) and names the project with git. No case here
+// is about either, so both answer from memory; suite-lock-resources and suite-lock-rank tests cover their behaviour.
+vi.mock('../../../../plugin/bin/lib/host/suite-lock-resources.mjs', async (original) => ({
+  ...await original<object>(), startSuiteResourceSampler: () => undefined,
+}))
+vi.mock('../../../../plugin/bin/lib/host/suite-lock-project.mjs', () => ({ defaultSuiteLockProject: () => 'fixture' }))
+
 // The in-process cases of the suite-lock levels: ordering, aging, counters, renewal and status snapshots, each against a
 // private temporary root. Every clock is injected or faked from FIXED_NOW, and every wait advances the fake clock; no
 // case starts a process or opens a socket. The cases that run the lock CLI, a real broker, a socket peer or a
@@ -376,7 +383,7 @@ function registerLightCounterRenewalTest() {
       signal: controller.signal, onRenew: renew, onProgress: progress, onHandover: handover,
       onWait: (line: string) => notices.push(line) }).then((lease: unknown) => { lock.releaseSuiteLock(lease); result = 'acquired' }, (error: { code: string }) => { result = error.code })
     try {
-      await vi.waitFor(() => expect(notices.length).toBeGreaterThan(0))
+      await waitFor(() => notices.length > 0)
       expect(progress).toHaveBeenCalledWith({ ahead: 1, aheadExcludingRelease: 1, total: 2 })
       const laterP0 = seed(root, { level: 0 }) // Worsen the waiter's place without improving its historical best.
       for (; grants < 6; grants += 1) {
@@ -385,13 +392,14 @@ function registerLightCounterRenewalTest() {
         await withAdvancingTimers(lock.acquireSuiteLock({ root, env: envFor(root), priority: 'P0', light: true, waitS: 0, pollMs: 1,
           beforeAcquire: during === 'hidden light admission' ? retry : undefined })
           .then((hidden: unknown) => lock.releaseSuiteLock(hidden)))
-        await vi.waitFor(() => expect(renew).toHaveBeenCalledTimes(grants + 1))
+        await waitFor(() => renew.mock.calls.length > grants)
+        expect(renew).toHaveBeenCalledTimes(grants + 1)
         expect(renew).toHaveBeenLastCalledWith({ ahead: 2, aheadExcludingRelease: 2, total: 3 })
       }
       expect(result).toBe('waiting'); expect(grants).toBeGreaterThan(4)
       expect(progress).toHaveBeenCalledTimes(1); expect(handover).not.toHaveBeenCalled()
       removeTicket(join(root, 'queue.d'), ahead); removeTicket(join(root, 'queue.d'), laterP0)
-      await vi.waitFor(() => expect(result).toBe('acquired')); await pending
+      await waitFor(() => result === 'acquired'); await pending
       const holder = await withAdvancingTimers(lock.acquireSuiteLock({ root, env: envFor(root), beforeAcquire: during === 'hung-queue holder' ? retry : undefined })); seed(root)
       try {
         const hung = expect(lock.acquireSuiteLock({ root, env: envFor(root), waitS: 0.15, staleS: 0.15, pollMs: 10 }))
