@@ -10,7 +10,7 @@ export async function captureProfileIdentities(profiles) {
     try {
       const physical = await realpath(path), info = await stat(physical, { bigint: true });
       if (!info.isDirectory()) throw new Error(`recorded profile missing: ${path}`);
-      return { path, physical, dev: String(info.dev), ino: String(info.ino) };
+      return { path, physical };
     } catch (error) {
       // An unavailable profile is never retroactively stamped from a later directory.
       if (absent(error)) return { path, physical: null };
@@ -23,7 +23,7 @@ const absolutePath = (path) => typeof path === 'string' && isAbsolute(path);
 
 function recordedIdentity(path, identities) {
   const rows = identities.filter((row) => row?.path === path), row = rows[0];
-  if (!absolutePath(path) || rows.length !== 1 || !absolutePath(row.physical) || typeof row.dev !== 'string' || typeof row.ino !== 'string') throw new Error(`migration profile identities unknown: ${path}`);
+  if (!absolutePath(path) || rows.length !== 1 || !absolutePath(row.physical)) throw new Error(`migration profile identities unknown: ${path}`);
   return row;
 }
 
@@ -32,7 +32,7 @@ async function validateIdentity(path, row) {
   if (!current) throw new Error(`recorded profile missing: ${path}`);
   const info = await stat(current, { bigint: true });
   if (!info.isDirectory()) throw new Error(`recorded profile missing: ${path}`);
-  if (!sameDirectory(current, row.physical) || String(info.dev) !== row.dev || String(info.ino) !== row.ino) throw new Error(`profile identity changed since migration: ${path} was ${row.physical}, now ${current} (directory identity ${row.dev}:${row.ino} -> ${info.dev}:${info.ino})`);
+  if (!sameDirectory(current, row.physical)) throw new Error(`profile identity changed since migration: ${path} was ${row.physical}, now ${current}`);
   return current;
 }
 

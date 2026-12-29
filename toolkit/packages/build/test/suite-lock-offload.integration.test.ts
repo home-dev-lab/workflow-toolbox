@@ -459,7 +459,8 @@ function registerFallbacks() {
 
 function gone(pid: number) {
   try { process.kill(pid, 0) } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; throw error }
-  try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.startsWith('Z') === true }
+  // The kernel shows a killed process as Z, then briefly as X, before its entry disappears: both mean it has ended.
+  try { return /^[ZX]/.test(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1] ?? '') }
   catch (error) { if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return true; throw error }
 }
 

@@ -14,6 +14,7 @@ import { extractSymbol, detectorEnvironment, servedExtensions, classifyGrep } fr
 import { joinIdentityActivity, migrationGeneration, noteActivity, stampActivity, healthActivity } from './identity-activity.js';
 import { ownerNumber } from './owner-number.js';
 import { servedBlock as block } from './served-block.js';
+import { ridesAlong, refusesServing, servingWarnings } from './serving-mode.js';
 import { configureAgentTypes, resetAgentTypes, agentTypeOptOutConfigured, neverRefuseType, knownAgentType,
   pendingAgentType, beginAgentLookup, settleAgentLookup, finishAgentLookup, recordAgentType,
   agentSpawning, beginAgentSpawn, finishAgentSpawn } from './agent-types.js';
@@ -777,11 +778,15 @@ function* loadWinner($, { name, found, twins, physicalDir }, reading) {
       if (equal) suppressed = true;
       yield notice($, equal ? `loaded twice: ${item.path} and ${winner.file}; the on-demand copy is not served` : `same name, different rule: ${item.path} and ${winner.file}`);
     }
-    if (!suppressed) reading.rules.push({ ...parsedRule(name, text), identity: `${winner.scope}:${physicalDir}:${name}` });
+    if (!suppressed) yield* keepRule($, { ...parsedRule(name, text), identity: `${winner.scope}:${physicalDir}:${name}` }, reading);
   } catch (error) {
     if (!(error instanceof RuleContentError)) reading.complete = false;
     yield notice($, `skipped ${winner.file}: ${error.message}`).catch(() => {});
   }
+}
+function* keepRule($, rule, reading) {
+  for (const warning of servingWarnings([rule])) yield progress($, warning);
+  reading.rules.push(rule);
 }
 function parsedRule(name, text) {
   try { return { ...parseRuntimeRule(name, text), generation: migrationGeneration(text) }; }
@@ -1422,7 +1427,11 @@ function waiverPlan(agentId, candidates) {
 async function settleHook(signal, body, wait) {
   let abandon;
   const settled = new Promise((resolve, reject) => {
-    abandon = () => { dropCall(wait); resolve(); };
+    abandon = () => {
+      dropCall(wait);
+      if (wait.riding) dropWindows(wait.riding.ctx, wait.riding.injected);
+      resolve();
+    };
     // Keep observing rejection even after abandonment.
     body.then(resolve, reject);
     signal.addEventListener('abort', abandon, { once: true });
@@ -1474,6 +1483,7 @@ async function trackedEvent($, e, next, work, wait) {
       book(wait, recordHealth($, Math.max(0, Date.now() - start - downstreamMs), null, work));
       await booksKept($, wait);
     } finally { queueFlightPhase($, flight, completeFlight(flight)); }
+    recordRiding($, wait);
   }
 }
 async function promptContextEvent($, e, next) { return abortableEvent($, e, next, 'prompt.context'); }
@@ -1901,7 +1911,7 @@ function* inputlessSteps($, e, rules, budget, slice, triggerErrors) {
   }
 }
 
-const beforeRules = (chosen, ctx, beforeMatched) => chosen.filter((rule) => beforeMatched.has(rule.name) && ((ctx.refusing.get(rule.name) ?? 0) > 0 || !servedAs(ctx, rule)));
+const beforeRules = (chosen, ctx, beforeMatched) => chosen.filter((rule) => refusesServing(rule) && beforeMatched.has(rule.name) && ((ctx.refusing.get(rule.name) ?? 0) > 0 || !servedAs(ctx, rule)));
 const uniqueTriggerErrors = (errors) => [...new Map(errors.map((error) => [JSON.stringify(error), error])).values()];
 
 function bookUnregistered($, rules, { e, loop, admission, wait }) {
@@ -1934,7 +1944,7 @@ function* refusalSteps($, ctx, before, { e, loop, admission, wait }) {
     bookUnregistered($, before, { e, loop, admission, wait });
     yield booksKept($, wait);
     if (wait.dropped) { dropWindows(ctx, injected); return undefined; }
-    const result = { deny: ['wt-rules-on-demand: read the rule below before this action, then retry the same call unchanged or corrected by the rule; this refusal happens once per rule per context.' + ` Only this call was refused: ${refusalCallLabel(e)}. The other calls sent in the same message were not refused by this and ran normally unless their own result is also a refusal; re-send this call and every call whose own result is a refusal, nothing else.`, ...before.map(block)].join('\n\n') };
+    const result = { deny: ['wt-rules-on-demand: read the rule below before this action, then retry the same call unchanged or corrected by the rule; this refusal happens once per rule per context.' + ` Only this call was refused: ${refusalCallLabel(e)}. The other calls sent in the same message were not refused by this and ran normally unless their own result is also a refusal; re-send this call and every call whose own result is a refusal, nothing else.`, ...servingWarnings(before), ...before.map(block)].join('\n\n') };
     claim(ctx, before, wait);
     for (const pending of injected) rememberDelivery(ctx, pending.rule, pending);
     return result;
@@ -2001,24 +2011,45 @@ function* toolResultSteps($, call, next, rules, chosen, measured) {
   if (skipToolResult(result, refused)) return result;
   recordCorrelation(ctx, rules, e, result, refused);
   const acts = toolActs(rules, e, chosen);
-  const ride = wait.dropped ? [] : ridingRules(chosen, ctx);
+  const { ride, unreceived } = receivedRules(call, chosen, result);
   if (ride.length) claim(ctx, ride, wait);
   markServing(ctx, ride, admission);
   const injected = inject(ctx, ride, `tool.call:${e.tool}`, admission, e);
   openLaterModels(ctx, chosen, ride, e, measured);
-  book(wait, journal($, ride, loop, chosen.filter((rule) => !ride.includes(rule)), acts, injected));
+  const refusing = (entry) => refusesServing(entry.rule ?? entry);
+  book(wait, journal($, ride.filter(refusing), loop, chosen.filter((rule) => !ride.includes(rule) && !unreceived.includes(rule)), acts, injected.filter(refusing)));
+  holdRiding(call, ride, injected);
   const classified = classify(e.tool, e.input ?? e);
   yield* checkSteps($, call, rules, classified);
   for (const rule of ride) yield progress($, `wt-rules-on-demand: serving ${rule.name}`);
   yield* servedSteps($, call, rules, measured);
-  bookUnregistered($, ride, { e, loop, admission, wait });
+  bookUnregistered($, ride.filter(refusing), { e, loop, admission, wait });
   return ride.length ? resultWithRules(result, refused, ride) : result;
+}
+
+// An interrupted call or an empty result carries no `serving: serve` rule: `unreceived` ones count as nothing.
+function receivedRules({ ctx, wait }, chosen, result) {
+  const candidates = ridingRules(chosen, ctx);
+  const ride = wait.dropped ? [] : candidates.filter((rule) => result || !ridesAlong(rule));
+  return { ride, unreceived: candidates.filter((rule) => ridesAlong(rule) && !ride.includes(rule)) };
+}
+// A `serving: serve` rule is recorded when the answer that carries it leaves (recordRiding), never before: until then
+// the host can still drop the call, and settleHook then closes the windows held here.
+function holdRiding(call, ride, injected) {
+  const rules = ride.filter(ridesAlong);
+  if (rules.length) call.wait.riding = { ...call, rules, injected: injected.filter((pending) => ridesAlong(pending.rule)) };
+}
+function recordRiding($, wait) {
+  if (!wait.riding || wait.dropped) return;
+  const { rules, loop, injected } = wait.riding;
+  book(wait, journal($, rules, loop, [], [], injected));
+  bookUnregistered($, rules, wait.riding);
 }
 
 function resultWithRules(result, refused, ride) {
   // A refusal carries only its text: what rides on it goes inside, after the guard's own words.
-  if (refused) return { deny: [result.deny, ...ride.map(block)].join('\n\n') };
-  return { ...result, context: [...(result.context ?? []), ...ride.map(block)] };
+  if (refused) return { deny: [result.deny, ...servingWarnings(ride), ...ride.map(block)].join('\n\n') };
+  return { ...result, context: [...(result.context ?? []), ...servingWarnings(ride), ...ride.map(block)] };
 }
 
 // A rule set that cannot be read whole refuses the call (fail closed). Any other load failure keeps its existing path.
