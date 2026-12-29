@@ -136,13 +136,10 @@ The spawn prompt must carry:
    its basename does NOT start with `report`/`summary`/`findings`/`analysis` (e.g.
    `<cardId>-report.md`, then `<cardId>-r2-report.md` for the next round); your final message is ONE line: REPORT WRITTEN: <verdict>".
 6. "Address escalations to <the spawning agent> via SendMessage."
-7. Every user-level rule that must bind the wave, quoted: the agents start without
-   `~/.claude/CLAUDE.md` and `~/.claude/rules/`, and nothing warns you when one is missing. If you
-   open a push of a work branch or a merge into an integration branch, name that branch; a brief
-   opens no other act of the main session, never a publish or a merge into the main branch.
-8. `LIVENESS_AGENT_ID` is deliberately NOT in this list's prompt text — the raw agent id does
-   not exist until the spawn call returns, one step after the prompt is composed. See the
-   subsection right below for how it actually reaches the delegate.
+7. Quote every user-level rule that must bind the wave. Name the branch of any work push or
+   integration merge you open; a brief opens no other act of the main session, never a publish or
+   a merge into the main branch.
+8. `LIVENESS_AGENT_ID` is NOT part of this prompt text: send it after the spawn, as below.
 
 If the spawn prompt overrides `STOP_GATE_INTERVAL_MIN`, name it explicitly. Otherwise the
 orchestrator uses its default 10-minute close gate: when declaring a tier or mission COMPLETE it
@@ -154,9 +151,7 @@ come back empty/resolved.
 
 The `Agent` tool hands you the raw agent id only in its RETURN value, after the spawn call has
 already gone out with the prompt text you composed. So the id cannot literally be a field
-inside that prompt — treating it as one is the actual trap here (see the knowledge-base fiche
-`delegate-cannot-name-itself`: a constraint written before the mechanism it serves is tested
-can read as reasonable and still be unsatisfiable).
+inside that prompt — treating it as one is the actual trap here.
 
 **The resolved shape**: the moment the `Agent` call returns, before doing anything else,
 `SendMessage` the newly-spawned agent one line:

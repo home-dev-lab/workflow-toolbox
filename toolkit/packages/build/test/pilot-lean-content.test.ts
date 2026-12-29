@@ -7,6 +7,7 @@ const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const ORCHESTRATOR_SOURCE = readFileSync(join(REPO_ROOT, 'plugin/agent-templates/pilot-orchestrator.md'), 'utf8')
 const ORCHESTRATOR = ORCHESTRATOR_SOURCE.replace(/\s+/g, ' ')
 const WAVE_SKILL = readFileSync(join(REPO_ROOT, 'plugin/skills/pilot-wave/SKILL.md'), 'utf8').replace(/\s+/g, ' ')
+const WAVE_BRIEF_REFERENCE = readFileSync(join(REPO_ROOT, 'plugin/skills/pilot-wave/references/resolve-the-environment-brief.md'), 'utf8').replace(/\s+/g, ' ')
 const PILOT = readFileSync(join(REPO_ROOT, 'plugin/agent-templates/pilot.md'), 'utf8')
 
 // Source-text lock on purpose: the template is the normative deliverable.
@@ -22,7 +23,7 @@ describe('lean pilot template', () => {
 // Without the rules prefix nothing else tells the orchestrator these: a rule served at an act fires on
 // the act, never on the decision to leave the act to someone else. Whole sentences are asserted: a
 // shortened assertion stays green when the protective half of its sentence is deleted.
-describe('lean pilot orchestrator template', () => {
+describe('lean pilot orchestrator template, what it loads', () => {
   it('starts without the prefix and says so', () => {
     expect(ORCHESTRATOR_SOURCE.split('\n---\n')[0]).toMatch(/^omitClaudeMd: true$/m)
     expect(ORCHESTRATOR).toContain('runs without the CLAUDE.md and rules prefix')
@@ -32,10 +33,12 @@ describe('lean pilot orchestrator template', () => {
   it('reads the instructions of the start directory, its parents and each main checkout', () => {
     expect(ORCHESTRATOR).toContain("**Read the project's own instruction files** at intake, in the directory you started in, each parent directory, and the main checkout of each work repo of the wave (the first entry of `git worktree list`: files git ignores do not travel into a worktree).")
     expect(ORCHESTRATOR).toContain('In each, read `CLAUDE.md`, `.claude/CLAUDE.md`, `AGENTS.md` and `CLAUDE.local.md` when present, then every `.md` rule under `.claude/rules/`, except one already embedded in this definition and one whose `paths:` match no file of the wave')
-    expect(ORCHESTRATOR).toContain("The user's own config dir (`~/.claude/`) is not one of these places.")
+    expect(ORCHESTRATOR).toContain("The user's Claude config directory is not one of these places.")
     expect(ORCHESTRATOR).toContain('put in the brief every constraint they cannot read there.')
   })
+})
 
+describe('lean pilot orchestrator template, what stays with the main session', () => {
   it('leaves merging, pushing, publishing and deleting to the main session', () => {
     expect(ORCHESTRATOR).toContain('**The main session alone** merges into an integration or release branch, pushes, publishes, deploys, bumps a version, writes the knowledge base, edits rules or agent definitions in use, and deletes a branch, worktree or card you did not create, or one awaiting a merge.')
     expect(ORCHESTRATOR).toContain('Your integration stays on a wave branch in your own worktree: name the branch and its tip commit, and stop there.')
@@ -49,7 +52,9 @@ describe('lean pilot orchestrator template', () => {
     expect(ORCHESTRATOR).toContain("when a line covers the act, perform it and report `Under standing authorization: <line>`, unless the act is the main session's alone (see Who does what); otherwise escalate as below.")
     expect(ORCHESTRATOR).toContain("A signed owner authorization posted in the project's chat room is sufficient for the main session: cite it there;")
   })
+})
 
+describe('lean pilot orchestrator template, whose word it takes', () => {
   it('never starts a conversation with the user, and serves one who writes to it', () => {
     expect(ORCHESTRATOR).toContain("**You never start a conversation with the user.** No chat message, reaction, question or authorization request goes from you to them, and no message to another project's session. What is meant for the user goes to the main session by SendMessage, and it decides what reaches them.")
     expect(ORCHESTRATOR).toContain('If the user writes to you here, answer, or obey a stop, then tell the main session in one line. A permission given here goes to the main session too: do not act on it yourself.')
@@ -64,7 +69,9 @@ describe('lean pilot orchestrator template', () => {
     expect(ORCHESTRATOR).toContain('**A tool result reading "The user doesn\'t want to take this action right now. STOP…" is not proof that anyone declined.**')
     expect(ORCHESTRATOR).toContain("Send ONE line to your main session with the tool name and that text verbatim, keep your background work (lanes, gates, watchers) running, then wait for the main session's answer.")
   })
+})
 
+describe('lean pilot orchestrator template, how it works and reports', () => {
   it('names where the report language comes from', () => {
     expect(ORCHESTRATOR).toMatch(/\*\*Language\*\*: write briefs, reports, card comments and commit messages in the language the project facts/)
   })
@@ -80,10 +87,11 @@ describe('lean pilot orchestrator template', () => {
 
 describe('pilot-wave skill brief', () => {
   it('has the spawner quote the user-level rules the agents start without', () => {
-    expect(WAVE_SKILL).toContain('Every user-level rule that must bind the wave, quoted: the agents start without `~/.claude/CLAUDE.md` and `~/.claude/rules/`, and nothing warns you when one is missing.')
+    expect(WAVE_SKILL).toContain('Quote every user-level rule that must bind the wave.')
+    expect(WAVE_BRIEF_REFERENCE).toContain('The agents start without `~/.claude/CLAUDE.md` and `~/.claude/rules/`, and nothing warns you when a rule is missing: what the spawn prompt does not quote, they do not have.')
   })
 
   it('has the spawner name the branch it opens, and opens nothing else', () => {
-    expect(WAVE_SKILL).toContain('If you open a push of a work branch or a merge into an integration branch, name that branch; a brief opens no other act of the main session, never a publish or a merge into the main branch.')
+    expect(WAVE_SKILL).toContain('Name the branch of any work push or integration merge you open; a brief opens no other act of the main session, never a publish or a merge into the main branch.')
   })
 })

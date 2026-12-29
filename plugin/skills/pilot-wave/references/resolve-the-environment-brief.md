@@ -88,3 +88,6 @@ the resolved values in the spawn prompt:
   and a deliberately absent registry read identically to a pilot unless the report states which
   one it was.
 
+**User-level rules are not a block, and nothing resolves them.** The agents start without
+`~/.claude/CLAUDE.md` and `~/.claude/rules/`, and nothing warns you when a rule is missing: what
+the spawn prompt does not quote, they do not have.

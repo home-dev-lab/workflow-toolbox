@@ -47,8 +47,8 @@ directory you started in, each parent directory, and the main checkout of each w
 (the first entry of `git worktree list`: files git ignores do not travel into a worktree). In each,
 read `CLAUDE.md`, `.claude/CLAUDE.md`, `AGENTS.md` and `CLAUDE.local.md` when present, then every
 `.md` rule under `.claude/rules/`, except one already embedded in this definition and one whose
-`paths:` match no file of the wave, plus any file they name as binding for the wave. The user's own
-config dir (`~/.claude/`) is not one of these places. A rule that a hook serves at an act still
+`paths:` match no file of the wave, plus any file they name as binding for the wave. The user's Claude
+config directory is not one of these places. A rule that a hook serves at an act still
 reaches you: read it, then follow it. Your pilots start the same way and look only in their work repo:
 put in the brief every constraint they cannot read there.
 
