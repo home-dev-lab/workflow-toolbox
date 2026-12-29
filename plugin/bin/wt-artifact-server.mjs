@@ -35,6 +35,8 @@ import {
 } from './lib/artifact-server.mjs'
 import { handleHelpFlag } from './lib/cli-help.mjs'
 import { markdownTitle } from './lib/artifact-markdown-title.mjs'
+import { lockedScriptReason } from './lib/artifact-script-check.mjs'
+import { readArtifactScriptSource } from './lib/host/artifact-script-source.mjs'
 import { closeMarkdownFence, markdownFenceTag, markdownScripts, MERMAID_FILE } from './lib/artifact-mermaid.mjs'
 import { artifactMermaidRouteIndex, artifactMermaidRouteMatches, readArtifactAsset } from './lib/host/artifact-assets.mjs'
 import { formatTailnetStatus, normalizeTailnetHost } from './lib/artifact-tailnet.mjs'
@@ -50,7 +52,7 @@ const HELP = `wt-artifact-server - serve registered artifacts through local or t
 
 Usage:
   wt-artifact-server serve
-  wt-artifact-server url <path> [--remote | --local] [--check]
+  wt-artifact-server url <path> [--remote | --local] [--check] [--allow-locked]
   wt-artifact-server status
   wt-artifact-server stop [--force]
   wt-artifact-server restart [--force]
@@ -70,6 +72,7 @@ Options:
   --force     stop or restart despite registered sessions
   --remote    print the tailnet URL or exit 3 without falling back
   --local     always print the localhost URL (mutually exclusive with --remote)
+  --allow-locked  print the link even when the page's scripts are blocked by its policy
   --check     after printing the URL, fetch it (from the host tailscale runs on with
               a tailnet URL) and report on stderr: exit 0 reachable, 4 unreachable,
               5 unverified; 3 means no URL could be printed, 2 is a usage error.
@@ -675,7 +678,14 @@ function requireLiveStatus(status) {
 
 function liveDecision(status) { return status === 'unknown' ? 'unknown-keep-live' : 'running-keep-live' }
 
-const URL_FLAGS = new Set(['--remote', '--local', '--check'])
+const URL_FLAGS = new Set(['--remote', '--local', '--check', '--allow-locked'])
+
+function artifactScriptRefusal(argument) {
+  try {
+    const file = readArtifactScriptSource(argument)
+    return file == null ? null : lockedScriptReason(file, htmlCsp)
+  } catch (error) { return `Could not read the HTML page to check its scripts (${error.code ?? 'unknown error'}).\nUse --allow-locked to print the link without this check.` }
+}
 
 async function urlCommand(args) {
   const remote = args.includes('--remote')
@@ -683,7 +693,7 @@ async function urlCommand(args) {
   const positionals = args.filter((value) => !URL_FLAGS.has(value))
   // One path and the url flags only: a second path is refused, never silently dropped.
   if (positionals.length > 1 || (remote && local)) {
-    process.stderr.write('usage: wt-artifact-server url <path> [--remote | --local] [--check]\n')
+    process.stderr.write('usage: wt-artifact-server url <path> [--remote | --local] [--check] [--allow-locked]\n')
     process.exitCode = 2
     return
   }
@@ -691,6 +701,8 @@ async function urlCommand(args) {
   if (!argument) { process.stderr.write('url requires a path\n'); process.exitCode = 3; return }
   const result = artifactUrlResult(path.resolve(argument), { remote, preferRemote: !local })
   if (result.url === null) { process.stderr.write(`${result.reason}\n`); process.exitCode = 3; return }
+  const refusal = args.includes('--allow-locked') ? null : artifactScriptRefusal(path.resolve(argument))
+  if (refusal) { process.stderr.write(`${refusal}\n`); process.exitCode = 3; return }
   process.stdout.write(`${result.url}\n`)
   if (result.note) process.stderr.write(`${result.note}\n`)
   if (!args.includes('--check')) return
@@ -826,7 +838,7 @@ if (isInvokedDirectly(import.meta.url)) await runArtifactServer()
 export async function runArtifactServer(argv = process.argv.slice(2), options = {}) {
 handleHelpFlag(argv, HELP, {
   valueFlags: [],
-  booleanFlags: ['--check', '--force', '--remote', '--local'],
+  booleanFlags: ['--check', '--force', '--remote', '--local', '--allow-locked'],
 })
 const [command, ...args] = argv
 // `serve` takes no arguments: an extra token is refused (usage, exit 2) instead of being ignored while a
@@ -846,7 +858,7 @@ if ((command === 'stop' || command === 'restart') && args.every((arg) => arg ===
   ;(result.ok ? process.stdout : process.stderr).write(`${result.message}\n`)
   if (!result.ok) process.exitCode = 1
 } else {
-  process.stderr.write('usage: wt-artifact-server [serve | url <path> [--remote | --local] [--check] | status | stop [--force] | restart [--force]]\n')
+  process.stderr.write('usage: wt-artifact-server [serve | url <path> [--remote | --local] [--check] [--allow-locked] | status | stop [--force] | restart [--force]]\n')
   process.exitCode = 2
 }
 }

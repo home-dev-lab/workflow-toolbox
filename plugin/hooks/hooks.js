@@ -80,6 +80,12 @@ export function projectRootOf(cwd) {
   return match && match[1] ? match[1] : value;
 }
 
+// The user's wording for a test leftover; without one the collector uses its own default.
+function leftoverWording(options) {
+  const wording = options?.testLeftoverLabel;
+  return typeof wording === 'string' && wording.trim() ? wording.trim() : undefined;
+}
+
 async function pathsOf($, options, sessionCwd) {
   sessionCwd = projectRootOf(sessionCwd);
   const configured = (name) => typeof options?.[name] === 'string' && options[name].trim() ? options[name].trim() : null;
@@ -435,6 +441,7 @@ function externalStatus(row) {
     const failed = /^(?:error|failed|fail)/i.test(String(row.outcome || ''));
     if (failed) outcomeLabel = '⚠ ✗ ERROR';
     else if (row.outcome === 'done') outcomeLabel = '✓ done';
+    else if (row.outcome === 'test-leftover') outcomeLabel = `${row.processCount} ${row.processCount === 1 ? 'process' : 'processes'}`;
     const owner = row.launcherSessionId ? `session ${String(row.launcherSessionId).slice(0, 8)}` : 'session';
     const duration = row.elapsed && row.elapsed !== 'unknown' ? ' · ' + row.elapsed : '';
     const details = externalDetails(row);
@@ -1460,6 +1467,7 @@ async function startPaneSession(state, options, layout, $, event, next) {
     let snapshotFile;
     try { snapshotFile = await $.env.get('WT_WHAT_IS_RUNNING_SNAPSHOT_FILE'); } catch { snapshotFile = undefined; }
     const paths = await pathsOf($, options, event.cwd);
+    paths.testLeftoverLabel = leftoverWording(options);
     state.host = hostCapabilities($, paths, snapshotFile, layout, state.collectorTimeoutMs);
     try { await $.command.register({ name: 'wir', description: 'Open the What is running view' }); }
     catch { await $.ui.log('wt-what-is-running: /wir unavailable'); }

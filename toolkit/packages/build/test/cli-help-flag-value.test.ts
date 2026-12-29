@@ -365,6 +365,12 @@ const GUARD_VALUES: Array<{ file: string; args: string[] }> = [
   { file: 'wt-crossos-dispatch.mjs', args: ['release-check', '--ref'] },
 ]
 
+it('artifact url --allow-locked --help prints help', () => {
+  const result = runCli('wt-artifact-server.mjs', ['url', 'page.html', '--allow-locked', '--help'])
+  expect(result.status).toBe(0)
+  expect(result.stdout.trim()).toBe(usageOf('wt-artifact-server.mjs'))
+})
+
 describe('a guard given a flag VALUE spelled --help / -h does not take the help path and does not exit 0', () => {
   it.each(GUARD_VALUES.flatMap((g) => SPELLINGS.map((s) => [g.file, g.args.join(' '), s, g] as const)))(
     '%s %s %s',

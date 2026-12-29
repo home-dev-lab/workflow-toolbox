@@ -20,7 +20,11 @@ function start(fake: { executable: string, args: string[] }) {
 async function nameAfter(child: ChildProcess, ms: number) {
   await new Promise(resolve => setTimeout(resolve, ms))
   expect(child.exitCode).toBeNull(); expect(child.signalCode).toBeNull()
-  return process.platform === 'linux' ? readFileSync(`/proc/${child.pid}/comm`, 'utf8').trim() : null
+  if (process.platform !== 'linux') return null
+  // The Node fallback renames itself once its script runs, so wait for the name; the test's own limit bounds the wait.
+  const read = () => readFileSync(`/proc/${child.pid}/comm`, 'utf8').trim()
+  while (read() !== 'opencode') await new Promise(resolve => setTimeout(resolve, 20))
+  return read()
 }
 it.skipIf(process.platform === 'win32')('a refusing copied binary falls back to a live named executable', async () => {
   const root = scratch(), refusing = binary(root, 'multicall', '#!/bin/sh\nexit 1\n')
