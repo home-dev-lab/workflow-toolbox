@@ -200,6 +200,8 @@ function tryQueuedClaim(file, stage, owner, isDead) {
 
 // Visible predecessors are ordered by ticket, not polling luck. Waiting has no default
 // deadline: a burst of healthy bounded launches is not evidence of a saturated lane cap.
+function admissionWait(wait) { return wait ?? delay }
+
 export async function acquireLaneAdmissionLock(file, { clock = performance.now.bind(performance), waitMs = Infinity, pollMs = 25, warn = warnToStderr, ...notices } = {}) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const start = clock()
@@ -221,7 +223,7 @@ export async function acquireLaneAdmissionLock(file, { clock = performance.now.b
       if (tryQueuedClaim(file, stage, owner, isDead)) return { file, owner }
       if (now >= deadline) throw new Error(busyMessage(file))
       notice(now)
-      await delay(pollMs)
+      await admissionWait(notices.wait)(pollMs)
     }
   } finally { detach(); removeStage(stage, warn) }
 }

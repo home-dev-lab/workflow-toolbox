@@ -1,4 +1,4 @@
-// pipeline-artifact-identity.test.ts — rebuild-byte-identity gate over toolkit/pipelines/
+// integration: rebuilds committed pipeline artifacts through the real esbuild-backed CLI.
 // (I5 authoring increment). Modeled directly on artifact-identity.test.ts's own gate for
 // toolkit/workflows/*.js — the SAME "commit built artifacts" contract (CLAUDE.md, ADR 0002)
 // applies to a definePipeline() entry's emitted PipelineSpec JSON: every committed entry under

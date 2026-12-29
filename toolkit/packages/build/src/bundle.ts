@@ -28,7 +28,7 @@ import type { WorkflowMeta } from './define-workflow.js'
 //
 // Used to generate:
 //   • The glue block (const __rt = { agent, parallel, … })
-//   • The AsyncFunction parameter list in replay.test.ts
+//   • The AsyncFunction parameter list in replay.integration.test.ts
 //   • The typecheck snippet in globals-typecheck.test.ts
 // Any addition to the sandbox surface requires only this array to change.
 // ---------------------------------------------------------------------------

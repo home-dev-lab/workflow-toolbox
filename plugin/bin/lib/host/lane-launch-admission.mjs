@@ -84,7 +84,7 @@ function admissionLease(options, initial) {
         if (visibilityTerminal(readTerminal, workerPid, options)) { visible = true; return }
         if (status.uncounted) { visible = true; options.warn(uncountedWarning(status.childPid, options.uncountedGraceMs)); return }
         if (status.expired) throw new Error(`wt-lane: new lane was not visible to the counter within ${options.visibilityMs}ms; worker cleanup: ${cleanup()}; retry the same wt-lane command after checking its launch log`)
-        await delay(options.pollMs)
+        await options.wait(options.pollMs)
       }
     },
   }
@@ -203,7 +203,7 @@ function admissionOptions(options) {
   const platform = options.platform ?? process.platform
   const counter = platform === 'win32'
     ? () => ({ state: 'unknown', reason: 'pgrep is unavailable on win32' }) : countLaneProcessesReal
-  return { counter, clock: () => performance.now(), visibilityMs: VISIBILITY_MS, uncountedGraceMs: UNCOUNTED_GRACE_MS, pollMs: 25,
+  return { counter, clock: () => performance.now(), visibilityMs: VISIBILITY_MS, uncountedGraceMs: UNCOUNTED_GRACE_MS, pollMs: 25, wait: delay,
     readProcesses: () => hostAdapter.readProcessSnapshot(),
     stopWorker: (pid) => hostAdapter.forceEndProcessFamily(pid),
     workerFinished,

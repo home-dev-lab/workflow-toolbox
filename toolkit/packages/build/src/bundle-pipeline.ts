@@ -160,7 +160,7 @@ export async function bundlePipeline(opts: { entry: string; minify?: boolean }):
  *  present, else just `.ts` — the base name the CLI derives BOTH the output JSON filename AND
  *  (card #1813065099577918566) the spec's own `name` field from, when the author's spec
  *  doesn't declare one (see cli.ts's `runPipeline`). Exported so the byte-identity gate
- *  (packages/build/test/pipeline-artifact-identity.test.ts) predicts the SAME output filename
+ *  (packages/build/test/pipeline-artifact-identity.integration.test.ts) predicts the SAME output filename
  *  the CLI would, rather than a hand-duplicated copy that could silently drift out of sync
  *  with it — NOTE: that gate calls `bundlePipeline` directly, bypassing the CLI's own `name`
  *  injection entirely, so it does not exercise/enforce that step (see the CLI's own doc). */
