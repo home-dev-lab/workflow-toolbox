@@ -21,6 +21,8 @@ const CHILD_PROCESS_MODULES = new Set([
   './helpers/pilot-suite-integration.js',
   // Broker protocol integration tests spawn the configured admitter through this entry point.
   '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs',
+  // Bundler entry points start esbuild's native service, even without a direct spawn import.
+  '../src/bundle.js', '../src/cli.js', '../build-bundles.js',
 ])
 const PROCESS_FUNCTIONS = new Set([
   'exec',
@@ -40,6 +42,7 @@ const PROCESS_FUNCTIONS = new Set([
   'held', 'fresh', 'integrationCases',
   'createSuiteLockBroker',
   'documentedLaunch', 'runShell', 'windowsShortPath',
+  'bundleWorkflow', 'main', 'buildDebuggerBundles',
 ])
 
 // Audited subprocess targets include symlinks, copied scripts, preloads and generated launchers.

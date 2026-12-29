@@ -1,9 +1,19 @@
-// Integration: regenerating the golden artifact writes the committed file in the repository tree, which is its purpose.
+// integration: compares the real esbuild output with the committed golden artifact on every run.
 //
-// Runs only when UPDATE_GOLDEN=1; golden.test.ts compares against the file this writes.
-// Example: UPDATE_GOLDEN=1 pnpm vitest run packages/build/test/golden.integration.test.ts
+// Commits the expected emitted hello artifact to test/golden/wt-fixture-hello.js.
+// On each run, bundleWorkflow output is compared EXACTLY to the golden file.
+//
+// Regenerating the golden file writes into the repository, so it lives in
+// golden-regeneration.integration.test.ts and runs only when UPDATE_GOLDEN=1:
+//   UPDATE_GOLDEN=1 pnpm vitest run packages/build/test/golden-regeneration.integration.test.ts
+//
+// NOTE: esbuild upgrades may legitimately drift the golden output (e.g. changed
+// helper names or IIFE wrapper format). When that happens:
+//   1. Run the regeneration command above.
+//   2. Review the diff carefully before committing — the meta statement must
+//      still be first, var __wt must still appear, glue must still be last.
 
-import { describe, it } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,15 +23,19 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES = path.join(__dirname, 'fixtures')
 const GOLDEN_FILE = path.join(__dirname, 'golden', 'wt-fixture-hello.js')
 
-const UPDATE_GOLDEN = process.env['UPDATE_GOLDEN'] === '1'
-
-describe('golden file — wt-fixture-hello regeneration', () => {
-  it.runIf(UPDATE_GOLDEN)('regenerates the golden file from the bundled hello fixture', async () => {
+describe('golden file — wt-fixture-hello', () => {
+  it('bundled hello fixture matches golden file exactly', async () => {
     const result = await bundleWorkflow({
       entry: path.join(FIXTURES, 'hello.workflow.ts'),
     })
-    fs.mkdirSync(path.dirname(GOLDEN_FILE), { recursive: true })
-    fs.writeFileSync(GOLDEN_FILE, result.code, 'utf8')
-    console.log(`[golden] Updated: ${GOLDEN_FILE}`)
+
+    // The golden file must already exist
+    expect(
+      fs.existsSync(GOLDEN_FILE),
+      `Golden file not found: ${GOLDEN_FILE}\nRun: UPDATE_GOLDEN=1 pnpm vitest run packages/build/test/golden-regeneration.integration.test.ts to generate it`,
+    ).toBe(true)
+
+    const golden = fs.readFileSync(GOLDEN_FILE, 'utf8')
+    expect(result.code).toBe(golden)
   })
 })

@@ -1,4 +1,4 @@
-// build-freshness.test.ts — rebuild-byte-identity gate over the committed debugger bins.
+// integration: rebuilds committed debugger bins with the real esbuild service to check byte identity.
 //
 // integrity.test.ts guards toolkit/bin ↔ plugin/bin (the two copies agree), but nothing
 // verified the committed bins are in sync with their TypeScript SOURCE. The

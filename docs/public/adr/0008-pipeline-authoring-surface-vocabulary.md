@@ -98,7 +98,7 @@ as-is:
   example for `definePipeline()` — nesting (a `feature` stage that is itself a
   sub-pipeline) AND gating (`review` → human gate → `wrap-up`) in one realistic spec.
   Its emitted `toolkit/pipelines/feature-review.json` is committed and byte-identity
-  gated (`pipeline-artifact-identity.test.ts`), extending ADR 0002's "commit built
+  gated (`pipeline-artifact-identity.integration.test.ts`), extending ADR 0002's "commit built
   artifacts" contract to pipeline specs.
 - D4/D5 from the increment's arbitration (process and product-preference items — not
   repo architecture) are intentionally **not** recorded here; they stay tracked on the
