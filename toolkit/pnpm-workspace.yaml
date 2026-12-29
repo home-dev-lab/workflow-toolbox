@@ -69,6 +69,11 @@ minimumReleaseAgeExclude:
 #     No override existed for it at all before this pass.
 #   - hono resolved 4.12.25, vulnerable to several advisories up to GHSA-8j4g-w8fx-2239
 #     (<4.12.34, medium) — same floor already carried by the observatory's own override.
+# ⚠ hono and minimatch REMOVED 2026-12-29: every parent now accepts a fixed version by itself
+#   (hono ^4.11.4 from @modelcontextprotocol/sdk; minimatch ^11 from eslint 10.15.0,
+#   typescript-eslint 8.73.0 and eslint-plugin-sonarjs 4.2.3), so the lockfile alone carries
+#   the fix, as it does for cross-spawn. The minimatch 3.x copies under eslint 9 stay: 3.1.5 is
+#   outside every advisory range.
 overrides:
   esbuild: ~0.28.1
   # ⚠ FLOORS AND SELECTORS RAISED 2026-11-08 (GitHub reported 28 open alerts on the 0.198.0 push):
@@ -84,10 +89,6 @@ overrides:
   # ⚠ RAISED 2026-11-08: 4.1.4 was resolved; GHSA-jvvf-x445-j334, -333x-w4r6-6crp, -wjr9-j795-jxcr,
   #   -xhq7-xmqj-769h and -w74x-v6f9-j3xg (medium/low) need 4.2.3. Now bounded above.
   fast-uri: '>=4.2.3 <5'
-  # ⚠ FLOOR RAISED 2026-09-15: was '>=4.12.34', satisfied by the resolved 4.13.0; the advisory
-  #   now requires >= 4.13.5 (medium).
-  # ⚠ RAISED 2026-11-08: 4.13.7 was resolved; GHSA-5r4p-p66f-jhc7 (medium) needs 4.13.11.
-  hono: '>=4.13.11 <5'
   # GHSA-frvp-7c67-39w9 (medium, card #1836392997323801751): path traversal in serve-static
   # on Windows via an encoded backslash (%5C). Pulled in transitively, dev-only, via
   # packages/smoke's devDependency on @anthropic-ai/claude-agent-sdk ->
@@ -138,12 +139,11 @@ overrides:
   # GHSA-46jr-4wx8-v453, GHSA-f897-62hf-6gxq: the agent SDK's peer range ^1.29.0 still holds.
   '@modelcontextprotocol/sdk@<1.32.0': '>=1.32.0 <2'
   # GHSA-587h-7wmj-h5pm (high), GHSA-698v-4r3x-3vcv, GHSA-r825-w8mm-5pxw, GHSA-rq7h-c2jc-7f22,
-  # GHSA-9jrq-w75r-8gcw: stays on the vite 6 line vitest 4.1 was resolved against.
-  vite@<=6.4.3: '>=6.4.4 <7'
+  # GHSA-9jrq-w75r-8gcw: stays on the vite 6 line vitest 4.1 was resolved against. Without this
+  # entry a fresh resolution takes vite 8, which the peer ranges of vitest and msw allow.
+  # ⚠ RAISED 2026-12-29: 6.4.5 was resolved; GHSA-p4f5-76q4-ffq7 (critical) needs 6.4.6.
+  vite@<6.4.6: '>=6.4.6 <7'
   smol-toml@<1.9.0: '>=1.9.0 <2' # GHSA-r4xh-jqrq-34v2 (medium): quadratic parse
   qs@>=6.7.0 <6.16.1: '>=6.16.1 <7' # GHSA-6pq8-jhm2-2vcw (medium): stringify comma TypeError
   zod@>=4.0.0 <4.6.6: '>=4.6.6 <5' # GHSA-mrhx-c7xc-m3w5 (high): memory exhaustion on large collections
   nanoid@<3.3.18: '>=3.3.18 <4' # GHSA-2v37-7h3g-55p8 (high): custom generator loops on size zero
-  # GHSA-g3hv-75wg-m249 (medium): globparts amplification. The fix exists only on minimatch 11,
-  # so this crosses a major for eslint's config-array on purpose; gates decide whether it holds.
-  minimatch@>=7.0.0 <11.0.1: '>=11.0.1 <12'

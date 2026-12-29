@@ -45,7 +45,6 @@ function renderMessage(lines) {
 function writeSpoolMessage(spoolDir, body, now) {
   mkdirSync(spoolDir, { recursive: true })
   // Filename collision suffix only; it is never a credential or authorization token.
-  // eslint-disable-next-line sonarjs/pseudo-random
   const base = `${now()}-${process.pid}-${Math.random().toString(16).slice(2, 10)}`
   const tempPath = path.join(spoolDir, `.${base}.tmp`)
   const finalPath = path.join(spoolDir, `${base}.txt`)
