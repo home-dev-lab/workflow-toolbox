@@ -1427,7 +1427,11 @@ function waiverPlan(agentId, candidates) {
 async function settleHook(signal, body, wait) {
   let abandon;
   const settled = new Promise((resolve, reject) => {
-    abandon = () => { dropCall(wait); if (wait.riding) dropWindows(wait.riding.ctx, wait.riding.injected); resolve(); };
+    abandon = () => {
+      dropCall(wait);
+      if (wait.riding) dropWindows(wait.riding.ctx, wait.riding.injected);
+      resolve();
+    };
     // Keep observing rejection even after abandonment.
     body.then(resolve, reject);
     signal.addEventListener('abort', abandon, { once: true });
