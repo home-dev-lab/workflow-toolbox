@@ -9,10 +9,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
 // @ts-expect-error plugin runtime modules are untyped JavaScript.
+import { processStateEnded } from '../../../../plugin/bin/lib/host/process-signals.mjs'
+// @ts-expect-error plugin runtime modules are untyped JavaScript.
 import { assignArtifactMounts, chooseRemoteUrl, deriveArtifactPort, detectTailscale, parseTailscaleServeUrl, parseWindowsCheck, windowsCheckScript } from '../../../../plugin/bin/lib/artifact-server.mjs'
 import { artifactPageRequest, registerArtifactPage, resetArtifactPages } from './helpers/artifact-page.js'
 import { isolatedModule } from './helpers/isolated-module.js'
 import { FixtureDate } from '../../../test-support/async-script.js'
+// @ts-expect-error plugin runtime modules are untyped JavaScript.
+import * as scriptCheck from '../../../../plugin/bin/lib/artifact-script-check.mjs'
 import * as controlHelpers from './helpers/artifact-server-control.js'
 import type { ProcessIdentity } from './helpers/artifact-server-control.js'
 
@@ -82,6 +86,8 @@ async function privateUrlFixture(remoteUrl: string | null, host: UrlHost) {
 
 function privateUrlImports(lib: object, files: typeof privateFs) {
   return { 'node:child_process': {}, 'node:crypto': {}, 'node:http': {}, 'node:fs': files,
+    './lib/artifact-script-check.mjs': scriptCheck,
+    './lib/host/artifact-script-source.mjs': { readArtifactScriptSource: files.readFileSync },
     'node:fs/promises': {}, 'node:path': privatePath, 'node:url': { fileURLToPath },
     './lib/artifact-server.mjs': lib, './lib/cli-help.mjs': { handleHelpFlag: () => {} },
     './lib/artifact-markdown-title.mjs': {}, './lib/artifact-mermaid.mjs': {}, './lib/host/artifact-assets.mjs': {},
@@ -389,7 +395,7 @@ describe.each(URL_HOSTS)('artifact URL explicit selection on a $platform host', 
     const result = await f.command(['url', f.artifact, '--remote', '--local'])
     expect(result.code).toBe(2)
     expect(result.stdout).toBe('')
-    expect(result.stderr).toBe('usage: wt-artifact-server url <path> [--remote | --local] [--check]\n')
+    expect(result.stderr).toBe('usage: wt-artifact-server url <path> [--remote | --local] [--check] [--allow-locked]\n')
   })
 })
 
@@ -407,6 +413,7 @@ async function supervisorFixture() {
     'node:child_process': {}, 'node:path': privatePath, './host/lane-host-dir.mjs': {},
     './host/procfs.mjs': {}, './remedy-quote.mjs': {}, './host/process-signal-boundary.mjs': {},
     './host/lane-worktree-scan.mjs': {}, './host/lane-diagnostics.mjs': {},
+    './host/process-signals.mjs': { processStateEnded },
   }, { process: { platform: 'linux', env: {} }, Date: UTCDate }) as Supervisor
 }
 

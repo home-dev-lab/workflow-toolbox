@@ -15,12 +15,26 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- Linux process readers consistently recognize zombie and dead states (`Z`, `X`, `x`) as ended,
+  including lane supervision, helper watchdogs, process censuses and resource sampling.
 - The two end-of-turn hooks no longer walk every report and worktree at each turn. Each looks for under a second,
   keeps its place per folder for the whole project, and goes on from there at the next turn, whichever session ends
   it. On a project with thousands of folders the lesson hook was stopped at its time limit every turn and showed
   nothing; it now answers in under a second. A look that has not seen every folder in one turn says so instead of
   reporting that nothing runs, a running lane's log is checked every turn, and a report moved into place with an
   older date is shown once.
+- Artifact links now text-scan UTF-8 `.html`/`.htm` targets (including symlink targets) for executable
+  scripts, inline modules and `on...=` handlers blocked by the served policy. Refusals explain the
+  blank content or dead controls and suggest a suitable first-line mode marker. Scripts with an
+  absolute address, including `//host/x.js`, must be embedded; pages already allowing inline scripts
+  receive only that advice. Read failures include the system error code. `url --allow-locked`
+  explicitly prints the link anyway and accepts `--help`. Data scripts, comments, escaped text,
+  script-like text inside `style`/`textarea`/`title`, and non-HTML targets do not trigger the script
+  check. This remains a text scan, not a full HTML parser; serving policies and modes are unchanged.
+- `wt-rules-on-demand`: a rule with `serving: serve` in its frontmatter is given beside the tool's result instead of
+  refusing the call. An invalid value is ignored and named in a warning.
+- `wt-rules-on-demand`: rules on trial are no longer blocked when a disk is renumbered.
+
 - The unquoted-glob guard no longer refuses a command it can correct with certainty. `grep -rn foo src
   --include=*.mjs` now runs with `'--include=*.mjs'` in quotes, after the usual permission check, and the
   model is told in one line what was quoted. A word with a variable, a brace expansion or a quote, a word

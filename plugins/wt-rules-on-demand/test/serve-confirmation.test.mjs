@@ -1054,15 +1054,14 @@ for (const mode of ['evidence', 'locked']) test(`fix3 ${mode} confirmation names
   }
 });
 
-test('fix3 replacing a directory at the same pathname cannot confirm', async (t) => {
+test('replacing a directory at the same path and real path can confirm', async (t) => {
   const f = await fixture(t, { scope: 'project' });
   await rename(f.config, join(f.dir, 'original-profile'));
   await expose(f.config, f.root);
   await store(f.config, { identityActivity: { [f.identity]: { servedAt: newer } } });
-  assert.equal((await evaluate(f)).decision, 'attention', 'a replacement directory at the same realpath must not inherit the required profile identity');
+  assert.equal((await evaluate(f)).decision, 'confirm', 'the same path and real path retain the required profile identity');
   const result = await lifecycle.confirmMigration(f.root, 'sample.md', old, servedEvidence(f, f.config));
-  assert.equal(result.changed, false);
-  assert.match(result.skipped, /profile identity changed since migration/);
+  assert.equal(result.changed, true);
 });
 
 test('fix3 unchanged plain and aliased project profiles still confirm', async (t) => {

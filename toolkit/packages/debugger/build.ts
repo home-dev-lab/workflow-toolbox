@@ -7,7 +7,7 @@
 // The bundling itself lives in build-bundles.ts (side-effect-free, shared with the freshness
 // gate); this file is ONLY the writer. Two independent gates protect the committed bins:
 //   - integrity.test.ts     — toolkit/bin ↔ plugin/bin are byte-identical.
-//   - build-freshness.test.ts — the committed bins are in sync with their TypeScript source.
+//   - build-freshness.integration.test.ts — the committed bins are in sync with their TypeScript source.
 
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'

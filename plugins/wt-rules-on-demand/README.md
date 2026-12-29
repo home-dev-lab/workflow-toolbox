@@ -66,6 +66,19 @@ or proposal text. Binding, capture times, manifest/policy/scanner hashes and
 storage in that fixture are separate synthetic host attestations; legacy reports
 cannot supply them. Production normalization and coherent export are future work.
 
+## Per-rule serving mode
+
+Set top-level frontmatter `serving: serve` to deliver the full rule beside the
+result of the matching call, in the main loop too, without refusing that call.
+`serving: refuse` or no field keeps the existing trigger behavior. Only `serve`
+and `refuse` are accepted, optionally quoted and followed by a YAML comment. Any
+other, empty or repeated value is ignored, as if the field were absent, and is
+named in a warning. Prompt
+delivery is unchanged, and no rule file is reclassified automatically.
+
+A `serve` rule counts as served only when a result carried it: after an
+interrupted call or an empty tool result, the next matching call delivers it.
+
 ## Agent types that are never refused
 
 Set `WT_ROD_NO_REFUSE_AGENT_TYPES` to the exact agent type names whose tool calls

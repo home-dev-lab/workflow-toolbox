@@ -5,7 +5,6 @@ import os, { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import * as url from 'node:url'
 import { join, relative } from 'node:path'
-import { setImmediate } from 'node:timers/promises'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { inProcessCli } from './helpers/in-process-cli.mjs'
 // @ts-expect-error runtime .mjs helper
@@ -19,8 +18,15 @@ import { launcherEnvIdentity, launcherId } from '../../../../plugin/bin/lib/laun
 
 const roots: string[] = []
 const PLATFORMS = ['linux', 'darwin', 'win32'] as const
-// @ts-expect-error runtime .mjs module
-const load = () => import('../../../../plugin/bin/lib/host/lane-launch-admission.mjs')
+const immediateWait = async () => {}
+async function load() {
+  // @ts-expect-error runtime .mjs module
+  const admission = await import('../../../../plugin/bin/lib/host/lane-launch-admission.mjs')
+  return { ...admission,
+    acquireLaneAdmissionLock: (file: string, options = {}) => admission.acquireLaneAdmissionLock(file, { wait: immediateWait, ...options }),
+    withLaneLaunchAdmission: (launch: Parameters<Admission>[0], options = {}) => admission.withLaneLaunchAdmission(launch, { wait: immediateWait, ...options }),
+  }
+}
 const bin = new URL('../../../../plugin/bin/', import.meta.url)
 type Admission = (launch: (lease: Lease) => number | Promise<number>, options: Record<string, unknown>) => Promise<number>
 let launcherSource: string
@@ -843,17 +849,23 @@ it('rechecks a reused foreign PID at the one-second boundary, without polling id
     return { status: 'known', startIdentity: now === 0 ? 1000 : 2000 }
   })
   const realExecution = hostAdapter.readProcessExecutionState
-  const execution = vi.spyOn(hostAdapter, 'readProcessExecutionState').mockImplementation((pid: unknown) => pid === FOREIGN_PID ? { status: 'alive' } : realExecution(pid))
+  const checked = deferred()
+  let checks = 0
+  vi.spyOn(hostAdapter, 'readProcessExecutionState').mockImplementation((pid: unknown) => {
+    if (pid !== FOREIGN_PID) return realExecution(pid)
+    if (++checks >= 3) checked.resolve()
+    return { status: 'alive' }
+  })
   let claim
   const pending = acquireLaneAdmissionLock(lockPath, { clock: () => now, pollMs: 1, warn: () => {} })
   try {
     now = 999
-    await vi.waitFor(() => expect(execution.mock.calls.filter(([pid]) => pid === holder.child.pid).length).toBeGreaterThanOrEqual(3))
+    await checked.promise
     expect(reads, 'a live cached birth must last until its re-check boundary').toEqual([0])
     expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(holder.child.pid)
     now = 1000
-    await vi.waitFor(() => expect(reads, 'PID reuse and guarded confirmation each need fresh evidence at the boundary').toEqual([0, 1000, 1000]))
     claim = await pending
+    expect(reads, 'PID reuse and guarded confirmation each need fresh evidence at the boundary').toEqual([0, 1000, 1000])
     expect(claim.owner.pid).toBe(process.pid)
   } finally {
     now = 1000
@@ -870,11 +882,16 @@ it('detects a gone foreign holder on the next poll even with a cached birth', as
   let gone = false
   const identity = vi.spyOn(hostAdapter, 'readProcessIdentity').mockReturnValue({ status: 'known', startIdentity: 1000 })
   vi.spyOn(hostAdapter, 'readProcessExecutionState').mockReturnValue({ status: 'unknown' })
-  const live = vi.spyOn(hostAdapter, 'readProcessLiveness').mockImplementation((pid: unknown) => ({ status: pid === holder.child.pid && gone ? 'gone' : 'alive' }))
+  const checked = deferred()
+  let checks = 0
+  const live = vi.spyOn(hostAdapter, 'readProcessLiveness').mockImplementation((pid: unknown) => {
+    if (pid === holder.child.pid && ++checks >= 3) checked.resolve()
+    return { status: pid === holder.child.pid && gone ? 'gone' : 'alive' }
+  })
   let claim
   const pending = acquireLaneAdmissionLock(lockPath, { clock: () => 0, pollMs: 1 })
   try {
-    await vi.waitFor(() => expect(live.mock.calls.filter(([pid]) => pid === holder.child.pid).length).toBeGreaterThanOrEqual(3))
+    await checked.promise
     const liveChecks = live.mock.calls.filter(([pid]) => pid === holder.child.pid).length
     expect(identity.mock.calls.filter(([pid]) => pid === holder.child.pid), 'live polls before death must reuse the matching cached identity').toHaveLength(1)
     gone = true
@@ -984,7 +1001,7 @@ it('waits through a burst without the arbitrary default two-minute refusal', asy
   let now = 0
   const pending = acquireLaneAdmissionLock(lockPath, { clock: () => { now += 130_000; return now }, pollMs: 1 })
     .catch((error: Error) => error)
-  await setImmediate()
+  await Promise.resolve()
   releaseLaneLaunchAdmission(first)
   const next = await pending
   expect(next, 'under-cap waiters must survive a long predecessor').not.toBeInstanceOf(Error)
@@ -1035,4 +1052,30 @@ it('backs out a new link when a reclaim guard appears immediately after publicat
     await expect(acquireLaneAdmissionLock(lockPath, { waitMs: 0 })).rejects.toThrow('admission lock')
     expect(existsSync(lockPath)).toBe(false)
   } finally { vi.restoreAllMocks(); syncBuiltinESMExports() }
+})
+
+it('passes the lock polling interval to the injected wait while preserving a live owner', async () => {
+  const { lockPath } = setup()
+  const { acquireLaneAdmissionLock, releaseLaneLaunchAdmission } = await load()
+  const holder = await acquireLaneAdmissionLock(lockPath)
+  let now = 0
+  const wait = vi.fn(async () => { now = 1 })
+  try {
+    await expect(acquireLaneAdmissionLock(lockPath, { wait, clock: () => now, waitMs: 1, pollMs: 17 })).rejects.toThrow('admission lock')
+    expect(wait).toHaveBeenCalledExactlyOnceWith(17)
+    expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toEqual(holder.owner)
+  } finally { releaseLaneLaunchAdmission(holder) }
+})
+
+it('passes the visibility polling interval to the injected wait', async () => {
+  const { lockPath } = setup()
+  const { withLaneLaunchAdmission } = await load()
+  const wait = vi.fn(immediateWait)
+  const result = await withLaneLaunchAdmission(async (lease: Lease) => {
+    await lease.waitUntilVisible(() => 42)
+    return 0
+  }, { lockPath, wait, pollMs: 19, counter: () => ({ state: 'ok', count: 1, pids: [42] }),
+    readProcesses: () => ({ processes: [] }) })
+  expect(result).toBe(0)
+  expect(wait).toHaveBeenCalledExactlyOnceWith(19)
 })

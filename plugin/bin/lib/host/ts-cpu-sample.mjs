@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { linuxTsCpuTree, selectTsCpuTree } from './ts-cpu-tree.mjs'
+import { processStateEnded } from './process-signals.mjs'
 
 // Cumulative child CPU accounting; unavailable is deliberately distinct from idle.
 
@@ -120,7 +121,7 @@ function linuxCensus(pids, read) {
   return pids.flatMap((pid) => {
     try {
       const process = linuxProcess(pid, read, 1)
-      return ['Z', 'X'].includes(process.state) ? [] : [process]
+      return processStateEnded(process.state) ? [] : [process]
     } catch (error) {
       if (error.code === 'ENOENT' || error.code === 'ESRCH') return []
       throw error

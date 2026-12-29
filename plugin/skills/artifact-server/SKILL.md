@@ -44,9 +44,9 @@ There is no HTTP registration or other network control endpoint.
 
 Never hand the user a file path: give the complete URL from the helper. The remote URL works from
 any tailnet device; `localhost` only on the server machine. To hand a link over, run `url` with
-`--remote`. Only when it exits 3 and its stderr says the server has no remote URL, run it without
-`--remote` and hand over what it prints; when stderr says it printed the local URL, say the link
-works only on this machine. The helper picks the longest matching root and exits 3 outside all
+`--remote`. Only when it exits 3 because the server has no remote URL, run it without `--remote`
+and hand over what it prints; when stderr says that is the local URL, say the link works only on
+this machine. The helper picks the longest matching root and exits 3 outside all
 roots:
 
 ```bash
@@ -54,9 +54,10 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/wt-artifact-server.mjs" url "/absolute/path/to/r
 node "${CLAUDE_PLUGIN_ROOT}/bin/wt-artifact-server.mjs" url "/absolute/path/to/report.md"
 ```
 
-On exit 3, stderr names the reason: the one the server recorded when there is no remote URL, or the
-path problem. Use `--local` to force localhost for tools on this host (Playwright, curl); it cannot
-be combined with `--remote`. Under WSL with Tailscale on Windows, only a Tailscale
+`url` refuses an HTML page with blocked scripts and prints the fix ([details](references/blocked-scripts.md)).
+
+On exit 3, stderr names the reason. Use `--local` to force localhost for tools on this host
+(Playwright, curl), never with `--remote`. Under WSL with Tailscale on Windows, only a Tailscale
 Serve route reaches the server, so a missing route means no tailnet URL, and the reason gives the
 command that creates it.
 Add `--check` to fetch the printed URL. Read stdout for the URL alone and stderr for

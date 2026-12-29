@@ -233,3 +233,13 @@ describe('published second-opinion launch scheduling', () => {
     expect(scanBindingFixture(source)).toEqual(spawning ? ['scripts/test/binding.test.ts'] : [])
   })
 })
+it('schedules real bundler identity and replay checks as process-spawning integration tests', () => {
+  for (const file of [
+    'packages/build/test/golden.integration.test.ts',
+    'packages/build/test/golden-regeneration.integration.test.ts',
+    'packages/build/test/replay.integration.test.ts',
+    'packages/build/test/pipeline-artifact-identity.integration.test.ts',
+    'packages/debugger/test/build-freshness.integration.test.ts',
+  ]) expect(spawningTestFiles).toContain(file)
+  expect(spawningTestFiles).not.toContain('packages/build/test/replay.test.ts')
+})
