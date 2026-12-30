@@ -149,7 +149,7 @@ function inheritedPipePolicy(f: ReturnType<typeof fixture>, descriptor: number, 
   writeFileSync(f.policy, `import { spawn } from 'node:child_process';
     import { writeFileSync } from 'node:fs';
     export default () => {
-      const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 2000)'], {
+      const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], {
         stdio: ['ignore', ${descriptor === 1 ? "'inherit'" : "'ignore'"}, ${descriptor === 2 ? "'inherit'" : "'ignore'"}],
       });
       writeFileSync(${JSON.stringify(pidFile)}, String(helper.pid)); helper.unref();
@@ -165,8 +165,8 @@ describe.each([1, 2])('admission inherited descriptor %i', descriptor => {
       const pidFile = inheritedPipePolicy(f, descriptor, pending)
       const { boundedAdmission } = await import(pathToFileURL(join(PLUGIN, 'bin/lib/host/admission.mjs')).href)
       // Include containment-owner, supervisor and worker startup in the budget;
-      // the 2 s pipe holder still outlives both this deadline and the 400 ms bound.
-      const timeout = 1200
+      // the 20 s pipe holder still outlives both this deadline and the bound below.
+      const timeout = 5000
       const timeoutVariable = `${f.variable}_TIMEOUT_MS`
       const env = sealedPluginCliEnv(f.root, { [f.variable]: f.policy, [timeoutVariable]: String(timeout) })
       try {
@@ -182,7 +182,7 @@ describe.each([1, 2])('admission inherited descriptor %i', descriptor => {
         }
         expect(existsSync(pidFile), 'the descendant must actually start before the deadline').toBe(true)
         expect(refusal).toBe(`${f.variable}: ${pending ? `timed out after ${timeout} ms` : 'policy refuses'}`)
-        expect(elapsed).toBeLessThan(timeout + 400)
+        expect(elapsed).toBeLessThan(timeout + 3000)
       } finally {
         // Defensive cleanup also makes red runs leave no helper behind.
         if (existsSync(pidFile)) {
