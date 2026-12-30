@@ -165,7 +165,9 @@ it('runs through pnpm from toolkit cwd', async () => {
   expect(result.status, result.stderr).toBe(1)
   expect(result.stdout).toContain('quality:changed')
   expect(result.stdout).toContain('plugin/new.js: complexity')
-})
+  // The child is ended after 60 s by its own bound; the test must outlive it, or a slow machine
+  // leaves the child running and hides its answer.
+}, 90_000)
 it('symlink invocation still judges code in the script repository', () => {
   // Integration purpose: exercise Node's real symlink entry-point resolution.
   const root = fixture(); write(root, 'plugin/new.mjs', violation(11))

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { gateEvidenceUnit } from './helpers/gate-evidence-unit.js'
 import { gateEvidenceRuntime } from './helpers/gate-evidence-runtime.js'
+import { gatedCommand } from './helpers/word-gate-registrations.js'
 
 const roots: string[] = []
 const fs = lotMemoryFiles()
@@ -78,7 +79,7 @@ it('is registered as a PreToolUse Bash hook with its timeout', () => {
   )
   expect(group?.matcher).toBe('Bash')
   expect(group?.hooks).toContainEqual(expect.objectContaining({
-    command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/wt-release-push-evidence-guard-hook.mjs"', timeout: 5,
+    command: gatedCommand({ hook: 'wt-release-push-evidence-guard-hook.mjs', words: ['push'] }), timeout: 5,
   }))
 })
 

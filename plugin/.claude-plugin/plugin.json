@@ -443,7 +443,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-check-commit-signatures-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-check-commit-signatures-hook.mjs\"; wt_words='push'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -452,7 +452,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-lane-saturation-hook.mjs\"",
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-lane-saturation-hook.mjs\"; wt_words='opencode|codex|wt-lane.mjs'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\"",
             "timeout": 5
           }
         ]
@@ -462,7 +462,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-lane-consent-gate-hook.mjs\"",
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-lane-consent-gate-hook.mjs\"; wt_words='opencode|codex|wt-lane.mjs'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\"",
             "timeout": 5
           }
         ]
@@ -490,7 +490,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-unquoted-tool-glob-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-unquoted-tool-glob-guard-hook.mjs\"; wt_words='--include|--exclude|-name|-iname|-path|-ipath|-wholename'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -508,7 +508,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-suite-lock-bypass-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-suite-lock-bypass-guard-hook.mjs\"; wt_words='wt_suite_l|wt-suite-lock|gate-chain|xdg_state_home|localappdata'; wt_fold=1; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -517,7 +517,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-zsh-word-split-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-zsh-word-split-guard-hook.mjs\"; wt_words='$'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -526,7 +526,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-pipestatus-bash-only-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-pipestatus-bash-only-guard-hook.mjs\"; wt_words='PIPESTATUS'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -535,7 +535,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-find-newermt-format-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-find-newermt-format-guard-hook.mjs\"; wt_words='newermt'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -544,7 +544,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-git-commit-backtick-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-git-commit-backtick-guard-hook.mjs\"; wt_words='commit|tag|notes'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -553,7 +553,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-var-colon-modifier-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-var-colon-modifier-guard-hook.mjs\"; wt_words='$'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -562,7 +562,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-merge-chain-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-merge-chain-guard-hook.mjs\"; wt_words='merge|commit'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -571,7 +571,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-merge-target-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-merge-target-guard-hook.mjs\"; wt_words='merge'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -580,7 +580,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-concurrent-test-guard-hook.mjs\"",
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-concurrent-test-guard-hook.mjs\"; wt_words='vitest|pnpm'; wt_fold=1; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\"",
             "timeout": 5
           }
         ]
@@ -590,7 +590,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-piped-gate-exit-code-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-piped-gate-exit-code-guard-hook.mjs\"; wt_words='$?'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -599,7 +599,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-missing-package-script-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-missing-package-script-guard-hook.mjs\"; wt_words='npm|yarn'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -715,26 +715,26 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-prior-art-launch-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-prior-art-launch-guard-hook.mjs\"; wt_words='wt-observe|api/pipeline|api/scripted-run'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           },
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-plugin-release-record-guard-hook.mjs\"",
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-plugin-release-record-guard-hook.mjs\"; wt_words='commit'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-version-guard-hook.mjs\"",
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-version-guard-hook.mjs\"; wt_words='commit'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-gate-evidence-guard-hook.mjs\"",
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-gate-evidence-guard-hook.mjs\"; wt_words='commit'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-release-push-evidence-guard-hook.mjs\"",
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-release-push-evidence-guard-hook.mjs\"; wt_words='push'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\"",
             "timeout": 5
           }
         ]
@@ -757,7 +757,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-stray-tool-markup-guard-hook.mjs\"",
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-stray-tool-markup-guard-hook.mjs\"; wt_words='commit'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\"",
             "timeout": 5
           }
         ]
@@ -780,7 +780,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-verifier-cli-guard-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-verifier-cli-guard-hook.mjs\"; wt_words='opencode|codex'; wt_fold=1; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -798,7 +798,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-adopt-check-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-adopt-check-hook.mjs\"; wt_words='push'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
@@ -807,7 +807,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-check-commit-signatures-hook.mjs\""
+            "command": "set -- node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-check-commit-signatures-hook.mjs\"; wt_words='commit'; wt_fold=; wt_gate=\"${CLAUDE_PLUGIN_ROOT}/bin/wt-word-gate.sh\"; [ -f \"$wt_gate\" ] && [ -r \"$wt_gate\" ] && command . \"$wt_gate\"; exec \"$@\""
           }
         ]
       },
