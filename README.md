@@ -138,6 +138,19 @@ over their documented environment fallbacks. Executor-lane consent additionally 
 project setting as a narrowing-only layer. Pilot, orchestrator, and per-phase executor models are
 available as plugin options while retaining their `WT_*_MODEL` fallbacks.
 
+Each agent started as `workflow-toolbox:<name>` also has an effort option: replace hyphens in its name with underscores
+and append `_effort` (for example, `wt_reviewer_effort`). Its environment fallback is the
+uppercase option prefixed with `WT_` (`WT_WT_REVIEWER_EFFORT`). Defaults match the agent
+headers: low for index-groomer and the two OpenCode agents; medium for the fidelity checkers,
+wave-preparer and implementers; xhigh for wt-reviewer; empty (session inheritance) for leaf,
+leaf-readonly and lean. These settings change effort, independently of model-id settings.
+The pilots and the orchestrator are copies you adopt and own: set their effort in the header of your copy.
+Non-default values apply to `workflow-toolbox:<name>` starts through the Agent tool and
+preserve an explicit per-call effort. Invalid values produce a warning and leave the call alone.
+Per-invocation effort requires Claude Code **2.1.292 or later**; older versions are not covered.
+`CLAUDE_CODE_EFFORT_LEVEL` takes precedence. Workflow sandbox `agent()` starts use their own
+effort options and are outside this Agent-tool hook, as is the delegated agents-only shim.
+
 The report also identifies `pluginConfigs` entries whose plugin id is not installed and names the
 matching `workflow-toolbox@<marketplace>.options.<name>` destination when one exists. It never
 migrates those values. The main-session `SessionStart` context summarizes non-default values and

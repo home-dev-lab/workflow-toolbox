@@ -1,4 +1,21 @@
 // Shared by model routing, effort resolution, and the options display.
+export const AGENT_EFFORT_DEFAULTS = Object.freeze({
+  'index-groomer': 'low',
+  'opencode-envelope': 'low',
+  'opencode-verifier': 'low',
+  'fidelity-checker': 'medium',
+  'wave-fidelity-checker': 'medium',
+  'wave-preparer': 'medium',
+  'wt-implementer-opus': 'medium',
+  'wt-implementer-sonnet': 'medium',
+  'wt-reviewer': 'xhigh',
+  leaf: '',
+  'leaf-readonly': '',
+  lean: '',
+})
+
+export const agentEffortOption = (name) => `${name.replaceAll('-', '_')}_effort`
+
 export const COMPONENT_MODEL_DEFAULTS = Object.freeze({
   second_opinion_model: 'gpt-6.3-astra',
   second_opinion_claude_model: 'opus',

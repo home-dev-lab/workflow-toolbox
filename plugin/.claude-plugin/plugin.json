@@ -263,6 +263,54 @@
       "required": false,
       "description": "Harness model alias or full claude-* model for the SDK orchestrator. Environment fallback: WT_SDK_ORCHESTRATOR_MODEL."
     },
+    "index_groomer_effort": {
+      "type": "string", "title": "Index groomer effort", "default": "low", "required": false,
+      "description": "Agent-tool effort override. Requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_INDEX_GROOMER_EFFORT."
+    },
+    "opencode_envelope_effort": {
+      "type": "string", "title": "OpenCode envelope agent effort", "default": "low", "required": false,
+      "description": "Agent-tool effort override. Requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_OPENCODE_ENVELOPE_EFFORT."
+    },
+    "opencode_verifier_effort": {
+      "type": "string", "title": "OpenCode verifier agent effort", "default": "low", "required": false,
+      "description": "Agent-tool effort override. Requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_OPENCODE_VERIFIER_EFFORT."
+    },
+    "fidelity_checker_effort": {
+      "type": "string", "title": "Fidelity checker effort", "default": "medium", "required": false,
+      "description": "Agent-tool effort override. Requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_FIDELITY_CHECKER_EFFORT."
+    },
+    "wave_fidelity_checker_effort": {
+      "type": "string", "title": "Wave fidelity checker effort", "default": "medium", "required": false,
+      "description": "Agent-tool effort override. Requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_WAVE_FIDELITY_CHECKER_EFFORT."
+    },
+    "wave_preparer_effort": {
+      "type": "string", "title": "Wave preparer effort", "default": "medium", "required": false,
+      "description": "Agent-tool effort override. Requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_WAVE_PREPARER_EFFORT."
+    },
+    "wt_implementer_opus_effort": {
+      "type": "string", "title": "Opus implementer effort", "default": "medium", "required": false,
+      "description": "Agent-tool effort override. Requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_WT_IMPLEMENTER_OPUS_EFFORT."
+    },
+    "wt_implementer_sonnet_effort": {
+      "type": "string", "title": "Sonnet implementer effort", "default": "medium", "required": false,
+      "description": "Agent-tool effort override. Requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_WT_IMPLEMENTER_SONNET_EFFORT."
+    },
+    "wt_reviewer_effort": {
+      "type": "string", "title": "Reviewer effort", "default": "xhigh", "required": false,
+      "description": "Agent-tool effort override. Requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_WT_REVIEWER_EFFORT."
+    },
+    "leaf_effort": {
+      "type": "string", "title": "Leaf effort", "default": "", "required": false,
+      "description": "Empty follows the session. Agent-tool effort override requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_LEAF_EFFORT."
+    },
+    "leaf_readonly_effort": {
+      "type": "string", "title": "Read-only leaf effort", "default": "", "required": false,
+      "description": "Empty follows the session. Agent-tool effort override requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_LEAF_READONLY_EFFORT."
+    },
+    "lean_effort": {
+      "type": "string", "title": "Lean effort", "default": "", "required": false,
+      "description": "Empty follows the session. Agent-tool effort override requires Claude Code 2.1.292+; CLAUDE_CODE_EFFORT_LEVEL takes precedence; workflow-started agents are not covered. Environment fallback: WT_LEAN_EFFORT."
+    },
     "pilot_variant": {
       "type": "string", "title": "Pilot variant", "default": "medium", "required": false,
       "description": "Reasoning variant for standard harness pilots. Environment fallback: WT_PILOT_VARIANT."
@@ -656,6 +704,11 @@
       {
         "matcher": "Agent",
         "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-agent-effort-hook.mjs\"",
+            "timeout": 5
+          },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wt-spawn-capability-guard-hook.mjs\""
