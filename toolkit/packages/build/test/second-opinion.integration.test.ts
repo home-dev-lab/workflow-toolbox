@@ -3,7 +3,7 @@ import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { canonicalPath } from './helpers/canonical-path.js'
@@ -115,6 +115,11 @@ const REQUEST_PATH_CHECK_UNREACHABLE_ON_WIN32 = process.platform === 'win32'
 
 const BROKER_SEEN_MARKER = 'broker-seen-by-parent'
 
+// Source of `publish(name, value)` for the fixture processes. writeFileSync creates the file empty and
+// fills it in a second step, so a reader that waits for the name could read nothing and take it for pid
+// 0. Renaming a finished file gives the name to complete content only.
+const PUBLISH_SOURCE = 'const publish = (name, value) => { const file = join(process.cwd(), name); writeFileSync(`${file}.partial`, String(value)); renameSync(`${file}.partial`, file) }'
+
 // The ownership tests below read broker PIDs the fake companion writes from inside its process, so
 // they run the UNSANDBOXED path (macOS, Windows, no bwrap); inside the sandbox those would be
 // namespace PIDs. The sandboxed end of the family is locked by the namespace test further down.
@@ -123,7 +128,7 @@ const BROKER_SEEN_MARKER = 'broker-seen-by-parent'
 function companionEnd(mode: 'hang' | 'normal' | 'error' | 'fast') {
   if (mode === 'fast') {
     return [
-      "writeFileSync(join(process.cwd(), 'companion.pid'), String(process.pid))",
+      "publish('companion.pid', process.pid)",
       "const ready = setInterval(() => { if (!existsSync(join(process.cwd(), 'app-server.pid'))) return; clearInterval(ready); mkdirSync(stateDir, { recursive: true }); writeFileSync(join(stateDir, 'broker.json'), JSON.stringify({ pid: child.pid })); process.exit(0) }, 5)",
     ]
   }
@@ -149,20 +154,22 @@ function detachedBrokerFixture(mode: 'hang' | 'normal' | 'error' | 'fast' = 'han
   mkdirSync(companionDir, { recursive: true })
   writeFileSync(join(companionDir, 'app-server-broker.mjs'), [
     "import { spawn } from 'node:child_process'",
-    "import { writeFileSync } from 'node:fs'",
+    "import { renameSync, writeFileSync } from 'node:fs'",
     "import { join } from 'node:path'",
+    PUBLISH_SOURCE,
     `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'app-server', ${JSON.stringify(marker)}], { stdio: 'ignore' })`,
-    "writeFileSync(join(process.cwd(), 'app-server.pid'), String(child.pid))",
+    "publish('app-server.pid', child.pid)",
     "process.on('SIGTERM', () => { child.kill('SIGTERM'); process.exit(0) })",
     'setInterval(() => {}, 1000)',
   ].join('\n'))
   writeFileSync(join(companionDir, 'codex-companion.mjs'), [
     "import { spawn } from 'node:child_process'",
-    "import { existsSync, mkdirSync, writeFileSync } from 'node:fs'",
+    "import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'",
     "import { join } from 'node:path'",
+    PUBLISH_SOURCE,
     "const child = spawn(process.execPath, [join(import.meta.dirname, 'app-server-broker.mjs')], { detached: true, stdio: 'ignore' })",
     'child.unref()',
-    "writeFileSync(join(process.cwd(), 'broker.pid'), String(child.pid))",
+    "publish('broker.pid', child.pid)",
     "const stateDir = join(process.env.CLAUDE_PLUGIN_DATA, 'state', 'fixture')",
     ...companionEnd(mode),
   ].join('\n'))
@@ -185,6 +192,19 @@ function waitFor(check: () => boolean, timeoutMs = 5_000) {
     if (performance.now() >= deadline) return false
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)
   }
+}
+
+function readPid(file: string) {
+  const text = readFileSync(file, 'utf8')
+  if (!/^[1-9]\d*$/.test(text)) throw new Error(`${file} holds no process id: ${JSON.stringify(text)}`)
+  return Number(text)
+}
+
+// The broker and its companion publish their files from two processes, in no fixed order: neither file
+// says anything about the other, so both are awaited.
+function detachedPids(f: { appPidFile: string, brokerPidFile: string }) {
+  expect(waitFor(() => existsSync(f.appPidFile) && existsSync(f.brokerPidFile))).toBe(true)
+  return { appPid: readPid(f.appPidFile), brokerPid: readPid(f.brokerPidFile) }
 }
 
 // A liveness probe signals the process, then reads its scheduler state when the host can: from
@@ -226,7 +246,11 @@ const hostLiveness: LivenessProbe = {
 // failing probe can never pass for a stopped process. An exited process passes through zombie (Z)
 // and then exit-dead (X, x on old kernels) while it is reaped, and can vanish between the signal and
 // the state read: each of these means the process is gone. Signal zero alone cannot see a zombie.
-function processExists(pid: number, probe: LivenessProbe = hostLiveness) {
+// A state reader that finds no process decides nothing alone, because ps also exits 1 without output when
+// it fails: the process is gone only once it can no longer be signalled either. Zero and negative
+// numbers address process groups, never one process.
+function processExists(pid: number, probe: LivenessProbe = hostLiveness): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`not a process id: ${pid}`)
   try { probe.signal(pid) } catch (error) {
     if (errorCode(error) === 'EPERM') return true
     if (errorCode(error) === 'ESRCH') return false
@@ -235,7 +259,7 @@ function processExists(pid: number, probe: LivenessProbe = hostLiveness) {
   if (!probe.readState) return true
   let state: string
   try { state = probe.readState(pid) } catch (error) {
-    if (['ENOENT', 'ESRCH'].includes(errorCode(error) ?? '')) return false
+    if (['ENOENT', 'ESRCH'].includes(errorCode(error) ?? '')) return processExists(pid, { signal: probe.signal })
     throw error
   }
   return !/^[ZXx]/.test(state)
@@ -308,6 +332,22 @@ function dependencies(overrides: Record<string, unknown> = {}) {
       '  return hide && table.supported ? { ...table, processes: table.processes.filter((item) => item.pid !== broker) } : table',
       '}',
       `process.exitCode = await runSecondOpinion(${JSON.stringify({ ...f.options, route: 'astra' })}, createSecondOpinionDependencies(adapter), process.env)`,
+    ].join('\n')
+  }
+  // Exits once a snapshot has shown the broker (ownership claims it from that same table) and its
+  // app-server is published. A fixed delay ended the call before a slowly starting broker had either.
+  function exitHarnessSource(f: ReturnType<typeof detachedBrokerFixture>, coreUrl: string, adapterUrl: string) {
+    return [
+      "import { existsSync } from 'node:fs'",
+      `import { createSecondOpinionDependencies, runSecondOpinion } from ${JSON.stringify(coreUrl)}`,
+      `import { createHostAdapter } from ${JSON.stringify(adapterUrl)}`,
+      'const adapter = createHostAdapter({ platform: process.platform })',
+      'const readSnapshot = adapter.readProcessSnapshot',
+      'let brokerSeen = false',
+      `const isBroker = ({ command }) => String(command).includes('app-server-broker') && String(command).includes(${JSON.stringify(basename(join(f.repo, '..')))})`,
+      'adapter.readProcessSnapshot = () => { const table = readSnapshot(); brokerSeen ||= table.supported && table.processes.some(isBroker); return table }',
+      `runSecondOpinion(${JSON.stringify({ ...f.options, route: 'astra' })}, createSecondOpinionDependencies(adapter), process.env)`,
+      `setInterval(() => { if (brokerSeen && existsSync(${JSON.stringify(f.appPidFile)})) process.exit(19) }, 5)`,
     ].join('\n')
   }
   const selected = (text: string, existing: string[], home = '/home/reader') =>
@@ -1030,9 +1070,14 @@ function dependencies(overrides: Record<string, unknown> = {}) {
   })
 
   const probeError = (code: string) => (): never => { throw Object.assign(new Error(code), { code }) }
+  const signalledOnce = () => {
+    let signals = 0
+    return () => { if (signals++ > 0) probeError('ESRCH')() }
+  }
   const procfs = (stat: string) => () => procfsState(stat)
   it.each([
-    ['a zombie reaped between the signal and the state read', false, { readState: probeError('ENOENT') }],
+    ['a zombie reaped between the signal and the state read', false, { signal: signalledOnce(), readState: probeError('ENOENT') }],
+    ['a running process whose state reading came back empty', true, { readState: probeError('ESRCH') }],
     ['a zombie still waiting for its reaper', false, { readState: procfs('42 (node) Z 1 42') }],
     ['a process in the exit-dead state of its reaping', false, { readState: procfs('42 (node) X 1 42') }],
     ['a running process', true, { readState: procfs('42 (my (odd) node) S 1 42') }],
@@ -1042,6 +1087,37 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     ['a process another user owns', true, { signal: probeError('EPERM'), readState: probeError('ENOENT') }],
   ] as const)('reads %s as alive: %s', (_case, alive, probe) => {
     expect(processExists(42, { signal: () => {}, ...probe })).toBe(alive)
+  })
+
+  it.each([0, -42, Number.NaN])('refuses %s, which names no single process', (pid) => {
+    expect(() => processExists(pid, { signal: () => {} })).toThrow(`not a process id: ${pid}`)
+  })
+
+  // Each pid file is created, then filled only after a pause, as when its writer is descheduled between
+  // the two; the broker's own pid comes last. A reader must meet neither an empty nor a missing pid.
+  it('reads the pids of a running family whose writers are descheduled in the middle of a pid file', () => {
+    const f = detachedBrokerFixture()
+    const preload = join(f.repo, 'slow-pid-write.mjs')
+    writeFileSync(preload, [
+      "import fs from 'node:fs'",
+      "import { syncBuiltinESMExports } from 'node:module'",
+      'const write = fs.writeFileSync',
+      'fs.writeFileSync = (file, data) => {',
+      "  const pause = !String(file).includes('.pid') ? 0 : String(file).includes('broker.pid') ? 900 : 300",
+      "  if (pause) { fs.closeSync(fs.openSync(file, 'w')); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause) }",
+      '  write(file, data)',
+      '}',
+      'syncBuiltinESMExports()',
+    ].join('\n'))
+    spawn(process.execPath, [join(f.companionDir, 'codex-companion.mjs')], {
+      cwd: f.repo,
+      env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}`, CLAUDE_PLUGIN_DATA: join(f.home, 'data') },
+      stdio: 'ignore',
+    })
+    const { appPid, brokerPid } = detachedPids(f)
+    expect(processExists(appPid)).toBe(true)
+    expect(processExists(brokerPid)).toBe(true)
+    expect(appPid).not.toBe(brokerPid)
   })
 
   it('refuses to read a failing state probe as a stopped process', () => {
@@ -1083,9 +1159,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     let otherBroker: ReturnType<typeof spawn> | null = null
     let resumer: ReturnType<typeof pauseLauncher> | null = null
     try {
-      expect(waitFor(() => existsSync(f.appPidFile))).toBe(true)
-      appPid = Number(readFileSync(f.appPidFile, 'utf8'))
-      brokerPid = Number(readFileSync(f.brokerPidFile, 'utf8'))
+      ;({ appPid, brokerPid } = detachedPids(f))
       expect(processExists(appPid)).toBe(true)
       otherBroker = spawn(process.execPath, [join(f.companionDir, 'app-server-broker.mjs')], {
         cwd: f.repo,
@@ -1131,9 +1205,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
       encoding: 'utf8',
       timeout: 20_000,
     })
-    expect(waitFor(() => existsSync(f.appPidFile))).toBe(true)
-    const appPid = Number(readFileSync(f.appPidFile, 'utf8'))
-    const brokerPid = Number(readFileSync(f.brokerPidFile, 'utf8'))
+    const { appPid, brokerPid } = detachedPids(f)
     try {
       expect(result.status, result.stderr).toBe(expectedStatus)
       if (passThrough) expect(lines(f.out)).toContain(`lane sandbox: none (bubblewrap sandbox is Linux-only; this host is ${adapterPlatform}); running with the environment allow-list only`)
@@ -1165,9 +1237,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
       encoding: 'utf8',
       timeout: 20_000,
     })
-    expect(waitFor(() => existsSync(f.appPidFile))).toBe(true)
-    const appPid = Number(readFileSync(f.appPidFile, 'utf8'))
-    const brokerPid = Number(readFileSync(f.brokerPidFile, 'utf8'))
+    const { appPid, brokerPid } = detachedPids(f)
     try {
       expect(result.status, result.stderr).toBe(0)
       expect(lines(f.out).join('\n')).toContain(`stopped broker/app-server process family pid ${brokerPid} started by this call`)
@@ -1182,25 +1252,20 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     }
   }, 30_000)
 
-  it('stops the detached broker app-server from the process exit hook', () => {
+  it.each([['at once', 0], ['600 ms late', 600]] as const)('stops the detached broker app-server from the process exit hook (broker starting %s)', (_start, delayMs) => {
     const f = detachedBrokerFixture()
+    const brokerFile = join(f.companionDir, 'app-server-broker.mjs')
+    writeFileSync(brokerFile, `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${delayMs})\n${readFileSync(brokerFile, 'utf8')}`)
     const harness = join(f.repo, 'exit-harness.mjs')
     const coreUrl = pathToFileURL(resolve(__dirname, '../../../../plugin/bin/lib/second-opinion-core.mjs')).href
     const adapterUrl = pathToFileURL(resolve(__dirname, '../../../../plugin/bin/lib/host/adapter.mjs')).href
-    writeFileSync(harness, [
-      `import { createSecondOpinionDependencies, runSecondOpinion } from ${JSON.stringify(coreUrl)}`,
-      `import { hostAdapter } from ${JSON.stringify(adapterUrl)}`,
-      `runSecondOpinion(${JSON.stringify({ ...f.options, route: 'astra' })}, createSecondOpinionDependencies(hostAdapter), process.env)`,
-      'setTimeout(() => process.exit(19), 300)',
-    ].join('\n'))
+    writeFileSync(harness, exitHarnessSource(f, coreUrl, adapterUrl))
     const result = spawnSync(process.execPath, [harness], {
       env: { ...cliEnv(f.env), HOME: f.home },
       encoding: 'utf8',
       timeout: 15_000,
     })
-    expect(waitFor(() => existsSync(f.appPidFile))).toBe(true)
-    const appPid = Number(readFileSync(f.appPidFile, 'utf8'))
-    const brokerPid = Number(readFileSync(f.brokerPidFile, 'utf8'))
+    const { appPid, brokerPid } = detachedPids(f)
     try {
       expect(result.status).toBe(19)
       expect(waitFor(() => !processExists(appPid))).toBe(true)
