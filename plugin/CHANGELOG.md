@@ -5,6 +5,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- Both publish guards now recognize package-manager options before `publish`, including recursive and filtered workspace releases.
 - "What is running" shows what a finished test left behind as a dimmed "test leftover" row, with its age and number of
   processes: a process from a test's temporary folder, one given a path in a test folder that was removed, or a test
   runner whose temporary folder was deleted, with no parent left and older than one hour. A test runner in a project

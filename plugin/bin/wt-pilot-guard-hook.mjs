@@ -39,6 +39,7 @@ import fs from 'node:fs'
 import { runFailOpenHook } from './lib/fail-open-trace.mjs'
 import { recordGuardEvent } from './lib/guard-journal.mjs'
 import { stripHeredocs, stripQuotedSpans } from './lib/command-invocation.mjs'
+import { isPublishCommand } from './lib/publish-command.mjs'
 
 // ⚠ NOT an allowlist of agent types. It used to be one — `pilot`, `pilot-orchestrator`,
 // `pilot-watchdog` — and that failed OPEN: a copy of the pilot definition under any other name
@@ -136,7 +137,7 @@ function gitMergeViolation(seg) {
 /** The first destructive/forbidden pattern in the command, or null to allow. */
 function firstViolation(command) {
   for (const seg of segments(command)) {
-    if (/\b(npm|pnpm|yarn)\s+publish\b/.test(seg)) return 'npm/pnpm/yarn publish is a release action'
+    if (isPublishCommand(seg)) return 'npm/pnpm/yarn publish is a release action'
     const merge = gitMergeViolation(seg)
     if (merge) return merge
     if (/\bkillall\b/.test(seg)) return 'killall is a pattern-kill (kill by exact PID instead)'
