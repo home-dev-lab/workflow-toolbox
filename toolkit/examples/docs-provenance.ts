@@ -76,6 +76,11 @@ export const PLUGIN_BIN_DOC_DECISIONS: readonly PluginBinDocDecision[] = [
     reason: 'The deep-grounding source-registry reference documents the outbound refusal, retry behavior, switch, and journal.',
   },
   {
+    script: 'plugin/bin/wt-agent-effort-hook.mjs',
+    status: 'mapped',
+    reason: 'The README documents the per-agent effort options, their defaults, and when the hook applies them.',
+  },
+  {
     script: 'plugin/bin/wt-config.mjs',
     status: 'mapped',
     reason: 'The README documents the effective-value table, JSON output, and orphaned pluginConfigs report.',
@@ -813,6 +818,10 @@ export const DOCS_PROVENANCE: readonly ProvenanceEntry[] = [
   },
   {
     sources: ['plugin/bin/wt-config.mjs', 'plugin/bin/wt-config-context-hook.mjs', 'plugin/bin/lib/plugin-options.mjs'],
+    docs: ['README.md'],
+  },
+  {
+    sources: ['plugin/bin/wt-agent-effort-hook.mjs', 'plugin/bin/lib/agent-effort.mjs'],
     docs: ['README.md'],
   },
   {

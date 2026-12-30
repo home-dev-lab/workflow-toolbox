@@ -336,6 +336,12 @@ const PAYLOAD_ROWS: Array<[string[], (sandbox: Sandbox) => unknown]> = [
       tool_input: { subagent_type: 'verify-strict', prompt: 'Inspect and report back.' },
     }
   }],
+  [['wt-agent-effort-hook.mjs'], (sandbox: Sandbox) => {
+    return {
+      hook_event_name: 'PreToolUse', tool_name: 'Agent', cwd: sandbox.projectDir,
+      tool_input: { subagent_type: 'workflow-toolbox:wt-reviewer', prompt: 'Inspect and report back.' },
+    }
+  }],
   [['wt-workflow-model-guard-hook.mjs'], (sandbox: Sandbox) => {
     return { hook_event_name: 'PreToolUse', tool_name: 'Workflow', cwd: sandbox.projectDir, tool_input: { args: {} } }
   }],
