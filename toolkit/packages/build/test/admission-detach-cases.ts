@@ -75,12 +75,13 @@ function expected(mode: Mode, timeout: number) {
   return `${variable}: timed out after ${timeout} ms`
 }
 
+const reachesDeadline = (mode: Mode) => mode === 'timeout' || mode === 'sync-timeout'
+
 function scenarioTimeout(mode: Mode, orphaned: boolean) {
-  if (!orphaned) return mode.includes('timeout') ? 1200 : 5000
   // Startup is bounded by the readiness check, not by the deadline under test.
-  // Advance only the caller's timer after a real daemon is known to be orphaned.
-  if (mode === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  return 60_000
+  // Advance only the caller's timer once the real helper is known to have started.
+  if (reachesDeadline(mode)) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  return orphaned || reachesDeadline(mode) ? 60_000 : 5000
 }
 
 async function observeOrphan(f: ReturnType<typeof fixture>) {
@@ -96,12 +97,12 @@ async function observeOrphan(f: ReturnType<typeof fixture>) {
 
 async function actOnFixture(f: ReturnType<typeof fixture>, mode: Mode, orphaned: boolean, controller: AbortController, timeout: number) {
   if (orphaned) await observeOrphan(f)
-  else if (mode === 'abort') await until(() => existsSync(f.marker), 'policy must spawn its helper before abort')
-  if (mode === 'abort') controller.abort()
-  else if (orphaned) {
-    writeFileSync(f.release, 'observed')
-    if (mode === 'timeout') await vi.advanceTimersByTimeAsync(timeout)
+  else if (mode === 'abort' || reachesDeadline(mode)) {
+    await until(() => existsSync(f.marker), 'policy must spawn its helper before the driver acts', 10_000)
   }
+  if (mode === 'abort') controller.abort()
+  else if (orphaned) writeFileSync(f.release, 'observed')
+  if (reachesDeadline(mode)) await vi.advanceTimersByTimeAsync(timeout)
 }
 
 function stateAtReturn(f: ReturnType<typeof fixture>, sibling: number, refusal: string | null) {
