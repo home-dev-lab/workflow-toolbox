@@ -242,6 +242,16 @@ const hostLiveness: LivenessProbe = {
   readState: hostStateReader(process.platform, existsSync('/proc/self/stat')),
 }
 
+// The answer of the signal alone: a process of another user is alive but refuses it.
+function signalAnswer(pid: number, probe: LivenessProbe) {
+  try { probe.signal(pid) } catch (error) {
+    if (errorCode(error) === 'EPERM') return 'alive'
+    if (errorCode(error) === 'ESRCH') return 'gone'
+    throw error
+  }
+  return 'delivered'
+}
+
 // Only a probe error that names a missing process reads as gone; any other error is rethrown, so a
 // failing probe can never pass for a stopped process. An exited process passes through zombie (Z)
 // and then exit-dead (X, x on old kernels) while it is reaped, and can vanish between the signal and
@@ -251,11 +261,8 @@ const hostLiveness: LivenessProbe = {
 // numbers address process groups, never one process.
 function processExists(pid: number, probe: LivenessProbe = hostLiveness): boolean {
   if (!Number.isInteger(pid) || pid <= 0) throw new Error(`not a process id: ${pid}`)
-  try { probe.signal(pid) } catch (error) {
-    if (errorCode(error) === 'EPERM') return true
-    if (errorCode(error) === 'ESRCH') return false
-    throw error
-  }
+  const answer = signalAnswer(pid, probe)
+  if (answer !== 'delivered') return answer === 'alive'
   if (!probe.readState) return true
   let state: string
   try { state = probe.readState(pid) } catch (error) {
