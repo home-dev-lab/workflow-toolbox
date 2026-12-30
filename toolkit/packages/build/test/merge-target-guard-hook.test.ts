@@ -4,6 +4,7 @@ const { readdirSync, readFileSync, rmSync } = fixtureFs
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { gatedCommand } from './helpers/word-gate-registrations.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const HOOK = join(REPO_ROOT, 'plugin/bin/wt-merge-target-guard-hook.mjs')
@@ -75,7 +76,9 @@ describe('wt-merge-target-guard-hook', () => {
     const r = run('git -C /tmp/project merge abc123')
     expect(r.stdout).toBe('')
   })
+})
 
+describe('wt-merge-target-guard-hook: which words count as refs', () => {
   it('classifies option values separately from refs', () => {
     expect(run('git merge -s ours branch').stdout).toBe('')
     expect(run('git merge -s ours source target').warned).toBe(true)
@@ -98,7 +101,9 @@ describe('wt-merge-target-guard-hook', () => {
     expect(run('git merge --cleanup strip source').stdout).toBe('')
     expect(run('git merge --log 20 source').stdout).toBe('')
   })
+})
 
+describe('wt-merge-target-guard-hook: other merge commands', () => {
   it('SILENT: merge state operations are excluded', () => {
     for (const operation of ['--abort', '--continue', '--quit']) {
       const r = run(`git merge ${operation}`)
@@ -115,7 +120,9 @@ describe('wt-merge-target-guard-hook', () => {
     const r = run('git merge-tree a b c')
     expect(r.stdout).toBe('')
   })
+})
 
+describe('wt-merge-target-guard-hook: failure and registration', () => {
   it('fails open with a trace when the hook entry path breaks', () => {
     const r = run('git merge source target', {
       WT_FAIL_OPEN_TRACE_SELF_TEST: 'wt-merge-target-guard-hook.mjs',
@@ -131,7 +138,7 @@ describe('wt-merge-target-guard-hook', () => {
     const wired = entries
       .filter((entry: { matcher?: string }) => entry.matcher === 'Bash')
       .flatMap((entry: { hooks?: { command?: string }[] }) => entry.hooks ?? [])
-      .some((hook: { command?: string }) => hook.command === 'node "${CLAUDE_PLUGIN_ROOT}/bin/wt-merge-target-guard-hook.mjs"')
+      .some((hook: { command?: string }) => hook.command === gatedCommand({ hook: 'wt-merge-target-guard-hook.mjs', words: ['merge'] }))
     expect(wired).toBe(true)
   })
 })

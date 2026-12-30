@@ -21,6 +21,11 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   session. If you relied on a user-level rule to steer a wave, put it in the spawn brief or in
   `.claude/pilot-project.md`; the `pilot-wave` skill now reminds you to. Repeated passages were condensed. Re-adopt the
   agents to get it.
+- A Bash command now starts far fewer programs. Twenty-four of the plugin's Bash hooks first look for the words they
+  react to (`push`, `commit`, `vitest`...) with a short shell script, and start only when one of them is there, also
+  when quotes, a backslash or a line continuation cut it. What each hook refuses or says is unchanged. A gate that
+  is missing, damaged or unable to decide starts the hook. The guards on file removal, on discarding changes and on
+  secrets still start on every command.
 
 ### Fixed
 
