@@ -1,3 +1,5 @@
+import { posix } from 'node:path'
+
 const OLD = /\b(npm|pnpm|yarn)\s+publish\b/
 
 // A flag takes the next word when it is in the manager's list of flags with a value. Any other flag
@@ -76,7 +78,7 @@ function advance(state, word, onStep) {
 /** The manager a word names, bare or as a path (`/usr/local/bin/pnpm`); null for any other word. */
 function managerOf(text) {
   const bare = text.replace(/^["'(]+/, '')
-  const name = bare.slice(bare.lastIndexOf('/') + 1)
+  const name = posix.basename(bare)
   return Object.hasOwn(VALUE_OPTIONS, name) ? name : null
 }
 
