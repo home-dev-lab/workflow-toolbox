@@ -125,6 +125,37 @@ function initGitRepo(dir: string, branch = 'main') {
   spawnSync('git', ['-C', dir, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init'])
 }
 
+describe('wt-main-guard-hook — publish option forms', () => {
+  it.each(['pnpm -r publish', 'pnpm --filter a publish', `echo "don't" 'x' && npm publish`])('denies %s', (command) => {
+    const result = run(command)
+    expect(result.denied, command).toBe(true)
+    expect(result.stdout).toContain('npm/pnpm/yarn publish is a release action')
+    expect(journalLines()).toMatchObject([{ class: 'publish', decision: 'denied' }])
+  })
+  it.each(['pnpm --filter publish build', 'pnpm -r run publish-docs', 'pnpm -r exec echo publish',
+    'bash -c "pnpm -r publish"', 'pnpm --filter "./packages/*" build'])('passes %s', (command) => {
+    expect(run(command).stdout).toBe('')
+  })
+  it.each(['/usr/local/bin/pnpm -r publish', 'npm --prefix "../my package" publish'])('denies path form %s', (command) => {
+    expect(run(command).denied, command).toBe(true)
+  })
+  it.each(['npm --silent help publish', 'npm --silent view publish'])('passes lookup %s', (command) => {
+    expect(run(command).stdout).toBe('')
+  })
+  it('keeps the one-time allowance for an option form', () => {
+    const command = 'pnpm --filter a publish'
+    const state = join(sandboxHome, '.local', 'state', 'wt-main-guard')
+    mkdirSync(state, { recursive: true })
+    writeFileSync(join(state, 'allow-once.json'), JSON.stringify({ command, reason: 'approved release' }))
+    expect(run(command).stdout).toBe('')
+    expect(journalLines()).toMatchObject([{ class: 'publish', decision: 'override-allow' }])
+    expect(run(command, { toolUseId: 'next-tool' }).denied).toBe(true)
+  })
+  it('keeps sub-agent option publishes silent', () => {
+    expect(run('pnpm -r publish', { agentId: 'delegate' }).stdout).toBe('')
+  })
+})
+
 describe('wt-main-guard-hook — measured-BLOCKING classes', () => {
   it('RED: denies npm publish', () => {
     const r = run('cd pkg && npm publish')

@@ -120,6 +120,31 @@ function hookContext(r: Run): string | undefined {
   return hso?.['additionalContext'] as string | undefined
 }
 
+describe('wt-pilot-guard-hook — publish option forms', () => {
+  const pilotBash = (command: string) => ({ tool_name: 'Bash', tool_input: { command }, agent_id: 'delegate' })
+  const DENY = ['pnpm -r publish', 'pnpm --filter a publish', `echo "don't" 'x' && npm publish`,
+    'pnpm --filter "./packages/*" publish', '(cd a && pnpm -r publish)']
+  const ALLOW = ['pnpm --filter publish build', 'pnpm -r run publish-docs', 'pnpm -r exec echo publish',
+    'bash -c "pnpm -r publish"']
+  it.each(DENY)('DENIES %s', (command) => {
+    const result = runHook(GUARD_HOOK, pilotBash(command))
+    expect(permissionDecision(result), command).toBe('deny')
+    expect(result.stdout).toContain('npm/pnpm/yarn publish is a release action')
+  })
+  it.each(ALLOW)('ALLOWS %s', (command) => {
+    expect(runHook(GUARD_HOOK, pilotBash(command)).stdout).toBe('')
+  })
+  it.each(['/usr/local/bin/pnpm -r publish', 'npm --prefix "../my package" publish'])('DENIES path form %s', (command) => {
+    expect(permissionDecision(runHook(GUARD_HOOK, pilotBash(command))), command).toBe('deny')
+  })
+  it.each(['npm --silent help publish', 'npm --silent view publish'])('ALLOWS lookup %s', (command) => {
+    expect(runHook(GUARD_HOOK, pilotBash(command)).stdout).toBe('')
+  })
+  it('keeps main-session option publishes silent', () => {
+    expect(runHook(GUARD_HOOK, { tool_name: 'Bash', tool_input: { command: 'pnpm -r publish' } }).stdout).toBe('')
+  })
+})
+
 // --------------------------------------------------------------------------
 // PreToolUse guard (wt-pilot-guard-hook.mjs) — item 1
 // --------------------------------------------------------------------------

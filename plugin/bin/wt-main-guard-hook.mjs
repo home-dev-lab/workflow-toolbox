@@ -63,6 +63,7 @@ import { runFailOpenHook } from './lib/fail-open-trace.mjs'
 import { recordGuardEvent } from './lib/guard-journal.mjs'
 import { createGitInspectionIsolation } from './lib/host/git-inspection-isolation.mjs'
 import { stripHeredocs, stripQuotedSpans } from './lib/command-invocation.mjs'
+import { isPublishCommand } from './lib/publish-command.mjs'
 import { consumeMainGuardAllowOnce, describeMainGuardAllowOnceMiss, mainGuardStateDir } from './lib/main-guard-allow-once.mjs'
 
 const STATE_DIR = mainGuardStateDir()
@@ -175,7 +176,7 @@ function segments(command) {
 // ---------------------------------------------------------------------------------------
 
 function publishViolation(seg) {
-  if (/\b(npm|pnpm|yarn)\s+publish\b/.test(seg)) return 'npm/pnpm/yarn publish is a release action'
+  if (isPublishCommand(seg)) return 'npm/pnpm/yarn publish is a release action'
   return null
 }
 
