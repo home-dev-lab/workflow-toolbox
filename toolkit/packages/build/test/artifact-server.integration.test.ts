@@ -263,8 +263,10 @@ type RenderResult = {
 }
 // Per-render bound. Not derived from a tail distribution (none is recorded): green runs of the whole test took up to
 // 10.3 s on hosted Ubuntu (cross-OS runs 36747716994 and 36811210122) and one render 0.7-3.9 s locally under CPU load;
-// the bound is about twice the slowest green, and its message names the render stage when it fires.
-const RENDER_BOUND_MS = 20_000
+// 20 s, twice the slowest green, fired once with the browser alive and nothing printed: two browsers starting on a
+// machine shared with other suites. Starting the browser is not what the test checks, so the bound only has to end a
+// real stall; its message names the render stage when it fires.
+const RENDER_BOUND_MS = 60_000
 // A browser still alive this long after printing its complete DOM is stopped, and the test log says so.
 const EXIT_GRACE_MS = 2_000
 // The renders run in parallel, but their Windows tree-termination commands run synchronously in sequence.

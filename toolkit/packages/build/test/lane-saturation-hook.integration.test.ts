@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { LANE_PROCESS_NAMES, countLaneProcessesReal } from '../../../../plugin/bin/lib/wt-lane-saturation-core.mjs'
 // @ts-expect-error runtime .mjs host boundary
@@ -104,6 +104,20 @@ async function stopSealedWaiter(child: ChildProcess) {
     process.kill(-child.pid, 'SIGTERM')
   }
   await exited
+  // The shell exits before the lock program it started, which still writes its release into the test's folder.
+  const deadline = Date.now() + 10_000
+  while (sealedGroupAlive(child) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+}
+
+function sealedGroupAlive(child: ChildProcess): boolean {
+  if (!child.pid) return false
+  try {
+    process.kill(-child.pid, 0)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw error
+  }
 }
 
 it.skipIf(process.platform !== 'linux')('real queued suite waiter is excluded, then counted again when its command runs', async () => {
@@ -112,14 +126,16 @@ it.skipIf(process.platform !== 'linux')('real queued suite waiter is excluded, t
   const child = spawnSealedWaiter(root)
   try {
     await awaitWaitVerdict(child.pid!, 'waiting')
-    const queued = countLaneProcessesReal(['opencode'], [child.pid])
-    expect(queued).toMatchObject({ state: 'ok', count: 0, liveCount: 1, excludedCount: 1 })
+    // The waiter wakes for an instant to look at its turn; the counter then rightly counts it, so look again.
+    await vi.waitFor(() => expect(countLaneProcessesReal(['opencode'], [child.pid]))
+      .toMatchObject({ state: 'ok', count: 0, liveCount: 1, excludedCount: 1 }), { timeout: 10_000, interval: 25 })
     rmSync(join(root, 'lock.d'), { recursive: true })
     await awaitWaitVerdict(child.pid!, 'unknown')
     expect(countLaneProcessesReal(['opencode'], [child.pid])).toMatchObject({ state: 'ok', count: 1, excludedCount: 0 })
   } finally {
     await stopSealedWaiter(child)
   }
+  expect(sealedGroupAlive(child)).toBe(false)
 })
 
 // Two-arc contention fixtures, at module scope so the test body stays under the size limit.
