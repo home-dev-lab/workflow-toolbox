@@ -1,5 +1,4 @@
 // Named exemptions for scripts/fixed-wait-census.mjs, keyed by file, signal, resolved number and enclosing statement.
-import { FIXED_WAIT_MODEL_FINGERPRINT } from '../../plugin/bin/lib/executor-defaults.mjs'
 export const fixedWaitAllowList = new Map([
   // packages/build/test/test-orphan-reaper.integration.test.ts
   ["packages/build/test/owned-lane-process.integration.test.ts:fixed-sleep:setTimeout 20 ms:while (read() !== 'opencode') await new Promise(resolve => setTimeout(resolve, 20))", {"class":"duration-bound","reason":"Poll step while the child replaces itself; it reads the process name and ends the moment the name is opencode, under the test's own time limit."}],
@@ -42,8 +41,6 @@ export const fixedWaitAllowList = new Map([
   // packages/build/test/jdtls-launcher.test.ts
   // packages/build/test/lane-activity-cli.test.ts
   // packages/build/test/lane-egress-proxy.test.ts
-  // packages/build/test/lane-host-state.test.ts
-  [FIXED_WAIT_MODEL_FINGERPRINT, { class: 'duration-bound', reason: 'Real FIFO negative hang proof: the launcher must return without blocking on the planted FIFO.' }],
   // packages/build/test/lane-sandbox.integration.test.ts
   ["packages/build/test/lane-sandbox.integration.test.ts:short-deadline:spawnSync timeout: 10000 ms:expect(spawnSync('/usr/bin/bwrap', args, { timeout: 10_000 }).status).toBe(0)", {"class":"duration-bound","reason":"The sandboxed child attempts two forbidden socket connections and must exit rather than hanging when neither can connect; the cap detects a missing exit."}],
   // packages/build/test/lane-launch-admission.test.ts
