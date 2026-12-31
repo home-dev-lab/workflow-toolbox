@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync as readSource } from 'node:fs'
 import { memoryHost } from './helpers/lot03-memory-host.js'
 import path, { join, resolve } from 'node:path'
@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url'
 import { createContext, runInContext } from 'node:vm'
 import ts from 'typescript'
 import { moduleSandbox } from './helpers/module-sandbox.js'
-import { FROZEN_NOW_MS as NOW, FrozenDate as Date } from '../../../test-support/frozen-date.js'
+import { FROZEN_NOW_MS } from '../../../test-support/frozen-date.js'
+
+vi.useFakeTimers({ toFake: ['Date'], now: FROZEN_NOW_MS })
+afterAll(() => { vi.useRealTimers() })
 
 const { files: fs, tmpdir } = memoryHost()
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } = fs
@@ -187,10 +190,10 @@ describe('watch entry uses isolated runtime defaults', () => {
     const config = join(s.root, '.claude'), state = join(s.root, '.local/state/wt-queue-gate')
     const transcript = join(config, 'projects', projectSlug(s.root), `${s.sessionId}.jsonl`)
     mkdirSync(path.dirname(transcript), { recursive: true }); mkdirSync(state, { recursive: true })
-    touch(transcript, NOW - 20 * 60_000)
-    writeMandate(join(state, `engine-${projectSlug(s.root)}.json`), s.sessionId, NOW - 60_000)
+    touch(transcript, Date.now() - 20 * 60_000)
+    writeMandate(join(state, `engine-${projectSlug(s.root)}.json`), s.sessionId, Date.now() - 60_000)
     const slug = `${s.root.replace(/[^A-Za-z0-9]/g, '-').slice(0, 120)}-${createHash('sha1').update(s.root).digest('hex').slice(0, 12)}`
-    writeQueue(join(state, `queue-${slug}.json`), { at: NOW, open: 1, next: 'default-root' })
+    writeQueue(join(state, `queue-${slug}.json`), { at: Date.now(), open: 1, next: 'default-root' })
     const result = executeWatch(s.root, { CLAUDE_CODE_SESSION_ID: s.sessionId, CLAUDE_CONFIG_DIR: empty,
       XDG_STATE_HOME: empty, WT_AUTONOMY_WATCH_STATE_DIR: empty, WT_AUTONOMY_WATCH_TEST_NOW_MS: 'not-a-number',
       WT_AUTONOMY_WATCH_LANE_PATTERNS: 'definitely-no-match' }, [], s.root, false)
@@ -217,7 +220,7 @@ describe('wt-autonomy-watch', () => {
 
   it('reports a known queue wake with all three classifications', () => {
     const s = scaffold('v2-wake')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     writeQueue(s.queuePath, { at: now, startable: 2, awaitingOwner: 3, unclassified: 1, next: 'CARD-v2 start here' })
@@ -235,7 +238,7 @@ describe('wt-autonomy-watch', () => {
 
   it('emits MISSION FINISHED once per unchanged snapshot and wakes again for newer startable work', () => {
     const s = scaffold('mission-finished')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     const env = {
@@ -267,7 +270,7 @@ describe('wt-autonomy-watch', () => {
 
   it('keeps legacy wakes explicit and never emits MISSION FINISHED for them', () => {
     const s = scaffold('legacy-wake')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 2, next: 'CARD-legacy keep going' })
@@ -286,7 +289,7 @@ describe('wt-autonomy-watch', () => {
 
   it('no mandate marker emits NOTHING even when the other conditions are satisfied', () => {
     const s = scaffold('no-mandate')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 3, next: 'CARD-1 keep going' })
 
@@ -305,7 +308,7 @@ describe('wt-autonomy-watch', () => {
 
   it('mandate + work + idle + nothing in flight emits exactly one line and writes the marker', () => {
     const s = scaffold('wake')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 2, next: 'CARD-2 implement watcher' })
@@ -327,7 +330,7 @@ describe('wt-autonomy-watch', () => {
 
   it('stays silent while a delegate transcript is still recent', () => {
     const s = scaffold('delegate-active')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     touch(join(s.subagentsDir, 'agent-live.jsonl'), now - 60_000)
@@ -349,7 +352,7 @@ describe('wt-autonomy-watch', () => {
   it('stays silent when the queue snapshot is missing or stale', () => {
     const missing = scaffold('queue-missing')
     const stale = scaffold('queue-stale')
-    const now = NOW
+    const now = Date.now()
     touch(missing.transcriptPath, now - 20 * 60_000)
     writeMandate(missing.mandatePath, missing.sessionId, now - 5 * 60_000)
     touch(stale.transcriptPath, now - 20 * 60_000)
@@ -379,7 +382,7 @@ describe('wt-autonomy-watch', () => {
 
   it('two consecutive polls in the same idle stretch emit once, not twice', () => {
     const s = scaffold('reemit')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 4, next: 'CARD-5 emit once' })
@@ -400,7 +403,7 @@ describe('wt-autonomy-watch', () => {
 
   it('a satisfying fixture with the mandate path pointed at a nonexistent directory stays silent and does not write the marker', () => {
     const s = scaffold('negative-control')
-    const now = NOW
+    const now = Date.now()
     const missingMandateDir = join(s.root, 'missing-mandate-dir')
     touch(s.transcriptPath, now - 20 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 2, next: 'CARD-6 negative control' })
@@ -420,7 +423,7 @@ describe('wt-autonomy-watch', () => {
 
   it.skipIf(process.platform !== 'linux')('stays silent while an external lane process is running [requires Linux /proc plus bash exec -a process evidence]', async () => {
     const s = scaffold('lane-active')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 2, next: 'CARD-7 lane running' })
@@ -439,7 +442,7 @@ describe('wt-autonomy-watch', () => {
 
   it.skipIf(process.platform !== 'linux')('waits for an external lane whose exec is held behind an event-loop barrier', async () => {
     const s = scaffold('lane-starting')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 2, next: 'lane starting' })
@@ -460,7 +463,7 @@ describe('wt-autonomy-watch', () => {
   it('a fresh mandate produces no expiry event, and no marker at all still stays silent', () => {
     const absent = scaffold('expiry-absent')
     const fresh = scaffold('expiry-fresh')
-    const now = NOW
+    const now = Date.now()
     touch(absent.transcriptPath, now - 20 * 60_000)
     touch(fresh.transcriptPath, now - 20 * 60_000)
     writeMandate(fresh.mandatePath, fresh.sessionId, now)
@@ -487,7 +490,7 @@ describe('wt-autonomy-watch', () => {
 
   it('a mandate that crosses its freshness window mid-session emits exactly once at the crossing', async () => {
     const s = scaffold('expiry-crossing')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now)
     const env = {
@@ -512,7 +515,7 @@ describe('wt-autonomy-watch', () => {
 
   it('warns once before expiry, stays silent after expiry, and re-arms for a new declaration', async () => {
     const s = scaffold('expiry-warning')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now)
     const env = {
@@ -555,7 +558,7 @@ describe('wt-autonomy-watch', () => {
   it('a watcher of another project sharing the state dir does not reset the closing warning', () => {
     const a = scaffold('closing-owner')
     const b = scaffold('closing-neighbour')
-    const now = NOW
+    const now = Date.now()
     touch(a.transcriptPath, now - 20 * 60_000)
     writeMandate(a.mandatePath, a.sessionId, now)
     const common = {
@@ -583,7 +586,7 @@ describe('wt-autonomy-watch', () => {
   it('a watcher of another project sharing the state dir does not reset the wake de-duplication', () => {
     const a = scaffold('wake-owner')
     const b = scaffold('wake-neighbour')
-    const now = NOW
+    const now = Date.now()
     touch(a.transcriptPath, now - 20 * 60_000)
     writeMandate(a.mandatePath, a.sessionId, now - 5 * 60_000)
     writeQueue(a.queuePath, { at: now, open: 4, next: 'CARD-9 emit once' })
@@ -603,7 +606,7 @@ describe('wt-autonomy-watch', () => {
 
   it('a record naming ANOTHER session\'s transcript is judged by the fallback rule, not kept alive by that file', () => {
     const b = scaffold('foreign-sweeper')
-    const now = NOW
+    const now = Date.now()
     const foreign = transcriptPathFor(b.configDir, b.projectDir, 'neighbour-session')
     touch(foreign, now - 20 * 60_000)
     const statePath = join(b.stateDir, 'autonomy-watch-mandate-ghost-session.json')
@@ -627,7 +630,7 @@ describe('wt-autonomy-watch', () => {
   it('a relative CLAUDE_CONFIG_DIR still records an absolute owner path a neighbour honours', () => {
     const a = scaffold('relative-owner')
     const b = scaffold('relative-neighbour')
-    const now = NOW
+    const now = Date.now()
     touch(a.transcriptPath, now - 20 * 60_000)
     writeMandate(a.mandatePath, a.sessionId, now - 5 * 60_000)
     writeQueue(a.queuePath, { at: now, open: 4, next: 'CARD-11 relative config' })
@@ -648,7 +651,7 @@ describe('wt-autonomy-watch', () => {
   it('a session record whose own transcript is gone is still expired, by any watcher', () => {
     const a = scaffold('gone-owner')
     const b = scaffold('gone-neighbour')
-    const now = NOW
+    const now = Date.now()
     touch(a.transcriptPath, now - 20 * 60_000)
     writeMandate(a.mandatePath, a.sessionId, now - 5 * 60_000)
     writeQueue(a.queuePath, { at: now, open: 4, next: 'CARD-10 then vanish' })
@@ -668,7 +671,7 @@ describe('wt-autonomy-watch', () => {
 
   it('an unreadable marker is reported as unknown, never absent', () => {
     const s = scaffold('expiry-unknown')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeFileSync(s.mandatePath, '{not json}\n')
 
@@ -693,7 +696,7 @@ describe('wt-autonomy-watch', () => {
 describe('wt-autonomy-watch inherits a project-keyed mandate across a session restart', () => {
   it('a restarted session (different CLAUDE_CODE_SESSION_ID) still fires on a fresh mandate, and announces the inheritance', () => {
     const s = scaffold('restart-inherits')
-    const now = NOW
+    const now = Date.now()
     const restartedSessionId = 'session-after-restart'
     const originalSessionId = 'session-before-restart'
     // The RESTARTED session's own transcript — a fresh session has its own conversation file,
@@ -721,7 +724,7 @@ describe('wt-autonomy-watch inherits a project-keyed mandate across a session re
 
   it('a mandate older than the freshness window does NOT fire, and the banner says stale, not absent', () => {
     const s = scaffold('restart-stale')
-    const now = NOW
+    const now = Date.now()
     const restartedSessionId = 'session-yet-another-restart'
     touch(transcriptPathFor(s.configDir, s.projectDir, restartedSessionId), now - 20 * 60_000)
     // Declared 9 hours ago — past the default 8h freshness window. The human who declared this
@@ -746,7 +749,7 @@ describe('wt-autonomy-watch inherits a project-keyed mandate across a session re
 
   it('a mandate stamped by the SAME session (own re-arm) fires with no inheritance wording — existing behaviour unchanged', () => {
     const s = scaffold('restart-own')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 1, next: 'CARD-10 own session, own mandate' })
@@ -772,7 +775,7 @@ describe('wt-autonomy-watch inherits a project-keyed mandate across a session re
 describe('wt-autonomy-watch says whether it can actually fire', () => {
   it('always announces itself, even in a session with no mandate — the case a silent watcher hides', () => {
     const s = scaffold('armed-no-mandate')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 2, next: 'CARD-2 implement watcher' })
 
@@ -792,7 +795,7 @@ describe('wt-autonomy-watch says whether it can actually fire', () => {
 
   it('does NOT claim it cannot fire when both preconditions are satisfied', () => {
     const s = scaffold('armed-ready')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     writeQueue(s.queuePath, { at: now, open: 2, next: 'CARD-2 implement watcher' })
@@ -812,7 +815,7 @@ describe('wt-autonomy-watch says whether it can actually fire', () => {
 
   it('names a stale queue snapshot distinctly from an absent one — they need different actions', () => {
     const s = scaffold('armed-stale-queue')
-    const now = NOW
+    const now = Date.now()
     touch(s.transcriptPath, now - 20 * 60_000)
     writeMandate(s.mandatePath, s.sessionId, now - 5 * 60_000)
     writeQueue(s.queuePath, { at: now - 200 * 60_000, open: 2, next: 'CARD-2 implement watcher' })

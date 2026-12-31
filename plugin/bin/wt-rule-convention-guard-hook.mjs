@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { runFailOpenHookAsync } from './lib/fail-open-trace.mjs'
@@ -9,20 +8,13 @@ import { isInvokedDirectly } from './lib/host/entry-guard.mjs'
 import { readCurrentRuleText, writeRuleDecision } from './lib/host/rule-narrative-process.mjs'
 import { addedLines, detectNarrative } from './lib/rule-narrative-detect.mjs'
 import { renderNarrativeMessage, splitNarrative, splitTimeoutMs } from './lib/rule-narrative-split.mjs'
+import { naturalExit } from './lib/natural-exit.mjs'
+import { readHookPayload } from './lib/host/read-hook-payload.mjs'
 
 const SELF = 'wt-rule-convention-guard-hook.mjs'
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit'])
 // Added-line multiset subtraction ignores reordering and fence/comment removal.
 // HISTORY retains original replacement line numbers; the model is advisory only.
-
-function readInput() {
-  try {
-    const raw = fs.readFileSync(0, 'utf8')
-    return raw ? JSON.parse(raw) : null
-  } catch {
-    return null
-  }
-}
 
 // Accept BOTH slash styles for the leading `~` regardless of host platform: a payload's
 // file_path is produced by the tool call, not typed at a platform-native shell, so a
@@ -93,18 +85,20 @@ export async function enrichDecision(payload, findings, lines, split = splitNarr
     emitted = true
     emitDecision(payload, findings, lines, result, deny)
   }
-  const watchdog = setTimeout(() => {
-    controller.abort()
-    emit({ ok: false, reason: 'split deadline exceeded' })
-    process.exit(0)
-  }, timeoutMs)
-  try { emit(await split({ lines, findings, timeoutMs, signal: controller.signal })) }
+  let watchdog
+  const deadline = new Promise((resolve) => {
+    watchdog = setTimeout(() => {
+      controller.abort()
+      resolve({ ok: false, reason: 'split deadline exceeded' })
+    }, timeoutMs)
+  })
+  try { emit(await Promise.race([split({ lines, findings, timeoutMs, signal: controller.signal }), deadline])) }
   finally { clearTimeout(watchdog) }
 }
 
 async function main() {
   if (process.env.WT_RULE_NARRATIVE_SPLIT_CHILD === '1') return
-  const payload = readInput()
+  const payload = await readHookPayload(process.stdin)
   if (!payload) return
 
   const sourceFile = fileFromPayload(payload)
@@ -117,4 +111,7 @@ async function main() {
   if (findings.length) await enrichDecision(payload, findings, lines)
 }
 
-if (isInvokedDirectly(import.meta.url)) await runFailOpenHookAsync(SELF, main)
+if (isInvokedDirectly(import.meta.url)) {
+  await runFailOpenHookAsync(SELF, main)
+  naturalExit(0, process.stdin)
+}

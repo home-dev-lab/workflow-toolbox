@@ -22,30 +22,27 @@
 // wt-spawn-registry-scan.mjs (resolved relative to THIS file, not a hardcoded project path).
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runFailOpenHook } from './lib/fail-open-trace.mjs';
 import { pluginRootState } from './lib/plugin-root-state.mjs';
 import { isCompactSource } from './lib/session-start-source.mjs';
+import { naturalExit } from './lib/natural-exit.mjs';
+import { readHookPayload } from './lib/host/read-hook-payload.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCAN = join(HERE, 'wt-spawn-registry-scan.mjs');
 const OWN_ROOT = join(HERE, '..');
 
-let payload = {};
-try {
-  payload = JSON.parse(readFileSync(0, 'utf8')) || {};
-} catch {
-  // No or malformed payload: a manual run, handled as an empty payload.
-}
+let payload;
 
 function main() {
   if (typeof payload?.agent_id === 'string' && payload.agent_id) return;
   const state = pluginRootState({ ownRoot: OWN_ROOT, projectDir: payload?.cwd, event: 'SessionStart',
     invokedEvent: payload?.hook_event_name, invokedScript: fileURLToPath(import.meta.url) });
   writePluginRootNotice(state);
-  if (!existsSync(SCAN)) process.exit(0);
+  if (!existsSync(SCAN)) return;
 
   const { sessionId, scanArgs } = sessionScanArgs();
   const res = spawnSync(process.execPath, scanArgs, {
@@ -108,5 +105,8 @@ function writeStandingCoverage(sessionId) {
   );
 }
 
-runFailOpenHook('wt-session-start-registry-hook.mjs', main);
-process.exit(0);
+readHookPayload(process.stdin, (input) => {
+  payload = input || {};
+  runFailOpenHook('wt-session-start-registry-hook.mjs', main);
+  naturalExit(0, process.stdin);
+});

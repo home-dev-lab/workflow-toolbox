@@ -7,6 +7,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 - The reminder about similar earlier cards now shows only when a command really starts a run. A command that only names
   the launcher, in a search, a file read or a quoted text, no longer triggers it.
+- Six more hooks end by themselves once their answer is written, instead of cutting the process short: a long answer
+  always arrives whole, and a hook no longer hangs when its input stays open.
 - Config-context and live-config hooks, model help, lane consent, answer extraction, and lesson harvesting now end naturally so pending output can drain. Added a regression check for new bare process exits and slow-pipe coverage for the shared natural-exit helper.
 - The batch bridge to opencode, the session heartbeat hook, the wake channel and the report check now end naturally, so a slow reader gets their whole answer; the heartbeat hook no longer waits for its input to be closed.
 - Artifact report pages allow local audio and video, serving MP3, WAV, MP4, and WebM with media types and streamed byte ranges for seeking; isolated rich pages permit embedded data media only.

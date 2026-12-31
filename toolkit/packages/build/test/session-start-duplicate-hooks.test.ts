@@ -90,6 +90,11 @@ function runEntry(hook: string, root: string, options: Record<string, unknown>) 
   const host = unitHost({ nativeFs: fs, env: options.env as NodeJS.ProcessEnv })
   ;(host.process as { execPath?: string }).execPath = '/fixture/node'
   host.process.cwd = () => root
+  host.cache.set(join(hook, '../lib/host/read-hook-payload.mjs'), {
+    exports: { readHookPayload: (_input: unknown, callback: (value: unknown) => void) => {
+      callback(JSON.parse(String(options.input || '{}')))
+    } },
+  })
   host.spawn = (command: string, args: string[], settings: unknown) => {
     expect(command).toBe('/fixture/node')
     expect(args).toEqual([join(hook, '../wt-spawn-registry-scan.mjs'), '--session', 'session-double', '--quiet-min', '20'])

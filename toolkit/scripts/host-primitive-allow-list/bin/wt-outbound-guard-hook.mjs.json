@@ -3,7 +3,7 @@
   "os import": 1,
   "homedir": 1,
   "existsSync": 1,
-  "readFileSync": 2,
+  "readFileSync": 1,
   "mkdirSync": 1,
   "appendFileSync": 1
 }

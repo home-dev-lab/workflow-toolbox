@@ -28,14 +28,14 @@ it.skipIf(process.platform === 'win32').each(['stall', 'grandchild', 'exit-desce
     if (mode !== 'exit-descendant') expect(output.permissionDecisionReason).toContain('split deadline exceeded')
   }, HOOK_SPAWN_TIMEOUT_MS + 5000)
 
-// The watchdog must exit an otherwise live process even when the injected promise never settles.
-it.skipIf(process.platform === 'win32')('emits the decision and exits on its own watchdog when an injected split never resolves', () => {
+// An unresolved proposal must not prevent the owned watchdog from ending naturally.
+it.skipIf(process.platform === 'win32')('emits the decision and ends naturally when an injected split never resolves', () => {
   const root = mkdtempSync(join(tmpdir(), 'narrative-watchdog-'))
   roots.push(root)
   const payload = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: root,
     tool_input: { file_path: join(root, 'rules', 'x.md'), content: '2026-10-01' } }
   const script = `import { enrichDecision } from ${JSON.stringify(pathToFileURL(hook).href)};
-    setInterval(() => {}, 1000);
+    setInterval(() => {}, 1000).unref();
     await enrichDecision(${JSON.stringify(payload)},
       [{lineNumber:1,tier:'deny',detector:'DATE (ISO)',match:'2026-10-01',snippet:'2026-10-01'}],
       [{lineNumber:1,text:'2026-10-01'}], () => new Promise(() => {}));`

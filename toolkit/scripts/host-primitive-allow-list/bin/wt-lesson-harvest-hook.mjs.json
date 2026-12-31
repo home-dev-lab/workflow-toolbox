@@ -1,8 +1,8 @@
 {
   "fs import": 1,
   "os import": 1,
-  "readFileSync": 3,
   "existsSync": 2,
   "homedir": 1,
+  "readFileSync": 2,
   "statSync": 1
 }

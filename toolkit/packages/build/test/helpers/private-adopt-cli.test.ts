@@ -109,3 +109,21 @@ it('operator stream callbacks complete protocol refusals and preserve their exit
     setTimeout(() => process.stdout.write('', () => process.exit(2)), 30000)`)
   expect(privateOperatorCli(f.file, [], f.root)).toEqual({ status: 2, signal: null, stdout: '', stderr: '' })
 })
+
+const naturalImport = `import { naturalExit } from ${JSON.stringify(new URL('../../../../../plugin/bin/lib/natural-exit.mjs', import.meta.url).href)};`
+
+it.each([0, 1])('operator natural exit releases its stdin and reports %i', code => {
+  const f = entry(`${naturalImport} naturalExit(${code}, process.stdin)`)
+  expect(privateOperatorCli(f.file, [], f.root)).toEqual({ status: code, signal: null, stdout: '', stderr: '' })
+})
+
+it('operator natural exit codes stay inside their own run', () => {
+  const before = process.exitCode
+  const f = entry(`${naturalImport} naturalExit(1, process.stdin)`)
+  expect(privateOperatorCli(f.file, [], f.root).status).toBe(1)
+  writeFileSync(f.file, `process.stdout.write('next')`)
+  expect(privateOperatorCli(f.file, [], f.root)).toEqual({ status: 0, signal: null, stdout: 'next', stderr: '' })
+  writeFileSync(f.file, `${naturalImport} naturalExit(1); process.exit(3); process.stdout.write('after')`)
+  expect(privateOperatorCli(f.file, [], f.root)).toEqual({ status: 3, signal: null, stdout: '', stderr: '' })
+  expect(process.exitCode).toBe(before)
+})

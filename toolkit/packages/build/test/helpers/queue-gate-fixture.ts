@@ -50,14 +50,20 @@ export function runHookEntry(program: string, args: string[], options: Record<st
   let stdout = '', stderr = '', code = 0
   const stopped = new Error('hook exit'), env = options.env as NodeJS.ProcessEnv
   const files = { ...staticFiles(), readFileSync: (file: fs.PathOrFileDescriptor, ...rest: unknown[]) => file === 0 ? options.input : Reflect.apply(fs.readFileSync, fs, [file, ...rest]) }
-  try { moduleSandbox(hook, { process: {
+  try { moduleSandbox(hook, { source: (_file, text) => text.replace('await readHookPayload', 'readHookPayload'), process: {
     env, platform: 'linux', cwd: () => fixtureAbsent(env.HOME, 'synthetic-cwd'), pid: 42, ppid: 41,
+    get exitCode() { return code }, set exitCode(value: number) { code = value },
     exit: (status: number) => { code = status; throw stopped },
     stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } },
   }, modules: {
     'node:fs': files, 'node:child_process': { spawnSync: () => ({ status: 128, stdout: '' }) },
     'node:os': { homedir: () => env.HOME, tmpdir: () => fixtureAbsent(env.HOME, 'synthetic-tmp') }, 'node:path': fixturePath(env.HOME),
     './lane-supervisor-core.mjs': supervisor,
+    './lib/host/read-hook-payload.mjs': { readHookPayload: () => {
+      let value = null
+      try { value = JSON.parse(String(options.input || '{}')) } catch { /* malformed input */ }
+      return value
+    } },
   } }) } catch (error) { if (error !== stopped) throw error }
   return { status: code, stdout, stderr, signal: null }
 }
