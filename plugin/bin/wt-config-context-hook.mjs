@@ -51,4 +51,4 @@ function main() {
 }
 
 runFailOpenHook('wt-config-context-hook.mjs', main)
-process.exit(0)
+process.exitCode = 0

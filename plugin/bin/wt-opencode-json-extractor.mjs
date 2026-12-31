@@ -2,6 +2,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { naturalExit } from './lib/natural-exit.mjs'
 import { laneTextFromOutput } from './wt-verifier-cli-guard-hook.mjs'
 
 function usage() {
@@ -22,7 +23,7 @@ function run() {
   if (args.length !== 1 || args[0] === undefined || args[0].startsWith('-')) {
     process.stderr.write(`Unknown usage for ${path.basename(process.argv[1] ?? 'wt-opencode-json-extractor.mjs')}\n`)
     process.stderr.write(`${usage()}\n`)
-    process.exit(1)
+    return naturalExit(1)
   }
   const file = args[0]
   const text = fs.readFileSync(file, 'utf8')
@@ -32,5 +33,5 @@ function run() {
 try {
   run()
 } catch {
-  process.exit(1)
+  naturalExit(1)
 }

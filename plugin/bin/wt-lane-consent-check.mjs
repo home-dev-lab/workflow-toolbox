@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import path from 'node:path'
+import { naturalExit } from './lib/natural-exit.mjs'
 import { analyzeLaneConsent } from './lib/lane-consent-check-core.mjs'
 import { handleHelpFlag } from './lib/cli-help.mjs'
 
@@ -27,14 +28,16 @@ function parseArgs(argv) {
     }
     if (argv[i].startsWith('--')) {
       process.stderr.write(`wt-lane-consent-check: unknown flag '${argv[i]}'\n`)
-      process.exit(2)
+      return naturalExit(2)
     }
   }
   return { projectDir }
 }
 
 function main() {
-  const { projectDir } = parseArgs(process.argv.slice(2))
+  const parsed = parseArgs(process.argv.slice(2))
+  if (!parsed) return
+  const { projectDir } = parsed
   const result = analyzeLaneConsent(projectDir, process.env)
   if (result.message) process.stdout.write(`${result.message}\n`)
   process.exitCode = result.exitCode
