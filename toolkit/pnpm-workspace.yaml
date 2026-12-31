@@ -115,7 +115,8 @@ overrides:
   #   `<4.3.0` selector no longer covers — so the override had stopped rewriting anything while
   #   still reading as a fix, and the advisory had meanwhile moved to >= 4.3.2. This is the
   #   selector-must-move-with-the-floor rule stated above, now observed on this very entry.
-  js-yaml@>=4.0.0 <4.3.2: '>=4.3.2 <5'
+  # ⚠ RAISED 2026-12-31: 4.3.2 was resolved; GHSA-2xrw-5p2q-h55j (high) needs 4.3.3.
+  js-yaml@>=4.0.0 <4.3.3: '>=4.3.3 <5'
   # ⚠ The 3.x line turned out to have an advisory of its OWN — GHSA-5p4m-2wfm-xmqj (high,
   # dev-only scope), surfaced 2026-08-09 on the push that fixed something else entirely.
   # The comment above says "the 3.x line is NOT affected", and that was true OF THAT ADVISORY;
@@ -125,7 +126,8 @@ overrides:
   # upper bound keeps it from drifting onto 4.x for consumers written against 3.
   # ⚠ SAME, on the 3.x line 2026-09-15: resolved 3.15.1 sits outside the old `<3.15.1` selector,
   #   and the advisory now requires >= 3.15.2.
-  js-yaml@>=3.0.0 <3.15.2: '>=3.15.2 <4'
+  # ⚠ RAISED 2026-12-31: same advisory on the 3.x line, 3.15.2 was resolved and needs 3.15.3.
+  js-yaml@>=3.0.0 <3.15.3: '>=3.15.3 <4'
   '@types/node': 24.13.1
   # Added 2026-11-08, one bounded override per advisory family. These sit on the chain
   # @anthropic-ai/claude-agent-sdk -> @modelcontextprotocol/sdk (a peer the SDK auto-installs)
@@ -147,3 +149,7 @@ overrides:
   qs@>=6.7.0 <6.16.1: '>=6.16.1 <7' # GHSA-6pq8-jhm2-2vcw (medium): stringify comma TypeError
   zod@>=4.0.0 <4.6.6: '>=4.6.6 <5' # GHSA-mrhx-c7xc-m3w5 (high): memory exhaustion on large collections
   nanoid@<3.3.18: '>=3.3.18 <4' # GHSA-2v37-7h3g-55p8 (high): custom generator loops on size zero
+  semver@>=7.0.0 <7.8.6: '>=7.8.6 <8' # 2026-12-31, GHSA-rfgr-cjwv-66j6 (medium)
+  # 2026-12-31: GHSA-p9q2-3w37-w9wr, -69rp-mmxg-f33g, -x3pc-7mcg-p4r2 (medium), -49wm-jrhm-7jr8,
+  # -2mvf-44v5-7m6v (low). The 3.x copies stay outside the selector.
+  minimatch@>=11.0.0 <11.0.25: '>=11.0.25 <12'
