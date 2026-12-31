@@ -47,6 +47,7 @@
 // hookSpecificOutput.permissionDecision:"deny". Any internal error is swallowed → exit 0.
 
 import fs from 'node:fs'
+import { textLines, transcriptLines } from './lib/transcript-read.mjs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -268,28 +269,37 @@ export function manifestPathFromOutput(text) {
  *  matcher, so a `run` past 20k in a long heredoc is still counted. */
 export function countCliInvocations(transcriptText, sig) {
   let n = 0
-  for (const raw of transcriptText.split('\n')) {
-    const t = raw.trim()
-    if (!t) continue
-    let o
-    try {
-      o = JSON.parse(t)
-    } catch {
-      continue
-    }
-    const m = o && o.message
-    if (!m || typeof m !== 'object') continue
-    const c = m.content
-    if (!Array.isArray(c)) continue
-    for (const b of c) {
-      if (!b || b.type !== 'tool_use' || b.name !== 'Bash') continue
-      const cmd = b.input && b.input.command
-      if (typeof cmd !== 'string') continue
-      if (matchesCli(cmd, sig)) n++
-    }
+  for (const raw of typeof transcriptText === 'string' ? textLines(transcriptText) : transcriptText) {
+    n += countRecordCliInvocations(raw, sig)
   }
   return n
 }
+
+function parsedTranscriptRecord(raw) {
+  const text = raw.trim()
+  if (!text) return null
+  try { return JSON.parse(text) } catch { return null }
+}
+
+function countRecordCliInvocations(raw, sig) {
+  const o = parsedTranscriptRecord(raw)
+  const m = o && o.message
+  if (!m || typeof m !== 'object') return 0
+  const c = m.content
+  if (!Array.isArray(c)) return 0
+  let n = 0
+  for (const b of c) {
+    if (!isBashBlock(b)) continue
+    const cmd = b.input && b.input.command
+    if (typeof cmd !== 'string') continue
+    if (matchesCli(cmd, sig)) n++
+  }
+  return n
+}
+
+const isBashBlock = (block) => block && block.type === 'tool_use' && block.name === 'Bash'
+const exactBashCommand = (block, command) => block?.input?.command === command
+const recordBlocks = (record) => record?.message?.content
 
 /** True when `candidate` is (or is an ancestor of) `cwd` — the exact shape of the bug found
  *  2026-07-27 (root-hygiene guard, toolkit/scripts/test/wt-suite-root-hygiene.test.ts): a
@@ -380,22 +390,19 @@ function parentAgentIdFromTranscriptName(name) {
 }
 
 function transcriptContainsExactCommand(transcriptText, command) {
-  if (typeof transcriptText !== 'string' || transcriptText.length === 0 || typeof command !== 'string') return false
-  for (const raw of transcriptText.split('\n')) {
-    const t = raw.trim()
-    if (!t) continue
-    let parsed
-    try {
-      parsed = JSON.parse(t)
-    } catch {
-      continue
-    }
-    const blocks = parsed?.message?.content
-    if (!Array.isArray(blocks)) continue
-    for (const block of blocks) {
-      if (block?.type !== 'tool_use' || block?.name !== 'Bash') continue
-      if (block?.input?.command === command) return true
-    }
+  if (!transcriptText || typeof command !== 'string') return false
+  for (const raw of typeof transcriptText === 'string' ? textLines(transcriptText) : transcriptText) {
+    if (recordContainsExactCommand(raw, command)) return true
+  }
+  return false
+}
+
+function recordContainsExactCommand(raw, command) {
+  const blocks = recordBlocks(parsedTranscriptRecord(raw))
+  if (!Array.isArray(blocks)) return false
+  for (const block of blocks) {
+    if (!isBashBlock(block)) continue
+    if (exactBashCommand(block, command)) return true
   }
   return false
 }
@@ -432,6 +439,20 @@ function resolveEnvelopeBatchPathA(input, { quiet = false } = {}) {
     return null
   }
 
+  const candidates = envelopeCandidates(entries, workflowsDir, command)
+  return uniqueEnvelopeCandidate(candidates, quiet)
+}
+
+function uniqueEnvelopeCandidate(candidates, quiet) {
+  if (candidates.length !== 1) {
+    if (quiet && candidates.length === 0) return null // retry loop still has time
+    writeFailOpenTrace('wt-verifier-cli-guard-hook.mjs', new Error(`Path A envelope run-dir resolution found ${candidates.length} candidates for the session transcript payload`))
+    return null
+  }
+  return candidates[0]
+}
+
+function envelopeCandidates(entries, workflowsDir, command) {
   const candidates = []
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
@@ -442,28 +463,24 @@ function resolveEnvelopeBatchPathA(input, { quiet = false } = {}) {
     } catch {
       continue
     }
-    for (const file of files) {
-      if (!file.isFile()) continue
-      const agentId = parentAgentIdFromTranscriptName(file.name)
-      if (agentId === null) continue
-      if (hasLaneArtefactsForAgent(runDir, agentId)) continue
-      let text
-      try {
-        text = fs.readFileSync(path.join(runDir, file.name), 'utf8')
-      } catch {
-        continue
-      }
-      if (!transcriptContainsExactCommand(text, command)) continue
-      candidates.push({ runDir, agentId })
-    }
+    collectEnvelopeCandidates(files, runDir, command, candidates)
   }
 
-  if (candidates.length !== 1) {
-    if (quiet && candidates.length === 0) return null // retry loop still has time; trace only on the last attempt
-    writeFailOpenTrace('wt-verifier-cli-guard-hook.mjs', new Error(`Path A envelope run-dir resolution found ${candidates.length} candidates for the session transcript payload`))
-    return null
+  return candidates
+}
+
+function collectEnvelopeCandidates(files, runDir, command, candidates) {
+  for (const file of files) {
+    if (!file.isFile()) continue
+    const agentId = parentAgentIdFromTranscriptName(file.name)
+    if (agentId === null) continue
+    if (hasLaneArtefactsForAgent(runDir, agentId)) continue
+    try {
+      const text = transcriptLines(path.join(runDir, file.name))
+      if (!transcriptContainsExactCommand(text, command)) continue
+    } catch { continue }
+    candidates.push({ runDir, agentId })
   }
-  return candidates[0]
 }
 
 /** The model an external-CLI command targets, read off the command itself (`--model <x>` or
@@ -1132,7 +1149,7 @@ export function escalateDeny(
  *  per-subagent marker (primary) OR the flushed transcript scan (secondary); DENY when both absent. */
 export function decidePreToolUse(
   input,
-  readTranscript = (p) => fs.readFileSync(p, 'utf8'),
+  readTranscript = transcriptLines,
   markerExists = (p) => fs.existsSync(p),
 ) {
   if (input.tool_name !== 'StructuredOutput') return null
@@ -1164,17 +1181,17 @@ export function decidePreToolUse(
   // the SHARED delegated-session transcript, which carries 0 opencode calls (the calls live in
   // per-subagent files) — so it CANNOT false-allow there; in an interactive spawn transcript_path
   // is the agent's own transcript, where it is per-agent-correct.
-  let text
+  return decideTranscriptScan(input, readTranscript, transcriptPath, sig)
+}
+
+function decideTranscriptScan(input, readTranscript, transcriptPath, sig) {
   try {
-    text = readTranscript(transcriptPath)
-  } catch {
-    return null // unreadable ⇒ fail-OPEN
-  }
-  if (typeof text === 'string' && text.length > 0 && countCliInvocations(text, sig) > 0) {
-    dbg('PreToolUse', input, 'allow-scan')
-    return null // real CLI seen in the (flushed) transcript ⇒ allow
-  }
-  // Neither signal present: a verdict with NO real CLI invocation = a self-answer.
+    const text = readTranscript(transcriptPath)
+    if (text && countCliInvocations(text, sig) > 0) {
+      dbg('PreToolUse', input, 'allow-scan')
+      return null
+    }
+  } catch { return null } // unreadable ⇒ fail-OPEN
   return denyReason(sig)
 }
 

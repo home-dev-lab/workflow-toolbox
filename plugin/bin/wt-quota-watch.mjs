@@ -61,6 +61,7 @@
 import { spawn } from 'node:child_process'
 import { retainProcessOwner } from './lib/host/process-signal-boundary.mjs'
 import { existsSync, readFileSync, writeFileSync, writeSync, appendFileSync } from 'node:fs'
+import { readTranscriptTail } from './lib/transcript-read.mjs'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { basename, dirname, join } from 'node:path'
@@ -830,7 +831,7 @@ while (true) {
       const slug = process.cwd().replace(/[^A-Za-z0-9-]/g, '-')
       const transcriptPath = join(CONFIG_DIR, 'projects', slug, `${sessionId}.jsonl`)
       let transcriptTail = ''
-      try { transcriptTail = readFileSync(transcriptPath, 'utf8').slice(-64 * 1024) } catch { /* env defaults remain a valid source */ }
+      try { transcriptTail = readTranscriptTail(transcriptPath, 64 * 1024) } catch { /* env defaults remain a valid source */ }
       const usage = await fetchProxyUsage({ base: ROUTE.base, token: ROUTE.token, sessionId, model: effectiveModel({ transcriptTail }), timeoutMs: 8000 })
       if (!usage.ok) {
         state.consecutiveFailures += 1

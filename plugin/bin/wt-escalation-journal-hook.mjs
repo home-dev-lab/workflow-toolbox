@@ -2,6 +2,7 @@
 // wt-escalation-journal-hook — records authorization requests and warns when one was already granted.
 
 import { existsSync, readFileSync } from 'node:fs'
+import { readTranscriptTail } from './lib/transcript-read.mjs'
 import { join } from 'node:path'
 import { runFailOpenHook } from './lib/fail-open-trace.mjs'
 import { recordGuardEvent } from './lib/guard-journal.mjs'
@@ -16,7 +17,7 @@ function readInput() {
 function outgoingText(input) {
   if (typeof input.last_assistant_message === 'string') return input.last_assistant_message
   if (typeof input.transcript_path !== 'string' || !existsSync(input.transcript_path)) return ''
-  try { return readFileSync(input.transcript_path, 'utf8').slice(-262_144) } catch { return '' }
+  try { return readTranscriptTail(input.transcript_path, 262_144) } catch { return '' }
 }
 
 function main() {
