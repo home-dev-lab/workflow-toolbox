@@ -16,8 +16,8 @@ type Fallback = { from: string; to: string; time: string }
 type Result = { fallbacks: Fallback[] }
 type Tracker = { observe: (record: unknown) => void; result: () => Result }
 type Core = { createModelTracker: () => Tracker; modelWarnings: (result: Result, options: { name: string; fallbacks: Fallback[] }) => string[] }
-type Stats = { start: number; committedEnd: number; complete: boolean; written: boolean }
-type Cache = { cachedTargets: (file: string, options: { stateDir: string; env: object; chunkSize: number; expired: () => boolean; onStats: (stats: Stats) => void }) => Result }
+type Stats = { start: number; committedEnd: number; complete: boolean; written: boolean; hit: boolean }
+type Cache = { cachedTargets: (file: string, options: { stateDir: string; env: object; chunkSize: number; expired: () => boolean; onStats: (stats: Stats) => void; io?: ReturnType<typeof memoryParent>['io']; files?: ReturnType<typeof memoryParent>['files'] }) => Result }
 
 const home = privateFs.mkdtempSync(join(tmpdir(), 'wt-fallback-answers-runtime-'))
 const runtime = privateRuntime(home)
@@ -318,20 +318,44 @@ function session(seed: number, totals: { warned: number; late: number }) {
 // position counts the observed records, and a line without the needle is never observed: only its order matters.
 const facts = (fallbacks: Fallback[]) => fallbacks.map((event) => ({ ...event, position: 0 }))
 
+// Exercise cache/scanner semantics without making thousands of native filesystem calls.
+function memoryParent() {
+  let text = ''
+  const entries = new Map<string, string>()
+  return {
+    append: (more: string) => { text += more },
+    text: () => text,
+    io: {
+      open: () => 1, close: () => {},
+      fstat: () => ({ size: Buffer.byteLength(text), dev: 'fixture', ino: 'parent' }),
+      read: (_fd: number, buffer: Buffer, offset: number, length: number, position: number) => Buffer.from(text).copy(buffer, offset, position, position + length),
+    },
+    files: {
+      names: () => [...entries.keys()].map(file => file.slice(file.lastIndexOf('/') + 1)),
+      read: (file: string) => { if (!entries.has(file)) throw new Error('missing entry'); return entries.get(file)! },
+      writeAtomic: (file: string, value: string) => { entries.set(file, value) },
+      remove: (file: string) => { entries.delete(file) },
+      prune: () => {},
+    },
+  }
+}
+
 // One growing parent read by calls that each stop after a random number of small chunks.
 function cutReads(seed: number, totals: { cut: number; complete: number }) {
   const random = seeded(seed)
-  const box = sandbox()
+  const parent = memoryParent()
   const lines = parentLines(random)
-  writeFileSync(box.parent, '')
+  let resumed = false
   while (lines.length) {
-    appendFileSync(box.parent, lines.splice(0, 1 + random(12)).join(''))
+    parent.append(lines.splice(0, 1 + random(12)).join(''))
     let left = random(24)
     let stats: Stats | undefined
-    const { fallbacks } = cachedTargets(box.parent, { stateDir: box.state, env: {}, chunkSize: 100 + random(900), expired: () => left-- <= 0, onStats: (value) => { stats = value } })
+    const { fallbacks } = cachedTargets('/memory/parent.jsonl', { stateDir: '/memory/cache', env: {}, io: parent.io, files: parent.files, chunkSize: 100 + random(900), expired: () => left-- <= 0, onStats: (value) => { stats = value } })
     totals[stats!.complete ? 'complete' : 'cut']++
-    if (stats!.complete) expect(facts(fallbacks), `seed ${seed}`).toEqual(facts(observed(readFileSync(box.parent, 'utf8')).fallbacks))
+    resumed ||= stats!.hit
+    if (stats!.complete) expect(facts(fallbacks), `seed ${seed}`).toEqual(facts(observed(parent.text()).fallbacks))
   }
+  expect(resumed, `seed ${seed} must exercise cached continuation`).toBe(true)
 }
 
 describe('over random sessions', () => {
