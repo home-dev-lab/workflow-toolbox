@@ -86,6 +86,7 @@ async function privateUrlFixture(remoteUrl: string | null, host: UrlHost) {
 
 function privateUrlImports(lib: object, files: typeof privateFs) {
   return { 'node:child_process': {}, 'node:crypto': {}, 'node:http': {}, 'node:fs': files,
+    './lib/host/artifact-media.mjs': {},
     './lib/artifact-script-check.mjs': scriptCheck,
     './lib/host/artifact-script-source.mjs': { readArtifactScriptSource: files.readFileSync },
     'node:fs/promises': {}, 'node:path': privatePath, 'node:url': { fileURLToPath },

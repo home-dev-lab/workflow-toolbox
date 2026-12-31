@@ -5,6 +5,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- Artifact report pages allow local audio and video, serving MP3, WAV, MP4, and WebM with media types and streamed byte ranges for seeking; isolated rich pages permit embedded data media only.
+
 - Both publish guards now recognize package-manager options before `publish`, including recursive and filtered workspace releases.
 - Added an effort setting for each shipped agent, with defaults matching its header and an environment fallback. Non-default settings apply to Agent-tool starts while preserving explicit per-call effort; invalid values warn and leave the call unchanged. Requires Claude Code 2.1.292 or later; `CLAUDE_CODE_EFFORT_LEVEL` still takes precedence.
 

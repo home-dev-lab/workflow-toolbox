@@ -85,6 +85,7 @@ function contextOperations(f: Context) {
 
 function cliImports(lib: object) {
   return { 'node:child_process': {}, 'node:crypto': {}, 'node:http': {}, 'node:fs': {}, 'node:fs/promises': {},
+    './lib/host/artifact-media.mjs': {},
     './lib/artifact-script-check.mjs': { lockedScriptReason: () => null },
     './lib/host/artifact-script-source.mjs': { readArtifactScriptSource: () => Buffer.from('') },
     'node:path': virtualPath(), 'node:url': url, './lib/artifact-server.mjs': lib,

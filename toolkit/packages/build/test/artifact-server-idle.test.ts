@@ -34,6 +34,7 @@ async function serviceConstructor() {
     './lib/cli-help.mjs': {}, './lib/artifact-markdown-title.mjs': {}, './lib/artifact-mermaid.mjs': {},
     './lib/artifact-script-check.mjs': {}, './lib/host/artifact-script-source.mjs': {},
     './lib/host/artifact-assets.mjs': {}, './lib/artifact-tailnet.mjs': {}, './lib/host/procfs.mjs': {},
+    './lib/host/artifact-media.mjs': {},
     './lib/artifact-tailnet-admission.mjs': { ArtifactTailnetAdmission: class {} },
     './lib/host/adapter.mjs': {}, './lib/host/artifact-control-claim.mjs': {},
     './lib/plugin-options.mjs': { resolveWorkflowToolboxOption: () => ({ value: '0.5' }) },

@@ -42,6 +42,8 @@ Files mount at `/<name>/...`. Different sessions can register different roots; t
 their deduplicated union. Each monitor owns its registration and removes it when that session exits.
 There is no HTTP registration or other network control endpoint.
 
+HTML reports can play same-origin `.mp3`, `.wav`, `.mp4`, and `.webm` recordings with `<audio controls>` or `<video controls>` and byte-range seeking; isolated `rich` pages allow only embedded `data:` media, matching their image policy.
+
 Never hand the user a file path: give the complete URL from the helper. The remote URL works from
 any tailnet device; `localhost` only on the server machine. To hand a link over, run `url` with
 `--remote`. Only when it exits 3 because the server has no remote URL, run it without `--remote`
