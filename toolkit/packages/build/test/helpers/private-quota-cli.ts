@@ -24,6 +24,7 @@ function fakeProcess(options: Options, result: { status: number, stdout: string,
   return { env: { ...options.env }, argv: [] as string[], platform: 'linux', pid: 41, ppid: 7,
     execPath: '/fixture/node', cwd: () => options.cwd ?? options.home,
     stdout: stream('stdout'), stderr: stream('stderr'),
+    get exitCode() { return result.status }, set exitCode(code: number) { result.status = code },
     exit: (status: number) => { result.status = status; throw Object.assign(new Error('fixture exit'), { virtualExit: status }) },
   }
 }

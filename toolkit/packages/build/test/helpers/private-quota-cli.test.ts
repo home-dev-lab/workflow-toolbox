@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -43,4 +43,22 @@ it('does not allow an unprovided builtin or a real network fallback', () => {
   expect(() => quotaCli(entry, { home: root })).toThrow('unexpected network')
   writeFileSync(entry, `import net from 'node:net'; net.connect(80)`)
   expect(() => quotaCli(entry, { home: root })).toThrow('unprovided import: node:net')
+})
+
+function naturalFixture(body: string) {
+  const { root, entry } = fixture(`import { naturalExit } from './natural-exit.mjs';\n${body}`)
+  copyFileSync(new URL('../../../../../plugin/bin/lib/natural-exit.mjs', import.meta.url), join(root, 'natural-exit.mjs'))
+  return { root, run: () => quotaCli(entry, { home: root }) }
+}
+
+it('reports the code of a natural exit and never carries it into another run or the runner', () => {
+  const before = process.exitCode
+  expect(naturalFixture(`naturalExit(1)`).run().status).toBe(1)
+  expect(naturalFixture(`process.stdout.write(String(process.exitCode))`).run()).toEqual({ status: 0, stdout: '0', stderr: '' })
+  expect(process.exitCode).toBe(before)
+})
+
+it('reports an immediate exit over an earlier natural code and runs nothing after it', () => {
+  const f = naturalFixture(`naturalExit(1); process.exit(3); process.stdout.write('after')`)
+  expect(f.run()).toEqual({ status: 3, stdout: '', stderr: '' })
 })

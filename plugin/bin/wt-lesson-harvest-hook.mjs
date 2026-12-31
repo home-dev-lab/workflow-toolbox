@@ -43,15 +43,6 @@ import { readHookPayload } from './lib/host/read-hook-payload.mjs'
 // exits 0 in silence: this is an advisory, and an advisory that can break a session is not worth
 // having. The cost of that choice is stated rather than hidden — a broken harvester goes unnoticed
 // here, which is why the skill remains invocable by hand.
-const input = await readHookPayload(process.stdin)
-harvestTurn: {
-if (process.env.WT_LESSON_HARVEST_OFF) break harvestTurn
-
-if (input === null) break harvestTurn
-if (typeof input?.agent_id === 'string' && input.agent_id) break harvestTurn
-
-const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd()
-
 // ⚠ The default list is a CONVENTION, not a discovery. A project whose reports live elsewhere gets
 // silence — which is indistinguishable from "no lessons", the exact ambiguity this file exists to
 // remove one level up. So the banner on first run names where it looked; see below.
@@ -71,6 +62,7 @@ function resolveDefaultDirs(start) {
   return { dirs: conventionalDirs(start), ancestor: '' }
 }
 
+function scanSettings(cwd) {
 const dirs = (process.env.WT_LESSON_HARVEST_DIRS || '').split(path.delimiter).filter(Boolean)
 const resolvedDefaults = dirs.length ? null : resolveDefaultDirs(cwd)
 const searchDirs = dirs.length ? dirs : resolvedDefaults.dirs
@@ -78,6 +70,9 @@ const searchDirs = dirs.length ? dirs : resolvedDefaults.dirs
 const stateDir = process.env.WT_LESSON_HARVEST_STATE
   ? path.dirname(process.env.WT_LESSON_HARVEST_STATE)
   : resolvePluginDataDir({ fallback: path.join(process.env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state'), 'wt-lesson-harvest'), pluginName: pluginName() }).dir
+const statePath = process.env.WT_LESSON_HARVEST_STATE || resolveStatePath(cwd, resolvedDefaults?.ancestor, stateDir)
+return { statePath, searchDirs }
+}
 
 function stateFileName(dir) {
   const value = String(dir || 'unknown')
@@ -86,7 +81,7 @@ function stateFileName(dir) {
   return `${readable}-${hash}.json`
 }
 
-function resolveStatePath(start, coldStartAncestor) {
+function resolveStatePath(start, coldStartAncestor, stateDir) {
   let ancestor = String(start)
   while (true) {
     const candidate = path.join(stateDir, stateFileName(ancestor))
@@ -98,9 +93,7 @@ function resolveStatePath(start, coldStartAncestor) {
   return path.join(stateDir, stateFileName(coldStartAncestor || start))
 }
 
-const statePath = process.env.WT_LESSON_HARVEST_STATE || resolveStatePath(cwd, resolvedDefaults?.ancestor)
-
-function loadSeen() {
+function loadSeen(statePath) {
   const parsed = loadScanState(statePath)
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
 }
@@ -139,11 +132,7 @@ function reportFingerprint(file) {
   }
 }
 
-const seen = loadSeen()
-const examined = {}
-const fresh = []
-
-function examineReport(file) {
+function examineReport(file, seen, examined, fresh) {
     let mtime
     try {
       mtime = statSync(file).mtimeMs
@@ -174,20 +163,32 @@ function hasLessonItems(result) {
   return result?.hasLessons && Array.isArray(result.items) && result.items.length
 }
 
+function main(input) {
+if (process.env.WT_LESSON_HARVEST_OFF) return
+if (input === null) return
+if (typeof input?.agent_id === 'string' && input.agent_id) return
+const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd()
+const { statePath, searchDirs } = scanSettings(cwd)
+const seen = loadSeen(statePath)
+const examined = {}
+const fresh = []
 const sessionKey = createHash('sha256').update(String(input.session_id || 'default')).digest('hex').slice(0, 16)
 const scanPath = `${statePath}.scan`
 const discovery = projectScan(scanPath, { roots: searchDirs, depth: 3,
-  visit: (file, entry) => { if (entry.file && entry.name.endsWith('.md')) examineReport(file) },
+  visit: (file, entry) => { if (entry.file && entry.name.endsWith('.md')) examineReport(file, seen, examined, fresh) },
 })
 mergeShownReports(statePath, examined)
 
 if (!lessonNotice({ complete: discovery.complete, fresh: fresh.length > 0,
-  session: sessionKey, file: `${statePath}.notices` })) break harvestTurn
+  session: sessionKey, file: `${statePath}.notices` })) return
+emitLessons(fresh, discovery)
+}
 
 // ⚠ It names the reports and their counts, NOT the lessons themselves. A Stop hook's output is
 // visible to the human as well as the model, and injecting several verbatim lessons at every turn
 // end would be heavy enough to become the thing people want silenced. The path is the actionable
 // part: whoever integrates the card opens it.
+function emitLessons(fresh, discovery) {
 const lines = fresh.map((f) => `  ${f.count} lesson(s) — ${f.file}`).join('\n')
 const context = (fresh.length
   ? `[for Claude, not the user] Unharvested lessons in ${fresh.length} closure report(s):\n${lines}\n` +
@@ -197,4 +198,6 @@ const context = (fresh.length
 
 process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'Stop', additionalContext: context } })}\n`)
 }
+const input = await readHookPayload(process.stdin)
+main(input)
 naturalExit(0, process.stdin)

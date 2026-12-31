@@ -72,12 +72,9 @@ function emit(json) {
 
 let payload = null;
 
-function main() {
-  const sessionId = payload?.session_id;
-  const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
-  const stopHookActive = payload?.stop_hook_active === true;
-  if (!sessionId || typeof sessionId !== 'string' || !existsSync(SCAN)) return emit({});
-
+// Null means nothing worth spending this stop over: 1 = flagged open+silent agents found; 0 (clean),
+// 2 (no registry yet) and null (timeout/crash) carry no finding.
+function scanRegistry(sessionId, cwd) {
   const res = spawnSync(
     process.execPath,
     [
@@ -86,33 +83,32 @@ function main() {
     ],
     { encoding: 'utf8', timeout: 10_000 }
   );
-
-  // 1 = flagged open+silent agents found. 0 (clean), 2 (no registry yet), or null (timeout/crash)
-  // all mean: nothing worth spending this stop over.
-  if ((res.status !== 0 && res.status !== 1) || !res.stdout) return emit({});
-
-  let data;
+  if ((res.status !== 0 && res.status !== 1) || !res.stdout) return null;
   try {
-    data = JSON.parse(res.stdout);
+    return JSON.parse(res.stdout);
   } catch {
-    return emit({});
+    return null;
   }
-  const flagged = Array.isArray(data?.flagged) ? data.flagged : [];
+}
+
+function describeWaits(waiting) {
   const now = Date.now();
-  const waiting = (Array.isArray(data?.waiting) ? data.waiting : []).filter((w) => {
+  const recent = (Array.isArray(waiting) ? waiting : []).filter((w) => {
     const declared = Date.parse(w?.at);
     return Number.isFinite(declared) && now - declared <= WAIT_REMINDER_MAX_AGE_MS;
   });
-  const waitText = waiting.length ? `Declared waits, unresolved:\n${waiting.map((w) =>
-    `  - ${w.agentId} — waiting for: ${w.artifact} @ ${w.path}`).join('\n')}` : '';
-  if (flagged.length === 0) return emit(waitText ? { systemMessage: waitText } : {});
+  if (recent.length === 0) return '';
+  const lines = recent.map((w) => `  - ${w.agentId} — waiting for: ${w.artifact} @ ${w.path}`);
+  return `Declared waits, unresolved:\n${lines.join('\n')}`;
+}
 
+function describeFlagged(flagged, sessionId, waitText) {
   const lines = flagged.map(
     (o) =>
       `  - ${o.name} (launched by ${o.parent}) — silent ~${o.quietMin} min` +
       (o.purpose ? `, was doing: ${o.purpose}` : '')
   );
-  const reason =
+  return (
     `${flagged.length} spawned agent(s) have no recorded ending, have gone silent mid-session ` +
     `(>= ${QUIET_MIN} min) AND their transcript has stopped growing (>= ${STALE_TRANSCRIPT_MIN} ` +
     `min) — nothing else fires for a frozen or killed agent, this scan is the only thing that ` +
@@ -121,10 +117,27 @@ function main() {
     'kill all look identical from here. ASK each one (SendMessage) before assuming anything — a ' +
     'substantive reply means it was working, "resumed from transcript" means it had died. Once ' +
     `you have looked, run \`node ${SCAN} --session ${sessionId} --ack <name>\` so this stops ` +
-     'repeating for that entry.' + (waitText ? `\n\n${waitText}` : '');
+    'repeating for that entry.' + (waitText ? `\n\n${waitText}` : '')
+  );
+}
 
-  if (stopHookActive) return emit({ systemMessage: reason }); // already forced through once this attempt
-  emit({ decision: 'block', reason });
+function payloadCwd() {
+  return typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+}
+
+function heartbeatOutput(data, sessionId, stopHookActive) {
+  const flagged = Array.isArray(data?.flagged) ? data.flagged : [];
+  const waitText = describeWaits(data?.waiting);
+  if (flagged.length === 0) return waitText ? { systemMessage: waitText } : {};
+  const reason = describeFlagged(flagged, sessionId, waitText);
+  // already forced through once this attempt
+  return stopHookActive ? { systemMessage: reason } : { decision: 'block', reason };
+}
+
+function main() {
+  const sessionId = payload?.session_id;
+  if (!sessionId || typeof sessionId !== 'string' || !existsSync(SCAN)) return emit({});
+  return emit(heartbeatOutput(scanRegistry(sessionId, payloadCwd()), sessionId, payload.stop_hook_active === true));
 }
 
 process.stdout.on('error', () => naturalExit(0, process.stdin));

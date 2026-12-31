@@ -167,23 +167,24 @@ function resolveActivityRoot(start) {
   }
 }
 
-const payload = await readHookPayload(process.stdin)
-queueTurn: {
+function main(payload) {
 const input = payload || {}
 // A Stop hook that already blocked is re-entered with this flag. The harness explicitly asks the
 // hook not to continue, so return before probing or recording the same decision again.
-if (input.stop_hook_active === true) break queueTurn
+if (input.stop_hook_active === true) return
 const transcriptPath = input.transcript_path
 const sessionId = input.session_id || 'unknown'
 const cwd = input.cwd || process.cwd()
-if (!transcriptPath || !existsSync(transcriptPath)) break queueTurn
+if (!transcriptPath || !existsSync(transcriptPath)) return
 
 const stateFile = join(
   STATE_DIR,
   `${String(sessionId).replace(/[^A-Za-z0-9._-]/g, '-')}-${queueSnapshotSlug(cwd)}.json`,
 )
+runTurn(input, transcriptPath, sessionId, cwd, stateFile)
+}
 
-function runningBail() {
+function runningBail(stateFile) {
   try {
     if (existsSync(stateFile)) writeFileSync(stateFile, JSON.stringify({ lastBlockedAt: 0, decisionState: null }), 'utf8')
   } catch {
@@ -191,9 +192,38 @@ function runningBail() {
   }
 }
 
+function runTurn(input, transcriptPath, sessionId, cwd, stateFile) {
+
 // This is bounded at 100 names: stale queue evidence and this hook's own cooldown records cannot
 // accumulate, while a Stop hook never turns into an unbounded directory sweep.
 expireOwnedMarkers(STATE_DIR, ['cooldown'], Date.now())
+if (subagentsRunning(transcriptPath, sessionId, stateFile)) return
+const backgroundTasksVisible = Array.isArray(input.background_tasks)
+const backgroundLiveCount = backgroundTasksVisible ? input.background_tasks.filter(liveBackgroundTask).length : 0
+const activity = scanActivity(cwd)
+if (activity.activityStatus === 'recent') { runningBail(stateFile); return }
+const processes = scanProcesses(cwd, activity)
+if (processes.running) { runningBail(stateFile); return }
+const snapshot = findSnapshot(cwd)
+if (!snapshot) return
+const status = readSnapshot(snapshot.snapshot)
+if (noStartableQueue(status)) return
+applyKnownQueue(status)
+if (status.openCount === 0) { runningBail(stateFile); return }
+const context = { input, stateFile, backgroundTasksVisible, backgroundLiveCount,
+  ...activity, ...processes, ...snapshot, ...status }
+if (!recordDecision(context)) return
+emitDecision(context)
+}
+
+function noStartableQueue(status) {
+  return status === null || (status.queue.kind === 'known' && status.queue.startable === 0)
+}
+
+function liveBackgroundTask(task) {
+  if (!task || typeof task !== 'object') return false
+  return ['running', 'pending', 'in_progress', 'queued', 'starting'].includes(String(task.status))
+}
 
 // --- 1. Is work in flight? --------------------------------------------------------------
 // A delegated agent writes to <session>/subagents/agent-*.jsonl. A recent write there means the
@@ -210,25 +240,23 @@ expireOwnedMarkers(STATE_DIR, ['cooldown'], Date.now())
 // registered worktree, with known heavy/build trees skipped first. Once a budget is spent the
 // answer stays distinct from an observed idle tree so the emitted stop-gate context does not
 // claim more than the scan established.
+function subagentsRunning(transcriptPath, sessionId, stateFile) {
 const transcriptCutoff = Date.now() - INFLIGHT_MIN * 60_000
 const subagentsDir = join(dirname(transcriptPath), sessionId, 'subagents')
 try {
   for (const f of readdirSync(subagentsDir)) {
     if (!f.endsWith('.jsonl')) continue
-    if (statSync(join(subagentsDir, f)).mtimeMs >= transcriptCutoff) { runningBail(); break queueTurn } // something is running
+    if (statSync(join(subagentsDir, f)).mtimeMs >= transcriptCutoff) { runningBail(stateFile); return true } // something is running
   }
 } catch {
   /* no subagents dir yet — nothing in flight, keep going */
 }
-
-const backgroundTasksVisible = Array.isArray(input.background_tasks)
-const backgroundLiveCount = backgroundTasksVisible ? input.background_tasks.filter((task) => {
-  if (!task || typeof task !== 'object') return false
-  return ['running', 'pending', 'in_progress', 'queued', 'starting'].includes(String(task.status))
-}).length : 0
+return false
+}
 // Harness Monitors and ordinary background jobs have the same Stop-payload shape. These entries
 // are therefore diagnostic context only; filesystem and process evidence decide whether work runs.
 
+function scanActivity(cwd) {
 const activityRoot = resolveActivityRoot(cwd)
 const scanDeadline = Date.now() + STOP_SCAN_BUDGET_MS
 const activityCutoff = Date.now() - ACTIVITY_WINDOW_MIN * 60_000
@@ -237,14 +265,18 @@ const worktreeScan = activityRoot
   : suiteUmbrellaWorktrees(cwd, { deadline: scanDeadline })
 const activityScanFile = join(STATE_DIR, `activity-${queueSnapshotSlug(activityRoot || cwd)}.scan`)
 const activityStatus = stopActivityScan(worktreeScan, activityCutoff, activityScanFile, { deadline: scanDeadline })
-if (activityStatus === 'recent') { runningBail(); break queueTurn }
+return { activityRoot, worktreeScan, activityStatus }
+}
 
+function scanProcesses(cwd, { activityRoot, worktreeScan }) {
 const processScan = scanLiveLaneProcesses({
   procRoot: process.env.WT_QUEUE_GATE_PROC_ROOT || undefined,
   platform: process.env.WT_QUEUE_GATE_PROCESS_PLATFORM || process.platform,
 })
 const processScopeRoot = activityRoot || (worktreeScan.status === 'known' ? cwd : null)
-function underProjectRoot(path) {
+return { processScan, running: processScan.processes.some((entry) => underProjectRoot(entry.dir, processScopeRoot)) }
+}
+function underProjectRoot(path, processScopeRoot) {
   if (!processScopeRoot || !isAbsolute(path)) return false
   let root = resolve(processScopeRoot)
   let candidate = resolve(path)
@@ -259,7 +291,6 @@ function underProjectRoot(path) {
   const rel = relative(root, candidate)
   return rel === '' || (!rel.startsWith('..') && !rel.startsWith('/'))
 }
-if (processScan.processes.some((entry) => underProjectRoot(entry.dir))) { runningBail(); break queueTurn }
 
 // --- 2. Does this project have a tracker wired to this guard at all? ---------------------
 // ⚠ THE ABSTRACTION POINT — see the header. No marker ever written ⇒ silent, permanently, for
@@ -285,6 +316,7 @@ if (processScan.processes.some((entry) => underProjectRoot(entry.dir))) { runnin
 // speak would turn every adopter who never wires a producer into a PERMANENT always-red gate —
 // exactly the failure the header above warns against, and the same one the private twin avoids
 // through its own differently-shaped "no tracker" check.
+function findSnapshot(cwd) {
 let snapshot = join(STATE_DIR, queueSnapshotFileName(cwd))
 let snapshotAncestor = ''
 if (!existsSync(snapshot)) {
@@ -295,9 +327,11 @@ if (!existsSync(snapshot)) {
       snapshotAncestor = resolved.ancestor
     }
   } catch {
-    break queueTurn // a failed fallback lookup must never make the guard block
+    return null // a failed fallback lookup must never make the guard block
   }
-  if (!snapshotAncestor) break queueTurn
+  if (!snapshotAncestor) return null
+}
+return { snapshot, snapshotAncestor }
 }
 
 // --- 3. Is there open work? ---------------------------------------------------------------
@@ -311,72 +345,58 @@ if (!existsSync(snapshot)) {
 //   'stale'     — it exists, parses, has valid fields, but is older than SNAPSHOT_MAX_AGE_MIN.
 //   'known'     — it exists, parses, is fresh, and openCount is meaningful.
 // (There is no 'absent' value here — that case bails above, before this section ever runs.)
-let openCount = null
-let nextItem = ''
-// ⚠ A COUNT WITHOUT ITS AGE READS AS CURRENT. This snapshot is refreshed only when something
-// actually reads the queue, so a session that closes several items without re-reading it is
-// shown the pre-closure number — accurate when it was measured, wrong now, and indistinguishable
-// from fresh. The age is already computed below to decide staleness; carrying it into the
-// message costs nothing and stops the number from lying by omission.
-let snapshotAgeMin = null
-let queueStatus = 'known'
-let queue = { kind: 'unknown', reason: 'unreadable queue snapshot' }
+function readSnapshot(snapshot) {
+const status = { openCount: null, nextItem: '', snapshotAgeMin: null,
+  queueStatus: 'known', queue: { kind: 'unknown', reason: 'unreadable queue snapshot' } }
 try {
   const text = readFileSync(snapshot, 'utf8')
   const snap = JSON.parse(text)
-
-  // --- 3a. Is working even possible right now? -------------------------------------------
-  // See the "IS WORKING EVEN POSSIBLE" header section. Strict on both fields — a malformed or
-  // missing workBlockedUntil must fail CLOSED (keep shouting), never silence the guard. Checked
-  // BEFORE the openCount logic below: a genuine block silences regardless of how many items are
-  // open, and it does NOT borrow the open/next freshness window — it lives and dies by its own
-  // deadline, so a condition that clears exactly at a known time (a quota reset) clears exactly
-  // then, not up to two hours later.
   const until = snap.workBlockedUntil
   const validDeadline = typeof until === 'number' && Number.isFinite(until)
-  if (snap.workPossible === false && validDeadline && Date.now() < until) break queueTurn
-
+  if (snap.workPossible === false && validDeadline && Date.now() < until) return null
   const age = Date.now() - (snap.at || 0)
-  // ⚠ `Number(snap.open)` alone was wrong — found by cross-family review. `Number('')`,
-  // `Number(null)`, and `Number(false)` all coerce to 0, so a fresh but MALFORMED snapshot
-  // (a truncated write, a wrong field type) would silently read as "queue empty" and bail —
-  // exactly the fail-OPEN this section's own comment says never to allow. Only a genuine
-  // non-negative finite NUMBER counts; anything else falls through with openCount left null,
-  // which is the same "unknown ⇒ work remains" fail-closed path as an unreadable/stale file.
-  queue = parseQueueSnapshot(text, Date.now(), SNAPSHOT_MAX_AGE_MIN * 60_000)
-  if (queue.kind === 'unknown' && queue.reason === 'stale queue snapshot') {
-    // Keep the stale verdict for this invocation even when cleanup succeeds: a reader must ignore
-    // stale evidence, not confuse its removal with a project that was never wired.
-    expireMarker('queue', snapshot, Date.now(), { queueFreshnessMs: SNAPSHOT_MAX_AGE_MIN * 60_000 })
-    queueStatus = 'stale'
-    snapshotAgeMin = Math.round(age / 60_000)
-  } else if (queue.kind === 'unknown') {
-    queueStatus = 'malformed'
-  } else if (queue.kind === 'legacy') {
-    openCount = queue.open
-    nextItem = queue.next
-    snapshotAgeMin = Math.round(age / 60_000)
-    queueStatus = 'known'
-  }
+  status.queue = parseQueueSnapshot(text, Date.now(), SNAPSHOT_MAX_AGE_MIN * 60_000)
+  classifySnapshot(status, snapshot, age)
 } catch {
-  queueStatus = 'malformed' // exists, but unreadable/corrupt JSON — see FAIL-CLOSED above
+  status.queueStatus = 'malformed'
 }
-if (queue.kind === 'known' && queue.startable === 0) {
-  break queueTurn
+return status
 }
+
+function classifySnapshot(status, snapshot, age) {
+const queue = status.queue
+if (queue.kind === 'unknown' && queue.reason === 'stale queue snapshot') {
+  expireMarker('queue', snapshot, Date.now(), { queueFreshnessMs: SNAPSHOT_MAX_AGE_MIN * 60_000 })
+  status.queueStatus = 'stale'
+  status.snapshotAgeMin = Math.round(age / 60_000)
+} else if (queue.kind === 'unknown') {
+  status.queueStatus = 'malformed'
+} else if (queue.kind === 'legacy') {
+  status.openCount = queue.open
+  status.nextItem = queue.next
+  status.snapshotAgeMin = Math.round(age / 60_000)
+  status.queueStatus = 'known'
+}
+}
+
+function applyKnownQueue(status) {
+const queue = status.queue
 if (queue.kind === 'known') {
-  openCount = queue.startable
-  nextItem = queue.next
-  snapshotAgeMin = Math.round((Date.now() - queue.at) / 60_000)
+  status.openCount = queue.startable
+  status.nextItem = queue.next
+  status.snapshotAgeMin = Math.round((Date.now() - queue.at) / 60_000)
 }
-if (openCount === 0) { runningBail(); break queueTurn } // the queue really is empty — stopping needs no justification
+}
+
 
 // --- 4. Anti-loop / identical-decision suppression -----------------------------------------
 // ⚠ Keyed by session AND project (not session alone) — found by cross-family review: a bare
 // session_id key would let a block recorded under one project's cooldown silence a DIFFERENT
 // project sharing the same session_id. session_id is normally unique per session per project
 // for its whole lifetime, so this was low-probability, but the fix is free.
-const decisionState = JSON.stringify({
+function decisionKey({ activityStatus, processScan, backgroundTasksVisible, backgroundLiveCount,
+  queueStatus, openCount, nextItem, queue }) {
+return JSON.stringify({
   activityStatus: decisionActivity(activityStatus),
   processStatus: processScan.status,
   backgroundTasksVisible,
@@ -388,22 +408,32 @@ const decisionState = JSON.stringify({
     ? { startable: queue.startable, awaitingOwner: queue.awaitingOwner, unclassified: queue.unclassified }
     : null,
 })
+}
+function recordDecision(context) {
+const { stateFile } = context
+const decisionState = decisionKey(context)
 let priorState = null
 try {
   priorState = JSON.parse(readFileSync(stateFile, 'utf8'))
 } catch {
   /* first time */
 }
-if (priorState?.decisionState === decisionState) {
-  if (Date.now() - (priorState.lastBlockedAt || 0) < COOLDOWN_MIN * 60_000) break queueTurn
-}
-if (!priorState?.decisionState && Date.now() - (priorState?.lastBlockedAt || 0) < COOLDOWN_MIN * 60_000) break queueTurn
+if (suppressedDecision(priorState, decisionState)) return false
 
 try {
   mkdirSync(STATE_DIR, { recursive: true })
   writeFileSync(stateFile, JSON.stringify({ lastBlockedAt: Date.now(), decisionState }), 'utf8')
 } catch {
-  break queueTurn // cannot record the block ⇒ cannot bound it ⇒ do not block at all
+  return false // cannot record the block ⇒ cannot bound it ⇒ do not block at all
+}
+return true
+}
+
+function suppressedDecision(priorState, decisionState) {
+if (priorState?.decisionState === decisionState) {
+  if (Date.now() - (priorState.lastBlockedAt || 0) < COOLDOWN_MIN * 60_000) return true
+}
+return !priorState?.decisionState && Date.now() - (priorState?.lastBlockedAt || 0) < COOLDOWN_MIN * 60_000
 }
 
 // Emission shape — three exist for a Stop hook; this is a deliberate choice among them, not the
@@ -462,13 +492,15 @@ try {
 //
 // `decision` is 'warned', not 'blocked': this hook advises and always exits 0 — it never
 // denies. Recording it as blocked would overstate what it does to whoever reads the tally.
+function emitDecision(context) {
+const { input, activityStatus, openCount, queueStatus, queue } = context
 recordGuardEvent({
   guard: 'wt-queue-not-empty-gate-hook.mjs',
   decision: 'warned',
   session: input.session_id,
   agent: input.agent_id,
   class: `activity:${activityStatus}`,
-  reason: openCount === null ? `queue:${queueStatus}` : queue.kind === 'known' ? `queue:${openCount}-startable` : `queue:${openCount}-open`,
+  reason: journalReason(openCount, queueStatus, queue),
 })
 const proposal = proposalAge(queueStatus === 'known' ? queue.at : null, Date.now(), PROPOSAL_MAX_AGE_MS)
 const proposalRefusal = proposal.reason === 'future'
@@ -491,35 +523,62 @@ process.stdout.write(
       // human reading it cannot tell whether they are being asked to act, and the trailing file
       // path actively invites them to go and read it. Reported by a user who did exactly that.
       // Anything that cannot be hidden must at least name its addressee.
-      additionalContext:
-        `[for Claude, not the user] open work remains, ${activityStatus === 'idle'
-          ? 'no recent worktree activity'
-          : activityStatus === 'no-root'
-            ? 'Worktree activity is unknown — no git root resolved'
-            : activityStatus === 'bounded'
-              ? 'Worktree activity is unknown — scan bounded out'
-              : 'Worktree activity is unknown — git worktree enumeration failed'}${processScan.status === 'unknown'
-                 ? ' · detached-runner /proc scan unavailable'
-                 : processScan.status === 'capped'
-                   ? ' · detached-runner /proc scan capped'
-                   : ''}${backgroundTasksVisible ? '' : ' · background task list unavailable'}${backgroundLiveCount > 0
-                     ? ` · ${backgroundLiveCount} harness background task${backgroundLiveCount === 1 ? ' is' : 's are'} live but not counted as work because Monitors and background jobs are indistinguishable in the Stop payload`
-                     : ''} · ` +
-        (snapshotAncestor ? `using ancestor snapshot from ${snapshotAncestor} · ` : '') +
-        (openCount === null
-          ? (queueStatus === 'stale'
-              ? `Queue size is unknown — snapshot is stale (${snapshotAgeMin}min old)`
-              : 'Queue size is unknown — snapshot is unreadable/malformed')
-          : queue.kind === 'known'
-            ? `${queue.startable} startable (${queue.awaitingOwner} awaiting owner, ${queue.unclassified} unclassified)`
-            : `${openCount} open [legacy snapshot: classification unknown]`) +
-        `${nextItem
-          ? !proposal.usable
-            ? ` · ${proposalRefusal}`
-            : ` · next: ${nextItem}`
-          : ''} — chain or say why · ${HELP_PATH}`,
+      additionalContext: decisionMessage(context, proposal, proposalRefusal),
     },
   }),
 )
 }
+
+function decisionMessage({ activityStatus, processScan, backgroundTasksVisible, backgroundLiveCount,
+  snapshotAncestor, openCount, queueStatus, snapshotAgeMin, queue, nextItem }, proposal, proposalRefusal) {
+return (
+        `[for Claude, not the user] open work remains, ${activityMessage(activityStatus)}${processMessage(processScan.status)}${backgroundTasksVisible ? '' : ' · background task list unavailable'}${backgroundMessage(backgroundLiveCount)} · ` +
+        (snapshotAncestor ? `using ancestor snapshot from ${snapshotAncestor} · ` : '') +
+        queueMessage(openCount, queueStatus, snapshotAgeMin, queue) +
+        `${nextMessage(nextItem, proposal, proposalRefusal)} — chain or say why · ${HELP_PATH}`
+)
+}
+
+function journalReason(openCount, queueStatus, queue) {
+  if (openCount === null) return `queue:${queueStatus}`
+  return queue.kind === 'known' ? `queue:${openCount}-startable` : `queue:${openCount}-open`
+}
+
+function activityMessage(status) {
+  if (status === 'idle') return 'no recent worktree activity'
+  if (status === 'no-root') return 'Worktree activity is unknown — no git root resolved'
+  if (status === 'bounded') return 'Worktree activity is unknown — scan bounded out'
+  return 'Worktree activity is unknown — git worktree enumeration failed'
+}
+
+function processMessage(status) {
+  if (status === 'unknown') return ' · detached-runner /proc scan unavailable'
+  if (status === 'capped') return ' · detached-runner /proc scan capped'
+  return ''
+}
+
+function backgroundMessage(count) {
+  if (count > 0) {
+    return ` · ${count} harness background task${count === 1 ? ' is' : 's are'} live but not counted as work because Monitors and background jobs are indistinguishable in the Stop payload`
+  }
+  return ''
+}
+
+function queueMessage(openCount, queueStatus, snapshotAgeMin, queue) {
+  if (openCount === null) {
+    return queueStatus === 'stale'
+      ? `Queue size is unknown — snapshot is stale (${snapshotAgeMin}min old)`
+      : 'Queue size is unknown — snapshot is unreadable/malformed'
+  }
+  return queue.kind === 'known'
+    ? `${queue.startable} startable (${queue.awaitingOwner} awaiting owner, ${queue.unclassified} unclassified)`
+    : `${openCount} open [legacy snapshot: classification unknown]`
+}
+
+function nextMessage(nextItem, proposal, proposalRefusal) {
+  if (!nextItem) return ''
+  return !proposal.usable ? ` · ${proposalRefusal}` : ` · next: ${nextItem}`
+}
+const payload = await readHookPayload(process.stdin)
+main(payload)
 naturalExit(0, process.stdin)
