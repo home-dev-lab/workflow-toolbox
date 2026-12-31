@@ -371,6 +371,7 @@ function runCopiedModel(source, args, action) {
 
 test('copied model fixtures retain native behavior with a relocated bounded import', () => {
   const source = readFileSync(new URL('./fixtures/fake-opencode.mjs', import.meta.url), 'utf8')
+    .replace("'../../../../test-support/file-event.mjs'", JSON.stringify(new URL('../../../test-support/file-event.mjs', import.meta.url).href))
   const specifier = "'../../../../test-support/bounded-hook-spawn.mjs'"
   const before = source.replace(specifier, "'node:child_process'")
   const after = source.replace(specifier, JSON.stringify(moduleUrl))

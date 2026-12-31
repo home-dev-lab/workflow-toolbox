@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { expect } from 'vitest'
 import { moduleSandbox } from './module-sandbox.js'
+import { processEnds } from './process-ends.mjs'
 
 const bin = path.resolve(import.meta.dirname, '../../../../../plugin/bin')
 // Native filesystem adapter: application paths are owned by each mkdtemp fixture.
@@ -35,7 +36,7 @@ function runtimeState(f: Fixture, options: Options) {
     kill: (pid: number, signal: string) => { expect(pid).toBe(42); state.interrupted = true; events.emit(signal); return true },
     stdout: { write: (text: string) => { state.stdout += text; return true } },
     stderr: { write: (text: string) => { state.stderr += text; return true } } })
-  Object.defineProperty(process, 'exitCode', { get: () => status, set: (code: number) => { status = code; finish() } })
+  const ends = processEnds(process, code => { status = code; finish() })
   const globals = { process, Date: runtimeClock(), performance: { now: () => 0 }, AbortController, AbortSignal, queueMicrotask,
     setTimeout: (fn: () => void, ms: number) => {
       const id = ++state.serial; timers.set(id, { fn, ms })
@@ -43,7 +44,7 @@ function runtimeState(f: Fixture, options: Options) {
       return id
     },
     clearTimeout: (id: number) => timers.delete(id), console }
-  return Object.assign(state, { process, globals, finished })
+  return Object.assign(state, { process: ends, globals, finished })
 }
 type State = ReturnType<typeof runtimeState>
 

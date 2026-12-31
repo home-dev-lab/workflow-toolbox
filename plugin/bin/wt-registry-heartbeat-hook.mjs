@@ -50,10 +50,12 @@
 // hardcoded project path).
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runFailOpenHook } from './lib/fail-open-trace.mjs';
+import { naturalExit } from './lib/natural-exit.mjs';
+import { readHookPayload } from './lib/host/read-hook-payload.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCAN = join(HERE, 'wt-spawn-registry-scan.mjs');
@@ -65,22 +67,16 @@ const WAIT_REMINDER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function emit(json) {
   process.stdout.write(JSON.stringify(json));
-  process.exit(0);
+  return naturalExit(0, process.stdin);
 }
 
 let payload = null;
-try {
-  payload = JSON.parse(readFileSync(0, 'utf8'));
-} catch {
-  emit({});
-}
 
-function main() {
-  const sessionId = payload?.session_id;
-  const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
-  const stopHookActive = payload?.stop_hook_active === true;
-  if (!sessionId || typeof sessionId !== 'string' || !existsSync(SCAN)) emit({});
+const listOf = (value) => (Array.isArray(value) ? value : []);
 
+// null = nothing worth spending this stop over: no registry yet (2), timeout or crash (null), unreadable answer.
+// Exit 1 = flagged open+silent agents found, 0 = clean.
+function scanRegistry(sessionId, cwd) {
   const res = spawnSync(
     process.execPath,
     [
@@ -89,45 +85,59 @@ function main() {
     ],
     { encoding: 'utf8', timeout: 10_000 }
   );
-
-  // 1 = flagged open+silent agents found. 0 (clean), 2 (no registry yet), or null (timeout/crash)
-  // all mean: nothing worth spending this stop over.
-  if ((res.status !== 0 && res.status !== 1) || !res.stdout) emit({});
-
-  let data;
+  if ((res.status !== 0 && res.status !== 1) || !res.stdout) return null;
   try {
-    data = JSON.parse(res.stdout);
+    return JSON.parse(res.stdout);
   } catch {
-    emit({});
+    return null;
   }
-  const flagged = Array.isArray(data?.flagged) ? data.flagged : [];
+}
+
+function recentWaitText(waits) {
   const now = Date.now();
-  const waiting = (Array.isArray(data?.waiting) ? data.waiting : []).filter((w) => {
+  const waiting = waits.filter((w) => {
     const declared = Date.parse(w?.at);
     return Number.isFinite(declared) && now - declared <= WAIT_REMINDER_MAX_AGE_MS;
   });
-  const waitText = waiting.length ? `Declared waits, unresolved:\n${waiting.map((w) =>
+  return waiting.length ? `Declared waits, unresolved:\n${waiting.map((w) =>
     `  - ${w.agentId} — waiting for: ${w.artifact} @ ${w.path}`).join('\n')}` : '';
-  if (flagged.length === 0) emit(waitText ? { systemMessage: waitText } : {});
+}
 
-  const lines = flagged.map(
-    (o) =>
-      `  - ${o.name} (launched by ${o.parent}) — silent ~${o.quietMin} min` +
-      (o.purpose ? `, was doing: ${o.purpose}` : '')
-  );
-  const reason =
-    `${flagged.length} spawned agent(s) have no recorded ending, have gone silent mid-session ` +
+const silentAgentLine = (o) =>
+  `  - ${o.name} (launched by ${o.parent}) — silent ~${o.quietMin} min` +
+  (o.purpose ? `, was doing: ${o.purpose}` : '');
+
+function silentAgentsReason(flagged, sessionId, waitText) {
+  return `${flagged.length} spawned agent(s) have no recorded ending, have gone silent mid-session ` +
     `(>= ${QUIET_MIN} min) AND their transcript has stopped growing (>= ${STALE_TRANSCRIPT_MIN} ` +
     `min) — nothing else fires for a frozen or killed agent, this scan is the only thing that ` +
-    `sees it:\n\n${lines.join('\n')}\n\n` +
+    `sees it:\n\n${flagged.map(silentAgentLine).join('\n')}\n\n` +
     'This does NOT mean they are dead: reading a large file, waiting on a delegated run, and a ' +
     'kill all look identical from here. ASK each one (SendMessage) before assuming anything — a ' +
     'substantive reply means it was working, "resumed from transcript" means it had died. Once ' +
     `you have looked, run \`node ${SCAN} --session ${sessionId} --ack <name>\` so this stops ` +
-     'repeating for that entry.' + (waitText ? `\n\n${waitText}` : '');
+    'repeating for that entry.' + (waitText ? `\n\n${waitText}` : '');
+}
 
-  if (stopHookActive) emit({ systemMessage: reason }); // already forced through once this attempt
+const hookCwd = () => (typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd());
+
+function main() {
+  const sessionId = payload?.session_id;
+  if (!sessionId || typeof sessionId !== 'string' || !existsSync(SCAN)) return emit({});
+
+  const data = scanRegistry(sessionId, hookCwd());
+  const flagged = listOf(data?.flagged);
+  const waitText = recentWaitText(listOf(data?.waiting));
+  if (flagged.length === 0) return emit(waitText ? { systemMessage: waitText } : {});
+
+  const reason = silentAgentsReason(flagged, sessionId, waitText);
+  if (payload.stop_hook_active === true) return emit({ systemMessage: reason }); // already forced through once this attempt
   emit({ decision: 'block', reason });
 }
 
-runFailOpenHook('wt-registry-heartbeat-hook.mjs', main, () => emit({}));
+process.stdout.on('error', () => naturalExit(0, process.stdin));
+
+readHookPayload(process.stdin, (input) => {
+  payload = input;
+  runFailOpenHook('wt-registry-heartbeat-hook.mjs', main, () => emit({}));
+});

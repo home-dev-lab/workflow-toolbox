@@ -140,7 +140,7 @@ test('directory observation rejects an exited child and removes its listener', a
     const ready = observeDirectory(root, () => false, child)
     assert.equal(child.listenerCount('exit'), 1, 'observation must cancel when the child exits')
     child.emit('exit', 1)
-    await assert.rejects(ready, /covered command exited before publication/)
+    await assert.rejects(ready, /process exited \(1\) before covered command publication/)
     assert.equal(child.listenerCount('exit'), 0, 'exit must remove the observation listener')
   } finally { child.emit('close', 1); rmSync(root, { recursive: true, force: true }) }
 })
@@ -149,7 +149,7 @@ test('directory observation rejects a child that already exited', async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'publication-ended-'))
   const child = Object.assign(new EventEmitter(), { exitCode: 1 })
   try {
-    await assert.rejects(observeDirectory(root, () => false, child), /covered command exited before publication/)
+    await assert.rejects(observeDirectory(root, () => false, child), /process exited \(1\) before covered command publication/)
     assert.equal(child.listenerCount('exit'), 0)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

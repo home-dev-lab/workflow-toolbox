@@ -11,6 +11,7 @@ import { memoryFiles } from './unit-memory-files.mjs'
 import { fixedDate, NOW } from './unit-host-clock.mjs'
 import { repositoryReads } from './unit-host-files.mjs'
 import { virtualPath } from '../../../../test-support/virtual-path.mjs'
+import { processEnds } from './process-ends.mjs'
 
 const root = path.resolve(url.fileURLToPath(new URL('../../../../../', import.meta.url)))
 const compiled = new Map()
@@ -28,10 +29,10 @@ function compile(file) {
 export function unitHost(options = {}) {
   const clock = options.clock ?? { value: NOW }, stdout = [], stderr = [], callbacks = []
   const fs = options.nativeFs ? { ...options.nativeFs } : repositoryReads(options.fs ? { ...options.fs } : memoryFiles(() => clock.value), root)
-  const process = { env: options.env ?? {}, pid: 4242, platform: 'linux', argv: ['node', 'fixture'], execPath: '/node',
+  const process = processEnds({ env: options.env ?? {}, pid: 4242, platform: 'linux', argv: ['node', 'fixture'], execPath: '/node',
     getuid: () => 1000, cwd: () => '/fixture', exitCode: 0,
     stdout: { write: (text) => { stdout.push(String(text)); return true } }, stderr: { write: (text) => { stderr.push(String(text)); return true } },
-    exit: (code) => { throw new Exit(code) }, on: (event, fn) => { assert.equal(event, 'exit'); callbacks.push(fn) } }
+    exit: (code) => { throw new Exit(code) }, on: (event, fn) => { assert.equal(event, 'exit'); callbacks.push(fn) } })
   const host = { fs, process, clock, stdout, stderr, callbacks, cache: new Map(), root }
   let serial = 0
   host.crypto = { createHash, randomUUID: () => `11111111-2222-4333-8444-${String(++serial).padStart(12, '0')}`,

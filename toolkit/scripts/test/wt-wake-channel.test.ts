@@ -38,6 +38,7 @@ function server(env: Record<string, string | undefined> = {}, alias = false) {
     env: { HOME: root, XDG_STATE_HOME: join(root, 'state'), WT_WAKE_SPOOL: spool, ...env } })
   context.process.stdin = stdin
   context.realm.setInterval = interval
+  context.realm.clearInterval = vi.fn()
   context.load(entry.href)
   const send = (value: object) => stdin.emit('data', Buffer.from(`${JSON.stringify(value)}\n`))
   const messages = () => context.output.stdout.trim().split('\n').filter(Boolean).map((line: string) => JSON.parse(line))
@@ -152,8 +153,10 @@ it('keeps partial UTF-8 input until a newline and ignores non-message JSON', () 
   expect(f.messages()).toEqual([{ jsonrpc: '2.0', id: 4, result: { tools: [] } }])
 })
 
-it.each(['end', 'close'])('closes its watcher and exits zero when stdin emits %s', event => {
+it.each(['end', 'close'])('closes its watcher and poll timer when stdin emits %s', event => {
   const f = server()
-  expect(() => f.stdin.emit(event)).toThrow('virtual exit')
+  expect(() => f.stdin.emit(event)).not.toThrow()
   expect(f.watcher.close).toHaveBeenCalledExactlyOnceWith()
+  expect(f.context.realm.clearInterval).toHaveBeenCalledExactlyOnceWith(undefined)
+  expect(f.context.process.exitCode).toBe(0)
 })

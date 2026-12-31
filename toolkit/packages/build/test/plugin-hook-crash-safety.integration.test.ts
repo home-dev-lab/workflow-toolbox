@@ -758,13 +758,11 @@ async function assertSweepWorkerExited(file: string): Promise<void> {
   const marker = join(sandbox.root, 'worker-exited')
   const release = join(sandbox.root, 'worker-release')
   const preload = `if (process.argv[1]?.endsWith('worker.mjs')) {
-    const { existsSync, writeFileSync, watch } = await import('node:fs')
+    const { existsSync, writeFileSync } = await import('node:fs')
     const { dirname } = await import('node:path')
-    await new Promise(resolve => {
-      const inspect = () => { if (existsSync(process.env.WT_SWEEP_WORKER_RELEASE)) { watcher.close(); resolve() } }
-      const watcher = watch(dirname(process.env.WT_SWEEP_WORKER_RELEASE), inspect)
-      inspect()
-    })
+    const { fileEvent } = await import(${JSON.stringify(new URL('../../../test-support/file-event.mjs', import.meta.url).href)})
+    const waiting = fileEvent(dirname(process.env.WT_SWEEP_WORKER_RELEASE), () => existsSync(process.env.WT_SWEEP_WORKER_RELEASE))
+    await waiting.promise.finally(waiting.close)
     process.on('exit', () => writeFileSync(process.env.WT_SWEEP_WORKER_EXIT, 'exited'))
   }`
   sandbox.env.WT_SWEEP_WORKER_EXIT = marker

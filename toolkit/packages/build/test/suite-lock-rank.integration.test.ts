@@ -1,7 +1,7 @@
 // Integration: each case runs the lock CLI, the broker entry, release-certify, the Vitest global setup or project discovery as real processes, a real broker socket, or reads the host's real boot identity and uptime; those real processes, socket and host facts are the purpose.
 import childProcess, { HOOK_SPAWN_TIMEOUT_MS, spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import net from 'node:net'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, watch } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { createHash } from 'node:crypto'
 import { tmpdir, uptime } from 'node:os'
@@ -11,6 +11,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { suiteAdmissionFixture } from './helpers/suite-lock-admission-fixture.js'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { suiteBrokerAddress, suiteBrokerFixture } from './helpers/suite-broker-fixture.js'
+import { fileEvent } from './helpers/file-event.js'
 
 // Two broker commands and their publication waits, plus teardown.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 4 + 5000
@@ -319,15 +320,10 @@ function registerPrecedenceValidation() {
   })
 }
 
-function holderPublished(root: string) {
-  return new Promise<void>((resolve, reject) => {
-    const observer = watch(root, { recursive: true }, () => {
-      if (!existsSync(join(root, 'lock.d/holder.json'))) return
-      clearTimeout(timer); observer.close(); resolve()
-    })
-    const timer = setTimeout(() => { observer.close(); reject(new Error('broker holder publication never arrived')) }, HOOK_SPAWN_TIMEOUT_MS)
-    observer.once('error', (error) => { clearTimeout(timer); observer.close(); reject(error) })
-  })
+function holderPublished(root: string, child: ReturnType<typeof spawn>) {
+  const marker = join(root, 'lock.d/holder.json')
+  const waiting = fileEvent(root, () => existsSync(marker), { child, description: marker, timeoutMs: HOOK_SPAWN_TIMEOUT_MS })
+  return waiting.promise.finally(waiting.close)
 }
 
 async function brokerRun(root: string, command: string[], maxHoldS = HOOK_SPAWN_TIMEOUT_MS / 1000, granted?: () => void) {
@@ -335,13 +331,11 @@ async function brokerRun(root: string, command: string[], maxHoldS = HOOK_SPAWN_
   const broker = createSuiteLockBroker({ root, maxHoldS, env: envFor(root, { WT_SUITE_LOCK_PROJECT: 'alpha', WT_SUITE_LOCK_SIZE: 'S' }) })
   const fixture = suiteBrokerFixture(broker); await fixture.listen(address)
   try {
-    // Subscribe before spawning: publication can precede the child's first event.
-    const published = granted ? holderPublished(root) : undefined
+    const child = spawn(process.execPath, [join(plugin, 'bin/wt-suite-lock.mjs'), 'run', '--', ...command], { env: envFor(root, { WT_SUITE_LOCK_BROKER: address }), stdio: 'ignore' })
     const result = new Promise<number | null>((resolve, reject) => {
-      const child = spawn(process.execPath, [join(plugin, 'bin/wt-suite-lock.mjs'), 'run', '--', ...command], { env: envFor(root, { WT_SUITE_LOCK_BROKER: address }), stdio: 'ignore' })
       child.once('error', reject); child.once('close', resolve)
     })
-    if (granted) { await published; granted() }
+    if (granted) { await holderPublished(root, child); granted() }
     return await result
   } finally { broker.releaseAll(); await fixture.close() }
 }
@@ -349,7 +343,8 @@ async function brokerRun(root: string, command: string[], maxHoldS = HOOK_SPAWN_
 function brokerMonotonicFixture(root: string) {
   const monotonic = vi.spyOn(performance, 'now').mockReturnValue(1000)
   const release = join(root, 'release-command')
-  const command = `const f=require('fs');const p=${JSON.stringify(release)};const w=f.watch(${JSON.stringify(root)},()=>{if(f.existsSync(p))w.close()});if(f.existsSync(p))w.close()`
+  const helper = pathToFileURL(join(toolkit, 'test-support/file-event.mjs')).href
+  const command = `import(${JSON.stringify(helper)}).then(({fileEvent})=>fileEvent(${JSON.stringify(root)},()=>require('fs').existsSync(${JSON.stringify(release)})).promise)`
   return { monotonic, release, command }
 }
 
@@ -478,4 +473,3 @@ function registerSandboxCli() {
     } finally { broker.releaseAll(); await fixture.close() }
   })
 }
-

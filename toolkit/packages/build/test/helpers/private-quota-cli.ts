@@ -6,6 +6,7 @@ import * as crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createContext, runInContext } from 'node:vm'
 import ts from 'typescript'
+import { processEnds } from './process-ends.mjs'
 
 export const QUOTA_NOW = 1_800_000_000_000
 const plugin = new URL('../../../../../plugin/bin/', import.meta.url)
@@ -21,11 +22,11 @@ function fakeProcess(options: Options, result: { status: number, stdout: string,
   const stream = (key: 'stdout' | 'stderr') => Object.assign(new EventEmitter(), {
     write: (value: string) => { result[key] += value; return true },
   })
-  return { env: { ...options.env }, argv: [] as string[], platform: 'linux', pid: 41, ppid: 7,
+  return processEnds({ env: { ...options.env }, argv: [] as string[], platform: 'linux', pid: 41, ppid: 7,
     execPath: '/fixture/node', cwd: () => options.cwd ?? options.home,
     stdout: stream('stdout'), stderr: stream('stderr'),
     exit: (status: number) => { result.status = status; throw Object.assign(new Error('fixture exit'), { virtualExit: status }) },
-  }
+  }, code => { result.status = code })
 }
 
 function clock(options: Options) {

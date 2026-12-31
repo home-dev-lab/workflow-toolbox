@@ -5,6 +5,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- Config-context and live-config hooks, model help, lane consent, answer extraction, and lesson harvesting now end naturally so pending output can drain. Added a regression check for new bare process exits and slow-pipe coverage for the shared natural-exit helper.
+- The batch bridge to opencode, the session heartbeat hook, the wake channel and the report check now end naturally, so a slow reader gets their whole answer; the heartbeat hook no longer waits for its input to be closed.
 - Both publish guards now recognize package-manager options before `publish`, including recursive and filtered workspace releases.
 - Added an effort setting for each shipped agent, with defaults matching its header and an environment fallback. Non-default settings apply to Agent-tool starts while preserving explicit per-call effort; invalid values warn and leave the call unchanged. Requires Claude Code 2.1.292 or later; `CLAUDE_CODE_EFFORT_LEVEL` still takes precedence.
 

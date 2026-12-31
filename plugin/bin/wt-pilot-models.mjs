@@ -40,12 +40,12 @@ function settingsEnv() {
   }
 }
 
-try {
+function main() {
   const args = process.argv.slice(2)
   if (args.includes('--help') || args.includes('-h')) {
     if (args.length !== 1) throw new Error('unknown argument')
     process.stdout.write(`${usage()}\n`)
-    process.exit(0)
+    return
   }
   if (args.length > 0) throw new Error(`unknown argument: ${args[0]}\n\n${usage()}`)
   const models = resolvePilotModels({ env: process.env, settingsEnv: settingsEnv() })
@@ -55,6 +55,10 @@ try {
     process.stdout.write(`${role}=${value} (source=${source}${effective !== value ? `, effective=${effective} via ${remappedBy}` : ''})\n`)
   }
   process.stdout.write(efforts.join(''))
+}
+
+try {
+  main()
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
   process.exitCode = 2

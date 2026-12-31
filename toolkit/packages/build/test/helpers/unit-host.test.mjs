@@ -6,6 +6,7 @@ import { fixture, events, fresh, nativeHost, windowsShapedFiles } from './launch
 import { repositoryRoot } from './unit-host-files.mjs'
 import { unitHost, replaceSource } from './unit-host.mjs'
 import { fileURLToPath } from 'node:url'
+import { processEnds } from './process-ends.mjs'
 
 test('memory writes and renames require an existing parent', () => {
   const fs = memoryFiles(() => 100)
@@ -89,5 +90,30 @@ test('asynchronous process imports forward exact arguments through the declared 
     const result = host.load(file).launch('fixture', ['run', '--model', 'fixture/model'], { cwd: '/owned', stdio: ['ignore', 'pipe', 'pipe'] })
     assert.equal(result, child)
     assert.deepEqual(calls, [['fixture', ['run', '--model', 'fixture/model'], { cwd: '/owned', stdio: ['ignore', 'pipe', 'pipe'] }]])
+  } finally { replaceSource(file, '') }
+})
+
+test('shared process ends retain output, stream events and the natural completion code', () => {
+  const writes = [], codes = [], events = []
+  const process = processEnds({ stdout: { write: text => { writes.push(text); return true } } }, code => codes.push(code))
+  process.stdout.on('error', error => events.push(error.message))
+  process.stderr.on('error', error => events.push(error.message))
+  process.stdout.write('answer')
+  process.stdout.emit('error', new Error('closed output'))
+  process.stderr.emit('error', new Error('closed diagnostic'))
+  process.stdin.pause(); process.stdin.destroy()
+  process.exitCode = 7
+  assert.deepEqual([process.exitCode, codes, writes, events], [7, [7], ['answer'], ['closed output', 'closed diagnostic']])
+})
+
+test('another converted entry uses the shared ends without a new local process fake', () => {
+  const file = fileURLToPath(new URL('./converted-entry.mjs', import.meta.url))
+  replaceSource(file, `const { naturalExit } = require('../../../../../plugin/bin/lib/natural-exit.mjs');
+    process.stdout.on('error', () => {}); process.stdout.write('complete'); naturalExit(19, process.stdin)`)
+  try {
+    const host = unitHost()
+    host.load(file)
+    assert.equal(host.process.exitCode, 19)
+    assert.deepEqual(host.stdout, ['complete'])
   } finally { replaceSource(file, '') }
 })

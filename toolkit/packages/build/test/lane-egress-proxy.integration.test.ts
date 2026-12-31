@@ -2,7 +2,7 @@
 // guarantees require native I/O.
 import { spawn, spawnSync, HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
 import { once } from 'node:events'
-import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs'
+import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,7 @@ import { expect, it } from 'vitest'
 import { createEgressProxy, egressLogWriter, readClientHello } from '../../../../plugin/bin/lib/host/lane-egress-proxy.mjs'
 import { appendTo } from '../../../test-support/captured-output.mjs'
 import { resolvePublicAddress } from '../../../test-support/egress-dns.js'
+import { fileEvent } from './helpers/file-event.js'
 
 const PROXY = fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-egress-proxy.mjs', import.meta.url))
 
@@ -93,15 +94,9 @@ it('a mismatched SNI is refused: the tunnel closes and the upstream receives not
 }, HOOK_SPAWN_TIMEOUT_MS + 5000)
 
 function waitForReceipt(root: string, sock: string, pid: number, signal: AbortSignal) {
-  return new Promise<void>(resolve => {
-    const watcher = watch(root, check)
-    signal.addEventListener('abort', () => { watcher.close(); resolve() }, { once: true })
-    function check() {
-      if (!existsSync(`${sock}.ready`) || readFileSync(`${sock}.ready`, 'utf8') !== String(pid)) return
-      watcher.close(); resolve()
-    }
-    check()
-  })
+  const marker = `${sock}.ready`
+  const waiting = fileEvent(root, () => existsSync(marker) && readFileSync(marker, 'utf8') === String(pid), { signal, description: marker })
+  return waiting.promise.finally(waiting.close)
 }
 
 it.skipIf(process.platform !== 'linux')('does not outlive its parent when the parent is SIGKILLed', async () => {

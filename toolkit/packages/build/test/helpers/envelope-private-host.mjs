@@ -87,6 +87,7 @@ function fixtureHost(entry, args, options) {
   if (!env.XDG_STATE_HOME && env.HOME === '/fixture/home') env.HOME = root
   const host = unitHost({ nativeFs: confinedFiles(root), env, clock: { value: instant } })
   host.path = realFilesPath()
+  host.process.exitCode = undefined
   host.pending = []; host.process.argv = [process.execPath, entry, ...args]
   host.process.cwd = () => root
   host.process.exit = (code) => { host.process.exitCode = code; host.finished = true }
@@ -120,11 +121,11 @@ export function spawnSync(binary, argv, options) {
   const [entry, ...args] = argv
   const host = fixtureHost(entry, args, options)
   host.load(entry)
-  for (let turn = 0; !host.finished && turn < 100; turn++) {
+  for (let turn = 0; host.process.exitCode === undefined && turn < 100; turn++) {
     for (const callback of host.pending.splice(0)) callback()
     host.run('')
   }
-  if (!host.finished) throw Error('CLI did not settle')
+  if (host.process.exitCode === undefined) throw Error('CLI did not settle')
   return { status: host.process.exitCode, signal: null, stdout: host.stdout.join(''), stderr: host.stderr.join('') }
 }
 

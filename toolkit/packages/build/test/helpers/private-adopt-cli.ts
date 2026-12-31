@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { createContext, runInContext } from 'node:vm'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import ts from 'typescript'
+import { processEnds } from './process-ends.mjs'
 
 type Options = { cwd?: string | undefined; env?: NodeJS.ProcessEnv; input?: string; encoding?: string; timeout?: number;
   modules?: Record<string, unknown>; operator?: boolean; platform?: string; now?: () => number;
@@ -142,10 +143,10 @@ class Clock extends Date { constructor(value: string | number = NOW) { super(val
 
 function childProcess(command: string, entry: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, result: Result, stopped: Error) {
   const stream = (name: 'stdout' | 'stderr') => ({ write: (value: string) => { result[name] += value; return true }, on: () => {} })
-  return { env, platform: 'linux', pid: 4242, execPath: command, execArgv: [] as string[], on: () => {}, removeListener: () => {}, argv: [command, entry, ...args.slice(1)],
+  return processEnds({ env, platform: 'linux', pid: 4242, execPath: command, execArgv: [] as string[], on: () => {}, removeListener: () => {}, argv: [command, entry, ...args.slice(1)],
     cwd: () => fs.realpathSync(cwd), stdout: stream('stdout'), stderr: stream('stderr'),
     get exitCode() { return result.status }, set exitCode(code: number) { result.status = code },
-    exit: (code: number) => { result.status = code; throw stopped } }
+    exit: (code: number) => { result.status = code; throw stopped } }, code => { result.status = code })
 }
 
 function moduleLoader(entry: string, modules: Record<string, unknown>, realm: ReturnType<typeof createContext>, stopped: Error, operator = false) {
@@ -176,7 +177,7 @@ function operatorGlobals(child: ReturnType<typeof childProcess>) {
     Object.assign(stream, { write: (value: string, done?: () => void) => { write(value); done?.(); return true } })
   }
   Object.assign(child, { ppid: 1, uptime: () => 0, on: () => {}, once: () => {}, removeListener: () => {},
-    stdin: { on: (name: string, callback: () => void) => { input.set(name, callback) }, resume: () => {}, setEncoding: () => {} } })
+    stdin: Object.assign(child.stdin, { on: (name: string, callback: () => void) => { input.set(name, callback) }, resume: () => {}, setEncoding: () => {} }) })
   return { AbortController, AbortSignal, performance: { now: () => NOW },
     setTimeout: (callback: () => void) => { if (input.has('end')) callback(); return { unref: () => {} } }, clearTimeout: () => {},
     console: { log: (...text: unknown[]) => child.stdout.write(text.join(' ') + '\n'),

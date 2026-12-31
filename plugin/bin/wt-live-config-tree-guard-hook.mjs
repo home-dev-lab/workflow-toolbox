@@ -643,4 +643,4 @@ try {
 } catch {
   /* a hook that throws is a hook that gets disabled */
 }
-process.exit(0)
+process.exitCode = 0

@@ -1,12 +1,13 @@
 // Real dependencies are the purpose here: executable spawn, stdin hold, and broker socket replies.
 // Resource readings and time-based admission policy belong to the external admitter, not this test.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { fileEvent } from './helpers/file-event.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { createSuiteLockBroker } from '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -116,12 +117,11 @@ async function checkQueueCases(f: Awaited<ReturnType<typeof startFixture>>) {
 
 async function waitForStdinEnd(root: string) {
   const marker = join(root, 'light-stdin-ended')
-  const watcher = watch(root)
+  const waiting = fileEvent(root, () => existsSync(marker) && readFileSync(marker, 'utf8') === 'ended', { timeoutMs: 15_000, description: marker })
   try {
-    const signal = AbortSignal.timeout(15_000)
-    while (!existsSync(marker) || readFileSync(marker, 'utf8') !== 'ended') await once(watcher, 'change', { signal })
+    await waiting.promise
     expect(readFileSync(marker, 'utf8')).toBe('ended')
-  } finally { watcher.close() }
+  } finally { waiting.close() }
 }
 
 describe.skipIf(process.platform === 'win32')('external light admission broker protocol', () => {

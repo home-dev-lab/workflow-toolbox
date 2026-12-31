@@ -65,8 +65,8 @@ describe('pilot parent decision store', () => {
     const file = initializePilotDecisionStore('crash', { root })
     registerPilotDecisionRequest(file, { requestId: 'r', criteria: [1], deadline: Date.now() + 60_000 })
     const ready = join(root, 'ready')
-    const readyEvent = fileEvent(root, () => existsSync(ready))
     const child = spawn(process.execPath, [PROCESS, file, root, 'crash', 'ready', ready])
+    const readyEvent = fileEvent(root, () => existsSync(ready), { child, description: ready })
     try { await readyEvent.promise } finally { readyEvent.close() }
     child.kill('SIGKILL')
     await new Promise((resolve) => child.on('exit', resolve))

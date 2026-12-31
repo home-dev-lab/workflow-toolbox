@@ -7,6 +7,7 @@ import { resolve } from 'node:path'
 import { eslintGitIgnores } from './scripts/git-ignored-inputs.mjs'
 import { noDynamicReplace } from './eslint-rules/no-dynamic-replace.mjs'
 import { noHardcodedModels } from './eslint-rules/no-hardcoded-models.mjs'
+import { noBareProcessExit } from './eslint-rules/no-bare-process-exit.mjs'
 
 const toolkitRoot = import.meta.dirname
 const repoRoot = resolve(toolkitRoot, '..')
@@ -112,6 +113,12 @@ const warningCeilings = Object.fromEntries(
 
 export default tseslint.config(
   ...tseslint.configs.recommended,
+  {
+    files: ['plugin/bin/**/*.{mjs,js}', '../plugin/bin/**/*.{mjs,js}'],
+    ignores: ['**/*.test.*', '**/*.selftest.*', '**/fixtures/**'],
+    plugins: { 'natural-exit': { rules: { 'no-bare-process-exit': noBareProcessExit } } },
+    rules: { 'natural-exit/no-bare-process-exit': 'error' },
+  },
   {
     ignores: ['**/dist/**', '**/dist-electron/**', '**/node_modules/**', '**/*.js', '**/*.cjs'],
   },

@@ -19,6 +19,7 @@
 //       read it directly, not a silent skip)
 
 import { readFileSync } from 'node:fs'
+import { naturalExit } from '../../../bin/lib/natural-exit.mjs'
 
 import { isInvokedDirectly } from '../../../bin/lib/host/entry-guard.mjs'
 
@@ -105,14 +106,14 @@ function main() {
   const reportPath = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--heading')
   if (!reportPath) {
     process.stderr.write('usage: harvest-lessons.mjs <report.md> [--json] [--heading "..."]\n')
-    process.exit(1)
+    return naturalExit(1)
   }
   let markdown
   try {
     markdown = readFileSync(reportPath, 'utf8')
   } catch (err) {
     process.stderr.write(`could not read ${reportPath}: ${err.message}\n`)
-    process.exit(1)
+    return naturalExit(1)
   }
   const result = harvest(markdown, heading)
   if (jsonMode) {
@@ -131,7 +132,7 @@ function main() {
       process.stdout.write(`${i + 1}. ${item}\n\n`)
     })
   }
-  process.exit(result.sectionFound ? 0 : 2)
+  naturalExit(result.sectionFound ? 0 : 2)
 }
 
 // Symlink-safe: a raw argv[1] comparison skips main() when the script is reached through a link.

@@ -9,6 +9,7 @@ import { OpencodeAdmissionRefusal } from '../../../../plugin/bin/lib/opencode-ad
 import { isolatedModule } from './helpers/isolated-module.js'
 import { memoryFiles } from './helpers/memory-files.js'
 import path from 'node:path'
+import { processEnds } from './helpers/process-ends.mjs'
 
 function virtualHost(platform: string, launcher: string) {
   const { fs } = memoryFiles(), repo = '/fixture/repo', out = '/fixture/out.log'
@@ -22,11 +23,11 @@ function virtualHost(platform: string, launcher: string) {
   const args = launcher === 'envelope' ? ['/fixture/tasks.json', '--dir', repo]
     : launcher === 'verify' ? ['--id', 'task', '--task-file', '/fixture/request.md', '--dir', repo]
       : ['--request', '/fixture/request.md', '--out', out, '--repo', repo]
-  const process = { env, argv: ['node', 'fixture-entry', ...args], platform, pid: 42, execPath: '/fixture/node',
+  const process = processEnds({ env, argv: ['node', 'fixture-entry', ...args], platform, pid: 42, execPath: '/fixture/node',
     cwd: () => repo, once() {}, removeListener() {},
     stdout: { write: (text: string) => { if (!exited) stdout += text } }, stderr: { write: (text: string) => { if (!exited) stderr += text } },
     exit: (code: number) => { if (!exited) status = code; exited = true; completed() },
-    set exitCode(code: number) { status = code; completed() }, get exitCode() { return status } }
+    set exitCode(code: number) { status = code; completed() }, get exitCode() { return status } }, code => { status = code; completed() })
   const host = { platform, fork: vi.fn(() => { throw Error('unsupported hosts must not spawn') }) }
   const admission = { path: '/fixture/policy.mjs', source: 'env' }
   const admit = (options: object, environment: object, settings: object = {}) => boundedAdmission(options, environment,
@@ -35,11 +36,12 @@ function virtualHost(platform: string, launcher: string) {
   return { fs: { ...fs, realpathSync }, repo, out, env, process, done, host, admission, admit,
     result: () => ({ status, stdout, stderr }) }
 }
-function virtualImports(f: ReturnType<typeof virtualHost>) {
+async function virtualImports(f: ReturnType<typeof virtualHost>) {
   const forbidden = () => { throw Error('unexpected model launch') }
   const snapshot = { repo: f.repo, root: f.repo, signal: new AbortController().signal, rewrite: (text: string) => text, dispose() {} }
   const opencodeAdmission = async (options: object, env: object) => f.admit(options, env)
   return {
+    './lib/natural-exit.mjs': await isolatedModule(new URL('../../../../plugin/bin/lib/natural-exit.mjs', import.meta.url), {}, { process: f.process }),
     'node:fs': f.fs, 'node:path': path.posix, 'node:os': { homedir: () => '/fixture/home' },
     'node:crypto': { randomBytes: () => Buffer.from('seed'), randomUUID: () => 'fixture' },
     'node:child_process': { spawn: forbidden, spawnSync: () => ({ status: 0 }) },
@@ -66,7 +68,7 @@ it.each(['envelope', 'verify', 'second-opinion'].flatMap(launcher => ['darwin', 
   ('unsupported descriptor protocol: $launcher $platform fd=$descriptor', async ({ launcher, platform }) => {
     const f = virtualHost(platform, launcher)
     await isolatedModule(new URL(`../../../../plugin/bin/wt-${launcher === 'second-opinion' ? launcher : `opencode-${launcher}`}.mjs`, import.meta.url),
-      virtualImports(f), { process: f.process, AbortController, Buffer, Error, Date: class extends Date { static now() { return 0 } } })
+      await virtualImports(f), { process: f.process, AbortController, Buffer, Error, Date: class extends Date { static now() { return 0 } } })
     await f.done
     const refusal = `${launcher === 'second-opinion' ? 'WT_SECOND_OPINION_ADMISSION' : `WT_OPENCODE_${launcher.toUpperCase()}_ADMISSION`}: containment unknown (${platform}): admission policy was not started; a native descendant container is unavailable`
     expect(f.result()).toEqual({ status: 3, stdout: launcher === 'second-opinion' ? '' : `OPENCODE_REFUSED: ${refusal}\n`,

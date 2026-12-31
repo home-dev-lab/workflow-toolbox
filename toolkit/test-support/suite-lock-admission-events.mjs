@@ -1,22 +1,10 @@
-import { existsSync, watch } from 'node:fs'
+import { existsSync } from 'node:fs'
+import { fileEvent } from './file-event.mjs'
 
 // Register before inspecting: a rename between the check and registration cannot be lost.
 export function observeDirectory(root, check, child) {
-  let watcher
-  let closed
-  const ready = new Promise((resolve, reject) => {
-    const sample = () => {
-      try { if (check()) { cleanup(); resolve() } } catch (error) { cleanup(); reject(error) }
-    }
-    const cleanup = () => { watcher?.close(); child?.off('exit', closed) }
-    closed = () => { cleanup(); reject(new Error('covered command exited before publication')) }
-    watcher = watch(root, sample)
-    watcher.on('error', (error) => { cleanup(); reject(error) })
-    child?.once('exit', closed)
-    if (child && (child.exitCode != null || child.signalCode != null)) closed()
-    else sample()
-  })
-  return ready
+  const waiting = fileEvent(root, check, { child, description: `covered command publication in ${root}` })
+  return waiting.promise.finally(waiting.close)
 }
 
 export const startedWriter = `function publishStarted(file, content) {
