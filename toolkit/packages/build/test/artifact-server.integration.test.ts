@@ -383,7 +383,7 @@ function renderInChrome(url: string, options: RenderOptions = {}) {
   return new Promise<RenderResult>((resolve, reject) => {
     const profile = temporaryDir('chrome-profile')
     const child = spawn(browser.command, [
-      ...browser.args, '--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${profile}`,
+      ...browser.args, '--headless=new', '--no-sandbox', '--disable-gpu', '--password-store=basic', `--user-data-dir=${profile}`,
       '--dump-dom', '--virtual-time-budget=2000', url,
     ], { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
     children.add(child)
