@@ -39,7 +39,7 @@ import { resolve } from 'node:path'
 import { runFailOpenHook } from './lib/fail-open-trace.mjs'
 import { recordGuardEvent } from './lib/guard-journal.mjs'
 import { stateRoot, cardIndexPath } from './lib/prior-art-state-paths.mjs'
-import { matchLaunchCommand, deriveKeywords, matchCards, MAX_MATCHES } from './lib/prior-art-launch-guard-core.mjs'
+import { findLaunchCommand, deriveKeywords, matchCards, MAX_MATCHES } from './lib/prior-art-launch-guard-core.mjs'
 
 function readInput() {
   try {
@@ -68,42 +68,45 @@ function formatMatches(matches) {
     .join('\n  ')
 }
 
-function main() {
-  const input = readInput()
-  if (input.hook_event_name !== 'PreToolUse') return
-  if (input.tool_name !== 'Bash') return
+function bashCommand(input) {
+  if (input.hook_event_name !== 'PreToolUse' || input.tool_name !== 'Bash') return ''
+  const command = input.tool_input?.command
+  return typeof command === 'string' ? command : ''
+}
 
-  const cmd = input.tool_input && typeof input.tool_input.command === 'string'
-    ? input.tool_input.command
-    : ''
-  if (!cmd) return
-  if (!matchLaunchCommand(cmd)) return // not a launch command — stays silent, no distinction to make
-
-  const cwd = typeof input.cwd === 'string' && input.cwd ? resolve(input.cwd) : ''
-  const keywords = deriveKeywords(cmd)
-
-  let body
-  let matchedCount = 0
-  if (!cwd) {
-    body = 'no project cwd on this call — cannot resolve a card-title index.'
-  } else {
-    const { present, index } = readIndex(cwd)
-    if (!present) {
-      body =
+// What the board index says about this launch: the sentence for the session and how many titles matched.
+function searchPriorArt(cwd, keywords) {
+  if (!cwd) return { matchedCount: 0, body: 'no project cwd on this call — cannot resolve a card-title index.' }
+  const { present, index } = readIndex(cwd)
+  if (!present) {
+    return {
+      matchedCount: 0,
+      body:
         `no index on disk for this project — no board read (get_board / find_cards) has been ` +
-        `observed in any session yet, so prior-art titles are unavailable for this launch.`
-    } else {
-      const matches = matchCards(index.cards, keywords).slice(0, MAX_MATCHES)
-      matchedCount = matches.length
-      if (matches.length === 0) {
-        body =
-          `index present (${index.scanned} card${index.scanned === 1 ? '' : 's'} scanned at ` +
-          `${new Date(index.at).toISOString()}), no title matched keywords [${keywords.join(', ') || 'none derived'}].`
-      } else {
-        body = `possible prior art:\n  ${formatMatches(matches)}`
-      }
+        `observed in any session yet, so prior-art titles are unavailable for this launch.`,
     }
   }
+  const matches = matchCards(index.cards, keywords).slice(0, MAX_MATCHES)
+  if (matches.length > 0) {
+    return { matchedCount: matches.length, body: `possible prior art:\n  ${formatMatches(matches)}` }
+  }
+  return {
+    matchedCount: 0,
+    body:
+      `index present (${index.scanned} card${index.scanned === 1 ? '' : 's'} scanned at ` +
+      `${new Date(index.at).toISOString()}), no title matched keywords [${keywords.join(', ') || 'none derived'}].`,
+  }
+}
+
+function main() {
+  const input = readInput()
+  const cmd = bashCommand(input)
+  if (!cmd) return
+  const launch = findLaunchCommand(cmd)
+  if (!launch) return // not a launch command — stays silent, no distinction to make
+
+  const cwd = typeof input.cwd === 'string' && input.cwd ? resolve(input.cwd) : ''
+  const { matchedCount, body } = searchPriorArt(cwd, deriveKeywords(cmd))
 
   recordGuardEvent({
     guard: 'wt-prior-art-launch-guard-hook.mjs',
@@ -111,6 +114,7 @@ function main() {
     session: input.session_id,
     agent: input.agent_id,
     class: matchedCount > 0 ? 'matched' : 'no-match-or-no-index',
+    evidence: launch,
   })
 
   const payload = {
