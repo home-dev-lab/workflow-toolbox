@@ -168,7 +168,7 @@ test('pending journal survives crash after revert and is reconciled from lifecyc
   await revertRule(root, 'sample.md', 'test');
   const calls = [];
   const { result } = await dailyRollback({ configDirs: [root], projectsDirs: [], project: root, dataDir, runner: provisionalChild(calls),
-    checkQuality: async () => ({ complete: false, scan: { filesFailed: 1 }, coverage: {}, scopes: [] }) });
+    checkQuality: incompleteQuality });
   assert.equal(result.notificationsFailed.length, 0);
   assert.deepEqual(result.failed, []);
   assert.deepEqual(calls.map(([, args]) => args.slice(0, 6)), [[scripts('rollback-check'), '--provisional-only', '--json', '--journal', join(dataDir, 'rollback-journal.jsonl'), '--project']]);
@@ -190,3 +190,4 @@ test('the TRIGGERS.md example rule parses through the runtime parser with its do
   assert.equal(bash.beforeFirstAct, true);
   assert.equal(bash.onMention, false);
 });
+import { incompleteQuality } from './quality-stand-ins.mjs';

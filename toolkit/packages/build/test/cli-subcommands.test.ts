@@ -348,10 +348,7 @@ describe('cli main() — workflow-toolbox debug / workflow-toolbox report', () =
     const dir = makeTmpDir()
     const journal = writeJournalTree(dir)
     const writes: string[] = []
-    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
-      writes.push(String(chunk))
-      return true
-    })
+    vi.spyOn(process.stdout, 'write').mockImplementation(writeTo(writes))
     await main(['debug', journal, '--json'])
     const parsed = JSON.parse(writes.join('')) as { journalPath: string }
     expect(parsed.journalPath).toBe(journal)
@@ -361,10 +358,7 @@ describe('cli main() — workflow-toolbox debug / workflow-toolbox report', () =
     const dir = makeTmpDir()
     const journal = writeJournalTree(dir)
     const writes: string[] = []
-    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
-      writes.push(String(chunk))
-      return true
-    })
+    vi.spyOn(process.stdout, 'write').mockImplementation(writeTo(writes))
     await main(['report', journal])
     expect(writes.join('')).toContain('# Workflow Audit Report')
   })

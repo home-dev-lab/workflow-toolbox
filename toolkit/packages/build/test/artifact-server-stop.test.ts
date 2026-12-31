@@ -47,7 +47,7 @@ function controls(platform: string, current: Probe, livenessError?: Liveness, si
   let claimed = false
   const context = {
     process: { platform }, Date: { now: () => now }, hostAdapter: host,
-    setTimeout: (done: () => void, ms: number) => { now += ms; done() },
+    setTimeout: advanceTimer(ms => { now += ms }),
     readArtifactDiscovery: () => options.discovery === null ? null : state,
     // Unconditional IO seal: every probe and spawn stays stubbed even for archived/mutated code.
     probeArtifactServer: async () => !spawnServer.mock.calls.length ? options.initialHealth ?? { kind: 'ours', health }
@@ -391,3 +391,4 @@ function controllerFixture() {
   }
   return { acquire: () => loaded.acquireArtifactControlClaim(directory), calls, claim: join(directory, 'control.d') }
 }
+import { advanceTimer } from '../../../test-support/agent-results.js'

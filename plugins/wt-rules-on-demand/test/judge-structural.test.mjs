@@ -265,7 +265,7 @@ test('owned excerpts alone cannot bypass overlapping serves or id-less attachmen
         ['git', '-C', f.rules, 'rev-parse', '--show-prefix'],
         ['git', '-C', f.rules, 'show', `${commit}:r.md`]], label);
       await writeFile(f.casesFile, cases.map(JSON.stringify).join('\n') + '\n');
-      const run = await judgeCases({ casesFile: f.casesFile, out: f.out, runner: async () => { throw new Error(`${label} must not reach runner`); } });
+      const run = await judgeCases({ casesFile: f.casesFile, out: f.out, runner: forbiddenRunner(label) });
       assert.ok((await readRows(run.path)).every((row) => row.verdict === 'undecidable' && row.decidedBy === 'code' && reason.test(row.reason)), label);
     });
   }
@@ -343,3 +343,4 @@ test('rollback input names in any output component are refused before creation',
     await assert.rejects(() => stat(join(f.root, 'outside')), { code: 'ENOENT' });
   }
 });
+import { forbiddenRunner } from './report-stand-ins.mjs';

@@ -116,7 +116,7 @@ test('a launch without a clock dates its spawn failure by the real clock', async
   };
   const before = Date.now();
   await launchQuality({ spawn, executable: 'node', args: [], watchdogArgs: () => [], env: {}, latestPath: 'latest.json',
-    kill: (pid) => kills.push(pid), publish: async (_path, report) => { reports.push(report); } });
+    kill: (pid) => kills.push(pid), publish: publishTo(reports) });
   const after = Date.now();
   assert.deepEqual(kills, [123]);
   assert.equal(reports.length, 1);
@@ -125,3 +125,4 @@ test('a launch without a clock dates its spawn failure by the real clock', async
   const dated = Date.parse(reports[0].finishedAt);
   assert.ok(dated >= before && dated <= after, `finishedAt ${reports[0].finishedAt} lies outside the launch`);
 });
+import { publishTo } from './report-stand-ins.mjs';

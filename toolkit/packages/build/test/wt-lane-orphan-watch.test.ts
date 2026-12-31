@@ -63,7 +63,7 @@ function watcherHost(tables: Row[][], records: object[] = []) {
     classifyLane: () => ({ status: 'running', child: 'running' }), inspectProcess, latestWorktreeWrite: () => ({ status: 'known', at: 1_800_000_000_000 }),
     listProcessTable: () => ({ supported: true, processes: current() }), listProcessRelationships: () => ({ status: 'known', processes: [] }),
     listBrokers: () => ({ supported: false }), hostAdapter: {}, resolvePluginDataDir: () => ({ dir: '/data' }),
-    resolveWorkflowToolboxOption: (name: string) => ({ value: name === 'lane_stall_minutes' ? 1 : 'observe' }),
+    resolveWorkflowToolboxOption: orphanWatchOption,
     appendSupervisorJournal: (dir: string, event: object) => calls.push(['journal', dir, event]), argvSummary: (argv: string[]) => argv.join(' '),
     writeLauncherLine: (text: string) => { stdout += `${text}\n` }, shellQuote: (text: string) => `'${text}'`,
     setImmediate: (fn: () => void) => { sweep++; calls.push(['yield', sweep]); queueMicrotask(fn) } }
@@ -79,13 +79,13 @@ const MISSING_ROOT = 'watcher orphan detection unavailable on this platform: /pr
 
 describe('procfs availability', () => {
   it.each(['darwin', 'win32'])('preserves the unsupported-platform verdict on %s without filesystem reads', platform => {
-    const exists = vi.fn(() => true), readdir = vi.fn(() => [])
+    const exists = vi.fn(() => true), readdir = vi.fn(empty)
     expect(detectOrphanWatchers({ platform, procfs: createProcfs({ platform, exists, readdir }) })).toEqual({ status: 'unavailable', reason: MISSING_ROOT, orphans: [], reports: [] })
     expect(exists).not.toHaveBeenCalled(); expect(readdir).not.toHaveBeenCalled()
     expect(terminateOrphanWatchers({ platform: 'linux', procfs: createProcfs({ platform: 'linux', exists: () => true, readdir: () => { throw Object.assign(new Error('read'), { code: 'EIO' }) } }) })).toMatchObject({ retryable: true, reason: READ_FAILED, killed: [] })
   })
   it('distinguishes a missing root from an unreadable root without attempting a listing', () => {
-    const exists = vi.fn(() => false), readdir = vi.fn(() => [])
+    const exists = vi.fn(() => false), readdir = vi.fn(empty)
     const stat = vi.fn(missingFile)
     const procfs = createProcfs({ platform: 'linux', exists, stat, readdir })
     expect(detectOrphanWatchers({ platform: 'linux', procfs })).toEqual({ status: 'unavailable', reason: MISSING_ROOT, orphans: [], reports: [] })
@@ -94,7 +94,7 @@ describe('procfs availability', () => {
     expect(detectOrphanWatchers({ platform: 'linux', procfs })).toMatchObject({ status: 'unavailable', retryable: true, reason: 'watcher orphan detection /proc read failed: EACCES; will retry' })
   })
   it('a false existence lookup still lists a root whose stat succeeds', () => {
-    const stat = vi.fn(() => ({})), readdir = vi.fn(() => [])
+    const stat = vi.fn(() => ({})), readdir = vi.fn(empty)
     expect(detectOrphanWatchers({ platform: 'linux', procfs: createProcfs({ platform: 'linux', exists: () => false, stat, readdir }) })).toEqual({ status: 'known', orphans: [], reports: [] })
     expect(stat).toHaveBeenCalledExactlyOnceWith('/proc'); expect(readdir).toHaveBeenCalledExactlyOnceWith('/proc')
   })
@@ -109,7 +109,7 @@ describe('procfs availability', () => {
 
 describe('procfs failures never authorize signals', () => {
   it.each(['EACCES', 'EPERM', 'EIO'])('preserves root lookup error %s', code => {
-    const readdir = vi.fn(() => []), kill = vi.fn()
+    const readdir = vi.fn(empty), kill = vi.fn()
     const procfs = createProcfs({ platform: 'linux', exists: () => false, stat: () => { throw Object.assign(new Error('lookup'), { code }) }, readdir })
     expect(terminateOrphanWatchers({ platform: 'linux', procfs, kill })).toEqual({ status: 'unavailable', retryable: true, reason: `watcher orphan detection /proc read failed: ${code}; will retry`, orphans: [], reports: [], killed: [] })
     expect(readdir).not.toHaveBeenCalled(); expect(kill).not.toHaveBeenCalled()
@@ -228,3 +228,5 @@ describe('watcher process-table attribution', () => {
     expect(result.status, result.stderr).toBe(0); expect(warned(result.stdout)).toEqual([11, 12])
   })
 })
+import { empty } from '../../../test-support/agent-results.js'
+import { orphanWatchOption } from '../../../test-support/orphan-watch-options.mjs'

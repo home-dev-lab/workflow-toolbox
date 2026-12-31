@@ -24,7 +24,7 @@ function spawnSync(command: string, args: string[], options: { encoding: string;
     modules: { 'node:fs': fs, 'node:assert/strict': { ...assert,
       deepEqual: (actual: unknown, expected: unknown) => expect(actual).toEqual(expected) }, 'node:path': path,
       'node:os': { tmpdir: () => options.env.TMPDIR }, './plugin-data-dir.mjs': dataDir },
-    globals: { console: { log: (text: string) => { output += `${text}\n` } } },
+    globals: { console: { log: logLine(text => { output += text }) } },
   })
   return { ...result, stdout: result.stdout + output }
 }
@@ -100,3 +100,4 @@ describe('plugin data directory resolver', () => {
     }
   })
 })
+import { logLine } from '../../../test-support/captured-output.mjs'

@@ -18,7 +18,7 @@ function fixture(consented: boolean) {
 }
 function dependencies(overrides: Record<string, unknown> = {}) {
   return { resolveCodexCompanion: vi.fn(() => '/fake/codex-companion.mjs'),
-    runCodex: vi.fn(() => ({ status: 0, stdout: 'astra answer\n', stderr: '' })),
+    runCodex: vi.fn(codexAnswer),
     resolveSdkQuery: vi.fn(() => async function* () { yield { type: 'result', result: 'opus answer' } }), ...overrides }
 }
 const lines = (file: string) => readFileSync(file, 'utf8').trimEnd().split('\n')
@@ -80,3 +80,4 @@ it('passes cancellation into the SDK without sleeping', async () => {
   expect(await running).toBe(1)
   expect(lines(f.out)).toEqual(['ROUTE=claude-opus', 'query aborted', 'EXIT=1'])
 })
+import { codexAnswer } from '../../../test-support/agent-results.js'

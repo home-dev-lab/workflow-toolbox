@@ -56,8 +56,8 @@ async function runIn(f, args) {
     cwd: () => f.cwd,
     execPath: NODE,
     scriptPath: SCRIPT,
-    stdout: (text) => { output.stdout += text; },
-    stderr: (text) => { output.stderr += text; },
+    stdout: outputWriter(output, 'stdout'),
+    stderr: outputWriter(output, 'stderr'),
   });
   return { status: status ?? 0, ...output };
 }
@@ -360,3 +360,4 @@ test('CLI reconciles timeout, other exits, a missing log, an unmarked log and in
     assert.equal((await f.run('status', `deep-${name}`)).stdout, expected, name);
   }
 });
+import { outputWriter } from './captured-output.js';

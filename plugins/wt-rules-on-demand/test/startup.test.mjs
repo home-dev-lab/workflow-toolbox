@@ -45,7 +45,7 @@ const refused = (what) => () => { throw new Error(`session start consulted ${wha
 async function start({ config, project }, env = {}, source = 'startup', spawn = refused('spawn')) {
   let stdout = '';
   const io = { env: { CLAUDE_CONFIG_DIR: config, WT_ROD_QUALITY_SPAWN: '0', CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1', ...env },
-    write: (text) => { stdout += text; return true; }, cwd: refused('the process working directory'), now: () => NOW, spawn };
+    write: acceptingWrite(text => { stdout += text; }), cwd: refused('the process working directory'), now: () => NOW, spawn };
   await sessionStart({ source, cwd: project }, io);
   return { status: 0, stdout, stderr: '' };
 }
@@ -299,3 +299,4 @@ test('startup reads both notification directories, deduplicated, even after the 
   assert.match(run.stdout, /1 recorded revert notification\(s\); latest user sample.md/, 'a restored last rule must not hide the timer notification');
   assert.match(run.stdout, /no observed load or serve/);
 });
+import { acceptingWrite } from './report-stand-ins.mjs';

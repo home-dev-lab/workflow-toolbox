@@ -21,7 +21,7 @@ describe('shipped wt-deep-search', () => {
     startOpencode(
       { prompt: 'full brief', dir: '/work', logPath: '/state/deep.log', timeoutMs: 90_000 },
       {
-        appendFileSync: (_path: string, value: string) => writes.push(value),
+        appendFileSync: appendFileTo(writes),
         clearTimeout() {},
         closeSync() {},
         kill: () => {
@@ -83,3 +83,4 @@ describe('shipped wt-deep-search', () => {
     expect(hits).toEqual([])
   })
 })
+import { appendFileTo } from '../../../test-support/captured-output.mjs'

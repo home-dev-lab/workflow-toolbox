@@ -35,7 +35,7 @@ class Clock extends Date {
   constructor(value: string | number = 1_797_120_000_000) { super(value) }
   static now() { return 1_797_120_000_000 }
 }
-const sandbox = moduleSandbox({ 'node:fs': fs, 'node:crypto': { ...crypto, randomUUID: () => `fixture-uuid-${++sequence}` },
+const sandbox = moduleSandbox({ 'node:fs': fs, 'node:crypto': { ...crypto, randomUUID: fixtureUuid(() => ++sequence) },
   'node:os': { homedir: () => hostRoot, tmpdir: () => hostRoot } }, {
   Date: Clock, process: { env: { WT_VERIFIER_MARKER_DIR: hostRoot }, argv: ['node', join(hostRoot, 'not-the-entry')], cwd: () => hostRoot },
 })
@@ -140,3 +140,4 @@ describe('lane nodes written for a completed external call', () => {
     expect('laneTokens' in parsed && parsed.laneTokens === 0).toBe(false)
   })
 })
+import { fixtureUuid } from '../../../test-support/agent-results.js'
