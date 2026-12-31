@@ -4,7 +4,7 @@ import http from 'node:http'
 import https from 'node:https'
 import dns from 'node:dns'
 import dgram from 'node:dgram'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRuntime } from '@workflow-toolbox/runtime'
 import { assertSchema } from './dev-plan-test-schema.js'
 
@@ -21,22 +21,21 @@ const candidates = Object.entries(fixture.agents)
   .sort(([a], [b]) => Number(a.split(':').at(-1)) - Number(b.split(':').at(-1)))
   .flatMap(([, result]) => (result as { tasks: RecordedTask[] }).tasks)
 const attempts: string[] = []
-let workflow: typeof import('../dev-plan.workflow.js')
 
 function denyNetwork(api: string): never {
   attempts.push(api)
   throw new Error(`Replay attempted network access: ${api}`)
 }
 
-beforeAll(async () => {
-  vi.stubGlobal('fetch', () => denyNetwork('fetch'))
-  vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(() => denyNetwork('net.connect'))
-  vi.spyOn(http, 'request').mockImplementation(() => denyNetwork('http.request'))
-  vi.spyOn(https, 'request').mockImplementation(() => denyNetwork('https.request'))
-  vi.spyOn(dns, 'lookup').mockImplementation(() => denyNetwork('dns.lookup'))
-  vi.spyOn(dgram, 'createSocket').mockImplementation(() => denyNetwork('dgram.createSocket'))
-  workflow = await import('../dev-plan.workflow.js')
-})
+// Loaded here, after the network is denied and outside any timed hook: on a busy machine the module load alone can
+// outlast a hook's limit.
+vi.stubGlobal('fetch', () => denyNetwork('fetch'))
+vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(() => denyNetwork('net.connect'))
+vi.spyOn(http, 'request').mockImplementation(() => denyNetwork('http.request'))
+vi.spyOn(https, 'request').mockImplementation(() => denyNetwork('https.request'))
+vi.spyOn(dns, 'lookup').mockImplementation(() => denyNetwork('dns.lookup'))
+vi.spyOn(dgram, 'createSocket').mockImplementation(() => denyNetwork('dgram.createSocket'))
+const workflow = await import('../dev-plan.workflow.js')
 afterEach(() => { expect(attempts).toEqual([]) })
 afterAll(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 

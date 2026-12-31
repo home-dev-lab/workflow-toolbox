@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { FakeRuntime, parseDigest } from '@workflow-toolbox/runtime'
 import { chunkText, chunkedAnalysis } from '../src/chunked-analysis.js'
 import type { ChunkedAnalysisOptions } from '../src/chunked-analysis.js'
-import { captureSynthesisParts } from '../../../test-support/synthesis-prompt.js'
+import { captureSynthesisParts, synthesisPrompt } from '../../../test-support/synthesis-prompt.js'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -16,7 +16,7 @@ function makeOptions(
     input: 'aaaa\nbbbb\ncccc',
     maxChars: 5,
     analyzePrompt: (chunk, i, total) => `analyze chunk ${i}/${total}: ${chunk}`,
-    synthesizePrompt: (parts) => `synthesize: ${parts.join(', ')}`,
+    synthesizePrompt: synthesisPrompt,
     // cacheWarm now defaults to TRUE at the pattern level — pin it false here
     // so every PRE-EXISTING test in this file keeps testing exactly what it
     // always tested, decoupled from the new default.
@@ -504,7 +504,7 @@ describe('chunkedAnalysis — cacheWarm omitted (defaults to TRUE)', () => {
       input: 'aaaa\nbbbb\ncccc',
       maxChars: 5,
       analyzePrompt: (chunk, i, total) => `analyze chunk ${i}/${total}: ${chunk}`,
-      synthesizePrompt: (parts) => `synthesize: ${parts.join(', ')}`,
+      synthesizePrompt: synthesisPrompt,
     })
 
     await Promise.resolve()

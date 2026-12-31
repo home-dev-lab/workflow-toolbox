@@ -4,7 +4,7 @@
   "os import": 1,
   "writeSync": 1,
   "homedir": 3,
-  "readFileSync": 4,
+  "readFileSync": 3,
   "hard-coded path separator": 3,
   "readdir": 6,
   "lstat": 2

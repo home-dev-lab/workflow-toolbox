@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { namedComponent as component } from '../../../test-support/named-component.js'
 // @ts-expect-error Host-loaded JavaScript module.
 import * as hooks from '../../../../plugin/hooks/hooks.js'
 // @ts-expect-error Independent JavaScript layout fixture.
@@ -6,7 +7,6 @@ import { layout as rows } from './fixtures/what-is-running/viewport-model.mjs'
 
 type Tree = { name?: string; type?: string; children?: Array<Tree | string>; props: { children?: Array<Tree | string>; [key: string]: unknown } }
 type Entry = { kind: 'fixed' | 'session'; node: Tree | string; names?: string[] }
-const component = (name: string) => (props: Tree['props'] = {}): Tree => ({ name, props })
 const ui = { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') }
 const hostComponent = (type: string) => (props: Tree['props'] = {}): Tree => {
   const { children = [], ...elementProps } = props

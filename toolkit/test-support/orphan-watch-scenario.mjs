@@ -23,7 +23,7 @@ function watcherDependencies(outcomes, calls, write) {
     laneDescendantPids: () => [], ownedOpencodePids: () => [], ancestorPids: () => [],
     reportUnattributed: ({ processes }) => assert.equal(processes.length, 0),
     listBrokers: () => ({ supported: false }), idleHelperEvents: () => [],
-    resolveWorkflowToolboxOption: (name) => ({ value: name === 'lane_stall_minutes' ? 1 : 'observe' }),
+    resolveWorkflowToolboxOption: orphanWatchOption,
     resolvePluginDataDir: () => ({ dir: '/data' }),
     writeLauncherLine: (message) => write(`${message}\n`), hostAdapter: {},
     readFileSync(file, encoding) { assert.equal(file, '/helpers'); assert.equal(encoding, 'utf8'); return '[]' },
@@ -45,3 +45,4 @@ export async function runWatcherScenario(outcomes, source = readFileSync(SOURCE,
   await completion
   return { status: process.exitCode, stdout, stderr, calls }
 }
+import { orphanWatchOption } from './orphan-watch-options.mjs'

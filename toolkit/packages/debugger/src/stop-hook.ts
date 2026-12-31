@@ -11,6 +11,8 @@
 // print `{}`, exit 0.
 
 import { findJournalByTaskId, transcriptDirFor } from './source.js'
+import { naturalExit } from '../../../../plugin/bin/lib/natural-exit.mjs'
+import { readHookPayload } from '../../../../plugin/bin/lib/host/read-hook-payload.mjs'
 import { parseJournal, agentEvents } from './journal.js'
 import { diagnoseRun } from './diagnose.js'
 import { buildAuditReport } from './report.js'
@@ -34,42 +36,25 @@ import {
   writeGivenUpTasks,
 } from './stop-state.js'
 
-function readStdin(): Promise<string> {
-  return new Promise((resolve) => {
-    let data = ''
-    process.stdin.setEncoding('utf8')
-    process.stdin.on('data', (c) => {
-      data += c
-    })
-    process.stdin.on('end', () => resolve(data))
-    process.stdin.on('error', () => resolve(data))
-  })
-}
-
 function emit(output: string): void {
   process.stdout.write(output)
-  process.exit(0)
+  naturalExit(0, process.stdin)
 }
 
-async function main(): Promise<void> {
-  let raw = ''
+function readStopInput(input: Record<string, unknown> | null) {
   try {
-    raw = await readStdin()
+    if (typeof input?.agent_id === 'string' && input.agent_id) {
+      naturalExit(0, process.stdin)
+      return null
+    }
+    return parseStopPayload(input)
   } catch {
     emit('{}')
-    return
+    return null
   }
+}
 
-  let payload
-  try {
-    const input = JSON.parse(raw) as Record<string, unknown>
-    if (typeof input.agent_id === 'string' && input.agent_id) process.exit(0)
-    payload = parseStopPayload(input)
-  } catch {
-    emit('{}')
-    return
-  }
-
+function surfaceStop(payload: ReturnType<typeof parseStopPayload>) {
   // No session id → we can't persist the diff state; surface nothing rather than risk a
   // stateless block-loop. (The launching session's `wt:report` still covers this run.)
   if (payload.sessionId === null) {
@@ -84,21 +69,45 @@ async function main(): Promise<void> {
   // change (auto-compaction can spawn a new UUID, claude-code#65796), which would otherwise reset
   // the per-session `reported` set and replay every still-listed finished run.
   const reportedRuns = new Set(readReportedRuns(cwd))
-  let reportedRunsChanged = false
   // Durable, PROJECT-scoped set of taskIds we gave up resolving because the journal was NEVER
   // readable (VANISHED runs). reported-runs keys on runId, which such a run never yields, so it
   // needs its own taskId-keyed set to suppress the cross-session provisional replay (#65796) —
   // WITHOUT permanently silencing it: resolution is still re-attempted every Stop, so a journal
   // that later becomes readable (a transient failure that healed) still surfaces its full report.
   const givenUpTasks = new Set(readGivenUpTasks(cwd))
-  let givenUpTasksChanged = false
+  const changes = { reportedRuns: false, givenUpTasks: false }
   const { toResolve, running } = planStopActions(state.pending, payload.workflows)
 
   const surfaces: StopSurface[] = []
   const stillPending: string[] = []
 
   for (const id of toResolve) {
-    if (state.reported.includes(id)) continue
+    resolveTask(id, { state, cwd, reportedRuns, givenUpTasks, changes, surfaces, stillPending, payload })
+  }
+
+  // When we are ALREADY inside a block-continuation, keep notices but drop the block.
+  const finalSurfaces = payload.stopHookActive ? surfaces.map((s) => ({ ...s, block: false })) : surfaces
+  state.pending = [...new Set([...running, ...stillPending])]
+  writeStopState(sessionId, state)
+  if (changes.reportedRuns) writeReportedRuns(cwd, [...reportedRuns])
+  if (changes.givenUpTasks) writeGivenUpTasks(cwd, [...givenUpTasks])
+  emit(renderHookOutput(mergeStopSurfaces(finalSurfaces)))
+}
+
+type ResolutionContext = {
+  state: ReturnType<typeof readStopState>
+  cwd: string
+  reportedRuns: Set<string>
+  givenUpTasks: Set<string>
+  changes: { reportedRuns: boolean; givenUpTasks: boolean }
+  surfaces: StopSurface[]
+  stillPending: string[]
+  payload: ReturnType<typeof parseStopPayload>
+}
+
+function resolveTask(id: string, context: ResolutionContext) {
+    const { state, cwd, reportedRuns, givenUpTasks, surfaces, payload } = context
+    if (state.reported.includes(id)) return
     const tries = (state.tries[id] ?? 0) + 1
     state.tries[id] = tries
 
@@ -110,10 +119,9 @@ async function main(): Promise<void> {
     if (runId !== null && reportedRuns.has(runId)) {
       state.reported.push(id)
       delete state.tries[id]
-      continue
+      return
     }
-    const journal = resolved ? parseJournal(resolved.text) : null
-    const diagnosis = journal ? diagnoseRun(journal) : null
+    const { journal, diagnosis } = diagnoseResolved(resolved)
     // Durable VANISHED-run guard: we already conclusively gave up on this taskId in a PRIOR session
     // (its journal was never readable). If it is STILL unresolvable, suppress the provisional replay
     // — that cross-session re-announce is the #65796 noise. But if the journal has since become
@@ -122,11 +130,52 @@ async function main(): Promise<void> {
     if (diagnosis === null && givenUpTasks.has(id)) {
       state.reported.push(id)
       delete state.tries[id]
-      continue
+      return
     }
     const decision = decideSurface(diagnosis, tries)
 
-    if (decision.surface === 'full' && resolved && journal && diagnosis) {
+    appendSurface(decision, resolved, journal, diagnosis, id, payload, surfaces)
+
+    finishTask(decision.conclusive, id, runId, context)
+}
+
+function diagnoseResolved(resolved: ReturnType<typeof findJournalByTaskId>) {
+  const journal = resolved ? parseJournal(resolved.text) : null
+  const diagnosis = journal ? diagnoseRun(journal) : null
+  return { journal, diagnosis }
+}
+
+function finishTask(conclusive: boolean, id: string, runId: string | null, context: ResolutionContext) {
+  const { state, reportedRuns, givenUpTasks, changes, stillPending } = context
+  if (conclusive) {
+    state.reported.push(id)
+    delete state.tries[id]
+    recordConclusive(id, runId, reportedRuns, givenUpTasks, changes)
+  } else {
+    stillPending.push(id)
+  }
+}
+
+function appendSurface(
+  decision: ReturnType<typeof decideSurface>,
+  resolved: ReturnType<typeof findJournalByTaskId>,
+  journal: ReturnType<typeof parseJournal> | null,
+  diagnosis: ReturnType<typeof diagnoseRun> | null,
+  id: string, payload: ResolutionContext['payload'], surfaces: StopSurface[],
+) {
+  if (decision.surface === 'full' && resolved && journal && diagnosis) {
+    surfaces.push(fullSurface(resolved, journal, diagnosis))
+  } else if (decision.surface === 'provisional') {
+    const task = payload.workflows.find((w) => w.id === id)
+    surfaces.push(buildProvisionalSurface({ id, name: task?.name ?? null }))
+  }
+}
+
+function fullSurface(
+  resolved: NonNullable<ReturnType<typeof findJournalByTaskId>>,
+  journal: NonNullable<ReturnType<typeof parseJournal>>,
+  diagnosis: NonNullable<ReturnType<typeof diagnoseRun>>,
+) {
       // best-effort transcript present-set + sources, then optional disk folder. Token usage is
       // read ONLY when the full report.md will be rendered (a disk folder is configured) — the
       // compact Stop surface doesn't show the breakdown, so skip the reads otherwise.
@@ -154,6 +203,16 @@ async function main(): Promise<void> {
         delegationByAgent,
       })
 
+      const diskDir = auditDiskDir(logDir, report, resolved, transcriptSources)
+      return buildFullSurface({ runId: resolved.runId, report, diagnosis, diskDir })
+}
+
+function auditDiskDir(
+  logDir: ReturnType<typeof resolveLogDir>,
+  report: ReturnType<typeof buildAuditReport>,
+  resolved: NonNullable<ReturnType<typeof findJournalByTaskId>>,
+  transcriptSources: Parameters<typeof writeAuditFolder>[0]['transcriptSources'],
+) {
       let diskDir: string | null = null
       if (logDir) {
         // Same report.md body wt:report writes — only built when a disk folder is configured.
@@ -168,42 +227,38 @@ async function main(): Promise<void> {
         if (result.written && result.dir) diskDir = result.dir
       }
 
-      surfaces.push(buildFullSurface({ runId: resolved.runId, report, diagnosis, diskDir }))
-    } else if (decision.surface === 'provisional') {
-      const task = payload.workflows.find((w) => w.id === id)
-      surfaces.push(buildProvisionalSurface({ id, name: task?.name ?? null }))
-    }
+      return diskDir
+}
 
-    if (decision.conclusive) {
-      state.reported.push(id)
-      delete state.tries[id]
+function recordConclusive(
+  id: string, runId: string | null, reportedRuns: Set<string>, givenUpTasks: Set<string>,
+  changes: ResolutionContext['changes'],
+) {
       // Record the run durably so a later sessionId change can't replay it. A resolved run is keyed
       // by its stable runId; a run we gave up on (never-readable journal, runId null) is keyed by
       // taskId in the given-up set instead — otherwise it re-announces once per UUID change.
       if (runId !== null) {
         if (!reportedRuns.has(runId)) {
           reportedRuns.add(runId)
-          reportedRunsChanged = true
+          changes.reportedRuns = true
         }
       } else if (!givenUpTasks.has(id)) {
         givenUpTasks.add(id)
-        givenUpTasksChanged = true
+        changes.givenUpTasks = true
       }
-    } else {
-      stillPending.push(id)
-    }
+}
+
+async function main(): Promise<void> {
+  let input
+  try {
+    input = await readHookPayload(process.stdin) as Record<string, unknown> | null
+  } catch {
+    emit('{}')
+    return
   }
-
-  // When we are ALREADY inside a block-continuation (stop_hook_active), do not stack a new
-  // block toward the 8-in-a-row override — keep the notices, drop the block.
-  const finalSurfaces = payload.stopHookActive ? surfaces.map((s) => ({ ...s, block: false })) : surfaces
-
-  state.pending = [...new Set([...running, ...stillPending])]
-  writeStopState(sessionId, state)
-  if (reportedRunsChanged) writeReportedRuns(cwd, [...reportedRuns])
-  if (givenUpTasksChanged) writeGivenUpTasks(cwd, [...givenUpTasks])
-
-  emit(renderHookOutput(mergeStopSurfaces(finalSurfaces)))
+  const payload = readStopInput(input)
+  if (payload === null) return
+  surfaceStop(payload)
 }
 
 const stopHookSelfTest = process.env.WT_FAIL_OPEN_TRACE_SELF_TEST
@@ -218,5 +273,5 @@ stopHookEntry.catch((error) => {
     // Writing the trace must not itself become the reason the hook fails closed.
   }
   process.stdout.write('{}')
-  process.exit(0)
+  naturalExit(0, process.stdin)
 })

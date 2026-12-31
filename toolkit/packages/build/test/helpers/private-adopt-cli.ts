@@ -177,7 +177,8 @@ function operatorGlobals(child: ReturnType<typeof childProcess>) {
     Object.assign(stream, { write: (value: string, done?: () => void) => { write(value); done?.(); return true } })
   }
   Object.assign(child, { ppid: 1, uptime: () => 0, on: () => {}, once: () => {}, removeListener: () => {},
-    stdin: Object.assign(child.stdin, { on: (name: string, callback: () => void) => { input.set(name, callback) }, resume: () => {}, setEncoding: () => {} }) })
+    stdin: Object.assign(child.stdin, { on: (name: string, callback: () => void) => { input.set(name, callback) }, resume: () => {}, setEncoding: () => {},
+      pause: () => {}, destroy: () => {} }) })
   return { AbortController, AbortSignal, performance: { now: () => NOW },
     setTimeout: (callback: () => void) => { if (input.has('end')) callback(); return { unref: () => {} } }, clearTimeout: () => {},
     console: { log: (...text: unknown[]) => child.stdout.write(text.join(' ') + '\n'),

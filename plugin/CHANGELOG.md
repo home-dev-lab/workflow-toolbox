@@ -5,12 +5,18 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- The reminder about similar earlier cards now shows only when a command really starts a run. A command that only names
+  the launcher, in a search, a file read or a quoted text, no longer triggers it.
+- Six more hooks end by themselves once their answer is written, instead of cutting the process short: a long answer
+  always arrives whole, and a hook no longer hangs when its input stays open.
 - Config-context and live-config hooks, model help, lane consent, answer extraction, and lesson harvesting now end naturally so pending output can drain. Added a regression check for new bare process exits and slow-pipe coverage for the shared natural-exit helper.
 - The batch bridge to opencode, the session heartbeat hook, the wake channel and the report check now end naturally, so a slow reader gets their whole answer; the heartbeat hook no longer waits for its input to be closed.
 - Artifact report pages allow local audio and video, serving MP3, WAV, MP4, and WebM with media types and streamed byte ranges for seeking; isolated rich pages permit embedded data media only.
 
 - A plugin command loaded by `node -e` or `node -p` no longer takes itself for the program and runs: only a file started
   directly does.
+- Five hooks no longer load a whole session transcript to read its end or search it: on a transcript of more than 600 MB they
+  stopped with an error, or used about 750 MB of memory; they now use under 140 MB.
 - Both publish guards now recognize package-manager options before `publish`, including recursive and filtered workspace releases.
 - Added an effort setting for each shipped agent, with defaults matching its header and an environment fallback. Non-default settings apply to Agent-tool starts while preserving explicit per-call effort; invalid values warn and leave the call unchanged. Requires Claude Code 2.1.292 or later; `CLAUDE_CODE_EFFORT_LEVEL` still takes precedence.
 
@@ -35,6 +41,10 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   when quotes, a backslash or a line continuation cut it. What each hook refuses or says is unchanged. A gate that
   is missing, damaged or unable to decide starts the hook. The guards on file removal, on discarding changes and on
   secrets still start on every command.
+
+### Changed
+
+- The pilot now has an independent read-only reader challenge blocking review findings before fixes, preserves evidence for disproved findings, and reports blocking, disproved and standing counts; clear reviews, test-or-text-only fix rounds and already-targeted small follow-ups skip the extra reader.
 
 ### Fixed
 
@@ -137,6 +147,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Changed
 
+- The pilot orchestrator now sizes its pilot count by the quota pace verdict around a `PILOT-CAP` base cap: no new pilot under slow down, one above the cap under take more work, and an unknown verdict never adds one
 - The act-bound half of the ground-truth rule is now seven files, one per act (reading a gate,
   merging, measuring a running process, delegating, editing, reading a hosted platform, shipping).
   Where an on-demand engine serves the rules, an ordinary edit is no longer refused once to deliver

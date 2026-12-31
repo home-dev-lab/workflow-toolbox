@@ -131,8 +131,21 @@ Operating shape:
    surface, never debt or a fabricated abstraction. A red test that falsifies the plan
    routes back to planning, not to re-coding.
 6. **Gates ↔ review** — run TDD → verify → review, then review → TDD fix → verify → review
-   while blocking findings remain. The same implementer receives the findings file and fixes them
-   red-first. A fix round runs targeted tests, typecheck, and lint to zero warnings in touched files;
+    while blocking findings remain.
+
+    **Blocking-finding challenge** — After a review reports blocking findings, use one fresh independent
+    read-only reader at a tier no lower than the reviewer’s; give it the diff and finding statements,
+    without the reviewer’s reasoning or your opinion. Have it try to disprove every blocking finding
+    against the code. Each answer is `stands` or `disproved`, the latter citing file and line. Missing
+    or unclear answers count as standing. Only standing findings reach the same implementer in the
+    findings file for red-first fixes. Keep each disproved finding’s disposition as `rejected with evidence`
+    and its citation. When reader and reviewer disagree about the same code line, you arbitrate and record
+    why. Skip this reader when the review has no blocking findings, when every finding in the fix round
+    concerns tests or text, or when a small follow-up fix already has one targeted reader; excluded
+    rounds retain the existing fix routing. In the final report, count blocking findings, disproved findings
+    and standing findings.
+
+    A fix round runs targeted tests, typecheck, and lint to zero warnings in touched files;
     VERIFY then runs the tests the card's change affects, using the project's affected-test selection
     when it has one (changed tests, the tests that import or spawn a changed file, the project's policy
     tests); a change to shared test infrastructure (the suite lock, test setup, test runners, dependency

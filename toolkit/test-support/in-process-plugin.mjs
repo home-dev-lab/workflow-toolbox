@@ -162,7 +162,24 @@ function installRealFiles(context, options) {
   }
 }
 
+function endingAdapter(specifier, context) {
+  if (specifier.endsWith('/host/read-hook-payload.mjs')) return {
+    readHookPayload: (_input, callback) => {
+      let value = null
+      try { value = JSON.parse(context.fs.readFileSync(0, 'utf8')) } catch {}
+      if (callback) callback(value)
+      return value
+    },
+  }
+  if (specifier.endsWith('/natural-exit.mjs')) return {
+    naturalExit: (code) => { context.process.exitCode = code },
+  }
+  return null
+}
+
 function load(specifier, parent, context) {
+  const adapter = endingAdapter(specifier, context)
+  if (adapter) return adapter
   if (specifier === 'fs' || specifier === 'path' || specifier === 'os' || specifier === 'crypto') return builtin(specifier, context)
   if (specifier.startsWith('node:')) return builtin(specifier.slice(5), context)
   const file = specifier.startsWith('file:') ? fileURLToPath(specifier) : path.resolve(path.dirname(parent), specifier)

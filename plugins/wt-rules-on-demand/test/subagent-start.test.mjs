@@ -16,7 +16,7 @@ async function runHook(input, env = {}) {
   let stderr = '';
   await subagentStart({ readInput: async () => JSON.parse((typeof input === 'string' ? input : JSON.stringify(input)) || '{}'),
     env: { CLAUDE_PLUGIN_OPTION_ENABLED: 'true', CLAUDE_PROJECT_DIR: '', ...env }, cwd: refused('the process working directory'),
-    stdout: (text) => { stdout += text; return true; }, stderr: (text) => { stderr += text; return true; } });
+    stdout: acceptingWrite(text => { stdout += text; }), stderr: acceptingWrite(text => { stderr += text; }) });
   return { status: 0, stdout, stderr, json: stdout ? JSON.parse(stdout) : null };
 }
 
@@ -112,7 +112,7 @@ const NOW = Date.parse('2026-01-02T00:00:00.000Z');
 async function start(s, env, source = 'startup') {
   let stdout = '';
   await sessionStart({ source, cwd: s.project }, { env: { CLAUDE_CONFIG_DIR: s.config, WT_ROD_QUALITY_SPAWN: '0', CLAUDE_PLUGIN_OPTION_ENABLED: 'true', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1', ...env },
-    write: (text) => { stdout += text; return true; }, cwd: refused('the process working directory'), now: () => NOW, spawn: refused('spawn') });
+    write: acceptingWrite(text => { stdout += text; }), cwd: refused('the process working directory'), now: () => NOW, spawn: refused('spawn') });
   return { status: 0, stdout, stderr: '' };
 }
 
@@ -130,3 +130,4 @@ test('session start names the pre-served types once, only with the engine enable
     assert.doesNotMatch((await start(s, env)).stdout, /rules served at sub-agent start/);
   }
 });
+import { acceptingWrite } from './report-stand-ins.mjs';

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync as readSource } from 'node:fs'
 import { memoryHost } from './helpers/lot03-memory-host.js'
 import path, { join, resolve } from 'node:path'
@@ -7,6 +7,10 @@ import { fileURLToPath } from 'node:url'
 import { createContext, runInContext } from 'node:vm'
 import ts from 'typescript'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { FROZEN_NOW_MS } from '../../../test-support/frozen-date.js'
+
+vi.useFakeTimers({ toFake: ['Date'], now: FROZEN_NOW_MS })
+afterAll(() => { vi.useRealTimers() })
 
 const { files: fs, tmpdir } = memoryHost()
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } = fs
@@ -17,10 +21,6 @@ const MONITORS_JSON = join(REPO_ROOT, 'plugin/monitors/monitors.json')
 const roots: string[] = []
 const laneProcesses = new Map<number, string>()
 const process = { env: {} as NodeJS.ProcessEnv, platform: 'linux' }
-class Date extends globalThis.Date {
-  constructor(value: string | number = 1_800_000_000_000) { super(value) }
-  static override now() { return 1_800_000_000_000 }
-}
 
 afterEach(() => {
   laneProcesses.clear()

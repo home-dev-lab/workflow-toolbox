@@ -4,18 +4,48 @@
 // Kept separate from the hook so a test can drive matching without spawning
 // a process or touching the filesystem.
 
+import { simpleCommands } from './command-invocation.mjs'
+
 export const MAX_MATCHES = 5
 
-// A `wt-observe … launch …` invocation, in any position within a longer
-// pipeline (`cd x && wt-observe launch foo.js`). Deliberately narrow to the
-// two documented launch surfaces named by the card this guard answers —
-// broadening the match set is a judgment call for a future pass, not
-// something this regex should silently attempt.
-const WT_OBSERVE_LAUNCH = /\bwt-observe(?:\.mjs)?\b[^\n|;&]*\blaunch\b/
-const CURL_PIPELINE_API = /\bcurl\b[^\n]*\/api\/(pipeline|scripted-run)\b/
+const OBSERVE_PROGRAMS = new Set(['wt-observe', 'wt-observe.mjs'])
+const API_ADDRESS = /^(?:https?:\/\/[^/\s]+)?(?:\/[^?#\s]*)?\/api\/(pipeline|scripted-run)(?:[?#][^\s]*)?$/
+
+function programName(word = '') {
+  return word.split(/[\\/]/).pop()
+}
+
+function observeArguments(words) {
+  if (OBSERVE_PROGRAMS.has(programName(words[0]))) return words.slice(1)
+  if (programName(words[0]) !== 'node') return null
+  const args = words.slice(words[1] === '--' ? 2 : 1)
+  return OBSERVE_PROGRAMS.has(programName(args[0])) ? args.slice(1) : null
+}
+
+function launchForm(words) {
+  const args = observeArguments(words)
+  if (args?.[0] === 'launch') {
+    return { program: programName(words[0]), surface: 'wt-observe-launch' }
+  }
+  if (programName(words[0]) !== 'curl') return null
+  for (const word of words.slice(1)) {
+    const match = API_ADDRESS.exec(word.replace(/^--url=/, ''))
+    if (match) return { program: 'curl', surface: `api/${match[1]}` }
+  }
+  return null
+}
+
+// Only executable positions are inspected; quoted data never becomes a program.
+export function findLaunchCommand(cmd) {
+  for (const words of simpleCommands(cmd)) {
+    const form = launchForm(words)
+    if (form) return form
+  }
+  return null
+}
 
 export function matchLaunchCommand(cmd) {
-  return WT_OBSERVE_LAUNCH.test(cmd) || CURL_PIPELINE_API.test(cmd)
+  return findLaunchCommand(cmd) !== null
 }
 
 // Splits a token on non-alphanumeric boundaries into lowercase words of at

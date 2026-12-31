@@ -58,12 +58,13 @@ it.skipIf(process.platform !== 'linux')('does not block on FIFO lifecycle plan o
 it.skipIf(process.platform !== 'linux')('does not block on a FIFO in a lane worktree', () => {
   const { dir, worktree } = fixture(), fifo = join(worktree, 'brief.md')
   rmSync(fifo); expect(spawnSync('mkfifo', [fifo]).status).toBe(0)
-  const start = Date.now()
   expect(readWorktreeRegular(fifo)).toBeNull()
-  expect(Date.now() - start).toBeLessThan(2000)
   const launcher = fileURLToPath(new URL('./fixtures/launcher-counter/wt-lane.mjs', import.meta.url))
   const result = spawnSync(process.execPath, [launcher, '--dir', worktree, '--model', 'openai/gpt-5.6-luna', '--brief', fifo, '--allow-no-git'], {
-    encoding: 'utf8', timeout: 2000, env: sealedPluginCliEnv(dir, { WT_LANE_FIXTURE_HOME: join(dir, 'home'), WT_LANE_MIN_AVAILABLE_MIB: '0' }),
+    // This real CLI tests FIFO refusal; the shared child bound is only a stuck-process watchdog.
+    encoding: 'utf8', env: sealedPluginCliEnv(dir, { WT_LANE_FIXTURE_HOME: join(dir, 'home'), WT_LANE_MIN_AVAILABLE_MIB: '0' }),
   })
   expect((result.error as NodeJS.ErrnoException | undefined)?.code).not.toBe('ETIMEDOUT')
+  expect(result.status, result.stderr).toBe(2)
+  expect(result.stderr).toContain('brief must be a protected regular file')
 })

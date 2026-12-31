@@ -156,7 +156,7 @@ test('asynchronous watchdog spawn failure records failure and kills fake worker'
   const reports = [];
   let calls = 0;
   launchQuality({ spawn: () => ++calls === 1 ? worker : watchdog, executable: 'node', args: [], watchdogArgs: () => [], env: {}, latestPath: 'latest.json', now: () => Date.parse(NOW),
-    kill: (pid) => killed.push(pid), publish: async (_path, report) => { reports.push(report); } });
+    kill: (pid) => killed.push(pid), publish: publishTo(reports) });
   watchdog.emit('error', new Error('supervisor unavailable'));
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(killed, [123]);
@@ -171,3 +171,4 @@ test('runtime serves a profile with only a mirrored rule file', async () => {
   f.$.fs.stat = async () => ({ kind: 'file', size: 200 });
   assert.match((await f.call()).deny, /Follow this rule/);
 });
+import { publishTo } from './report-stand-ins.mjs';

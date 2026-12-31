@@ -120,8 +120,8 @@ export const GATED: GatedHook[] = [
     words: ['wt-observe', 'api/pipeline', 'api/scripted-run'],
     samples: ['wt-observe launch x.js', 'curl -X POST http://localhost:1/api/pipeline', 'curl -X POST http://localhost:1/api/scripted-run'],
     proof: [
-      ['lib/prior-art-launch-guard-core.mjs', String.raw`WT_OBSERVE_LAUNCH = /\bwt-observe(?:\.mjs)?\b[^\n|;&]*\blaunch\b/`],
-      ['lib/prior-art-launch-guard-core.mjs', String.raw`CURL_PIPELINE_API = /\bcurl\b[^\n]*\/api\/(pipeline|scripted-run)\b/`],
+      ['lib/prior-art-launch-guard-core.mjs', "const OBSERVE_PROGRAMS = new Set(['wt-observe', 'wt-observe.mjs'])"],
+      ['lib/prior-art-launch-guard-core.mjs', String.raw`API_ADDRESS = /^(?:https?:\/\/[^/\s]+)?(?:\/[^?#\s]*)?\/api\/(pipeline|scripted-run)(?:[?#][^\s]*)?$/`],
     ],
   }),
   pre('wt-plugin-release-record-guard-hook.mjs', {

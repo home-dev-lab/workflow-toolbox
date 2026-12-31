@@ -21,6 +21,7 @@ const roots: string[] = []
 const ORIGINAL_ENFORCE_MODE = process.env.WT_LANE_ENFORCE_MODE
 
 function childExit(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
   return new Promise<void>((resolve) => child.once('exit', () => resolve()))
 }
 
@@ -98,15 +99,15 @@ function spawnSealedWaiter(root: string) {
 }
 
 async function stopSealedWaiter(child: ChildProcess) {
-  if (child.exitCode !== null || child.signalCode !== null) return
   const exited = childExit(child)
-  if (child.pid) {
+  if (child.pid && sealedGroupAlive(child)) {
     process.kill(-child.pid, 'SIGTERM')
   }
   await exited
   // The shell exits before the lock program it started, which still writes its release into the test's folder.
   const deadline = Date.now() + 10_000
   while (sealedGroupAlive(child) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(sealedGroupAlive(child), 'owned process group must drain before fixture removal').toBe(false)
 }
 
 function sealedGroupAlive(child: ChildProcess): boolean {

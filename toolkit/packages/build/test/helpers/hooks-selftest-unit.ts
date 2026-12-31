@@ -90,7 +90,7 @@ function selftestGit() {
 function runPrintEntry(source: string, env: Record<string, string | undefined>, root: string) {
   let stdout = ''
   runInNewContext(source, { process: { env, argv: ['node'], cwd: () => root },
-    console: { log: (text: string) => { stdout += `${text}\n` } } })
+    console: { log: logLine(text => { stdout += text }) } })
   return stdout
 }
 
@@ -103,3 +103,4 @@ function failedTmuxCreation(file: string, env: Record<string, string>) {
   fs.writeFileSync(env.MOCK_TMUX_LOG!, 'new-session -d -s wir-e2e-42-1-1 fixture\n')
   throw new Error('tmux creation refused')
 }
+import { logLine } from '../../../../test-support/captured-output.mjs'

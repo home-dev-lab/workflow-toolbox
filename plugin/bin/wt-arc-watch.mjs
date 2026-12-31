@@ -47,6 +47,7 @@
 
 import { lstat, readdir } from 'node:fs/promises'
 import { writeSync, readFileSync } from 'node:fs'
+import { transcriptLines } from './lib/transcript-read.mjs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { defaultLivenessDir, sanitizeLivenessKey, readLivenessRecord, worktreeRecentlyActive } from './lib/liveness.mjs'
@@ -358,11 +359,7 @@ function transcriptEnd(sessionName, transcriptFile) {
     const { mtimeMs, size } = fileVersion(file)
     const known = transcriptEnds.get(file)
     if (known?.mtimeMs === mtimeMs && known.size === size) return known
-    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
-    const records = lines.map((line) => {
-      try { return JSON.parse(line) } catch { return null }
-    })
-    const end = { mtimeMs, size, lastRecordMs: lastRealRecordTimestampMs(records), ...howItEnded(lastConversationalRecord(lines)) }
+    const end = { mtimeMs, size, ...scanTranscriptEnd(file) }
     transcriptEnds.set(file, end)
     return end
   } catch {
@@ -380,22 +377,29 @@ function transcriptEnd(sessionName, transcriptFile) {
 // Any unreadable or malformed candidate fails toward the existing STALE alert.
 const CONVERSATIONAL_RECORD_TYPES = new Set(['user', 'assistant'])
 
+function parseRecord(line) {
+  try { return JSON.parse(line) } catch { return null }
+}
+
 // A line that parses but is not a typed record ({}, null, an array) is malformed: null, fail loud.
-function parseTypedRecord(line) {
-  let record
-  try { record = JSON.parse(line) } catch { return null }
+function typedRecord(record) {
   if (!record || typeof record !== 'object' || Array.isArray(record) || typeof record.type !== 'string') return null
   return record
 }
 
-// The last conversational record, or null when a malformed line is met first or none exists.
-function lastConversationalRecord(lines) {
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const record = parseTypedRecord(lines[i])
-    if (!record) return null
-    if (CONVERSATIONAL_RECORD_TYPES.has(record.type)) return record
+// Read from the start, so the last conversational or malformed line decides: null when it is malformed, or none exists.
+function scanTranscriptEnd(file) {
+  let lastRecordMs = null
+  let conversational = null
+  for (const line of transcriptLines(file)) {
+    if (!line) continue
+    const parsed = parseRecord(line)
+    const timestamp = lastRealRecordTimestampMs([parsed])
+    if (timestamp !== null && (lastRecordMs === null || timestamp > lastRecordMs)) lastRecordMs = timestamp
+    const record = typedRecord(parsed)
+    if (!record || CONVERSATIONAL_RECORD_TYPES.has(record.type)) conversational = record
   }
-  return null
+  return { lastRecordMs, ...howItEnded(conversational) }
 }
 
 function isCleanEndTurn(record) {

@@ -5,14 +5,11 @@ import { deepStrictEqual } from 'node:assert'
 import { moduleSandbox } from './entry-module-sandbox.js'
 import { executeProcess, gitResult, type Result } from './gate-process-fixture.js'
 import { fixtureGit } from './gate-repository-fixture.js'
+export { FrozenDate as Date } from '../../../../test-support/frozen-date.js'
 
 const script = fileURLToPath(new URL('../../../../../plugin/bin/wt-run-gate.mjs', import.meta.url))
 const env = Object.freeze({ HOME: '/fixtures/home', WT_GUARD_JOURNAL_DIR: '/fixtures/journal' })
 type Options = { cwd?: string; env?: NodeJS.ProcessEnv; encoding?: string; stdio?: unknown[] }
-export class Date extends globalThis.Date {
-  constructor(value: string | number = 1_800_000_000_000) { super(value) }
-  static override now() { return 1_800_000_000_000 }
-}
 export function spawnSync(program: string, args: string[], options: Options = {}): Result {
   const cwd = options.cwd ?? '/fixtures/outside'
   if (program === 'git') return gitResult(args, cwd, options.env)

@@ -99,7 +99,7 @@ function runEntry(fx: Fixture, payload: unknown, env: Record<string, string> = {
   const result = inProcessCli(pathToFileURL(HOOK), { cwd: fx.proj, env, modules: {
     'node:fs': fs, 'node:os': { homedir: () => join(fx.cfg, '..') }, 'node:path': path,
     './lib/env-prerequisites.mjs': prerequisites,
-  }, globals: { console: { log: (text: string) => { out += `${text}\n` } } } })
+  }, globals: { console: { log: logLine(text => { out += text }) } } })
   return { out: out + result.stdout + result.stderr, code: result.status }
 }
 
@@ -246,3 +246,4 @@ it.each([undefined, '', '   '])('uses the isolated cwd fallback for payload cwd 
   expect(result.out).toContain(DEPTH_KEY)
   expect(result.code).toBe(0)
 })
+import { logLine } from '../../../test-support/captured-output.mjs'

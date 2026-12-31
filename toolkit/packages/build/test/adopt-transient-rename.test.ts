@@ -12,7 +12,7 @@ function scripted(failures: (string | null)[]) {
     const code = failures[calls.length - 1]
     if (code) throw coded(code)
   }
-  return { calls, pauses, rename, pause: (ms: number) => { pauses.push(ms) }, platform: 'win32' }
+  return { calls, pauses, rename, pause: recordTo(pauses), platform: 'win32' }
 }
 
 describe('renameRetryingTransient', () => {
@@ -95,3 +95,4 @@ describe('renameRetryingTransient — platforms', () => {
     expect(seams.pauses).toEqual([])
   })
 })
+import { recordTo } from '../../../test-support/captured-output.mjs'

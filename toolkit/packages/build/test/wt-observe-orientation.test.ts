@@ -103,7 +103,7 @@ const { main } = await import(shippedCommand) as { main: (argv: readonly string[
 
 async function run(...args: string[]): Promise<{ status: number; text: string }> {
   let text = ''
-  const capture = (chunk: unknown) => { text += String(chunk); return true }
+  const capture = acceptingWrite(chunk => { text += chunk })
   const spies = [process.stdout, process.stderr].map((stream) => vi.spyOn(stream, 'write').mockImplementation(capture))
   try {
     return { status: await main(args), text }
@@ -183,3 +183,4 @@ it('a checkout git cannot describe is refused before any launch', async () => {
   expect(text).toContain(`cannot identify the observe checkout at ${world.root}`)
   expect(world.launches).toBe(0)
 })
+import { acceptingWrite } from '../../../test-support/captured-output.mjs'

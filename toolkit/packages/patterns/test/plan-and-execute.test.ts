@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { FakeRuntime, parseDigest } from '@workflow-toolbox/runtime'
 import { planAndExecute } from '../src/plan-and-execute.js'
 import type { PlanAndExecuteOptions, PlannedSubtask, PlanAndExecuteResult } from '../src/plan-and-execute.js'
-import { captureSynthesisParts } from '../../../test-support/synthesis-prompt.js'
+import { captureSynthesisParts, synthesisPrompt } from '../../../test-support/synthesis-prompt.js'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -14,7 +14,7 @@ function makeOptions(
   return {
     planPrompt: 'Create a plan for the task',
     workerPrompt: (subtask, i) => `execute subtask ${i}: ${subtask.description}`,
-    synthesisPrompt: (results) => `synthesize: ${results.join(', ')}`,
+    synthesisPrompt,
     // cacheWarm now defaults to TRUE at the pattern level — pin it false here
     // so every PRE-EXISTING test in this file keeps testing exactly what it
     // always tested, decoupled from the new default.

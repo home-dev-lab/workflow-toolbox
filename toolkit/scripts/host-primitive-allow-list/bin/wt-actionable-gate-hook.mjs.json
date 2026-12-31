@@ -2,7 +2,7 @@
   "fs import": 1,
   "child_process import": 1,
   "os import": 1,
-  "readFileSync": 3,
+  "readFileSync": 2,
   "homedir": 1,
   "existsSync": 2,
   "readdirSync": 1,

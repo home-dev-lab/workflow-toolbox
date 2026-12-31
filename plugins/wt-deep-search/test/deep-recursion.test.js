@@ -38,8 +38,8 @@ async function startInProcess(root, env, args, cwd = root) {
     cwd: () => cwd,
     execPath: '/fixture/bin/node',
     scriptPath: '/fixture/plugin/bin/deep.mjs',
-    stdout: (text) => { output.stdout += text; },
-    stderr: (text) => { output.stderr += text; },
+    stdout: outputWriter(output, 'stdout'),
+    stderr: outputWriter(output, 'stderr'),
   });
   return { status: status ?? 0, spawns, ...output };
 }
@@ -123,3 +123,4 @@ test('the Exa failure that opened the availability door is recorded', async () =
   assert.equal(switched.exaError, 'Exa refused: 402 insufficient credit');
   assert.equal(switched.exaClassification, 'exhausted');
 });
+import { outputWriter } from './captured-output.js';

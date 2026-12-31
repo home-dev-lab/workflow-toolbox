@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { completeQuality, incompleteQuality } from './quality-stand-ins.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,7 +17,6 @@ test('the provisional pass forwards each mirror as its own literal --mirror-dir'
 // The run's own start (its startedAt) decides which journal rows are new: the clock is frozen at RUN_START.
 const RUN_START = '2026-10-01T10:00:00.000Z';
 const freezeRunStart = (t) => t.mock.timers.enable({ apis: ['Date'], now: Date.parse(RUN_START) });
-const completeQuality = async () => ({ complete: true, scan: { filesFailed: 0, badLines: 0, linesRead: 1 }, coverage: { missingTimestamps: 0 }, scopes: [] });
 
 test('daily rollback gates mutations on coverage and records a durable fallback notification', async (t) => {
   freezeRunStart(t);
@@ -24,11 +24,11 @@ test('daily rollback gates mutations on coverage and records a durable fallback 
   t.after(() => rm(dir, { recursive: true, force: true }));
   const dataDir = join(dir, 'quality');
   const options = { configDirs: [dir], projectsDirs: [], project: dir, dataDir, apply: true,
-    checkQuality: async () => ({ complete: false, scan: { filesFailed: 1 }, coverage: {}, scopes: [] }) };
+    checkQuality: incompleteQuality };
   let run = await dailyRollback(options);
   assert.match(run.result.error, /incomplete evidence: 1 transcript files failed/);
   assert.deepEqual(run.result.reverted, []);
-  options.checkQuality = async () => ({ complete: true, scan: { filesFailed: 0, badLines: 0, linesRead: 1 }, coverage: { missingTimestamps: 0 }, scopes: [] });
+  options.checkQuality = completeQuality;
   options.afterQualityCheck = async () => writeFile(join(dataDir, 'rollback-journal.jsonl'), JSON.stringify({ action: 'reverted', at: '2026-10-01T10:00:01.000Z', rule: 'example.md', scope: 'user' }) + '\n');
   run = await dailyRollback(options);
   assert.equal(run.code, 0);

@@ -69,10 +69,7 @@ async function runObserveLaunch(args: unknown): Promise<{ stderr: string; fetchC
   observeHost()
   const { main } = await import('../../debugger/src/observe-cli.js')
   let stderr = ''
-  const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
-    stderr += String(chunk)
-    return true
-  })
+  const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(acceptingWrite(text => { stderr += text }))
   const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network blocked in test'))
   try {
@@ -262,3 +259,4 @@ describe('briefScopesAgentReadOnly', () => {
     expect((await load())(prompt)).toBe(expected)
   })
 })
+import { acceptingWrite } from '../../../test-support/captured-output.mjs'

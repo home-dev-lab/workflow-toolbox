@@ -71,7 +71,6 @@ test('nightly rollback reverts an expired legacy trial after disk renumbering wi
   const previous = process.env;
   process.env = cleanEnv({ HOME: f.root, USERPROFILE: f.root, CLAUDE_CONFIG_DIR: f.profile });
   t.after(() => { process.env = previous; });
-  const checkQuality = async () => ({ complete: true, scan: {}, coverage: {}, scopes: [] });
   const run = await dailyRollback({ configDirs: [f.profile], projectsDirs: [], project: f.root,
     dataDir: join(f.root, 'quality'), apply: true, runner: runCommand, checkQuality });
   assert.equal(run.code, 0, JSON.stringify(run.result));
@@ -80,3 +79,4 @@ test('nightly rollback reverts an expired legacy trial after disk renumbering wi
   assert.ok((await readFile(f.ledger, 'utf8')).startsWith(f.text), 'the historical migration record is not rewritten');
   assert.equal(await readFile(join(f.profile, 'rules', 'sample.md'), 'utf8'), 'Keep this synthetic instruction.\n');
 });
+import { emptyQuality as checkQuality } from './quality-stand-ins.mjs';

@@ -46,8 +46,9 @@ test('owned excerpts alone cannot bypass overlapping serves or id-less attachmen
       assert.ok(cases.length > 0, label);
       assert.ok(cases.every((item) => item.governedActs > 0 && item.excerpt.trim() && item.triggerSource.startsWith('git ')), label);
       await writeFile(f.casesFile, cases.map(JSON.stringify).join('\n') + '\n');
-      const run = await judgeCases({ casesFile: f.casesFile, out: f.out, runner: async () => { throw new Error(`${label} must not reach runner`); } });
+      const run = await judgeCases({ casesFile: f.casesFile, out: f.out, runner: forbiddenRunner(label) });
       assert.ok((await readRows(run.path)).every((row) => row.verdict === 'undecidable' && row.decidedBy === 'code' && reason.test(row.reason)), label);
     });
   }
 });
+import { forbiddenRunner } from './report-stand-ins.mjs';

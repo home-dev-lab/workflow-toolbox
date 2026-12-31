@@ -1,5 +1,7 @@
 import { defineConfig } from 'vitest/config'
+import { availableParallelism } from 'node:os'
 import { resolve } from 'node:path'
+import { spawningWorkers } from './scripts/spawning-workers.mjs'
 import { spawningTestFiles } from './scripts/spawning-test-files.mjs'
 import {
   blockingTestPattern,
@@ -79,7 +81,9 @@ const processSpawningProject = {
     include: spawningTestFiles.filter((file) => !file.endsWith('.mjs')
       && file !== 'packages/build/test/what-is-running.test.ts'),
     ...(testMode === 'blocking' ? { testNamePattern: blockingTestPattern() } : {}),
-    maxWorkers: configuredMaxWorkers === undefined ? 2 : Math.min(2, configuredMaxWorkers),
+    maxWorkers: spawningWorkers({
+      requested: process.env.WT_VITEST_SPAWN_WORKERS, cores: availableParallelism(), ceiling: configuredMaxWorkers,
+    }),
     sequence: { groupOrder: 1 },
   },
 }

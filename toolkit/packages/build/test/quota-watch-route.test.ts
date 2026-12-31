@@ -4,6 +4,7 @@ import * as url from 'node:url'
 import * as crypto from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { isolatedModule } from './helpers/isolated-module.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error runtime module
 import * as backoff from '../../../../plugin/bin/lib/quota-backoff.mjs'
 // @ts-expect-error runtime module
@@ -88,6 +89,7 @@ async function run(env: Record<string, string>, paths = path) {
     './lib/quota-window-completeness.mjs': completeness, './lib/quota-drop.mjs': drop,
     './lib/cli-help.mjs': { handleHelpFlag: (argv: string[]) => expect(argv).toEqual(['--poll', '5', '--timeout', '3']) },
     './lib/quota-route.mjs': route, './lib/session-role.mjs': { relaySkipLine: (name: string) => role.relaySkipLine(name, f.process.env) },
+    './lib/transcript-read.mjs': transcriptReader(f),
   }
   let status = 0
   try { await isolatedModule(WATCH, imports, globals) } catch (error) { status = (error as { status: number }).status; if (status === undefined) throw error }
@@ -96,6 +98,19 @@ async function run(env: Record<string, string>, paths = path) {
   expect(f.writes.some(([file]) => String(file).includes('.quota-cache'))).toBe(false)
   if (env.WT_SESSION_ROLE !== 'relay') expect(f.files.get('/fixture/sleep.log')?.trim().split('\n')).toHaveLength(2)
   return { result: { stdout: f.stdout(), status }, cache: f.files.get(path.join(f.config, '.quota-cache.json')), writes: f.writes, requests, sleeps }
+}
+
+function transcriptReader(f: ReturnType<typeof fixture>) {
+  let bytes = Buffer.alloc(0)
+  const fs = { ...f.fs,
+    openSync: (file: string) => { bytes = Buffer.from(f.files.get(file)!); return 1 },
+    fstatSync: () => ({ size: bytes.length }), closeSync: () => {},
+    readSync: (_fd: number, target: Buffer, offset: number, length: number, position: number) => {
+      expect(length).toBeLessThanOrEqual(4 * 64 * 1024)
+      return bytes.copy(target, offset, position, position + length)
+    },
+  }
+  return moduleSandbox({ 'node:fs': fs }, {}).load(new URL('../../../../plugin/bin/lib/transcript-read.mjs', import.meta.url))
 }
 
 describe.sequential.each([['native', path], ['win32', path.win32]] as const)('wt-quota-watch proxy route (%s)', (_name, paths) => {
