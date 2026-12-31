@@ -244,6 +244,25 @@ back silently.
 
    Include one `PILOT-CARD: <id>` line per assigned card at column 0, outside code fences, so the duplicate-pilot guard can read the ownership declaration.
 
+   **The quota pace sets how many pilots run.** The concurrency your spawn prompt allows is
+   the BASE cap; when the prompt states it as a `PILOT-CAP: <n>` line at column 0, a pacing
+   hook can read it too. Right before each pilot start, read the current pace verdict: the
+   pace line a pacing hook attaches to your pilot spawn when the project has one, otherwise
+   the verdict your spawn prompt or the latest resume message carries. Then:
+
+   | Verdict | Pilot count |
+   | --- | --- |
+   | slow down | start no new pilot; the running ones finish |
+   | hold | at most the base cap |
+   | take more work | at most one pilot above the base cap |
+   | unknown (no line, unreadable, or stale) | as hold; unknown never adds a pilot |
+
+   The verdict changes only the count, never the scope: acceleration stays inside your closed
+   card list and inside the machine's queue limit for heavy jobs. A spawn the hook refuses
+   for pace is an answer, not an obstacle: wait for a running pilot to finish, never retry
+   under another agent type. Journal the line you read and the count decision (running,
+   allowed, start or wait) before each pilot start.
+
    Immediately after each `Agent` call returns, before anything else, `SendMessage` the
    newly-spawned pilot one line: `LIVENESS_AGENT_ID: <raw id from the Agent tool's return
    value>`. The id only exists once the call returns, so it is a follow-up message, never a
