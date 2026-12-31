@@ -9,6 +9,7 @@
 // WT_ACTIONABLE_PROPOSAL_MAX_AGE_MS; a newer failed refresh also discredits readings past this age.
 
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { readTranscriptTail } from './lib/transcript-read.mjs'
 import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -328,26 +329,29 @@ const CONTEXT_LOUD_PCT = Number(process.env.WT_ACTIONABLE_CONTEXT_PCT || 70)
 //
 // A Stop hook fires at every turn end, which IS the deciding moment. Naming the non-reason here
 // costs one clause and closes the gap.
+function contextUsagePct(u) {
+  const used = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+  const budget = used > 200_000 ? 1_000_000 : 200_000
+  return Math.round((used / budget) * 1000) / 10
+}
+
+function contextRecord(line) {
+  try { return JSON.parse(line) } catch { return null }
+}
+
+const assistantUsage = (parsed) => parsed?.type === 'assistant' ? parsed?.message?.usage : null
+
 function contextPct(transcriptPath) {
   try {
     const size = statSync(transcriptPath).size
     const span = Math.min(size, 262_144)
-    const lines = readFileSync(transcriptPath, 'utf8').slice(-span).split('\n')
+    const lines = readTranscriptTail(transcriptPath, span).split('\n')
     for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i].trim()
-      if (line === '') continue
-      let parsed
-      try {
-        parsed = JSON.parse(line)
-      } catch {
-        continue // the first record in the byte window may be cut mid-line
-      }
+      const parsed = contextRecord(lines[i].trim())
       if (parsed?.subtype === 'compact_boundary') return null // just compacted — nothing to say
-      const u = parsed?.type === 'assistant' ? parsed?.message?.usage : null
+      const u = assistantUsage(parsed)
       if (u && typeof u.input_tokens === 'number') {
-        const used = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
-        const budget = used > 200_000 ? 1_000_000 : 200_000
-        return Math.round((used / budget) * 1000) / 10
+        return contextUsagePct(u)
       }
     }
   } catch {

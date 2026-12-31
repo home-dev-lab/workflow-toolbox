@@ -1,0 +1,7 @@
+{
+  "fs import": 1,
+  "readSync": 2,
+  "openSync": 2,
+  "fstatSync": 1,
+  "closeSync": 2
+}

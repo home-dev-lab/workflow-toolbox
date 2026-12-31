@@ -11,6 +11,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 - A plugin command loaded by `node -e` or `node -p` no longer takes itself for the program and runs: only a file started
   directly does.
+- Five hooks no longer load a whole session transcript to read its end or search it: on a transcript of more than 600 MB they
+  stopped with an error, or used about 750 MB of memory; they now use under 140 MB.
 - Both publish guards now recognize package-manager options before `publish`, including recursive and filtered workspace releases.
 - Added an effort setting for each shipped agent, with defaults matching its header and an environment fallback. Non-default settings apply to Agent-tool starts while preserving explicit per-call effort; invalid values warn and leave the call unchanged. Requires Claude Code 2.1.292 or later; `CLAUDE_CODE_EFFORT_LEVEL` still takes precedence.
 

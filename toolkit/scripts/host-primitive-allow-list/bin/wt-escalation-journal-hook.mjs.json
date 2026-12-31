@@ -1,5 +1,5 @@
 {
   "fs import": 1,
-  "readFileSync": 3,
+  "readFileSync": 2,
   "existsSync": 2
 }

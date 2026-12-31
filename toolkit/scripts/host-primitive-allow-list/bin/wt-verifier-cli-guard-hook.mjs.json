@@ -1,7 +1,7 @@
 {
   "fs import": 1,
   "os import": 1,
-  "readFileSync": 9,
+  "readFileSync": 7,
   "tmpdir": 1,
   "hard-coded path separator": 2,
   "process.platform": 3,
