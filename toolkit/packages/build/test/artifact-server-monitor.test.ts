@@ -524,7 +524,7 @@ function cliFlow(recorded: Identity | null = { status: 'known', pid: 42, startId
     probeArtifactServer: async () => ({ kind: 'ours', health: { pid: 42, port: 48001, startToken: 'launch', registeredSessions: 0 } }),
     hostProcfs: { readCommandLine: () => 'node\0wt-artifact-server.mjs\0serve' },
     atomicWriteJson: () => {}, artifactIntentPath: () => 'sealed-intent', signalProcess: () => { signals += 1 },
-    setTimeout: (done: () => void, ms: number) => { now += ms; done() },
+    setTimeout: advanceTimer(ms => { now += ms }),
   }
   const command = runInNewContext(`${library.replaceAll('export function', 'function')}\n${functions}\nstopRunning`, context)
   return { command, signals: () => signals, output: () => output }
@@ -653,3 +653,4 @@ describe('shared process-exit evidence through host adapters', () => {
     }
   })
 })
+import { advanceTimer } from '../../../test-support/agent-results.js'

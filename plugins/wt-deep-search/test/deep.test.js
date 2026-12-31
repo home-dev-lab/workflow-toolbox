@@ -418,7 +418,7 @@ test('opencode names asynchronous ENOENT without mislabelling other spawn errors
       { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log' },
       {
         env: OPENCODE_ENV,
-        appendFileSync: (_path, value) => writes.push(value),
+        appendFileSync: appendValue(writes),
         closeSync() {},
         openSync: () => 8,
         setTimeout: () => 7,
@@ -486,7 +486,7 @@ test('a spawn error arriving after exit cannot append after the terminal marker'
     { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log' },
     {
       env: OPENCODE_ENV,
-      appendFileSync: (_path, value) => writes.push(value),
+      appendFileSync: appendValue(writes),
       closeSync() {},
       openSync: () => 8,
       setTimeout: () => 7,
@@ -519,7 +519,7 @@ test('opencode timeout is owned by Node, kills the child, and records the timeou
     { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log', timeoutMs: 90_000 },
     {
       env: OPENCODE_ENV,
-      appendFileSync: (_path, value) => writes.push(value),
+      appendFileSync: appendValue(writes),
       clearTimeout() {},
       closeSync() {},
       openSync: () => 8,
@@ -546,7 +546,7 @@ test('opencode timeout escalates to SIGKILL and withholds the marker until the f
     { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log', timeoutMs: 90_000 },
     {
       env: OPENCODE_ENV,
-      appendFileSync: (_path, value) => writes.push(value),
+      appendFileSync: appendValue(writes),
       clearTimeout() {},
       closeSync() {},
       openSync: () => 8,
@@ -575,7 +575,7 @@ test('a POSIX EPERM liveness probe means the process family still exists', () =>
     { prompt: 'full brief', dir: '/work', logPath: '/state/deep-1.log', timeoutMs: 90_000 },
     {
       env: OPENCODE_ENV,
-      appendFileSync: (_path, value) => writes.push(value),
+      appendFileSync: appendValue(writes),
       clearTimeout() {},
       closeSync() {},
       kill: () => {
@@ -606,7 +606,7 @@ test('Windows timeout forces the process tree when it has not exited after grace
     { prompt: 'full brief', dir: String.raw`C:\work`, logPath: String.raw`C:\state\deep-1.log`, timeoutMs: 90_000 },
     {
       env: OPENCODE_ENV,
-      appendFileSync: (_path, value) => writes.push(value),
+      appendFileSync: appendValue(writes),
       clearTimeout() {},
       closeSync() {},
       openSync: () => 8,
@@ -813,3 +813,4 @@ function memoryStore() {
 function settles() {
   return new Promise((resolve) => setImmediate(resolve));
 }
+import { appendValue } from './captured-output.js';

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { FakeRuntime, parseDigest } from '@workflow-toolbox/runtime'
 import { fanOutAndSynthesize } from '../src/fan-out-and-synthesize.js'
 import type { FanOutAndSynthesizeOptions } from '../src/fan-out-and-synthesize.js'
-import { captureSynthesisParts } from '../../../test-support/synthesis-prompt.js'
+import { captureSynthesisParts, synthesisPrompt } from '../../../test-support/synthesis-prompt.js'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -14,7 +14,7 @@ function makeOptions(
   return {
     tasks: ['task-0', 'task-1', 'task-2'],
     taskPrompt: (task, i) => `process task ${i}: ${task}`,
-    synthesisPrompt: (parts) => `synthesize: ${parts.join(', ')}`,
+    synthesisPrompt,
     // cacheWarm now defaults to TRUE at the pattern level — pin it false here
     // so every PRE-EXISTING test in this file keeps testing exactly what it
     // always tested, decoupled from the new default. The cacheWarm-specific
@@ -637,7 +637,7 @@ describe('fanOutAndSynthesize — cacheWarm omitted (defaults to TRUE)', () => {
     const promise = fanOutAndSynthesize(rt, {
       tasks: ['task-0', 'task-1', 'task-2'],
       taskPrompt: (task, i) => `process task ${i}: ${task}`,
-      synthesisPrompt: (parts) => `synthesize: ${parts.join(', ')}`,
+      synthesisPrompt,
     })
 
     await Promise.resolve()

@@ -33,7 +33,7 @@ export function scanner(f, extra = {}) {
   const store = { load: () => ({ entries: new Map(), through: f.through ?? null, baseline: false }),
     records: () => [{ record: f.record, modifiedAt: f.options.now }], resolveLaneReport: () => ({ status: 'none', searched: [], older: null }) }
   const sweep = notices.createLaneExitNotices({ ...f.options, sessionId: 'session', clock: () => f.options.now,
-    store, stdout: (line) => { lines.push(line) }, stderr: (line) => { errors.push(line) }, write: () => {}, ...extra })
+    store, stdout: recordTo(lines), stderr: recordTo(errors), write: () => {}, ...extra })
   return { sweep, lines, errors }
 }
 
@@ -65,3 +65,4 @@ export async function held(t, f, body) {
   await once(child, 'message', { signal: AbortSignal.timeout(5000) }).catch((error) => { throw new Error(`${error.message}: ${errors.join('')}`) })
   return { child, ended, output }
 }
+import { recordTo } from '../../../../test-support/captured-output.mjs'

@@ -31,7 +31,7 @@ const refused = (what) => () => { throw new Error(`session start consulted ${wha
 const start = async (config, cwd) => {
   let stdout = '';
   const io = { env: { CLAUDE_CONFIG_DIR: config, WT_ROD_QUALITY_SPAWN: '0', CLAUDE_PLUGIN_OPTION_ENABLED: 'false', CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '1' },
-    write: (text) => { stdout += text; return true; }, cwd: refused('the process working directory'), now: () => NOW, spawn: refused('spawn') };
+    write: acceptingWrite(text => { stdout += text; }), cwd: refused('the process working directory'), now: () => NOW, spawn: refused('spawn') };
   await sessionStart({ source: 'startup', cwd }, io);
   return { status: 0, stdout, stderr: '' };
 };
@@ -154,3 +154,4 @@ for (const [shape, expected, unknown] of [
     else assert.doesNotMatch(run.stdout, /nested-worktree check unknown/);
   });
 }
+import { acceptingWrite } from './report-stand-ins.mjs';

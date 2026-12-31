@@ -831,7 +831,7 @@ function fixtureDiff(root: string, args: string[]) {
   })
 
   it('records pilot exit 2 with a routed deferral as deferred, never partial', async () => {
-    const f = repoFixture(); const runPilot = async (...args: Parameters<typeof f.runPilot>) => ({ ...(await f.runPilot(...args)), exitCode: 2, summary: { partial: null, deferred: { phase: 'report', reason: 'delivery deferred: 1 criterion', findings: ['host check (card 42)'] } } }); const judge = async ({ row }: { row: { decision: string } }) => { row.decision = 'accepted' }
+    const f = repoFixture(); const runPilot = async (...args: Parameters<typeof f.runPilot>) => ({ ...(await f.runPilot(...args)), exitCode: 2, summary: { partial: null, deferred: { phase: 'report', reason: 'delivery deferred: 1 criterion', findings: ['host check (card 42)'] } } });
     const result = await runOrchestrator(f.options, { ...f, runPilot, judge })
     expect(result.rows[0]).toMatchObject({ pilot: 2, decision: 'deferred', reason: 'pilot EXIT=2: delivery deferred: 1 criterion; routed: host check (card 42)' })
   })
@@ -1006,3 +1006,4 @@ function fixtureDiff(root: string, args: string[]) {
     expect(runner).toContain('merge commit\nexplicitly requested with `--no-verify` remains a residual')
     expect(runner).toContain('refuses to launch the judge if any symlink exists')
   })
+import { acceptRow as judge } from '../../../test-support/agent-results.js'

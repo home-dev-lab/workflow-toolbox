@@ -46,7 +46,7 @@ function repoFixture() {
   }
   return { root, worktreesDir, report, options, board, runPilot, gates: receipt, install: async () => 0,
     git: execFileSync, reportCheck: async () => 0, fidelity: async () => 0,
-    judge: async ({ row }: { row: { decision: string } }) => { row.decision = 'accepted' } }
+    judge: acceptRow }
 }
 
 function installedFixture(consent: boolean) {
@@ -141,3 +141,4 @@ it.skipIf(process.env.WT_REAL_SDK_LOCK !== '1')('refuses an out-of-wave Read thr
   process.stdout.write(`REAL_SDK_READ_REFUSED=${refused}\nREAL_SDK_SHADOWED_WARNING=${shadowed}\n`)
   expect(refused).toBe(true); expect(shadowed).toBe(false)
 }, 120_000)
+import { acceptRow } from '../../../test-support/agent-results.js'

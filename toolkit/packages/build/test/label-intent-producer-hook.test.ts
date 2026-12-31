@@ -38,7 +38,7 @@ function runCoreSnippet(snippet: string): { stdout: string; stderr: string; stat
   const toolkit = makeFakeToolkit(mkRoot('core'), '')
   let stdout = ''
   runInNewContext(snippet.replaceAll(JSON.stringify(join(REPO_ROOT, 'toolkit')), JSON.stringify(toolkit)), {
-    core, Error, console: { log: (value: string) => { stdout += `${value}\n` } },
+    core, Error, console: { log: logLine(text => { stdout += text }) },
   })
   return { stdout, stderr: '', status: 0 }
 }
@@ -54,7 +54,7 @@ function lensExecution(command: string, args: string[], options: { timeout: numb
   let status = 0
   try {
     runInNewContext(fs.readFileSync(script, 'utf8'), {
-      console: { log: (text: string) => { stdout += `${text}\n` } },
+      console: { log: logLine(text => { stdout += text }) },
       process: { exit: (code: number) => { status = code; throw stop } },
     })
   } catch (error) { if (error !== stop) throw error }
@@ -305,3 +305,4 @@ describe('label-intent entry guard alternatives', () => {
     expect(JSON.parse(result.stdout).hookSpecificOutput.hookEventName).toBe('PostToolUse')
   })
 })
+import { logLine } from '../../../test-support/captured-output.mjs'

@@ -406,7 +406,6 @@ test('daily keeps processing independent scopes after a failed provisional check
   assert.equal(result.reverted.length, 1);
 });
 
-const completeQuality = async () => ({ complete: true, scan: {}, coverage: {}, scopes: [] });
 const outcomeBuckets = () => ({ provisional: [], confirmed: [], reverted: [], wouldRevert: [], attention: [], refused: [], withinNoise: [], failed: [] });
 const slug = (root) => root.replace(/[^a-zA-Z0-9]/g, '-');
 async function expose(config, root, text = JSON.stringify({ cwd: root, timestamp: newer }) + '\n') {
@@ -1154,3 +1153,4 @@ for (const source of ['store', 'archive']) test(`fix5 large writer ${source} ret
   assert.equal(result.observations.length, 1, 'the store observation must be retained');
   assert.equal(result.observations[0].capabilities.length, source === 'store' ? 140_000 : 2);
 });
+import { emptyQuality as completeQuality } from './quality-stand-ins.mjs';

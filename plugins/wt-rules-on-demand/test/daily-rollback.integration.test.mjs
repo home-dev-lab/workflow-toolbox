@@ -19,7 +19,7 @@ test('daily rollback invokes argv notification command with JSON on stdin', asyn
   t.after(() => rm(dir, { recursive: true, force: true }));
   const output = join(dir, 'received.json');
   const options = { configDirs: [dir], projectsDirs: [], project: dir, dataDir: join(dir, 'quality'), notifyCommand: [process.execPath, '-e', 'require("node:fs").writeFileSync(process.argv[1],require("node:fs").readFileSync(0))', output],
-    checkQuality: async () => ({ complete: true, scan: { filesFailed: 0, badLines: 0, linesRead: 1 }, coverage: { missingTimestamps: 0 }, scopes: [] }),
+    checkQuality: completeQuality,
     afterQualityCheck: async () => writeFile(join(dir, 'quality', 'rollback-journal.jsonl'), JSON.stringify({ action: 'reverted', at: '2026-10-01T10:00:01.000Z', rule: 'example.md', scope: 'user' }) + '\n') };
   const { result } = await dailyRollback(options);
   assert.deepEqual(result.notificationsFailed, []);
@@ -124,3 +124,4 @@ test('a restoration failure is journaled by the child before its exception ends 
   const notice = await readFile(join(dir, 'quality', 'revert-notifications.jsonl'), 'utf8').catch(() => '');
   assert.match(notice, /rule restoration failed.*sample\.md/, 'the failure must reach the notification path before propagating');
 });
+import { completeQuality } from './quality-stand-ins.mjs';

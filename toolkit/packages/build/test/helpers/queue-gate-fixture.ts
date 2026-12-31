@@ -6,6 +6,8 @@ import { deepStrictEqual } from 'node:assert'
 import { vi as actualVi } from 'vitest'
 import { moduleSandbox } from './entry-module-sandbox.js'
 import { fixtureFilesystem } from './fixture-filesystem.js'
+import { FrozenDate as Date } from '../../../../test-support/frozen-date.js'
+export { Date }
 
 export const { appendFileSync, mkdirSync, writeFileSync, utimesSync } = fixtureFilesystem
 
@@ -13,10 +15,6 @@ const hook = fileURLToPath(new URL('../../../../../plugin/bin/wt-queue-not-empty
 const nodePath = process.execPath
 export const fixtureProcess = { execPath: nodePath, pid: 42, platform: 'linux', env: {} as NodeJS.ProcessEnv }
 const scan = join(dirname(hook), 'lib/lane-live-scan.mjs')
-export class Date extends globalThis.Date {
-  constructor(value: number | string = 1_800_000_000_000) { super(value) }
-  static override now() { return 1_800_000_000_000 }
-}
 let scanClock = Date.now()
 export const vi: Pick<typeof actualVi, 'fn'> & { useFakeTimers: () => void; useRealTimers: () => void; advanceTimersByTime: (ms: number) => void } = {
   fn: actualVi.fn, useFakeTimers: () => { scanClock = Date.now() }, useRealTimers: () => {}, advanceTimersByTime: (ms: number) => { scanClock += ms },

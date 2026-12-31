@@ -84,7 +84,7 @@ function unitObserver(session: ReturnType<typeof setupSession>, outcome = { kind
   const pass = createObserverPass(config, {
     now: () => now,
     runLane: (request: { prompt: string }) => { calls.push(request); return { outcome, usage: null } },
-    writeError: (line: string) => { errors.push(line) },
+    writeError: recordTo(errors),
   })
   return { config, calls, errors, pass: () => pass('poll'), setNow: (value: number) => { now = value } }
 }
@@ -531,3 +531,4 @@ describe('wt-observer explicit configuration fallbacks', () => {
     expect(task).toContain('user: é🙂')
   })
 })
+import { recordTo } from '../../test-support/captured-output.mjs'

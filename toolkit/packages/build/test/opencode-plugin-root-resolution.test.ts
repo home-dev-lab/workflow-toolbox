@@ -26,7 +26,7 @@ for (const definition of definitions) {
     const printed: string[] = []
     runInNewContext(program!, {
       require: (name: string) => { expect(name).toBe('fs'); return { readFileSync } },
-      process: { env: { CLAUDE_CONFIG_DIR: directory } }, console: { log: (value: string) => printed.push(value) },
+      process: { env: { CLAUDE_CONFIG_DIR: directory } }, console: { log: appendTo(printed) },
     })
     expect(printed).toEqual([content])
     expect(existsSync(join(content, 'bin/wt-opencode-envelope.mjs'))).toBe(true)
@@ -46,3 +46,4 @@ for (const definition of verifierDefinitions) {
     expect(readFileSync(new URL(`../../../../${definition}`, import.meta.url), 'utf8')).not.toContain('wt-opencode-json-extractor.mjs')
   })
 }
+import { appendTo } from '../../../test-support/captured-output.mjs'

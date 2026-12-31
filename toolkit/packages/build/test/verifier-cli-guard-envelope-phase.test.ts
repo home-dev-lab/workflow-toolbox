@@ -45,7 +45,7 @@ function hook(entry = false, env = { WT_VERIFIER_MARKER_DIR: hostRoot }) {
   const host = { env, argv: ['node', entry ? HOOK : join(hostRoot, 'not-the-entry')], platform: 'linux', pid: 42,
     cwd: () => hostRoot, stdout: { write: (text: string) => { stdout += text } } }
   return moduleSandbox({ 'node:fs': { ...fs, readFileSync: (file: fs.PathOrFileDescriptor, encoding: BufferEncoding) => file === 0 ? inputText : fs.readFileSync(file, encoding) },
-    'node:os': os, 'node:crypto': { ...crypto, randomUUID: () => `fixture-uuid-${++sequence}` } }, { process: host, Date: Clock }).load(HOOK)
+    'node:os': os, 'node:crypto': { ...crypto, randomUUID: fixtureUuid(() => ++sequence) } }, { process: host, Date: Clock }).load(HOOK)
 }
 type Hook = {
   manifestPathFromOutput: (value: unknown) => string | null
@@ -356,3 +356,4 @@ describe('direct entry smoke', () => {
     expect(readdirSync(f.runDir).filter(name => name.endsWith('.meta.json'))).toHaveLength(1)
   })
 })
+import { fixtureUuid } from '../../../test-support/agent-results.js'

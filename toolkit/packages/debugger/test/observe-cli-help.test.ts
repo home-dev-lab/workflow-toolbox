@@ -11,14 +11,8 @@ import { main } from '../src/observe-cli.js'
 async function runCli(argv: string[]): Promise<{ code: number; stdout: string; stderr: string; fetchCalls: number }> {
   let stdout = ''
   let stderr = ''
-  const outSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
-    stdout += String(chunk)
-    return true
-  })
-  vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
-    stderr += String(chunk)
-    return true
-  })
+  const outSpy = vi.spyOn(process.stdout, 'write').mockImplementation(acceptingWrite(text => { stdout += text }))
+  vi.spyOn(process.stderr, 'write').mockImplementation(acceptingWrite(text => { stderr += text }))
   const fetchSpy = vi
     .spyOn(globalThis, 'fetch')
     .mockRejectedValue(new Error('network blocked in test'))
@@ -120,3 +114,4 @@ describe('wt-observe launch model routing guard', () => {
     expect(fetchCalls).toBeGreaterThan(0)
   })
 })
+import { acceptingWrite } from '../../../test-support/captured-output.mjs'

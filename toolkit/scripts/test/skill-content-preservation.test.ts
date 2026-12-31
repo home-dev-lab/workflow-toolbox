@@ -221,7 +221,7 @@ describe('preservation entry wiring in a private directory', () => {
       args,
       modules: { 'node:fs': fs, 'node:path': path,
         '../../plugin/bin/lib/host/entry-guard.mjs': { isInvokedDirectly: () => true } },
-      globals: { console: { log: (line: string) => output.push(line) } },
+      globals: { console: { log: appendTo(output) } },
     })
     expect(result.status).toBe(0)
     expect(output).toEqual([
@@ -230,3 +230,4 @@ describe('preservation entry wiring in a private directory', () => {
     ])
   })
 })
+import { appendTo } from '../../test-support/captured-output.mjs'

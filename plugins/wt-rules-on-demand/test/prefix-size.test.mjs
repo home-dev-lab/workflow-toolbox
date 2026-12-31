@@ -214,7 +214,6 @@ test('the CLI prints one line per check and exits 4 when a check is over the lim
 });
 
 
-const cleanQuality = async () => ({ complete: true, scan: { filesFailed: 0, badLines: 0, linesRead: 1 }, coverage: { missingTimestamps: 0 }, scopes: [] });
 const prefixFile = (config) => join(qualityDataDir(config, {}), 'static-prefix-latest.json');
 
 test('daily rollback measures the prefix, records it per profile, notifies once and exits 4 when it is over the limit', async (t) => {
@@ -269,7 +268,7 @@ test('daily rollback still measures the prefix when the quality evidence is inco
   const { home, config, project } = await machine(t);
   const { result, code } = await dailyRollback({ configDirs: [config], projectsDirs: [], project, dataDir: join(home, 'quality'),
     prefix: { home, top: home, totalLimit: 51 },
-    checkQuality: async () => ({ complete: false, scan: { filesFailed: 1 }, coverage: {}, scopes: [] }) });
+    checkQuality: incompleteQuality });
   assert.equal(code, 1);
   assert.match(result.error, /incomplete evidence/);
   assert.equal(result.staticPrefix.status, 'over');
@@ -529,3 +528,4 @@ test('the history keeps at most 400 lines and drops the oldest on write', async 
   assert.equal(lines[398].seed, 399);
   assert.equal(lines[399].status, 'over');
 });
+import { completeQuality as cleanQuality, incompleteQuality } from './quality-stand-ins.mjs';

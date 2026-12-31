@@ -1,4 +1,5 @@
 import { hooksSelftest } from './helpers/hooks-selftest-unit.js'
+import { namedComponent as component } from '../../../test-support/named-component.js'
 import * as fs from 'node:fs'
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -256,7 +257,6 @@ it('imports from the hooks module only what the host accepts: code files, and on
   expect(imports.sort()).toEqual([...HOST_ACCEPTED_IMPORTS].sort())
 })
 
-const component = (name: string) => (props: Record<string, unknown>) => ({ name, props })
 const RENDER_UI = { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') }
 const LEFTOVER_ROW = { id: 'leftover', kind: 'external', label: 'reste de test', title: 'wt-test-tmp-fixture', outcome: 'test-leftover', processCount: 1, elapsed: '17 h 17 min' }
 const paneText = (snapshot: Record<string, unknown>, allProjects: boolean) => JSON.stringify(
@@ -502,7 +502,6 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
       id: 'pilot:indent', kind: 'pilot', sdkLifecycle: true, label: 'SDK pilot', phase: 'discovery', outcome: 'running',
       phaseStates: { discovery: 'running' }, phaseCosts: { discovery: 'unknown' }, inspectors: { discovery: { summary: 'Route: FULL' } }, lanes: [],
     }
-    const component = (name: string) => (props: Record<string, unknown> = {}) => ({ name, props })
     const tree = renderPane(
       { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') },
       { discovery: 'available', sessions: [{ id: 'session:indent', project: 'wt-suite', cards: [{ id: '1868819337624683548', title: 'Indent lock', actors: [pilot] }], actors: [] }], services: { count: 0 }, helpers: { count: 0 } },
@@ -518,7 +517,6 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
   })
 
   it('keeps this-project SDK work and its lane in the visible prefix after Show all', () => {
-    const component = (name: string) => (props: Record<string, unknown> = {}) => ({ name, props })
     const currentPilot = { id: 'pilot:current', kind: 'pilot', sdkLifecycle: true, label: 'SDK pilot', phase: 'discovery', outcome: 'running', phaseStates: { discovery: 'running' }, lanes: [] }
     const snapshot = { discovery: 'available', sessions: [
       { id: 'session:000-other', project: 'other', cards: [{ id: '1868819337624683547', title: 'OTHER PROJECT', actors: [] }], actors: [] },
@@ -915,7 +913,6 @@ function renderedTextColumns(tree: unknown, column = 0): Array<{ text: string; c
   })
 
   it('renders layout A with one card title, a stage spine, billed classes per model, and owner-attributed errors', () => {
-    const component = (name: string) => (props: Record<string, unknown> = {}) => ({ name, props })
     const pilot = {
       id: 'pilot-layout', kind: 'pilot', label: 'SDK pilot', sdkLifecycle: true, phase: 'tdd', outcome: 'error: typecheck gate failed', route: 'LITE', elapsed: '18 min',
       phaseStates: { discovery: 'done', plan: 'skipped', critic: 'skipped', tdd: 'running', verify: 'not started', review: 'skipped', refutation: 'skipped', report: 'not started' },
@@ -1089,7 +1086,6 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
   it('renders expanded SDK pilot details directly below the pilot row and before the stage spine', () => {
-    const component = (name: string) => (props: Record<string, unknown> = {}) => ({ name, props })
     const pilot = {
       id: 'pilot-detail-order', kind: 'pilot', label: 'SDK pilot', sdkLifecycle: true, phase: 'critic', outcome: 'running', route: 'FULL',
       phaseStates: { discovery: 'done', plan: 'done', critic: 'running' }, phaseRounds: { plan: 2, critic: 2 }, lanes: [],
@@ -1197,7 +1193,6 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
       services: { count: 1, items: [{ label: dirty('server'), age: dirty('1 min') }] },
       helpers: { count: 1, oldest: dirty('2 min'), items: [{ label: dirty('helper'), age: dirty('2 min') }] },
     }
-    const component = (name: string) => (props: Record<string, unknown> = {}) => ({ name, props })
     const repairs: unknown[] = []
     const tree = renderPane(
       { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') },
@@ -1452,7 +1447,6 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
   it('uses the collector-owned explanation for an unreadable-only partial snapshot', () => {
-    const component = (name: string) => (props: Record<string, unknown> = {}) => ({ name, props })
     const tree = renderPane(
       { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') },
       {
@@ -1474,7 +1468,6 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
   it('names an unavailable reason instead of opening an empty partial detail', () => {
-    const component = (name: string) => (props: Record<string, unknown> = {}) => ({ name, props })
     const tree = renderPane(
       { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') },
       { discovery: 'partial', rows: [], sessions: [], collectedAt: '2026-09-20T12:00:00Z' },
@@ -1485,7 +1478,6 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
   it('keeps an expanded lane title once and degrades a valid card link to its visible URL without Link', () => {
-    const component = (name: string) => (props: Record<string, unknown> = {}) => ({ name, props })
     const id = '1868168343559603765'
     const title = 'Pane details'
     const href = `http://localhost:3000/cards/${id}`
@@ -1500,7 +1492,6 @@ function criticSlot(paths: ReturnType<typeof collector>, lane: string, worktree:
   })
 
   it('explains a missing Planka browser URL in expanded lane details', () => {
-    const component = (name: string) => (props: Record<string, unknown> = {}) => ({ name, props })
     const tree = renderPane(
       { Box: component('Box'), Text: component('Text'), Button: component('Button'), Link: component('Link') },
       { discovery: 'available', rows: [{ id: 'lane:one', cardId: '1868168343559603765', cardUrl: null, kind: 'external', label: 'Lane', outcome: 'running' }], collectedAt: '2026-09-20T12:00:00Z' },

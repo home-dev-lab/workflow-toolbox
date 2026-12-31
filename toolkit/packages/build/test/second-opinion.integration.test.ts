@@ -282,7 +282,7 @@ function pauseLauncher(pid: number) {
 function dependencies(overrides: Record<string, unknown> = {}) {
   return {
     resolveCodexCompanion: vi.fn(() => '/fake/codex-companion.mjs'),
-    runCodex: vi.fn(() => ({ status: 0, stdout: 'astra answer\n', stderr: '' })),
+    runCodex: vi.fn(codexAnswer),
     resolveSdkQuery: vi.fn(() => async function* () {
       yield { type: 'result', subtype: 'success', is_error: false, result: 'opus answer' }
     }),
@@ -1442,3 +1442,4 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     expect(process.listenerCount('exit')).toBe(baseline)
   })
 }
+import { codexAnswer } from '../../../test-support/agent-results.js'
