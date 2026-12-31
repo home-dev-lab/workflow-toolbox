@@ -62,7 +62,7 @@ function watcherHost(tables: Row[][], records: object[] = []) {
     createWatcherRecordReader: () => ({ read: () => records, settle: () => {} }), createLaneExitNotices: () => () => calls.push(['exit-notices']),
     classifyLane: () => ({ status: 'running', child: 'running' }), inspectProcess, latestWorktreeWrite: () => ({ status: 'known', at: 1_800_000_000_000 }),
     listProcessTable: () => ({ supported: true, processes: current() }), listProcessRelationships: () => ({ status: 'known', processes: [] }),
-    listBrokers: () => ({ supported: false }), hostAdapter: {}, resolvePluginDataDir: () => ({ dir: '/data' }),
+    listBrokers: () => ({ supported: false }), hostAdapter: {}, cleanupProcessSnapshotOptions: () => ({ timeoutMs: 15_000 }), resolvePluginDataDir: () => ({ dir: '/data' }),
     resolveWorkflowToolboxOption: orphanWatchOption,
     appendSupervisorJournal: (dir: string, event: object) => calls.push(['journal', dir, event]), argvSummary: (argv: string[]) => argv.join(' '),
     writeLauncherLine: (text: string) => { stdout += `${text}\n` }, shellQuote: (text: string) => `'${text}'`,

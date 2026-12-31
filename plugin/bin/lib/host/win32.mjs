@@ -35,8 +35,8 @@ export function readProcessRelationships(invoke) {
   return parseProcessRelationships(invoke.run(processRelationshipOperation.command, processRelationshipOperation.args, { timeout: PROCESS_READ_TIMEOUT_MS }))
 }
 
-export function readProcessSnapshot(invoke) {
-  const result = invoke.run(processSnapshotOperation.command, processSnapshotOperation.args, { timeout: PROCESS_READ_TIMEOUT_MS })
+export function readProcessSnapshot(invoke, options = {}) {
+  const result = readSnapshotCommand(invoke, options)
   const failure = processSnapshotFailure(result, processSnapshotOperation.command)
   if (failure) return failure
   const processes = String(result.stdout ?? '').split(/\r?\n/).flatMap((line) => {
@@ -46,6 +46,21 @@ export function readProcessSnapshot(invoke) {
       : []
   })
   return { supported: true, processes }
+}
+
+function readSnapshotCommand(invoke, { timeoutMs = PROCESS_READ_TIMEOUT_MS } = {}) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 1) throw new RangeError('process snapshot timeoutMs must be at least 1 ms')
+  const now = invoke.now ?? (() => performance.now())
+  const deadline = now() + timeoutMs
+  let remaining = timeoutMs
+  for (;;) {
+    const attemptMs = Math.min(PROCESS_READ_TIMEOUT_MS, remaining)
+    const started = now()
+    const result = invoke.run(processSnapshotOperation.command, processSnapshotOperation.args, { timeout: Math.max(1, Math.floor(attemptMs)) })
+    // Charge at least the requested attempt on ETIMEDOUT, including with captured invocations.
+    remaining = Math.min(deadline - now(), remaining - Math.max(attemptMs, now() - started))
+    if (result.error?.code !== 'ETIMEDOUT' || remaining < 1) return result
+  }
 }
 
 export const resolveCanonicalPath = (invoke, input) => invoke.realpath(input)

@@ -5,6 +5,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- Windows cleanup retries a timed-out process listing within a shared total time, while short reads keep their current limit.
+
 - The reminder about similar earlier cards now shows only when a command really starts a run. A command that only names
   the launcher, in a search, a file read or a quoted text, no longer triggers it.
 - Six more hooks end by themselves once their answer is written, instead of cutting the process short: a long answer

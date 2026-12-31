@@ -7,6 +7,7 @@ import { isLiveSandboxedLane, laneDescendantPids, posixCommandArgs, registeredWo
 import { terminateOrphanWatchers as terminateWatchers } from './lib/lane-watcher-orphans.mjs'
 import { ancestorPids, isOpencodeCommand, ownedOpencodePids, reportUnattributed } from './lib/lane-opencode-attribution.mjs'
 import { listBrokers, listProcessRelationships, listProcessTable } from './lib/second-opinion-core.mjs'
+import { cleanupProcessSnapshotOptions } from './lib/host/process-snapshot-budget.mjs'
 import { idleHelperEvents } from './lib/resolved-binary.mjs'
 import { hostAdapter } from './lib/host/adapter.mjs'
 import { resolvePluginDataDir } from './lib/plugin-data-dir.mjs'
@@ -377,7 +378,7 @@ function sweepWatcher(state) {
   reportWatcherOrphans(terminateOrphanWatchers(), state)
   const staging = stagingLaneDirs(options.project)
   const helperFixture = readHelperFixture()
-  const table = helperFixture === null ? listProcessTable(hostAdapter) : { supported: true, processes: helperFixture.map(helperFixtureRow) }
+  const table = helperFixture === null ? listProcessTable(hostAdapter, cleanupProcessSnapshotOptions()) : { supported: true, processes: helperFixture.map(helperFixtureRow) }
   reportIdleHelpers(table, helperFixture, state)
   const known = records(options.project, state.recordReader, [...staging, ...processRecordDirs(options.project, table)], Boolean(state.tracePath))
   disableWatchedTrace(state, known)
