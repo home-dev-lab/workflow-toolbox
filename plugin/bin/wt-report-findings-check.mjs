@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { handleHelpFlag } from './lib/cli-help.mjs'
 import { isInvokedDirectly } from './lib/host/entry-guard.mjs'
+import { naturalExit } from './lib/natural-exit.mjs'
 
 export const PROBATION_UNTIL = '2026-09-14'
 
@@ -94,14 +95,14 @@ function main() {
   const [reportPath] = args.filter((arg) => arg !== '--no-shape')
   if (!reportPath) {
     process.stderr.write('usage: wt-report-findings-check.mjs <report.md>\n')
-    process.exit(2)
+    return naturalExit(2)
   }
   let markdown
   try {
     markdown = readFileSync(reportPath, 'utf8')
   } catch (error) {
     process.stderr.write(`could not read ${reportPath}: ${error.message}\n`)
-    process.exit(2)
+    return naturalExit(2)
   }
   const result = checkFindings(markdown)
   const missingSections = skipShape ? [] : checkReportShape(markdown)
@@ -124,7 +125,7 @@ function main() {
   } else if (e2eVerification === 'missing') {
     process.stdout.write('e2e verification warning: name the e2e output or state "e2e not run" with a reason (non-blocking)\n')
   }
-  process.exit(result.mode === 'block' && (result.withoutDisposition > 0 || missingSections.length > 0) ? 1 : 0)
+  return naturalExit(result.mode === 'block' && (result.withoutDisposition > 0 || missingSections.length > 0) ? 1 : 0)
 }
 
 if (isInvokedDirectly(import.meta.url)) main()

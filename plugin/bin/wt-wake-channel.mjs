@@ -156,7 +156,8 @@ function shutdown() {
   } catch (error) {
     debug(error)
   }
-  process.exit(0)
+  clearInterval(pollTimer)
+  process.exitCode = 0
 }
 process.stdin.on('end', shutdown)
 process.stdin.on('close', shutdown)
@@ -211,4 +212,4 @@ try {
   debug(error)
 }
 
-setInterval(drain, pollMs)
+const pollTimer = setInterval(drain, pollMs)

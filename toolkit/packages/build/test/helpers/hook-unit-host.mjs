@@ -13,8 +13,17 @@ export const process = { env: { HOME: '/fixture/home', USERPROFILE: '/fixture/ho
   platform: 'linux', execPath: '/node', getuid: () => 1000 }
 export const Date = fixedDate(() => now)
 
+function payloadReader(child) {
+  return (_input, callback) => {
+    let payload = null
+    try { payload = JSON.parse(child.fs.readFileSync(0, 'utf8')) } catch {}
+    callback(payload)
+  }
+}
+
 function fixtureHost(env, cwd) {
   const child = unitHost({ fs: files, env, clock: { get value() { return now } } })
+  child.process.stdout.on = () => {}
   child.process.cwd = () => cwd
   child.spawn = (binary, args, options) => {
     if (binary !== '/node' || path.basename(args[0]) !== 'wt-spawn-registry-scan.mjs') throw new Error('unexpected command')
@@ -25,6 +34,9 @@ function fixtureHost(env, cwd) {
   child.cache.set(state, { exports: { pluginRootState: () => ({ kind: 'current' }) } })
   child.cache.set(path.join(child.root, 'plugin/bin/lib/fail-open-trace.mjs'), {
     exports: { runFailOpenHook: (_name, fn) => fn() },
+  })
+  child.cache.set(path.join(child.root, 'plugin/bin/lib/host/read-hook-payload.mjs'), {
+    exports: { readHookPayload: payloadReader(child) },
   })
   return child
 }

@@ -20,6 +20,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { naturalExit } from './lib/natural-exit.mjs'
 import { laneTextFromOutput, laneUsageFromOutput, verifierStreamDirForEnv } from './wt-verifier-cli-guard-hook.mjs'
 import { DEFAULT_MAX_TASKS, generateEachTasks, parseEachSource } from './lib/opencode-envelope-tasks.mjs'
 import { effectiveSkillDiscoveryRefusal, opencodeChildEnv, opencodeSkillFenceRefusal, spawnOpencode, verifyEffectiveOpencodeSkillDiscovery, verifyOpencodeSkillFence } from './lib/opencode-skill-fence.mjs'
@@ -828,14 +829,16 @@ async function executeEnvelope(opts) {
   return 0
 }
 
+process.stdout.on('error', () => naturalExit(process.exitCode ?? 0, process.stdin))
+
 main()
   .finally(cleanupEnvelopeRequests)
-  .then((code) => process.exit(code))
+  .then((code) => naturalExit(code, process.stdin))
   .catch((err) => {
     if (err instanceof OpencodeAdmissionRefusal) {
       process.stdout.write(`${err.message}\n`)
-      process.exit(3)
+      return naturalExit(3, process.stdin)
     }
     process.stdout.write(`OPENCODE_ERROR: unexpected failure: ${err instanceof Error ? err.message : String(err)}\n`)
-    process.exit(2)
+    return naturalExit(2, process.stdin)
   })

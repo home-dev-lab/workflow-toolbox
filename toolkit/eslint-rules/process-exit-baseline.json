@@ -33,7 +33,6 @@
   "plugin/bin/wt-lesson-harvest-hook.mjs": 2,
   "plugin/bin/wt-memory-index-check.mjs": 3,
   "plugin/bin/wt-observer.mjs": 3,
-  "plugin/bin/wt-opencode-envelope.mjs": 3,
   "plugin/bin/wt-outbound-guard-hook.mjs": 8,
   "plugin/bin/wt-pilot-card-reconcile.mjs": 9,
   "plugin/bin/wt-pilot-runner.mjs": 1,
@@ -41,8 +40,6 @@
   "plugin/bin/wt-queue-not-empty-gate-hook.mjs": 2,
   "plugin/bin/wt-quota-probe.mjs": 3,
   "plugin/bin/wt-quota-watch.mjs": 6,
-  "plugin/bin/wt-registry-heartbeat-hook.mjs": 1,
-  "plugin/bin/wt-report-findings-check.mjs": 3,
   "plugin/bin/wt-rule-convention-guard-hook.mjs": 1,
   "plugin/bin/wt-run-gate.mjs": 2,
   "plugin/bin/wt-second-opinion.mjs": 1,
@@ -52,6 +49,5 @@
   "plugin/bin/wt-stale-date-guard.mjs": 5,
   "plugin/bin/wt-stop-hook.mjs": 3,
   "plugin/bin/wt-verdict-cap-check.mjs": 1,
-  "plugin/bin/wt-wake-channel.mjs": 1,
   "plugin/bin/wt-wake-floor.mjs": 3
 }

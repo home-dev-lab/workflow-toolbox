@@ -50,10 +50,12 @@
 // hardcoded project path).
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runFailOpenHook } from './lib/fail-open-trace.mjs';
+import { naturalExit } from './lib/natural-exit.mjs';
+import { readHookPayload } from './lib/host/read-hook-payload.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCAN = join(HERE, 'wt-spawn-registry-scan.mjs');
@@ -65,21 +67,16 @@ const WAIT_REMINDER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function emit(json) {
   process.stdout.write(JSON.stringify(json));
-  process.exit(0);
+  return naturalExit(0, process.stdin);
 }
 
 let payload = null;
-try {
-  payload = JSON.parse(readFileSync(0, 'utf8'));
-} catch {
-  emit({});
-}
 
 function main() {
   const sessionId = payload?.session_id;
   const cwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
   const stopHookActive = payload?.stop_hook_active === true;
-  if (!sessionId || typeof sessionId !== 'string' || !existsSync(SCAN)) emit({});
+  if (!sessionId || typeof sessionId !== 'string' || !existsSync(SCAN)) return emit({});
 
   const res = spawnSync(
     process.execPath,
@@ -92,13 +89,13 @@ function main() {
 
   // 1 = flagged open+silent agents found. 0 (clean), 2 (no registry yet), or null (timeout/crash)
   // all mean: nothing worth spending this stop over.
-  if ((res.status !== 0 && res.status !== 1) || !res.stdout) emit({});
+  if ((res.status !== 0 && res.status !== 1) || !res.stdout) return emit({});
 
   let data;
   try {
     data = JSON.parse(res.stdout);
   } catch {
-    emit({});
+    return emit({});
   }
   const flagged = Array.isArray(data?.flagged) ? data.flagged : [];
   const now = Date.now();
@@ -108,7 +105,7 @@ function main() {
   });
   const waitText = waiting.length ? `Declared waits, unresolved:\n${waiting.map((w) =>
     `  - ${w.agentId} — waiting for: ${w.artifact} @ ${w.path}`).join('\n')}` : '';
-  if (flagged.length === 0) emit(waitText ? { systemMessage: waitText } : {});
+  if (flagged.length === 0) return emit(waitText ? { systemMessage: waitText } : {});
 
   const lines = flagged.map(
     (o) =>
@@ -126,8 +123,13 @@ function main() {
     `you have looked, run \`node ${SCAN} --session ${sessionId} --ack <name>\` so this stops ` +
      'repeating for that entry.' + (waitText ? `\n\n${waitText}` : '');
 
-  if (stopHookActive) emit({ systemMessage: reason }); // already forced through once this attempt
+  if (stopHookActive) return emit({ systemMessage: reason }); // already forced through once this attempt
   emit({ decision: 'block', reason });
 }
 
-runFailOpenHook('wt-registry-heartbeat-hook.mjs', main, () => emit({}));
+process.stdout.on('error', () => naturalExit(0, process.stdin));
+
+readHookPayload(process.stdin, (input) => {
+  payload = input;
+  runFailOpenHook('wt-registry-heartbeat-hook.mjs', main, () => emit({}));
+});
