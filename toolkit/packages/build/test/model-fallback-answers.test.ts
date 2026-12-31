@@ -5,7 +5,7 @@ import { privateRuntime, runPrivateCli, type FilesystemDecorator } from './helpe
 import * as privateFs from './helpers/private-fs-cli.js'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 
@@ -331,7 +331,7 @@ function memoryParent() {
       read: (_fd: number, buffer: Buffer, offset: number, length: number, position: number) => Buffer.from(text).copy(buffer, offset, position, position + length),
     },
     files: {
-      names: () => [...entries.keys()].map(file => file.slice(file.lastIndexOf('/') + 1)),
+      names: () => [...entries.keys()].map(file => basename(file)),
       read: (file: string) => { if (!entries.has(file)) throw new Error('missing entry'); return entries.get(file)! },
       writeAtomic: (file: string, value: string) => { entries.set(file, value) },
       remove: (file: string) => { entries.delete(file) },
