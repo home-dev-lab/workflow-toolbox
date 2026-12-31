@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const padding = 'x'.repeat(200_000)
 
@@ -32,8 +33,8 @@ function slowCollect(stream, chunks) {
 function run(file, args, options) {
   return new Promise((resolve) => {
     const started = performance.now()
-    const child = spawn(process.execPath, ['--import', options.preload,
-      new URL(file, import.meta.url).pathname, ...args], {
+    const child = spawn(process.execPath, ['--import', pathToFileURL(options.preload).href,
+      fileURLToPath(new URL(file, import.meta.url)), ...args], {
       cwd: options.root, env: { PATH: process.env.PATH, HOME: options.root,
         CLAUDE_CONFIG_DIR: options.root, XDG_STATE_HOME: options.root,
         WT_WAKE_SPOOL: join(options.root, 'spool') }, stdio: ['pipe', 'pipe', 'pipe'],

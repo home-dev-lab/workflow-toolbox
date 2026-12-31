@@ -23,7 +23,6 @@ function payloadReader(child) {
 
 function fixtureHost(env, cwd) {
   const child = unitHost({ fs: files, env, clock: { get value() { return now } } })
-  child.process.stdout.on = () => {}
   child.process.cwd = () => cwd
   child.spawn = (binary, args, options) => {
     if (binary !== '/node' || path.basename(args[0]) !== 'wt-spawn-registry-scan.mjs') throw new Error('unexpected command')
