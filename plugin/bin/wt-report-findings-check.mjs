@@ -85,6 +85,30 @@ export function checkE2eVerification(markdown) {
   return 'missing'
 }
 
+function printReportShape(skipShape, missingSections) {
+  if (skipShape) {
+    process.stdout.write('closing report shape: skipped (--no-shape)\n')
+    return
+  }
+  if (missingSections.length === 0) return
+  for (const name of missingSections) {
+    process.stdout.write(`closing report section: ${name} is missing or empty\n`)
+  }
+  process.stdout.write(`closing report shape: ${missingSections.length} required section${missingSections.length === 1 ? '' : 's'} missing or empty\n`)
+}
+
+// A skipped check prints nothing.
+const E2E_LINES = new Map([
+  ['output-recorded', 'e2e verification: output recorded\n'],
+  ['not-run-with-reason', 'e2e verification: not run with reason\n'],
+  ['missing', 'e2e verification warning: name the e2e output or state "e2e not run" with a reason (non-blocking)\n'],
+])
+
+function printE2eVerification(verdict) {
+  const line = E2E_LINES.get(verdict)
+  if (line) process.stdout.write(line)
+}
+
 function main() {
   const args = process.argv.slice(2)
   handleHelpFlag(args, HELP, {
@@ -106,25 +130,11 @@ function main() {
   }
   const result = checkFindings(markdown)
   const missingSections = skipShape ? [] : checkReportShape(markdown)
-  const e2eVerification = skipShape ? 'skipped' : checkE2eVerification(markdown)
   process.stdout.write(
     `findings: ${result.rows} rows, ${result.withoutDisposition} without disposition (mode=${result.mode}, probation until ${PROBATION_UNTIL})\n`,
   )
-  if (skipShape) {
-    process.stdout.write('closing report shape: skipped (--no-shape)\n')
-  } else if (missingSections.length > 0) {
-    for (const name of missingSections) {
-      process.stdout.write(`closing report section: ${name} is missing or empty\n`)
-    }
-    process.stdout.write(`closing report shape: ${missingSections.length} required section${missingSections.length === 1 ? '' : 's'} missing or empty\n`)
-  }
-  if (e2eVerification === 'output-recorded') {
-    process.stdout.write('e2e verification: output recorded\n')
-  } else if (e2eVerification === 'not-run-with-reason') {
-    process.stdout.write('e2e verification: not run with reason\n')
-  } else if (e2eVerification === 'missing') {
-    process.stdout.write('e2e verification warning: name the e2e output or state "e2e not run" with a reason (non-blocking)\n')
-  }
+  printReportShape(skipShape, missingSections)
+  printE2eVerification(skipShape ? 'skipped' : checkE2eVerification(markdown))
   return naturalExit(result.mode === 'block' && (result.withoutDisposition > 0 || missingSections.length > 0) ? 1 : 0)
 }
 
