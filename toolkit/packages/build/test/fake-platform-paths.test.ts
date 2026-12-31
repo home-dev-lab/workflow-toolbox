@@ -54,7 +54,7 @@ it('keeps real repository metadata and source-dependent imports usable', () => {
 it('resolves nested scanner commands using the native source basename on Windows', async () => {
   let spawned: ((binary: string, args: string[], options: object) => unknown) | undefined
   const unitHost = () => {
-    const host = { fs: { mkdirSync: () => {} }, process: {}, cache: new Map(), root: 'Z:\\checkout',
+    const host = { fs: { mkdirSync: () => {} }, process: { stdout: { on: () => {} } }, cache: new Map(), root: 'Z:\\checkout',
       load: () => ({}), spawn: undefined as typeof spawned }
     Object.defineProperty(host, 'spawn', { set: (value: typeof spawned) => { spawned = value } })
     return host

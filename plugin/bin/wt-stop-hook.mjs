@@ -1392,22 +1392,19 @@ function emit(output) {
   process.stdout.write(output);
   naturalExit(0, process.stdin);
 }
-async function main() {
-  let input;
+function readStopInput(input) {
   try {
-    input = await readHookPayload(process.stdin);
+    if (typeof input?.agent_id === "string" && input.agent_id) {
+      naturalExit(0, process.stdin);
+      return null;
+    }
+    return parseStopPayload(input);
   } catch {
     emit("{}");
-    return;
+    return null;
   }
-  let payload;
-  try {
-    if (typeof input?.agent_id === "string" && input.agent_id) return naturalExit(0, process.stdin);
-    payload = parseStopPayload(input);
-  } catch {
-    emit("{}");
-    return;
-  }
+}
+function surfaceStop(payload) {
   if (payload.sessionId === null) {
     emit("{}");
     return;
@@ -1416,87 +1413,123 @@ async function main() {
   const cwd = payload.cwd ?? process.cwd();
   const state = readStopState(sessionId);
   const reportedRuns = new Set(readReportedRuns(cwd));
-  let reportedRunsChanged = false;
   const givenUpTasks = new Set(readGivenUpTasks(cwd));
-  let givenUpTasksChanged = false;
+  const changes = { reportedRuns: false, givenUpTasks: false };
   const { toResolve, running } = planStopActions(state.pending, payload.workflows);
   const surfaces = [];
   const stillPending = [];
   for (const id of toResolve) {
-    if (state.reported.includes(id)) continue;
-    const tries = (state.tries[id] ?? 0) + 1;
-    state.tries[id] = tries;
-    const resolved = findJournalByTaskId(id, { cwd });
-    const runId = resolved?.runId ?? null;
-    if (runId !== null && reportedRuns.has(runId)) {
-      state.reported.push(id);
-      delete state.tries[id];
-      continue;
-    }
-    const journal = resolved ? parseJournal(resolved.text) : null;
-    const diagnosis = journal ? diagnoseRun(journal) : null;
-    if (diagnosis === null && givenUpTasks.has(id)) {
-      state.reported.push(id);
-      delete state.tries[id];
-      continue;
-    }
-    const decision = decideSurface(diagnosis, tries);
-    if (decision.surface === "full" && resolved && journal && diagnosis) {
-      const tdir = transcriptDirFor(resolved.path, resolved.runId);
-      const agentIds = agentEvents(journal).map((a) => a.agentId).filter((id2) => typeof id2 === "string");
-      const logDir = resolveLogDir(process.env);
-      const { presentTranscripts, transcriptSources, usageByAgent, denialsByAgent, compactionByAgent, delegationByAgent } = scanTranscripts(tdir, agentIds, {
-        withUsage: logDir !== null,
-        withDenials: true,
-        withCompaction: true,
-        withDelegation: true
-      });
-      const report = buildAuditReport(journal, {
-        presentTranscripts,
-        usageByAgent,
-        denialsByAgent,
-        compactionByAgent,
-        delegationByAgent
-      });
-      let diskDir = null;
-      if (logDir) {
-        const markdown = formatAuditReportMarkdown(report, { journalPath: resolved.path });
-        const result = writeAuditFolder({
-          baseDir: logDir.baseDir,
-          runId: resolved.runId,
-          markdown,
-          journalText: resolved.text,
-          transcriptSources
-        });
-        if (result.written && result.dir) diskDir = result.dir;
-      }
-      surfaces.push(buildFullSurface({ runId: resolved.runId, report, diagnosis, diskDir }));
-    } else if (decision.surface === "provisional") {
-      const task = payload.workflows.find((w) => w.id === id);
-      surfaces.push(buildProvisionalSurface({ id, name: task?.name ?? null }));
-    }
-    if (decision.conclusive) {
-      state.reported.push(id);
-      delete state.tries[id];
-      if (runId !== null) {
-        if (!reportedRuns.has(runId)) {
-          reportedRuns.add(runId);
-          reportedRunsChanged = true;
-        }
-      } else if (!givenUpTasks.has(id)) {
-        givenUpTasks.add(id);
-        givenUpTasksChanged = true;
-      }
-    } else {
-      stillPending.push(id);
-    }
+    resolveTask(id, { state, cwd, reportedRuns, givenUpTasks, changes, surfaces, stillPending, payload });
   }
   const finalSurfaces = payload.stopHookActive ? surfaces.map((s) => ({ ...s, block: false })) : surfaces;
   state.pending = [.../* @__PURE__ */ new Set([...running, ...stillPending])];
   writeStopState(sessionId, state);
-  if (reportedRunsChanged) writeReportedRuns(cwd, [...reportedRuns]);
-  if (givenUpTasksChanged) writeGivenUpTasks(cwd, [...givenUpTasks]);
+  if (changes.reportedRuns) writeReportedRuns(cwd, [...reportedRuns]);
+  if (changes.givenUpTasks) writeGivenUpTasks(cwd, [...givenUpTasks]);
   emit(renderHookOutput(mergeStopSurfaces(finalSurfaces)));
+}
+function resolveTask(id, context) {
+  const { state, cwd, reportedRuns, givenUpTasks, surfaces, payload } = context;
+  if (state.reported.includes(id)) return;
+  const tries = (state.tries[id] ?? 0) + 1;
+  state.tries[id] = tries;
+  const resolved = findJournalByTaskId(id, { cwd });
+  const runId = resolved?.runId ?? null;
+  if (runId !== null && reportedRuns.has(runId)) {
+    state.reported.push(id);
+    delete state.tries[id];
+    return;
+  }
+  const { journal, diagnosis } = diagnoseResolved(resolved);
+  if (diagnosis === null && givenUpTasks.has(id)) {
+    state.reported.push(id);
+    delete state.tries[id];
+    return;
+  }
+  const decision = decideSurface(diagnosis, tries);
+  appendSurface(decision, resolved, journal, diagnosis, id, payload, surfaces);
+  finishTask(decision.conclusive, id, runId, context);
+}
+function diagnoseResolved(resolved) {
+  const journal = resolved ? parseJournal(resolved.text) : null;
+  const diagnosis = journal ? diagnoseRun(journal) : null;
+  return { journal, diagnosis };
+}
+function finishTask(conclusive, id, runId, context) {
+  const { state, reportedRuns, givenUpTasks, changes, stillPending } = context;
+  if (conclusive) {
+    state.reported.push(id);
+    delete state.tries[id];
+    recordConclusive(id, runId, reportedRuns, givenUpTasks, changes);
+  } else {
+    stillPending.push(id);
+  }
+}
+function appendSurface(decision, resolved, journal, diagnosis, id, payload, surfaces) {
+  if (decision.surface === "full" && resolved && journal && diagnosis) {
+    surfaces.push(fullSurface(resolved, journal, diagnosis));
+  } else if (decision.surface === "provisional") {
+    const task = payload.workflows.find((w) => w.id === id);
+    surfaces.push(buildProvisionalSurface({ id, name: task?.name ?? null }));
+  }
+}
+function fullSurface(resolved, journal, diagnosis) {
+  const tdir = transcriptDirFor(resolved.path, resolved.runId);
+  const agentIds = agentEvents(journal).map((a) => a.agentId).filter((id) => typeof id === "string");
+  const logDir = resolveLogDir(process.env);
+  const { presentTranscripts, transcriptSources, usageByAgent, denialsByAgent, compactionByAgent, delegationByAgent } = scanTranscripts(tdir, agentIds, {
+    withUsage: logDir !== null,
+    withDenials: true,
+    withCompaction: true,
+    withDelegation: true
+  });
+  const report = buildAuditReport(journal, {
+    presentTranscripts,
+    usageByAgent,
+    denialsByAgent,
+    compactionByAgent,
+    delegationByAgent
+  });
+  const diskDir = auditDiskDir(logDir, report, resolved, transcriptSources);
+  return buildFullSurface({ runId: resolved.runId, report, diagnosis, diskDir });
+}
+function auditDiskDir(logDir, report, resolved, transcriptSources) {
+  let diskDir = null;
+  if (logDir) {
+    const markdown = formatAuditReportMarkdown(report, { journalPath: resolved.path });
+    const result = writeAuditFolder({
+      baseDir: logDir.baseDir,
+      runId: resolved.runId,
+      markdown,
+      journalText: resolved.text,
+      transcriptSources
+    });
+    if (result.written && result.dir) diskDir = result.dir;
+  }
+  return diskDir;
+}
+function recordConclusive(id, runId, reportedRuns, givenUpTasks, changes) {
+  if (runId !== null) {
+    if (!reportedRuns.has(runId)) {
+      reportedRuns.add(runId);
+      changes.reportedRuns = true;
+    }
+  } else if (!givenUpTasks.has(id)) {
+    givenUpTasks.add(id);
+    changes.givenUpTasks = true;
+  }
+}
+async function main() {
+  let input;
+  try {
+    input = await readHookPayload(process.stdin);
+  } catch {
+    emit("{}");
+    return;
+  }
+  const payload = readStopInput(input);
+  if (payload === null) return;
+  surfaceStop(payload);
 }
 var stopHookSelfTest = process.env.WT_FAIL_OPEN_TRACE_SELF_TEST;
 var stopHookEntry = stopHookSelfTest === "*" || stopHookSelfTest === "wt-stop-hook.mjs" ? Promise.reject(new Error("forced fail-open self-test for wt-stop-hook.mjs")) : main();

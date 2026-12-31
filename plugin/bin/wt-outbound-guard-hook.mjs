@@ -203,26 +203,24 @@ function append(file, record) {
 
 let payload;
 
-function main() {
-  const event = payload?.hook_event_name;
-  const agentId = payload?.agent_id;          // absent => this turn belongs to the main loop
-  const sessionId = payload?.session_id;
-  const file = stateFile(sessionId);
-  const now = new Date().toISOString();
-
+function skipDeliveredStop(event) {
   if (event === 'SubagentStop' || event === 'Stop' || event === 'StopFailure') {
     const agentType = typeof payload?.agent_type === 'string' ? payload.agent_type : '';
     const cwd = typeof payload?.cwd === 'string' ? payload.cwd : '';
     if (agentHasNoMessagingTool(agentType, cwd) || finalTextIsDeliveredByHarness(payload)) {
-      return naturalExit(0, process.stdin);
+      naturalExit(0, process.stdin);
+      return true;
     }
   }
+  return false;
+}
 
+function recordSpawn(event, agentId, file, now) {
   // ---- 1. spawn edges. Recorded for EVERY spawner, main loop included: main launches most
   // agents, so gating this behind agent_id would miss almost every birth.
   if (event === 'PostToolUse' && SPAWN_TOOLS.has(payload?.tool_name)) {
     const resp = payload?.tool_response;
-    const child = resp?.agent_id ?? resp?.teammate_id ?? resp?.agentId ?? null;
+    const child = childId(resp);
     // ⚠ NEVER fall back to the raw child id here. A spawned agent that stops or speaks reports
     // itself under `agent_type` — which for an UNNAMED spawn is the subagent/leaf TYPE (e.g.
     // "general-purpose"), never the id the Agent/Task tool_response returned. normalizeName()
@@ -242,19 +240,25 @@ function main() {
     // So it is recorded anyway, flagged as untrackable, and the response's shape is captured so
     // a later reader can see what identity WAS on offer rather than re-guessing.
     const untrackable = !childName;
-    append(file, {
+    append(file, spawnRecord(agentId, resp, child, explicitName, childName, untrackable, now));
+    naturalExit(0, process.stdin);
+    return true;
+  }
+  return false;
+}
+
+function spawnRecord(agentId, resp, child, explicitName, childName, untrackable, now) {
+  return {
       t: 'spawn',
       parent: agentId ?? MAIN,
       parentName: agentId ? normalizeName(agentId) : MAIN,
       child,
       childName,
       untrackable: untrackable || undefined,
-      responseKeys: untrackable && resp && typeof resp === 'object'
-        ? Object.keys(resp).sort().slice(0, 20) : undefined,
+       responseKeys: responseKeys(untrackable, resp),
       name: explicitName,
       subagentType: payload?.tool_input?.subagent_type ?? null,
-      ...ownershipFields(payload.tool_input),
-      model: payload?.tool_input?.model ?? null,
+       ...spawnOptions(),
       // ⚠ NAMED `effortRequested`, never `effort`. The Agent tool exposes no `effort` parameter
       // today (checked: description, prompt, subagent_type, model, name, isolation, mode) — this
       // reads null on every spawn right now, on purpose: the day the tool grows one, it is
@@ -264,17 +268,30 @@ function main() {
       // AT THE SPAWN CALL, which is what makes "pin model AND effort at every spawn, never a
       // silent inherit" mechanically auditable: a spawn with model/effortRequested both null in
       // the registry is now visible proof that pin discipline was skipped, not a claim to trust.
-      effortRequested: payload?.tool_input?.effort ?? null,
-      purpose: typeof payload?.tool_input?.description === 'string'
-        ? payload.tool_input.description.slice(0, 160) : null,
       at: now,
-    });
-    return naturalExit(0, process.stdin);
-  }
+  };
+}
 
-  // Everything below concerns a SUB-AGENT's own turn. The main loop's text is delivered.
-  if (!agentId) return naturalExit(0, process.stdin);
+function childId(resp) {
+  return resp?.agent_id ?? resp?.teammate_id ?? resp?.agentId ?? null;
+}
 
+function responseKeys(untrackable, resp) {
+  return untrackable && resp && typeof resp === 'object'
+    ? Object.keys(resp).sort().slice(0, 20) : undefined;
+}
+
+function spawnOptions() {
+  return {
+    ...ownershipFields(payload.tool_input),
+    model: payload?.tool_input?.model ?? null,
+    effortRequested: payload?.tool_input?.effort ?? null,
+    purpose: typeof payload?.tool_input?.description === 'string'
+      ? payload.tool_input.description.slice(0, 160) : null,
+  };
+}
+
+function recordOutbound(event, agentId, file, now) {
   // ---- 2. outbound acts: this agent made something leave its transcript.
   if (event === 'PostToolUse') {
     if (OUTBOUND_TOOLS.has(payload?.tool_name)) {
@@ -285,17 +302,25 @@ function main() {
         t: 'out', agentId, name: normalizeName(payload?.agent_type ?? agentId),
         tool: payload.tool_name, toolUseId: payload?.tool_use_id ?? null, at: now,
       });
-      const waiting = parseWaitingFor(payload?.tool_input?.message);
-      if (waiting) {
-        append(file, {
-          t: 'waiting', agentId, name: normalizeName(payload?.agent_type ?? agentId),
-          artifact: waiting.artifact, path: waiting.path, at: now,
-        });
-      }
+      recordWaiting(agentId, file, now);
     }
-    return naturalExit(0, process.stdin);
+    naturalExit(0, process.stdin);
+    return true;
   }
+  return false;
+}
 
+function recordWaiting(agentId, file, now) {
+  const waiting = parseWaitingFor(payload?.tool_input?.message);
+  if (waiting) {
+    append(file, {
+      t: 'waiting', agentId, name: normalizeName(payload?.agent_type ?? agentId),
+      artifact: waiting.artifact, path: waiting.path, at: now,
+    });
+  }
+}
+
+function checkStop(event, agentId, file, now) {
   // ---- 3. the agent is finishing. Did anything ever leave?
   if (event === 'SubagentStop' || event === 'Stop' || event === 'StopFailure') {
     append(file, {
@@ -316,10 +341,7 @@ function main() {
     // event: a duplicate 'stop' from an earlier arc left sitting in the log would otherwise still
     // count toward `stopIdx`, shifting which stop is "the previous one" for every later arc, not
     // only the one it duplicated.
-    const mine = collapseDuplicateStops(readRecords(file).filter((r) => r.agentId === agentId));
-    const stopIdx = mine.reduce((acc, r, i) => (r.t === 'stop' ? [...acc, i] : acc), []);
-    // The last stop is the one just appended; the arc began right after the stop before it.
-    const arc = stopIdx.length >= 2 ? mine.slice(stopIdx[stopIdx.length - 2] + 1) : mine;
+    const arc = currentArc(file, agentId);
 
     // Delivered during this arc: nothing to say. Already nudged during this arc: say nothing
     // again — one nudge per arc is what makes a loop impossible.
@@ -329,7 +351,22 @@ function main() {
       t: 'nudged', agentId, name: normalizeName(payload?.agent_type ?? agentId), event, at: now,
     });
 
-    process.stderr.write(
+    writeNudge();
+    return naturalExit(2, process.stdin); // block the stop; stderr goes back to the model
+  }
+
+  return naturalExit(0, process.stdin);
+}
+
+function currentArc(file, agentId) {
+  const mine = collapseDuplicateStops(readRecords(file).filter((r) => r.agentId === agentId));
+  const stopIdx = mine.reduce((acc, r, i) => (r.t === 'stop' ? [...acc, i] : acc), []);
+  // The last stop is the one just appended; the arc began right after the stop before it.
+  return stopIdx.length >= 2 ? mine.slice(stopIdx[stopIdx.length - 2] + 1) : mine;
+}
+
+function writeNudge() {
+  process.stderr.write(
       'OUTBOUND CHECK — nothing you produced has left your transcript.\n' +
       '\n' +
       'You sent no message during this arc. Your plain assistant text is delivered to\n' +
@@ -346,10 +383,21 @@ function main() {
       'If you genuinely had nothing to deliver, just end your turn again — this check fires\n' +
       'only once and will not stop you a second time.\n'
     );
-    return naturalExit(2, process.stdin); // block the stop; stderr goes back to the model
-  }
+}
 
-  return naturalExit(0, process.stdin);
+function main() {
+  const event = payload?.hook_event_name;
+  const agentId = payload?.agent_id;          // absent => this turn belongs to the main loop
+  const sessionId = payload?.session_id;
+  const file = stateFile(sessionId);
+  const now = new Date().toISOString();
+
+  if (skipDeliveredStop(event)) return;
+  if (recordSpawn(event, agentId, file, now)) return;
+  // Everything below concerns a SUB-AGENT's own turn. The main loop's text is delivered.
+  if (!agentId) return naturalExit(0, process.stdin);
+  if (recordOutbound(event, agentId, file, now)) return;
+  return checkStop(event, agentId, file, now);
 }
 
 readHookPayload(process.stdin, (input) => {
