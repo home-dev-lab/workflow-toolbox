@@ -37,7 +37,11 @@ function findObserveRoot(cwd, env) {
 // ../plugin/bin/lib/host/entry-guard.mjs
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+function hasEvalOrPrintOption(execArgv) {
+  return execArgv.some((option) => /^(?:-e|-p|-pe|-ep|--eval(?:=.*)?|--print(?:=.*)?)$/.test(option));
+}
 function isInvokedDirectly(importMetaUrl, argvPath = process.argv[1]) {
+  if (arguments.length < 2 && hasEvalOrPrintOption(process.execArgv ?? [])) return false;
   if (!argvPath) return false;
   try {
     const moduleUrl = new URL(importMetaUrl);

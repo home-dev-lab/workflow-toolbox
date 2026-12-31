@@ -1,7 +1,8 @@
 // Integration: native CLI activation through symlinks and a versioned plugin cache is the behavior under test.
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { spawnSync } from '../../test-support/bounded-hook-spawn.mjs'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { isolateOpencodeAdmission } from '../../packages/build/test/helpers/sealed-plugin-cli-env.js'
@@ -35,6 +36,46 @@ beforeAll(() => {
   cpSync(pluginRoot, cachedPluginRoot, { recursive: true })
 })
 afterAll(() => { rmSync(root, { recursive: true, force: true }) })
+
+function expectSignerImportOnly() {
+  const signer = join(pluginRoot, 'bin/lib/host/wt-ssh-sign-retry.mjs')
+  for (const option of ['-e', '-p']) {
+    const result = spawnSync(process.execPath, [option, `import(${JSON.stringify(pathToFileURL(signer).href)})`, signer],
+      { encoding: 'utf8', env: isolatedEnv(root) })
+    expect(result.status, `${option}: ${result.stderr}`).toBe(0)
+    expect(result.stderr).toBe('')
+  }
+}
+
+it.skipIf(process.platform === 'win32')('distinguishes real Node entry modes in one process table', () => {
+  const entry = join(root, 'entry.mjs')
+  const link = join(root, 'entry-link.mjs')
+  const importer = join(root, 'importer.mjs')
+  const helper = pathToFileURL(join(pluginRoot, 'bin/lib/host/entry-guard.mjs')).href
+  writeFileSync(entry, `import { isInvokedDirectly } from ${JSON.stringify(helper)};
+console.log('ENTRY=' + JSON.stringify([isInvokedDirectly(import.meta.url),
+isInvokedDirectly(import.meta.url, ${JSON.stringify(entry)})]));`)
+  symlinkSync(entry, link)
+  const code = `await import(${JSON.stringify(pathToFileURL(entry).href)})`
+  writeFileSync(importer, code)
+  const rows = [
+    { mode: 'file', args: [entry], direct: true },
+    { mode: 'symlink', args: [link], direct: true },
+    { mode: 'entry preload', args: ['--import', entry, entry], direct: true },
+    { mode: 'eval without argument', args: ['-e', code], direct: false },
+    { mode: 'eval with argument', args: ['-e', code, entry], direct: false },
+    { mode: 'print with argument', args: ['-p', `import(${JSON.stringify(pathToFileURL(entry).href)})`, entry], direct: false },
+    { mode: 'stdin', args: ['--input-type=module', '-'], input: code, direct: false },
+    { mode: 'importer preload', args: ['--import', importer, entry], direct: true },
+  ]
+  const actual = rows.map(({ mode, args, input }) => {
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8', input, env: isolatedEnv(root) })
+    expect(result.status, `${mode}: ${result.stderr}`).toBe(0)
+    return { mode, answer: result.stdout.split('\n').find((line) => line.startsWith('ENTRY=')) }
+  })
+  expect(actual).toEqual(rows.map(({ mode, direct }) => ({ mode, answer: `ENTRY=${JSON.stringify([direct, true])}` })))
+  expectSignerImportOnly()
+})
 
 it.skipIf(process.platform === 'win32').each([
   ['wt-report-findings-check.mjs', '--help', 'wt-report-findings-check'],

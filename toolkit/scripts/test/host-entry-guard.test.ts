@@ -3,9 +3,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { isInvokedDirectly } from '../../../plugin/bin/lib/host/entry-guard.mjs'
+import { hasEvalOrPrintOption, isInvokedDirectly } from '../../../plugin/bin/lib/host/entry-guard.mjs'
 const roots: string[] = []
 const PLUGIN_ROOT = join(import.meta.dirname, '../../../plugin')
+
+describe('entry execution options', () => {
+  it.each(['-e', '--eval', '-p', '--print', '-pe', '-ep', '--eval=code', '--print=code'])(
+    'recognizes %s as an eval or print option', (option) => {
+      expect(hasEvalOrPrintOption(['--no-warnings', option, 'code'])).toBe(true)
+    },
+  )
+  it.each([[], ['--import', 'entry.mjs'], ['--inspect'], ['--eval-cache'], ['--printable']])(
+    'keeps ordinary startup options %j', (...options) => {
+      expect(hasEvalOrPrintOption(options)).toBe(false)
+    },
+  )
+})
 
 // A raw comparison between import.meta and process.argv[1] breaks the moment the entrypoint is
 // reached through a symlink: import.meta.url is the realpath, argv[1] keeps the link, the
