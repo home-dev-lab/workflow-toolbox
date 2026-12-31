@@ -27,7 +27,7 @@ async function command(source: string, args: string[] = [], extension = '.html',
     './lib/artifact-markdown-title.mjs', './lib/artifact-mermaid.mjs', './lib/host/artifact-assets.mjs',
     './lib/artifact-tailnet.mjs', './lib/artifact-tailnet-admission.mjs', './lib/host/procfs.mjs',
     './lib/host/adapter.mjs', './lib/host/artifact-control-claim.mjs', './lib/plugin-options.mjs',
-    './lib/host/process-signal-boundary.mjs'].map((name) => [name, {}]))
+    './lib/host/process-signal-boundary.mjs', './lib/host/artifact-media.mjs'].map((name) => [name, {}]))
   await isolatedModule(CLI, { ...imports, 'node:path': path, 'node:url': { fileURLToPath },
     'node:fs': { readFileSync: () => Buffer.from(source) }, './lib/artifact-server.mjs': decision,
     './lib/artifact-script-check.mjs': check, './lib/cli-help.mjs': { handleHelpFlag: () => {} },

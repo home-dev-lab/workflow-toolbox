@@ -3343,7 +3343,7 @@ async function expectServedTypes(port: number) {
   for (const file of ['active.html', 'active.svg', 'blob.bin']) {
     const response = await rawRequest(port, `/artifacts/${file}`, `localhost:${port}`)
     expect(response.status, file).toBe(200)
-    expect(response.headers['content-security-policy'], file).toBe("sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+    expect(response.headers['content-security-policy'], file).toBe("sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
     expect(response.headers['x-content-type-options'], file).toBe('nosniff')
   }
 }

@@ -47,6 +47,7 @@ import { acquireArtifactControlClaim } from './lib/host/artifact-control-claim.m
 import { resolveWorkflowToolboxOption } from './lib/plugin-options.mjs'
 import { signalProcess } from './lib/host/process-signal-boundary.mjs'
 import { isInvokedDirectly } from './lib/host/entry-guard.mjs'
+import { ARTIFACT_MEDIA_TYPES, sendArtifactMedia } from './lib/host/artifact-media.mjs'
 
 const HELP = `wt-artifact-server - serve registered artifacts through local or tailnet URLs
 
@@ -274,11 +275,11 @@ function send(response, method, statusCode, body, contentType = 'text/plain; cha
   response.end(method === 'HEAD' ? undefined : buffer)
 }
 
-const GENERATED_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
-const RAW_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
-const RICH_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; img-src data:; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"
-const ANNOTATABLE_CSP = "default-src 'none'; script-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-const INTERACTIVE_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+const GENERATED_CSP = "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+const RAW_CSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+const RICH_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; img-src data:; media-src data:; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+const ANNOTATABLE_CSP = "default-src 'none'; script-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+const INTERACTIVE_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
 const REGISTRATION_OWNERSHIP_MISS_LIMIT = 3
 
 function fileContentType(file) {
@@ -534,7 +535,7 @@ export class ArtifactService {
     if (!rootRecord) { send(response, method, 404, 'Not Found\n'); return }
     const target = this.requestTarget(rootRecord, segments.slice(1), response, method)
     if (target === null) return
-    return this.serveTarget({ rootRecord, target, segments, response, method, scriptHost: normalizeTailnetHost(request.headers.host) })
+    return this.serveTarget({ rootRecord, target, segments, response, method, range: request.headers.range, scriptHost: normalizeTailnetHost(request.headers.host) })
   }
 
   healthIdentity() { return hostAdapter.readProcessIdentity(process.pid) }
@@ -567,7 +568,7 @@ export class ArtifactService {
     return target
   }
 
-  async serveTarget({ rootRecord, target, segments, response, method, scriptHost }) {
+  async serveTarget({ rootRecord, target, segments, response, method, range, scriptHost }) {
     try {
       const info = await stat(target)
       if (info.isDirectory()) {
@@ -575,6 +576,9 @@ export class ArtifactService {
       }
       if (!info.isFile()) { send(response, method, 404, 'Not Found\n'); return }
       const extension = path.extname(target).toLowerCase()
+      if (ARTIFACT_MEDIA_TYPES.has(extension)) {
+        return await sendArtifactMedia({ target, size: info.size, contentType: ARTIFACT_MEDIA_TYPES.get(extension), range, response, method, csp: RAW_CSP })
+      }
       const file = await readFile(target)
       if (extension === '.md') {
         const rendered = markdownScripts(renderMarkdown(file.toString('utf8'), path.basename(target)), { host: scriptHost, depth: segments.length - 1, generatedCsp: GENERATED_CSP })
