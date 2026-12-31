@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { iterOf } from '../../../test-support/finite-async-iterator.js'
 import {
   annotateAuth,
   checkSmokeResult,
@@ -344,11 +345,6 @@ const toolResultMsg = (text: string, isError = false): unknown => ({
   type: 'user',
   message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_peel', is_error: isError, content: text }] },
 })
-// A finite async iterator over a fixed list (mimics the SDK stream iterator).
-const iterOf = (items: readonly unknown[]): AsyncIterator<unknown> => {
-  let i = 0
-  return { next: () => Promise.resolve(i < items.length ? { value: items[i++], done: false } : { value: undefined, done: true }) }
-}
 
 describe('peelLaunch', () => {
   const LAUNCH_TEXT =

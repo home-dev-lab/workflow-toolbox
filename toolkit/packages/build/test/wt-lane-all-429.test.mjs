@@ -5,6 +5,7 @@ import { Duplex } from 'node:stream'
 import { endpointRelayFixture, modelResponse } from './helpers/endpoint-relay-fixture.mjs'
 import { createAll429Stop, createModelObservation } from '../../../../plugin/bin/lib/host/lane-all-429.mjs'
 import { responseObserver } from '../../../../plugin/bin/lib/host/lane-http-observer.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 
 async function fixture(statuses, run, observe = () => {}) {
   const events = []
@@ -23,7 +24,7 @@ async function relayCall(bridge, status) {
   const result = new Promise((resolve, reject) => {
     const request = http.request({ host: 'relay.invalid', port: 1234, method: 'POST', path: '/v1/chat/completions',
       headers: { Authorization: 'Bearer sk-test-FAKE', 'Content-Length': '2' }, createConnection: () => wire }, (response) => {
-      const chunks = []; response.on('data', (chunk) => chunks.push(chunk))
+      const chunks = []; response.on('data', appendTo(chunks))
       response.on('end', () => resolve(Buffer.concat(chunks).toString()))
     })
     request.on('error', reject); request.end('{}')
@@ -74,7 +75,7 @@ test('https is unavailable once and leaves final configuration byte-identical', 
   const lines = []
   const env = { OPENCODE_CONFIG_CONTENT: '{"instructions":["CLAUDE.md"]}' }
   const before = { ...env }
-  const observation = createModelObservation({ appendLine: (line) => lines.push(line), onStop: () => assert.fail('stop') })
+  const observation = createModelObservation({ appendLine: appendTo(lines), onStop: () => assert.fail('stop') })
   observation.plan({ baseURL: 'https://127.0.0.1:443/v1', endpoints: [], hosts: [] }, env)
   observation.unavailable('another reason')
   assert.deepEqual(env, before)
@@ -94,7 +95,7 @@ test('final-precedence content pins relay despite a project baseURL override', (
 
 test('HTTP framing handles fragmented chunked and content-length keepalive', () => {
   const statuses = []
-  const observer = responseObserver((status) => statuses.push(status))
+  const observer = responseObserver(appendTo(statuses))
   const bytes = 'HTTP/1.1 429 Too Many Requests\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\nHTTP/1.1 429 Refused\r\nContent-Length: 1\r\n\r\nx'
   for (const byte of Buffer.from(bytes)) observer.data(Buffer.from([byte]))
   observer.end()

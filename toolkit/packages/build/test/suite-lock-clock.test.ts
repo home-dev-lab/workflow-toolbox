@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { directRunTimers } from '../../../test-support/fixed-timers.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 // `Date.now() - <name>` is a wall-clock offset (a file age, a seeded stamp), not a measured interval, for these names.
@@ -69,7 +70,7 @@ it('the monotonic clock ignores a wall-clock step back that shrinks a Date.now()
 }, 5000)
 
 it('the watcher defaults to the process environment and stderr when no options are given', () => {
-  vi.useFakeTimers({ now: 1_797_120_000_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers(directRunTimers)
   try {
     const written: string[] = []
     const stderr = { write: (text: string) => { written.push(text); return true } }
@@ -82,7 +83,7 @@ it('the watcher defaults to the process environment and stderr when no options a
 }, 5000)
 
 it('an unset, empty, zero or non-numeric warning bound falls back to sixty seconds', () => {
-  vi.useFakeTimers({ now: 1_797_120_000_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers(directRunTimers)
   try {
     const { watchDirectRun } = directRunWatcher()
     // Number('') is 0 and Number(undefined) is NaN: neither is a positive finite bound.

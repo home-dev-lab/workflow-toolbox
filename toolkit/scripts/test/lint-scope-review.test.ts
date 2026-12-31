@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { inProcessCli } from '../../packages/build/test/helpers/in-process-cli.mjs'
 // @ts-expect-error -- shared source loader has no declarations
 import { sourceFunctions } from '../../test-support/source-functions.mjs'
+import { appendTo } from '../../test-support/captured-output.mjs'
 
 vi.mock('../git-ignored-inputs.mjs', () => ({ eslintGitIgnores: () => ({ ignores: [] }) }))
 vi.mock('eslint', async (original) => {
@@ -151,7 +152,7 @@ describe('review locks for effective gate scope', () => {
     expect(lint.lintExitCode(0, result)).toBe(1)
     const stderr: string[] = []
     sourceFunctions(new URL('../lint-scope.mjs', import.meta.url), ['printLintScope'], {
-      process: { stdout: { write: () => {} }, stderr: { write: (text: string) => stderr.push(text) } },
+      process: { stdout: { write: () => {} }, stderr: { write: appendTo(stderr) } },
     }).printLintScope(result)
     expect(stderr).toEqual(['escaped: escaped.zig\n'])
     expect(run).toHaveBeenCalledOnce()

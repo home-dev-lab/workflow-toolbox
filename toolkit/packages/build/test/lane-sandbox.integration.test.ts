@@ -11,6 +11,7 @@ import { isolateOpencodeAdmission } from './helpers/sealed-plugin-cli-env.js'
 import { sandboxIntegrationCases } from './helpers/sandbox-population.js'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { initializePilotDecisionStore, registerPilotDecisionRequest } from '../../../../plugin/bin/lib/host/pilot-decision-store.mjs'
+import { writeTo, appendTo } from '../../../test-support/captured-output.mjs'
 
 // Card 1871036638205838753, round 2: external lanes run in a bubblewrap sandbox on Linux that is
 // isolated in its own filesystem, PID table AND network namespace. The unit half pins the
@@ -508,7 +509,7 @@ describe.skipIf(!BWRAP_WORKS)('real bubblewrap children (skips on a host without
     const prev = process.env.XDG_RUNTIME_DIR
     process.env.XDG_RUNTIME_DIR = run
     const written: string[] = []
-    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { written.push(String(chunk)); return true })
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(writeTo(written))
     try {
       const stub = (() => ({ status: 0, stdout: '', stderr: '' })) as unknown as typeof spawnSync
       fence.spawnOpencode(stub, '/bin/true', [], { cwd: w, env: { PATH: hermeticPath([]), HOME: home }, sandboxPaths: { readable: [home] } }, 'linux')
@@ -706,7 +707,7 @@ describe('lane sandbox socket masks under real bwrap', () => {
 it.runIf(process.platform !== 'linux')('on this non-Linux host, a real lane plan is unsandboxed, says why, and passes the command through', () => {
   const lines: string[] = []
   const real = sandbox.resolveLaneSandbox({ profile: 'opencode', bin: 'opencode', args: ['run', 'x', '--model', 'openai/m'], cwd: tmpdir(), env: { HOME: tmpdir() }, optionEnv: {} })
-  sandbox.announceUnsandboxedLane(real, (text) => lines.push(text))
+  sandbox.announceUnsandboxedLane(real, appendTo(lines))
   expect(real.kind).toBe('none')
   expect(real.line).toBe(`lane sandbox: none (bubblewrap sandbox is Linux-only; this host is ${process.platform}); running with the environment allow-list only`)
   expect(real.wrap('opencode', ['run', 'x'])).toEqual(['opencode', ['run', 'x']])

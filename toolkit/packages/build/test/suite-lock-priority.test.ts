@@ -13,6 +13,7 @@ import { ensureLightCounter, putLockBack, readLightCounter, recordLightGrant, re
 import { currentPidNamespace } from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
 // @ts-expect-error runtime JavaScript under toolkit/test-support/
 import { suiteLeaseArgvForProject, suiteLeaseClassFor, suiteLeaseClassForProject } from '../../../test-support/suite-lease.global-setup.mjs'
+import { appendTo, writeTo } from '../../../test-support/captured-output.mjs'
 
 // The lock samples its own process tree (`getconf`, on a zero-delay timer) and names the project with git. No case here
 // is about either, so both answer from memory; suite-lock-resources and suite-lock-rank tests cover their behaviour.
@@ -315,7 +316,7 @@ function registerReleaseHeadProgress() {
     const first = acquireSuiteLock({ root, signal: blocker.signal, pollMs: 10, waitS: 3 })
     await waitFor(() => records(root).length === 1)
     const progress: Array<{ ahead: number; aheadExcludingRelease: number }> = []
-    const mine = acquireSuiteLock({ root, argv: ['E'], pollMs: 10, waitS: 0.4, staleS: 2, onProgress: (place: { ahead: number; aheadExcludingRelease: number }) => progress.push(place) })
+    const mine = acquireSuiteLock({ root, argv: ['E'], pollMs: 10, waitS: 0.4, staleS: 2, onProgress: appendTo(progress) })
     // Attach handlers immediately: a failed expectation must never leave a rejected waiter unobserved.
     const mineResult = mine.then((lease: { holder: unknown }) => { releaseSuiteLock(lease); return { lease } }, (error: Error) => ({ error }))
     await waitFor(() => records(root).length === 2)
@@ -346,7 +347,7 @@ function registerReleaseHolderHandover() {
     const first = acquireSuiteLock({ root, argv: ['E0'], waitS: 4, pollMs: 10 })
     await waitFor(() => records(root).length === 1)
     const progress: Array<{ ahead: number; aheadExcludingRelease: number }> = []
-    const second = acquireSuiteLock({ root, argv: ['E1'], waitS: 2, staleS: 2, pollMs: 10, onProgress: (place: { ahead: number; aheadExcludingRelease: number }) => progress.push(place) })
+    const second = acquireSuiteLock({ root, argv: ['E1'], waitS: 2, staleS: 2, pollMs: 10, onProgress: appendTo(progress) })
     const result = second.then((lease: { holder: unknown }) => ({ lease }), (error: Error) => ({ error }))
     await waitFor(() => progress.some((place) => place.aheadExcludingRelease === 1))
     const release = acquireSuiteLock({ root, env: isolatedEnv(root), priority: 'release', waitS: 4, pollMs: 10 })
@@ -436,7 +437,7 @@ function registerReleaseDisplay() {
     // waiter's staleS is judged by a real process-table read, and with staleS 0.1 that raced the 0.1 s timeout. The
     // waiter starts once the holder is older than staleS, so the timeout must hold whatever the holder's age.
     const holder = await acquireSuiteLock({ root }); const notices: string[] = []; await waitFor(() => (readSuiteLock({ root }).ageMs ?? 0) > 150)
-    const pending = acquireSuiteLock({ root, env: isolatedEnv(root), priority: 'release', waitS: 0.1, staleS: 0.1, pollMs: 10, onWait: (line: string) => notices.push(line), ...POSIX_STALENESS })
+    const pending = acquireSuiteLock({ root, env: isolatedEnv(root), priority: 'release', waitS: 0.1, staleS: 0.1, pollMs: 10, onWait: appendTo(notices), ...POSIX_STALENESS })
     await expect(settle(pending)).rejects.toMatchObject({ code: 'WT_SUITE_LOCK_TIMEOUT' })
     releaseSuiteLock(holder)
     expect(notices.join(' ')).toContain('(release priority)')
@@ -458,8 +459,8 @@ describe('direct release-holder watchdog renewal', () => {
     const root = tempRoot(); const ticket = suspendedOrdinary(root)
     const progress: Array<{ aheadExcludingRelease: number }> = []; const handovers: string[] = []
     const pending = acquireSuiteLock({ root, waitS, staleS, pollMs: 10,
-      onProgress: (place: { aheadExcludingRelease: number }) => progress.push(place),
-      onHandover: (id: string) => handovers.push(id),
+      onProgress: appendTo(progress),
+      onHandover: appendTo(handovers),
     }).then((lease: { holder: unknown }) => { releaseSuiteLock(lease); return { acquired: true } }, (error: { code?: string }) => ({ error }))
     try {
       await waitFor(() => progress.some((place) => place.aheadExcludingRelease === 1))
@@ -681,7 +682,7 @@ function registerPutLockBackCases() {
     const { root, aside, lockDir } = fixture()
     const notes: string[] = []
     const stderr = process.stderr.write.bind(process.stderr)
-    process.stderr.write = ((chunk: string | Uint8Array) => { notes.push(String(chunk)); return true }) as typeof process.stderr.write
+    process.stderr.write = writeTo(notes) as typeof process.stderr.write
     try {
       expect(putLockBack(aside, lockDir, { rename: strictRename(root, () => mkdirSync(lockDir, { recursive: true })), maxMs: 100 })).toBe(false)
     } finally { process.stderr.write = stderr }

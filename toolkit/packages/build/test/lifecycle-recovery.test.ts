@@ -8,6 +8,7 @@ import { moduleSandbox } from './helpers/module-sandbox.js'
 import { hostProcessFields, type HostModel } from './helpers/host-model.mjs'
 import { recoveryFiles, recoveryHost } from './helpers/recovery-files.js'
 import { hostDirectory } from '../../../test-support/host-volume.mjs'
+import { recoveryFilesystem } from '../../../test-support/recovery-filesystem.js'
 
 const selftest = fileURLToPath(new URL('./lifecycle-recovery.selftest.mjs', import.meta.url))
 const repository = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -20,8 +21,7 @@ function recoveryRuntime(model: HostModel = recoveryHost()) {
     pid: 42, execPath: '/fixture/node', ...hostProcessFields(model, () => model.fs.statSync(root).uid),
     argv: ['node', 'test'], cwd: () => root, stderr: { on() {}, write() {} }, stdout: { write() {} },
     kill(pid: number) { if (pid !== 42) throw Object.assign(new Error('gone'), { code: 'ESRCH' }) } }
-  const io = { ...model.fs, readFileSync: ((file: fs.PathOrFileDescriptor, options?: BufferEncoding) =>
-    file === '/proc/self/uid_map' ? '0 0 4294967295' : model.fs.readFileSync(file, options)) as typeof fs.readFileSync }
+  const io = recoveryFilesystem(model.fs)
   let instant = 1_797_120_000_000
   class Clock extends Date {
     constructor(value?: string | number) { super(value ?? instant); if (value === undefined) instant += 1000 }

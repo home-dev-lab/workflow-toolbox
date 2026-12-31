@@ -13,6 +13,7 @@ import { stopBrokerFixtureTimers, suiteBrokerAddress, suiteBrokerFixture, writeB
 import { acquireSuiteLock, readBrokerSuiteLock, releaseSuiteLock } from '../../../../plugin/bin/lib/suite-lock.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { createSuiteLockBroker, DEFAULT_LANE_SUITE_LOCK_STOP_GRACE_S } from '../../../../plugin/bin/lib/host/lane-suite-lock-broker.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 
 // Broker startup and up to five queue witnesses, plus teardown.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 6 + 5000
@@ -143,7 +144,7 @@ function brokerWaiter(address: string, name: string, waitS = 10) {
   const progress: Array<{ ahead: number; aheadExcludingRelease: number; total: number }> = []
   let failure: unknown
   const result = acquireSuiteLock({ env: { WT_SUITE_LOCK_BROKER: address }, argv: [name], waitS, signal: controller.signal,
-    onProgress: (place: { ahead: number; aheadExcludingRelease: number; total: number }) => progress.push(place),
+    onProgress: appendTo(progress),
   }).then((lease: Awaited<ReturnType<typeof acquireSuiteLock>>) => ({ lease }), (error: unknown) => { failure = error; return { error } })
   return { progress, result, failure: () => failure, stop: async () => {
     controller.abort()

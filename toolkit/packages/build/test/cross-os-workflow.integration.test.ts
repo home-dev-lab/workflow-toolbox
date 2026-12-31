@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 // Integration: native Bash pipelines, Git descriptor history and real Vitest selection/child coverage are the behavior under test.
 import { HOOK_SPAWN_TIMEOUT_MS, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -40,7 +41,7 @@ function partitionFixture(plan: Plan) {
 async function checkWithPlan(plan: Plan, args: string[]) {
   const stdout: string[] = [], stderr: string[] = []
   const status = await shardChecker.runCli(args, { plan: async () => structuredClone(plan),
-    log: (line: string) => stdout.push(line), error: (line: string) => stderr.push(line) })
+    log: appendTo(stdout), error: appendTo(stderr) })
   return { status, stdout: stdout.join('\n'), stderr: stderr.join('\n') }
 }
 

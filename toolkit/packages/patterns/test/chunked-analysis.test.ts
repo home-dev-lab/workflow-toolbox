@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { FakeRuntime, parseDigest } from '@workflow-toolbox/runtime'
 import { chunkText, chunkedAnalysis } from '../src/chunked-analysis.js'
 import type { ChunkedAnalysisOptions } from '../src/chunked-analysis.js'
+import { captureSynthesisParts } from '../../../test-support/synthesis-prompt.js'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -240,7 +241,7 @@ describe('chunkedAnalysis — partial null fan-out', () => {
     })
 
     const result = await chunkedAnalysis(rt, makeOptions({
-      synthesizePrompt: (parts) => { captured.push(...parts); return 'synth' },
+      synthesizePrompt: captureSynthesisParts(captured),
     }))
 
     expect(result.stats.dropped).toBe(1)

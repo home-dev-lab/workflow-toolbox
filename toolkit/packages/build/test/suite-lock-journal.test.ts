@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, expect, it } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { refusedPrograms } from './helpers/refused-programs.js'
+import { fixtureOs } from '../../../test-support/fixture-os.js'
 
 const roots: string[] = []
 const programs = refusedPrograms()
@@ -49,7 +50,7 @@ function runtime(root: string, { paths, files }: { paths: typeof nativePath; fil
   const platform = { hostPlatform: 'linux', readHostPlatform: () => 'linux',
     suiteLockBootClock: () => ({ uptimeMs: 1000, bootId: 'fixture-boot' }) }
   const sandbox = moduleSandbox({ 'node:fs': files, 'node:path': paths,
-    'node:os': { homedir: () => root, userInfo: () => ({ homedir: root }), tmpdir: () => root },
+    'node:os': fixtureOs(root),
     './pid-namespace.mjs': identity, './host/pid-namespace.mjs': identity,
     './adapter.mjs': { hostAdapter }, './host/adapter.mjs': { hostAdapter },
     './platform.mjs': platform, './host/platform.mjs': platform,

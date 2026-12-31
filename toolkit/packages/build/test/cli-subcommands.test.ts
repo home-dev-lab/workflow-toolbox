@@ -12,6 +12,7 @@ import { resetCompilerDouble, assertCompilerBoundary } from './helpers/compiler-
 import { defineWorkflow } from '../src/define-workflow.js'
 import { definePipeline } from '../src/define-pipeline.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { writeTo } from '../../../test-support/captured-output.mjs'
 const { tmpDirs, cleanup } = vi.hoisted(() => ({ tmpDirs: [] as string[], cleanup: [] as Array<() => void> }))
 
 vi.mock('esbuild', () => ({ build: async (options: { entryPoints: string[]; globalName: string; write: boolean }) => {
@@ -204,10 +205,7 @@ describe('cli main() — workflow-toolbox scaffold observer', () => {
     const dir = makeTmpDir()
     const spec = writeObserverSpec(dir)
     const writes: string[] = []
-    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
-      writes.push(String(chunk))
-      return true
-    })
+    vi.spyOn(process.stdout, 'write').mockImplementation(writeTo(writes))
     await main(['scaffold', 'observer', spec, '--stdout'])
     expect(writes.join('')).toContain('"schemaVersion": 1')
     expect(fs.existsSync(path.join(dir, 'sub-test-observer.observer.json'))).toBe(false)
@@ -327,10 +325,7 @@ describe('cli main() — workflow-toolbox scaffold agent', () => {
     const dir = makeTmpDir()
     const spec = writeAgentSpec(dir)
     const writes: string[] = []
-    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
-      writes.push(String(chunk))
-      return true
-    })
+    vi.spyOn(process.stdout, 'write').mockImplementation(writeTo(writes))
     await main(['scaffold', 'agent', spec, '--stdout'])
     expect(writes.join('')).toContain('\nname: sub-test-agent\n')
     expect(fs.existsSync(path.join(dir, 'sub-test-agent.md'))).toBe(false)

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { FakeRuntime, parseDigest } from '@workflow-toolbox/runtime'
 import { fanOutAndSynthesize } from '../src/fan-out-and-synthesize.js'
 import type { FanOutAndSynthesizeOptions } from '../src/fan-out-and-synthesize.js'
+import { captureSynthesisParts } from '../../../test-support/synthesis-prompt.js'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -304,10 +305,7 @@ describe('fanOutAndSynthesize — synthesisPrompt receives correct parts', () =>
 
     await fanOutAndSynthesize(rt, makeOptions({
       tasks: ['a', 'b', 'c'],
-      synthesisPrompt: (parts) => {
-        capturedParts.push(...parts)
-        return 'synth'
-      },
+      synthesisPrompt: captureSynthesisParts(capturedParts),
     }))
 
     // task:1 was null → only task:0 and task:2

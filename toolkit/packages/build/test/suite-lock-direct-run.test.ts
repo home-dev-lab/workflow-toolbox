@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { memoryFiles } from './helpers/memory-files.js'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { directRunTimers } from '../../../test-support/fixed-timers.js'
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url))
 const forbidden = () => { throw new Error('unexpected external dependency') }
@@ -38,7 +39,7 @@ it('L4: accepts only the closed argv, filename and environment shapes', () => {
 })
 
 it('cancels the overrun timer when a direct run ends', async () => {
-  vi.useFakeTimers({ now: 1_797_120_000_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers(directRunTimers)
   const subject = parser()
   const output: string[] = []
   const options = { env: { WT_SUITE_LOCK_DIRECT_WARN_S: '0.05' }, write: (text: string) => output.push(text) }

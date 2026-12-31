@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error Standalone plugin helper has no declaration surface.
 import * as externalEnv from '../../../../plugin/bin/lib/external-model-env.mjs'
@@ -16,7 +17,7 @@ describe('external model environment value filtering', () => {
       OPENAI_API_KEY: 'selected',
       GOOGLE_GENERATIVE_AI_API_KEY: 'unrelated',
       OPENAI_BASE_URL: `https://other:secret${AT}api.example/v1`,
-    }, ['OPENAI_API_KEY'], 'linux', { warn: (message: string) => warnings.push(message) })
+    }, ['OPENAI_API_KEY'], 'linux', { warn: appendTo(warnings) })
 
     expect(child).toEqual({ OPENAI_API_KEY: 'selected' })
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused OPENAI_BASE_URL (url-userinfo); its value is not passed'])
@@ -29,7 +30,7 @@ describe('external model environment value filtering', () => {
       OPENAI_API_KEY: 'selected',
       WT_EXTERNAL_MODEL_ENV_ALLOW: 'OTEL_EXPORTER_OTLP_HEADERS',
       OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${secret}`,
-    }, ['OPENAI_API_KEY'], 'linux', { warn: (message: string) => warnings.push(message) })
+    }, ['OPENAI_API_KEY'], 'linux', { warn: appendTo(warnings) })
 
     expect(child).toEqual({ OPENAI_API_KEY: 'selected', WT_EXTERNAL_MODEL_ENV_ALLOW: 'OTEL_EXPORTER_OTLP_HEADERS' })
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused OTEL_EXPORTER_OTLP_HEADERS (header-carrier); its value is not passed'])
@@ -54,7 +55,7 @@ describe('external model environment value filtering', () => {
   ])('passes harmless %s values unchanged', (name, value, configuredName, platform) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
-    const child = externalModelEnv(env, [], platform, { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv(env, [], platform, { warn: appendTo(warnings) })
 
     expect(child[name]).toBe(value)
     expect(warnings).toEqual([])
@@ -74,7 +75,7 @@ describe('external model environment value filtering', () => {
   ])('refuses credential-bearing %s values without logging their secret', (name, value, configuredName, secret, reason) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
-    const child = externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv(env, [], 'linux', { warn: appendTo(warnings) })
 
     expect(child).not.toHaveProperty(name)
     expect(warnings).toEqual([expect.stringContaining(`${name} (${reason})`)])
@@ -87,7 +88,7 @@ describe('external model environment value filtering', () => {
     const child = externalModelEnv({
       WT_EXTERNAL_MODEL_ENV_ALLOW: 'GITHUB_TOKEN',
       GITHUB_TOKEN: secret,
-    }, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    }, [], 'linux', { warn: appendTo(warnings) })
 
     expect(child).not.toHaveProperty('GITHUB_TOKEN')
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused configured extra GITHUB_TOKEN (credential-name)'])
@@ -105,7 +106,7 @@ describe('external model environment value filtering', () => {
     externalModelEnv({
       WT_EXTERNAL_MODEL_ENV_ALLOW: name,
       [name]: 'synthetic-safe-value',
-    }, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    }, [], 'linux', { warn: appendTo(warnings) })
 
     expect(warnings).toEqual([`workflow-toolbox: external-model child environment refused configured extra ${name} (${reason})`])
   })
@@ -115,7 +116,7 @@ describe('external model environment value filtering', () => {
     const child = externalModelEnv({
       OPENAI_API_KEY: 'Basic dXNlcjpwYXNzd29yZA==',
       AZURE_RESOURCE_NAME: `https://user:pass${AT}example.test`,
-    }, ['OPENAI_API_KEY', 'AZURE_RESOURCE_NAME'], 'linux', { warn: (message: string) => warnings.push(message) })
+    }, ['OPENAI_API_KEY', 'AZURE_RESOURCE_NAME'], 'linux', { warn: appendTo(warnings) })
 
     expect(child).toEqual({ OPENAI_API_KEY: 'Basic dXNlcjpwYXNzd29yZA==' })
     expect(warnings).toEqual([expect.stringContaining('AZURE_RESOURCE_NAME (url-userinfo)')])
@@ -131,7 +132,7 @@ describe('external model environment value filtering', () => {
     ['https://example.test?api-version=2026-09-01', null],
   ])('classifies credential shape row %#', (value, reason) => {
     const warnings: string[] = []
-    const child = externalModelEnv({ OPENAI_BASE_URL: value }, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv({ OPENAI_BASE_URL: value }, [], 'linux', { warn: appendTo(warnings) })
     if (reason === null) {
       expect(child).toEqual({ OPENAI_BASE_URL: value })
       expect(warnings).toEqual([])
@@ -151,7 +152,7 @@ describe('external model environment value filtering', () => {
   ])('refuses the header carrier item %s', (value, secret) => {
     const warnings: string[] = []
     const env = { WT_EXTERNAL_MODEL_ENV_ALLOW: 'OTEL_EXPORTER_OTLP_HEADERS', OTEL_EXPORTER_OTLP_HEADERS: value }
-    const child = externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv(env, [], 'linux', { warn: appendTo(warnings) })
 
     expect(child).not.toHaveProperty('OTEL_EXPORTER_OTLP_HEADERS')
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused OTEL_EXPORTER_OTLP_HEADERS (header-carrier); its value is not passed'])
@@ -173,7 +174,7 @@ describe('external model environment value filtering', () => {
   ])('passes the round-1 harmless shape %s (row %#)', (name, value, configuredName, platform) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
-    const child = externalModelEnv(env, [], platform, { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv(env, [], platform, { warn: appendTo(warnings) })
 
     expect(child[name]).toBe(value)
     expect(warnings).toEqual([])
@@ -198,7 +199,7 @@ describe('external model environment value filtering', () => {
   ])('refuses the round-1 credential shape %s (row %#)', (name, value, configuredName, secret, reason) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
-    const child = externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv(env, [], 'linux', { warn: appendTo(warnings) })
 
     expect(child).not.toHaveProperty(name)
     expect(warnings).toEqual([`workflow-toolbox: external-model child environment refused ${name} (${reason}); its value is not passed`])
@@ -220,7 +221,7 @@ describe('external model environment value filtering', () => {
   ])('passes the round-2 harmless shape %s (row %#)', (name, value, configuredName) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
-    const child = externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv(env, [], 'linux', { warn: appendTo(warnings) })
 
     expect(child[name]).toBe(value)
     expect(warnings).toEqual([])
@@ -248,7 +249,7 @@ describe('external model environment value filtering', () => {
   ])('refuses the round-2 credential shape %s (row %#)', (name, value, configuredName, secret, reason) => {
     const warnings: string[] = []
     const env = { [name]: value, ...(configuredName ? { WT_EXTERNAL_MODEL_ENV_ALLOW: configuredName } : {}) }
-    const child = externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv(env, [], 'linux', { warn: appendTo(warnings) })
 
     expect(child).not.toHaveProperty(name)
     expect(warnings).toEqual([`workflow-toolbox: external-model child environment refused ${name} (${reason}); its value is not passed`])
@@ -263,7 +264,7 @@ describe('external model environment value filtering', () => {
       CODEX_PASS: 'synthetic-pass',
       WT_EXTERNAL_MODEL_ENV_ALLOW: 'SERVICE_PASS',
       SERVICE_PASS: 'synthetic-pass',
-    }, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    }, [], 'linux', { warn: appendTo(warnings) })
 
     expect(child).toEqual({ WT_EXTERNAL_MODEL_ENV_ALLOW: 'SERVICE_PASS' })
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused configured extra SERVICE_PASS (credential-name)'])
@@ -271,7 +272,7 @@ describe('external model environment value filtering', () => {
 
   it('checks values on win32 with the same rules', () => {
     const warnings: string[] = []
-    const child = externalModelEnv({ Https_Proxy: `alice:S3cret${AT}proxy.invalid:3128`, Path: 'C:\\bin' }, [], 'win32', { warn: (message: string) => warnings.push(message) })
+    const child = externalModelEnv({ Https_Proxy: `alice:S3cret${AT}proxy.invalid:3128`, Path: 'C:\\bin' }, [], 'win32', { warn: appendTo(warnings) })
 
     expect(child).toEqual({ Path: 'C:\\bin' })
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused Https_Proxy (url-userinfo); its value is not passed'])
@@ -282,7 +283,7 @@ describe('external model environment value filtering', () => {
     const child = externalModelEnv({
       WT_EXTERNAL_MODEL_ENV_ALLOW: 'ANTHROPIC_API_KEY',
       ANTHROPIC_API_KEY: 'synthetic-session-credential',
-    }, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    }, [], 'linux', { warn: appendTo(warnings) })
 
     expect(child).toEqual({ WT_EXTERNAL_MODEL_ENV_ALLOW: 'ANTHROPIC_API_KEY' })
     expect(warnings).toEqual(['workflow-toolbox: external-model child environment refused configured extra ANTHROPIC_API_KEY (never-pass)'])
@@ -305,8 +306,8 @@ describe('external model environment value filtering', () => {
     expect(String(error.mock.calls[0]?.[0])).not.toContain('synthetic')
 
     const warnings: string[] = []
-    externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })
-    externalModelEnv(env, [], 'linux', { warn: (message: string) => warnings.push(message) })
+    externalModelEnv(env, [], 'linux', { warn: appendTo(warnings) })
+    externalModelEnv(env, [], 'linux', { warn: appendTo(warnings) })
     expect(warnings).toHaveLength(2)
   })
 })

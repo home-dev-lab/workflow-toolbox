@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error JS plugin entrypoint
 import { dispatch } from '../../../../plugin/bin/lib/crossos-dispatch.mjs'
@@ -40,14 +41,14 @@ describe('supersession revalidation', () => {
   ])('does not cancel after fresh evidence changes: %j', (change) => {
     const cancelled: number[] = []
     cancelSuperseded({ prior: [older], current, branch: 'ci/batch', read: () => ({ ...older, ...change }),
-      cancel: (id: number) => cancelled.push(id), print() {} })
+      cancel: appendTo(cancelled), print() {} })
     expect(cancelled).toEqual([])
   })
   it('reports a failed cancellation and moves on to the next candidate', () => {
     const lines: string[] = []; const cancelled: number[] = []
     const second = { ...older, databaseId: 12 }
     cancelSuperseded({ prior: [older, second], current, branch: 'ci/batch', read: (id: number) => (id === 11 ? older : second),
-      cancel(id: number) { if (id === 11) throw new Error('already completed'); cancelled.push(id) }, print: (line: string) => lines.push(line) })
+      cancel(id: number) { if (id === 11) throw new Error('already completed'); cancelled.push(id) }, print: appendTo(lines) })
     expect(lines[0]).toBe('CANCEL SKIPPED run=11: already completed')
     expect(cancelled).toEqual([12])
   })

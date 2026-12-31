@@ -21,6 +21,7 @@ import * as statusApi from '../../../../plugin/bin/lib/suite-lock-status.mjs'
 import * as priorityApi from '../../../../plugin/bin/lib/suite-lock-priority.mjs'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { renewBrokerFixture, suiteBrokerAddress } from './helpers/suite-broker-fixture.js'
+import { writeTo, appendTo } from '../../../test-support/captured-output.mjs'
 
 // The lock samples its own process tree (`getconf`, on a zero-delay timer) and names the project with git. No case here
 // is about either, so both answer from memory; suite-lock-resources and suite-lock-rank tests cover their behaviour.
@@ -277,7 +278,7 @@ describe('declared P0 order in a queue older than one hour (bounded P0 bypass): 
 describe('declared P0 order in a queue older than one hour (bounded P0 bypass): when the P0 counter cannot be written', () => {
   it('B9 a P0 grant that cannot be written invalidates the P0 counter, so tickets recorded against it age as before', async () => {
     const root = temp(); const counter = ensureP0Counter(root); mkdirSync(join(root, `p0-grants.${process.pid}.tmp`))
-    const notes: string[] = []; vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => { notes.push(String(chunk)); return true })
+    const notes: string[] = []; vi.spyOn(process.stderr, 'write').mockImplementation(writeTo(notes))
     const held = await lock.acquireSuiteLock({ root, env: envFor(root), priority: 'P0' })
     try {
       expect(held.holder.leaseId).toBeTruthy()
@@ -381,7 +382,7 @@ function registerLightCounterRenewalTest() {
     useWaitingClock()
     const pending = lock.acquireSuiteLock({ root, env: envFor(root), waitS: 0.25, staleS: 0.25, pollMs: 70,
       signal: controller.signal, onRenew: renew, onProgress: progress, onHandover: handover,
-      onWait: (line: string) => notices.push(line) }).then((lease: unknown) => { lock.releaseSuiteLock(lease); result = 'acquired' }, (error: { code: string }) => { result = error.code })
+      onWait: appendTo(notices) }).then((lease: unknown) => { lock.releaseSuiteLock(lease); result = 'acquired' }, (error: { code: string }) => { result = error.code })
     try {
       await waitFor(() => notices.length > 0)
       expect(progress).toHaveBeenCalledWith({ ahead: 1, aheadExcludingRelease: 1, total: 2 })
@@ -531,7 +532,7 @@ describe('declaration and isolated environments', () => {
     finally { lock.releaseSuiteLock(held) }
   })
   it.each(['invalid\n\u001b[31m', 'release'])('C8 invalid env %j warns safely and uses P1', async (value) => {
-    const notes: string[] = []; vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => { notes.push(String(chunk)); return true })
+    const notes: string[] = []; vi.spyOn(process.stderr, 'write').mockImplementation(writeTo(notes))
     const root = temp(); const lease = await lock.acquireSuiteLock({ root, env: envFor(root, { WT_SUITE_LOCK_PRIORITY: value }) })
     try { expect(lease.holder.level).toBe(1); expect(notes).toHaveLength(1); expect(notes[0]!.trim()).not.toMatch(/[\x00-\x1f\x7f-\x9f]/u) }
     finally { lock.releaseSuiteLock(lease) }
@@ -677,7 +678,7 @@ describe('read-only status snapshot', () => {
   it.each([1, true, 'partial'])('F5 an acquiring waiter does not throw on primitive %j', async (primitive) => {
     useWaitingClock()
     const root = temp(); const number = takeTicket(join(root, 'queue.d'), primitive); const notices: string[] = []
-    const pending = lock.acquireSuiteLock({ root, env: envFor(root), waitS: 1, staleS: 1, pollMs: 10, onWait: (line: string) => notices.push(line) })
+    const pending = lock.acquireSuiteLock({ root, env: envFor(root), waitS: 1, staleS: 1, pollMs: 10, onWait: appendTo(notices) })
       .then((lease: unknown) => { lock.releaseSuiteLock(lease); return 'acquired' }, (error: Error) => error.name)
     await waitFor(() => notices.length > 0); removeTicket(join(root, 'queue.d'), number)
     expect(await settle(pending), `acquisition must not throw for primitive ${JSON.stringify(primitive)}`).toBe('acquired')
@@ -728,5 +729,3 @@ function registerBrokerFixtureTimerTests() {
     } finally { stop(); socket.destroy() }
   })
 }
-
-

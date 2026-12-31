@@ -3,6 +3,7 @@ import { fixedDate, importPlugin as loadPlugin, sandboxEnv } from '../../../test
 import * as nativeFiles from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 const unreadable = new Set<string>()
 const files = { ...nativeFiles, chmodSync: fixtureMode,
   readFileSync: checkedRead('readFileSync'), readdirSync: checkedRead('readdirSync') }
@@ -182,7 +183,7 @@ describe('session lane completion notices', () => {
     const f = fixture(); seed(f); record(f, '10-20', { state: 'running', exit: null, exitedAt: null })
     record(f, '30-40', { state: 'running' })
     const { createLaneExitNotices } = await moduleUnderTest(); const lines: string[] = []
-    const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: (line: string) => lines.push(line),
+    const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: appendTo(lines),
       classifyLane: (value: { runId: string }) => ({ worker: 'gone', child: value.runId === '10-20' ? 'gone' : 'unknown' }) })
     sweep(); sweep()
     expect(exits(lines.join('\n'))).toHaveLength(1)
@@ -214,12 +215,12 @@ describe('session lane completion notices', () => {
   it('reports an unreadable scan once and retries without throwing', async () => {
     const f = fixture(); seed(f); const { createLaneExitNotices } = await moduleUnderTest(); const errors: string[] = []
     rmSync(f.stateRoot, { recursive: true }); writeFileSync(f.stateRoot, 'not a directory')
-    const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stderr: (line: string) => errors.push(line) })
+    const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stderr: appendTo(errors) })
     expect(() => { sweep(); sweep() }).not.toThrow()
     expect(errors).toHaveLength(1)
     rmSync(f.stateRoot); mkdirSync(f.stateRoot); record(f)
     const lines: string[] = []
-    createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: (line: string) => lines.push(line) })()
+    createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: appendTo(lines) })()
     expect(exits(lines.join('\n'))).toHaveLength(1)
   })
 })
@@ -229,7 +230,7 @@ describe('session lane completion notices', () => {
     const f = fixture(); seed(f); const { createLaneExitNotices } = await moduleUnderTest()
     for (const id of ['10-20', '30-40', '50-60']) record(f, id)
     const lines: string[] = []
-    const options = { ...f, sessionId: 'test-session', maxEntries: 2, stdout: (line: string) => lines.push(line) }
+    const options = { ...f, sessionId: 'test-session', maxEntries: 2, stdout: appendTo(lines) }
     const sweep = createLaneExitNotices(options); sweep(); sweep(); createLaneExitNotices(options)()
     expect(exits(lines.join('\n'))).toHaveLength(3)
     expect(entries(f)).toHaveLength(2)
@@ -237,8 +238,8 @@ describe('session lane completion notices', () => {
   it('retries failed persistence without swallowing the completion notice', async () => {
     const f = fixture(); seed(f); record(f); const { createLaneExitNotices } = await moduleUnderTest()
     const lines: string[] = []; const errors: string[] = []; let attempts = 0
-    const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: (line: string) => lines.push(line),
-      stderr: (line: string) => errors.push(line), write: (file: string, value: unknown) => {
+    const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: appendTo(lines),
+      stderr: appendTo(errors), write: (file: string, value: unknown) => {
         if (attempts++ === 0) throw new Error('write refused')
         writeFileSync(file, JSON.stringify(value))
       } })
@@ -293,8 +294,8 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('unrea
     record(f, '30-40', {}, 'supervision-pilot'); chmodSync(dir, 0)
     try {
       const { createLaneExitNotices } = await moduleUnderTest(); const lines: string[] = []; const errors: string[] = []
-      const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: (line: string) => lines.push(line),
-        stderr: (line: string) => errors.push(line) })
+      const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: appendTo(lines),
+        stderr: appendTo(errors) })
       sweep(); sweep()
       expect(exits(lines.join('\n')), 'an unlistable directory cannot abort another directory').toHaveLength(1)
       expect(errors).toHaveLength(1); expect(errors[0]).toContain(dir)
@@ -315,8 +316,8 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('unrea
     const file = join(dir, '10-20.json'); chmodSync(file, 0)
     record(f, '30-40', {}, 'supervision-pilot')
     const { createLaneExitNotices } = await moduleUnderTest(); const lines: string[] = []; const errors: string[] = []
-    const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: (line: string) => lines.push(line),
-      stderr: (line: string) => errors.push(line) })
+    const sweep = createLaneExitNotices({ ...f, sessionId: 'test-session', stdout: appendTo(lines),
+      stderr: appendTo(errors) })
     sweep()
     expect(exits(lines.join('\n')), 'unreadable foreign record cannot abort owned completion delivery').toHaveLength(1)
     expect(errors).toHaveLength(1); expect(errors[0]).toContain(file)

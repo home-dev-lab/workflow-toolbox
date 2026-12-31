@@ -1,3 +1,4 @@
+import { appendTo } from '../../../../test-support/captured-output.mjs'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -35,7 +36,7 @@ export function harness(t, options = {}) {
   deadline = createLaneDeadline({ opts, runId: '1-1', args: [], child: options.child ?? { pid: 4 }, childPid: 4, workerPid: 2, launchedAtMs: WALL_START, monotonicNow, transitionBoundMs: 0, decisionFile, suiteLockRoot: lock, modules, supervisorFiles: [root],
     ...(options.child ? {} : { authorizeTimeout: async () => authorize ? authorize() : { terminate: (await readLaneQueue({ runId: '1-1', monotonicNow, readSuiteQueue: async () => typeof evidence === 'function' ? evidence() : evidence }))?.status !== 'queued' },
       readSuiteQueue: async () => { if (evidence instanceof Error) throw evidence; return typeof evidence === 'function' ? evidence() : evidence } }),
-    current: () => { if (readFailure) throw readFailure; return current() }, writeState: (extra) => { if (failure) failure(extra); if (store) store.writeState(extra); else state = { ...state, ...extra } }, journal: (event) => journal.push(event), cleanupBrief: () => opts.cleanupHandler?.(), endGroup: (...args) => opts.terminalHandler ? opts.terminalHandler(...args) : terminal.push(args), appendLine: (line) => { fs.appendFileSync(log, `${line}\n`); return true } })
+    current: () => { if (readFailure) throw readFailure; return current() }, writeState: (extra) => { if (failure) failure(extra); if (store) store.writeState(extra); else state = { ...state, ...extra } }, journal: appendTo(journal), cleanupBrief: () => opts.cleanupHandler?.(), endGroup: (...args) => opts.terminalHandler ? opts.terminalHandler(...args) : terminal.push(args), appendLine: (line) => { fs.appendFileSync(log, `${line}\n`); return true } })
   const tick = async (ms) => {
     for (let left = ms; left > 0;) { const step = Math.min(left, 50); elapsed += step; t.mock.timers.tick(step); for (let n = 0; n < 32; n++) await Promise.resolve(); left -= step }
   }

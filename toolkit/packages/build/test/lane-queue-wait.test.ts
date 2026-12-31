@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error Standalone differential helper has no declaration surface.
 import { assertRootStateEquivalent } from './helpers/lane-queue-equivalence.mjs'
+import { permissionDenied } from '../../../test-support/filesystem-errors.mjs'
 
 const LIB = join(fileURLToPath(new URL('../../../..', import.meta.url)), 'plugin/bin/lib')
 const { inspectLaneQueueWait } = await import(pathToFileURL(join(LIB, 'host/lane-queue-wait.mjs')).href)
@@ -220,7 +221,7 @@ function registerUnreadableTests() {
   })
 
   it('counts a lane whose process cannot be read', () => {
-    const readProcess = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }) }
+    const readProcess = permissionDenied
     expect(inspect(makeDeps({ readProcess }).deps)).toEqual({ state: 'unknown', reason: 'lane queue evidence unreadable (denied)' })
   })
 

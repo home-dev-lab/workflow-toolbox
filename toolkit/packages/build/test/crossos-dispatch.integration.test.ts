@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 // Integration: real Git repositories, the installed pre-push guard, printed shell recipes and the installed dispatcher are the dependency under test.
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -82,7 +83,7 @@ function fixture(directory?: string) {
   return { dir, base, host, docs }
 }
 type Fixture = ReturnType<typeof fixture>
-function output() { const lines: string[] = []; return { lines, print: (line: string) => lines.push(line) } }
+function output() { const lines: string[] = []; return { lines, print: appendTo(lines) } }
 function publicFixture() {
   const f = fixture(); const bare = join(f.dir, 'public.git')
   git(f.dir, 'init', '-q', '--bare', bare)

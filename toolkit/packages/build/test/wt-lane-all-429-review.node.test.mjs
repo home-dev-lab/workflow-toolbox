@@ -9,6 +9,7 @@ import { endpointRelayFixture } from './helpers/endpoint-relay-fixture.mjs'
 import { Writable } from 'node:stream'
 import { sourceFunctions } from '../../../test-support/source-functions.mjs'
 import { terminateLane } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 
 const host = new URL('../../../../plugin/bin/lib/host/', import.meta.url)
 const launcher = new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url)
@@ -18,7 +19,7 @@ const response = (status = 429, length = 0) => `HTTP/1.1 ${status} Result\r\nCon
 function setup(baseURL = 'http://127.0.0.1:1234/v1', content = {}) {
   const stops = [], lines = []
   const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify(content) }
-  const observation = createModelObservation({ env: {}, appendLine: (line) => lines.push(line), onStop: (...args) => stops.push(args) })
+  const observation = createModelObservation({ env: {}, appendLine: appendTo(lines), onStop: (...args) => stops.push(args) })
   observation.plan({ provider: 'p', baseURL, endpoints: [{}], hosts: [] }, env)
   const verdict = createRelayVerdict((event) => {
     if (event.phase === 'unavailable') lines.push(event.reason)
@@ -135,7 +136,7 @@ async function lostDeliveryDeadline() {
 
 test('committed forward gate blocks bytes on existing and newly accepted connections upstream', async () => {
   const messages = []
-  const bridge = endpointRelayFixture({ minimum: 1, observe: (event) => messages.push(event) })
+  const bridge = endpointRelayFixture({ minimum: 1, observe: appendTo(messages) })
   try {
     const existing = bridge.open(), active = bridge.open()
     active.send(request()); await active.receive(response())
@@ -149,7 +150,7 @@ test('committed forward gate blocks bytes on existing and newly accepted connect
 async function capturedProbe(malformed, env = {}) {
   assert.equal(env.NODE_DEBUG, undefined); assert.equal(env.NODE_DEBUG_NATIVE, undefined)
   const messages = []
-  const observation = createModelObservation({ env: {}, appendLine: (line) => messages.push(line),
+  const observation = createModelObservation({ env: {}, appendLine: appendTo(messages),
     onStop: (code, line) => messages.push(`${line}\nEXIT=${code}`) })
   observation.plan({ provider: 'p', baseURL: 'http://127.0.0.1:1234/v1', endpoints: [{}], hosts: [] }, { OPENCODE_CONFIG_CONTENT: '{}' })
   const bridge = endpointRelayFixture({ minimum: 1, observe: (event) => { messages.push(event); observation.observe(event) } })

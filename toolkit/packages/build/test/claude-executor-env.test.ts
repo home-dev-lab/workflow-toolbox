@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
@@ -14,7 +15,7 @@ function credentialUrl(scheme: string, user: string, suffix = '') {
 
 function build(env: Env, platform = 'linux') {
   const warnings: string[] = []
-  const child = claudeExecutorEnv(env, platform, { warn: (message) => warnings.push(message) })
+  const child = claudeExecutorEnv(env, platform, { warn: appendTo(warnings) })
   return { child, warnings }
 }
 

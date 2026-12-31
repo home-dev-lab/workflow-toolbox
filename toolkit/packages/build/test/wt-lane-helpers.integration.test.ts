@@ -6,6 +6,7 @@ import { performance } from 'node:perf_hooks'
 import { expect, it } from 'vitest'
 // @ts-expect-error Standalone plugin runtime module has no declaration surface.
 import { checkGitWorktree } from '../../../../plugin/bin/lib/lane-helpers.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 
 const CHILD_BUDGET_MS = 60_000
 const CLEANUP_HEADROOM_MS = 5_000
@@ -30,7 +31,7 @@ it('accepts a real git worktree without writing to stderr', async () => {
       child.once('close', code => code === 0 && !error ? resolve() : reject(error ?? new Error(`git init exited ${code}`)))
     })
     expect(checkGitWorktree(root, {
-      process: { env, stderr: { write: (text: string) => errors.push(text) } },
+      process: { env, stderr: { write: appendTo(errors) } },
       // Both real Git children share one deadline, leaving runner headroom for cleanup.
       spawnSync: (command: string, args: string[], options: object) => spawnSync(command, args, { ...options, timeout: remainingBudget(deadline), killSignal: 'SIGKILL' }),
     })).toBe(true)

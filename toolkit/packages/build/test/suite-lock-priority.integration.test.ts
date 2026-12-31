@@ -17,6 +17,7 @@ import { BROKER_REFUSAL, createSuiteLockBroker } from '../../../../plugin/bin/li
 import { readLightCounter } from '../../../../plugin/bin/lib/host/suite-lock-queue.mjs'
 // @ts-expect-error runtime JavaScript under plugin/
 import { currentPidNamespace } from '../../../../plugin/bin/lib/host/pid-namespace.mjs'
+import { writeTo } from '../../../test-support/captured-output.mjs'
 
 // Two sequential status commands, plus cleanup after containment.
 const CONTAINMENT_TEST_BUDGET_MS = HOOK_SPAWN_TIMEOUT_MS * 2 + 5000
@@ -155,7 +156,7 @@ function registerBrokerOlderRefusal() {
     await new Promise<void>((resolve) => server.listen(address, resolve))
     const notes: string[] = []
     const stderr = process.stderr.write.bind(process.stderr)
-    process.stderr.write = ((chunk: string | Uint8Array) => { notes.push(String(chunk)); return true }) as typeof process.stderr.write
+    process.stderr.write = writeTo(notes) as typeof process.stderr.write
     try {
       const lease = await acquireSuiteLock({ light: true, argv: ['pnpm', 'typecheck'], waitS: 5, env: { WT_SUITE_LOCK_BROKER: address } })
       expect(lease.holder.leaseId).toBe('old-lease')
@@ -183,7 +184,7 @@ function registerBrokerOtherRefusal() {
     await new Promise<void>((resolve) => server.listen(address, resolve))
     const notes: string[] = []
     const stderr = process.stderr.write.bind(process.stderr)
-    process.stderr.write = ((chunk: string | Uint8Array) => { notes.push(String(chunk)); return true }) as typeof process.stderr.write
+    process.stderr.write = writeTo(notes) as typeof process.stderr.write
     try {
       await expect(acquireSuiteLock({ light: true, argv: ['pnpm', 'typecheck'], waitS: 5, env: { WT_SUITE_LOCK_BROKER: address } })).rejects.toThrow(/plus light as a boolean/)
     } finally {
@@ -445,10 +446,3 @@ function registerOperatorReclaim({ deadHolderIn }: ReviewRegressionHelpers) {
 
 
 }
-
-
-
-
-
-
-

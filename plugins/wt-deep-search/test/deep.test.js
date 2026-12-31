@@ -1,3 +1,4 @@
+import { recordSignals, queueTimer, inertChild } from './deferred-process.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -524,7 +525,7 @@ test('opencode timeout is owned by Node, kills the child, and records the timeou
       openSync: () => 8,
       platform: 'linux',
       processFamilyExists: () => false,
-      signalProcessFamily: (pid, signal) => signals.push([pid, signal]),
+      signalProcessFamily: recordSignals(signals),
       setTimeout: (callback) => { onTimeout = callback; return 7; },
       spawn: () => child,
     },
@@ -551,9 +552,9 @@ test('opencode timeout escalates to SIGKILL and withholds the marker until the f
       openSync: () => 8,
       platform: 'linux',
       processFamilyExists: () => familyStates.shift(),
-      setTimeout: (callback) => { timers.push(callback); return timers.length; },
-      signalProcessFamily: (pid, signal) => signals.push([pid, signal]),
-      spawn: () => ({ pid: 44, once() {}, unref() {} }),
+      setTimeout: queueTimer(timers),
+      signalProcessFamily: recordSignals(signals),
+      spawn: inertChild,
     },
   );
 
@@ -583,9 +584,9 @@ test('a POSIX EPERM liveness probe means the process family still exists', () =>
       },
       openSync: () => 8,
       platform: 'darwin',
-      setTimeout: (callback) => { timers.push(callback); return timers.length; },
+      setTimeout: queueTimer(timers),
       signalProcessFamily() {},
-      spawn: () => ({ pid: 44, once() {}, unref() {} }),
+      spawn: inertChild,
     },
   );
 
@@ -610,7 +611,7 @@ test('Windows timeout forces the process tree when it has not exited after grace
       closeSync() {},
       openSync: () => 8,
       platform: 'win32',
-      setTimeout: (callback) => { timers.push(callback); return timers.length; },
+      setTimeout: queueTimer(timers),
       signalProcessFamily: (pid, signal) => { signals.push([pid, signal]); return true; },
       spawn: () => ({
         pid: 44,
@@ -634,7 +635,7 @@ test('opencode accepts Windows absolute paths and refuses relative paths', () =>
     closeSync() {},
     openSync: () => 8,
     setTimeout: () => 7,
-    spawn: () => ({ pid: 44, once() {}, unref() {} }),
+    spawn: inertChild,
   };
   assert.doesNotThrow(() => startOpencode({
     prompt: 'full brief',

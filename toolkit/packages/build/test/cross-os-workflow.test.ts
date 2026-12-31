@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -548,7 +549,7 @@ async function checkWithPlan(plan: Plan, args: string[]) {
   const stdout: string[] = []
   const stderr: string[] = []
   const status = await shardChecker.runCli(args, {
-    plan: async () => structuredClone(plan), log: (line: string) => stdout.push(line), error: (line: string) => stderr.push(line),
+    plan: async () => structuredClone(plan), log: appendTo(stdout), error: appendTo(stderr),
   }) as number
   return { status, stdout: stdout.join('\n'), stderr: stderr.join('\n') }
 }

@@ -4,6 +4,7 @@ import { expect, it } from 'vitest'
 import { staleSuiteLockClient, suiteLockCacheIdentity, suiteLockReplacementCommand } from '../../../../plugin/bin/lib/host/suite-lock-client-currency.mjs'
 // @ts-expect-error Shared executable regression has no TypeScript declarations.
 import { currencyFixCases } from './helpers/suite-lock-currency-fixes.selftest.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 
 it.each(currencyFixCases as { name: string; run: () => void }[])('$name', ({ run }) => { run() })
 
@@ -25,7 +26,7 @@ function fixture() {
       expect(options).toMatchObject({ timeout: 5000, killSignal: 'SIGKILL' })
       return state.probe
     },
-    warn: (line: string) => warnings.push(line),
+    warn: appendTo(warnings),
   }
   const check = (extra: Record<string, unknown> = {}) => staleSuiteLockClient({ moduleUrl, ownOrderVersion: 3,
     argv: ['node', `${own}\\bin\\wt-suite-lock.mjs`, 'run', '--', 'true'], platform: 'win32', paths: path.win32,
