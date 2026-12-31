@@ -13,7 +13,7 @@ describe('entry execution options', () => {
       expect(hasEvalOrPrintOption(['--no-warnings', option, 'code'])).toBe(true)
     },
   )
-  it.each([[], ['--import', 'entry.mjs'], ['--inspect'], ['--eval-cache'], ['--printable']])(
+  it.each([[], ['--import', 'file:///entry.mjs'], ['--inspect'], ['--eval-cache'], ['--printable']])(
     'keeps ordinary startup options %j', (...options) => {
       expect(hasEvalOrPrintOption(options)).toBe(false)
     },

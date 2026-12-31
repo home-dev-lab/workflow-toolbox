@@ -61,12 +61,12 @@ isInvokedDirectly(import.meta.url, ${JSON.stringify(entry)})]));`)
   const rows = [
     { mode: 'file', args: [entry], direct: true },
     { mode: 'symlink', args: [link], direct: true },
-    { mode: 'entry preload', args: ['--import', entry, entry], direct: true },
+    { mode: 'entry preload', args: ['--import', pathToFileURL(entry).href, entry], direct: true },
     { mode: 'eval without argument', args: ['-e', code], direct: false },
     { mode: 'eval with argument', args: ['-e', code, entry], direct: false },
     { mode: 'print with argument', args: ['-p', `import(${JSON.stringify(pathToFileURL(entry).href)})`, entry], direct: false },
     { mode: 'stdin', args: ['--input-type=module', '-'], input: code, direct: false },
-    { mode: 'importer preload', args: ['--import', importer, entry], direct: true },
+    { mode: 'importer preload', args: ['--import', pathToFileURL(importer).href, entry], direct: true },
   ]
   const actual = rows.map(({ mode, args, input }) => {
     const result = spawnSync(process.execPath, args, { encoding: 'utf8', input, env: isolatedEnv(root) })
