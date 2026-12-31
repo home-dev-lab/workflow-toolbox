@@ -80,13 +80,22 @@ function sectionOwner(directory) {
   } catch { return null }
 }
 
-function reclaimSection(directory) {
+function sectionStillHeld(owner, stats) {
+  if (owner) return !ticketIsStale({ holder: owner, ageMs: 0 })
+  return Date.now() - Number(stats.mtimeMs) <= OWNED_SECTION_STALE_MS
+}
+
+// A file id of 0 means the file system gave none: never proof of the same folder.
+function sameFolder(before, confirmed) {
+  return before.ino !== 0n && before.ino === confirmed.ino && before.dev === confirmed.dev
+}
+
+export function reclaimSection(directory, { stat = statSync } = {}) {
   try {
-    const before = statSync(directory)
-    const owner = sectionOwner(directory)
-    if (owner ? !ticketIsStale({ holder: owner, ageMs: 0 }) : Date.now() - before.mtimeMs <= OWNED_SECTION_STALE_MS) return false
-    const confirmed = statSync(directory)
-    if (before.ino !== confirmed.ino || before.dev !== confirmed.dev) return false
+    const before = stat(directory, { bigint: true })
+    if (sectionStillHeld(sectionOwner(directory), before)) return false
+    const confirmed = stat(directory, { bigint: true })
+    if (!sameFolder(before, confirmed)) return false
     const tombstone = `${directory}.${randomUUID()}.dead`
     renameSync(directory, tombstone)
     rmSync(tombstone, REMOVE_WITH_RETRY)

@@ -48,6 +48,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- On Windows, the suite lock no longer takes two different section folders for the same one when their file ids
+  round to the same number. It compares the full ids, and an id of 0 never authorizes removing a folder.
 - The toolkit's development dependencies no longer include the vulnerable releases of `vite`, `cross-spawn`, `minimatch` and `hono`.
 - Linux process readers consistently recognize zombie and dead states (`Z`, `X`, `x`) as ended,
   including lane supervision, helper watchdogs, process censuses and resource sampling.
