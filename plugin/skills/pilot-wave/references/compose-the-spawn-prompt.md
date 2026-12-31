@@ -91,3 +91,7 @@ exists.
 
 What the spawn prompt must carry, and how the agent id reaches the delegate, is written once: in SKILL.md,
 Step 3, "The spawn prompt must carry".
+
+For an orchestrator, write the number of pilots it may run at once as a `PILOT-CAP: <n>` line
+at column 0. That is the base cap the definition's pace rule moves (no new pilot under slow down,
+one above it under take more work); a pacing hook reads the same line.

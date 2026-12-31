@@ -137,6 +137,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Changed
 
+- The pilot orchestrator now sizes its pilot count by the quota pace verdict around a `PILOT-CAP` base cap: no new pilot under slow down, one above the cap under take more work, and an unknown verdict never adds one
 - The act-bound half of the ground-truth rule is now seven files, one per act (reading a gate,
   merging, measuring a running process, delegating, editing, reading a hosted platform, shipping).
   Where an on-demand engine serves the rules, an ordinary edit is no longer refused once to deliver
