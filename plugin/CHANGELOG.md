@@ -36,6 +36,10 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
   is missing, damaged or unable to decide starts the hook. The guards on file removal, on discarding changes and on
   secrets still start on every command.
 
+### Changed
+
+- The pilot now has an independent read-only reader challenge blocking review findings before fixes, preserves evidence for disproved findings, and reports blocking, disproved and standing counts; clear reviews, test-or-text-only fix rounds and already-targeted small follow-ups skip the extra reader.
+
 ### Fixed
 
 - The toolkit's development dependencies no longer include the vulnerable releases of `vite`, `cross-spawn`, `minimatch` and `hono`.
