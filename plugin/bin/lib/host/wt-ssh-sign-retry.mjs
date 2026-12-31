@@ -177,7 +177,12 @@ async function sign(executable, args) {
   }
 }
 
+function hasEvalOrPrintOption(execArgv) {
+  return execArgv.some((option) => /^(?:-e|-p|-pe|-ep|--eval(?:=.*)?|--print(?:=.*)?)$/.test(option))
+}
+
 function invokedDirectly() {
+  if (hasEvalOrPrintOption(process.execArgv)) return false
   try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)) }
   catch { return false }
 }

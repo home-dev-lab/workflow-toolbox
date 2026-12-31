@@ -9,6 +9,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - The batch bridge to opencode, the session heartbeat hook, the wake channel and the report check now end naturally, so a slow reader gets their whole answer; the heartbeat hook no longer waits for its input to be closed.
 - Artifact report pages allow local audio and video, serving MP3, WAV, MP4, and WebM with media types and streamed byte ranges for seeking; isolated rich pages permit embedded data media only.
 
+- A plugin command loaded by `node -e` or `node -p` no longer takes itself for the program and runs: only a file started
+  directly does.
 - Both publish guards now recognize package-manager options before `publish`, including recursive and filtered workspace releases.
 - Added an effort setting for each shipped agent, with defaults matching its header and an environment fallback. Non-default settings apply to Agent-tool starts while preserving explicit per-call effort; invalid values warn and leave the call unchanged. Requires Claude Code 2.1.292 or later; `CLAUDE_CODE_EFFORT_LEVEL` still takes precedence.
 
