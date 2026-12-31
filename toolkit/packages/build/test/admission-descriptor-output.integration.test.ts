@@ -1,11 +1,12 @@
 // Integration: real descriptor writes, inherited pipes and detached descendants are the dependency under test.
-import { fork, spawnSync, spawn } from '../../../test-support/bounded-hook-spawn.mjs'
+import { fork, spawnSync, spawn, HOOK_SPAWN_TIMEOUT_MS } from '../../../test-support/bounded-hook-spawn.mjs'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setTimeout as realSleep } from 'node:timers/promises'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
 import { exercise, running } from './admission-detach-cases.js'
 import { containmentHostOverride } from './helpers/admission-platform.js'
@@ -149,7 +150,7 @@ function inheritedPipePolicy(f: ReturnType<typeof fixture>, descriptor: number, 
   writeFileSync(f.policy, `import { spawn } from 'node:child_process';
     import { writeFileSync } from 'node:fs';
     export default () => {
-      const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], {
+      const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], {
         stdio: ['ignore', ${descriptor === 1 ? "'inherit'" : "'ignore'"}, ${descriptor === 2 ? "'inherit'" : "'ignore'"}],
       });
       writeFileSync(${JSON.stringify(pidFile)}, String(helper.pid)); helper.unref();
@@ -158,23 +159,33 @@ function inheritedPipePolicy(f: ReturnType<typeof fixture>, descriptor: number, 
   return pidFile
 }
 
+async function policyReady(file: string) {
+  // Only a stuck-fixture watchdog: correctness depends on publication, never elapsed startup time.
+  const deadline = performance.now() + HOOK_SPAWN_TIMEOUT_MS
+  while (!existsSync(file) && performance.now() < deadline) await realSleep(10)
+  expect(existsSync(file), 'policy must publish its inherited pipe holder').toBe(true)
+}
+
 describe.each([1, 2])('admission inherited descriptor %i', descriptor => {
   describe.skipIf(process.platform !== 'linux').each(['linux'])('host=%s', platform => {
     it.each([true, false])('bounds the whole call while a descendant holds the pipe (pending=%s)', async pending => {
       const f = fixture('envelope', descriptor, platform)
       const pidFile = inheritedPipePolicy(f, descriptor, pending)
       const { boundedAdmission } = await import(pathToFileURL(join(PLUGIN, 'bin/lib/host/admission.mjs')).href)
-      // Include containment-owner, supervisor and worker startup in the budget;
-      // the 20 s pipe holder still outlives both this deadline and the bound below.
-      const timeout = 5000
+      // Drive the admission deadline only after policy readiness; real startup has no timing oracle.
+      const timeout = 60_000
       const timeoutVariable = `${f.variable}_TIMEOUT_MS`
       const env = sealedPluginCliEnv(f.root, { [f.variable]: f.policy, [timeoutVariable]: String(timeout) })
+      if (pending) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       try {
-        const start = performance.now()
-        const refusal = await boundedAdmission({ repo: f.repo, request: {} }, env, {
+        const result = boundedAdmission({ repo: f.repo, request: {} }, env, {
           moduleVariable: f.variable, timeoutVariable, silent: true, host: { platform, fork },
         })
-        const elapsed = performance.now() - start
+        if (pending) {
+          await policyReady(pidFile)
+          await vi.advanceTimersByTimeAsync(timeout)
+        }
+        const refusal = await result
         if (platform !== 'linux') {
           expect(refusal).toBe(platformRefusal(f.variable, platform))
           expect(existsSync(pidFile), 'unsupported hosts must not start the policy').toBe(false)
@@ -182,8 +193,8 @@ describe.each([1, 2])('admission inherited descriptor %i', descriptor => {
         }
         expect(existsSync(pidFile), 'the descendant must actually start before the deadline').toBe(true)
         expect(refusal).toBe(`${f.variable}: ${pending ? `timed out after ${timeout} ms` : 'policy refuses'}`)
-        expect(elapsed).toBeLessThan(timeout + 3000)
       } finally {
+        vi.useRealTimers()
         // Defensive cleanup also makes red runs leave no helper behind.
         if (existsSync(pidFile)) {
           try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL') } catch { /* already exited */ }
