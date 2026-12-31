@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { syncBuiltinESMExports } from 'node:module'
 import { test } from 'node:test'
 import { harness } from './fixtures/broker-deadline-harness.mjs'
+import { writeTo } from '../../../test-support/captured-output.mjs'
 
 const { terminateLane, appendSupervisorJournal } = await import(process.env.WT_LANE_SUPERVISOR_MODULE ?? new URL('../../../../plugin/bin/lib/lane-supervisor-core.mjs', import.meta.url))
 
@@ -93,7 +94,7 @@ test('termination: launcher signals before journal and terminal state writes des
 
 test('termination: journal storage failure is diagnosed before a legacy adapter catches it', (t) => {
   const h = harness(t), diagnostics = [], append = fs.appendFileSync
-  t.mock.method(process.stderr, 'write', (text) => { diagnostics.push(String(text)); return true })
+  t.mock.method(process.stderr, 'write', writeTo(diagnostics))
   t.mock.method(fs, 'appendFileSync', (file, ...args) => { if (file === join(h.root, 'lane-supervisor.jsonl')) eio(); return append(file, ...args) })
   syncBuiltinESMExports()
   assert.throws(() => appendSupervisorJournal(h.root, { event: 'terminated' }), /fixture EIO/)

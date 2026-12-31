@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error TS7016 -- shipped JavaScript outside the TS project
 import { judgeSilence, MAX_WAIT_MS } from '../../../../plugin/bin/lib/arc-watch-silence.mjs'
@@ -260,7 +261,7 @@ describe('poll after poll', () => {
     let refused = 0
     const holds = new Map() as Holds
     const ports = { judge, holds, emit: (line: string) => refused++ < refusals ? false : sent.push(line) > 0,
-      journal: (reason: string) => journaled.push(reason) }
+      journal: appendTo(journaled) }
     let delivered = false
     for (let minute = from; minute <= to && !delivered; minute++) {
       delivered = await announceSilence(ports, CHILD, { line: 'STALE: child1', midMission: false, since: T0 }, at(minute)) as boolean
@@ -281,7 +282,7 @@ it('remembers at once that a held agent declared a mission, though the reason st
   const { judge, at } = world(asleepPilot)
   const holds = new Map() as Holds
   const journaled: string[] = []
-  const ports = { judge, holds, emit: () => true, journal: (reason: string) => journaled.push(reason) }
+  const ports = { judge, holds, emit: () => true, journal: appendTo(journaled) }
   const announce = (midMission: boolean) => announceSilence(ports, CHILD, { line: 'x', midMission, since: T0 }, at(12)) as Promise<boolean>
   await announce(false)
   await announce(true)

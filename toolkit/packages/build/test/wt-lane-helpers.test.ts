@@ -10,6 +10,7 @@ import { fakeGit } from './helpers/fake-git.js'
 import { windowsImage } from '../../../../plugin/bin/lib/windows-image.mjs'
 // @ts-expect-error Standalone plugin runtime module has no declaration surface.
 import { briefEvidenceLines as evidenceLines, checkGitWorktree as checkWorktree, writeLaneStage as writeStage, fallbackLauncherIdentity as fallbackIdentity } from '../../../../plugin/bin/lib/lane-helpers.mjs'
+import { writeTo, appendTo } from '../../../test-support/captured-output.mjs'
 
 const memory = memoryFiles(), files = memory.fs
 files.mkdirSync('/fixture')
@@ -77,10 +78,7 @@ function git(cwd: string, ...args: string[]) {
 
 function captureStderr() {
   const lines: string[] = []
-  vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
-    lines.push(String(chunk))
-    return true
-  })
+  vi.spyOn(process.stderr, 'write').mockImplementation(writeTo(lines))
   return lines
 }
 
@@ -237,7 +235,7 @@ describe('Git worktree verdict from a child that did not succeed', () => {
     ['reported a non-ENOENT error', { status: 0, signal: null, error: failure('EPERM') }],
   ])('refuses a child that printed true but %s, with the remedy', (_case, outcome) => {
     const errors: string[] = []
-    const effects = { spawnSync: () => ({ stdout: 'true\n', stderr: '', ...outcome }), process: { env: {}, stderr: { write: (text: string) => errors.push(text) } } }
+    const effects = { spawnSync: () => ({ stdout: 'true\n', stderr: '', ...outcome }), process: { env: {}, stderr: { write: appendTo(errors) } } }
     expect(checkWorktree('/requested', effects)).toBe(false)
     expect(errors).toEqual([
       'wt-lane: --dir is not inside a git work tree: /requested\n',

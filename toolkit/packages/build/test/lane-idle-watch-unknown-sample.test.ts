@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { fileURLToPath } from 'node:url'
+import { idleWatchClock } from '../../../test-support/idle-watch-clock.js'
 // @ts-expect-error shared JavaScript clock has no declarations
 import { fixedDate } from './helpers/unit-host-clock.mjs'
 
@@ -28,8 +29,7 @@ const watches = [['CPU watch', createIdleWatch], ['base watch', createBaseIdleWa
 // returns to real timers: the sandbox clock and timer globals below only ever reach the fake clock.
 
 function unknownSnapshotHarness(createWatch = createIdleWatch, knownAtMs = 1375) {
-  vi.useFakeTimers({ now: 0, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
-  vi.setSystemTime(0)
+  vi.useFakeTimers(idleWatchClock)
   const root = mkdtempSync(join(tmpdir(), 'lane-unknown-sample-'))
   const log = join(root, 'run.log')
   writeFileSync(log, '')

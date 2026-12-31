@@ -1,3 +1,5 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
+import { resolvePublicAddress } from '../../../test-support/egress-dns.js'
 import { EventEmitter } from 'node:events'
 import net from 'node:net'
 import * as http from 'node:http'
@@ -117,8 +119,8 @@ function registerEgressTunnelCase() {
     let connectedCallback!: () => void
     const options = {
       allow,
-      log: (record: Record<string, unknown>) => log.push(record),
-      resolve: (_host: string, _opts: unknown, cb: (e: Error | null, a?: string) => void) => cb(null, '104.18.32.47'),
+      log: appendTo(log),
+      resolve: resolvePublicAddress,
       // The connector records the exact destination and defers the connection event.
       connect: (target: { host: string, port: number }, onConnect: () => void) => { connected.push(target); connectedCallback = onConnect; return upstream },
     }
@@ -150,8 +152,8 @@ function registerEgressTunnelCase() {
 it('refuses a mismatched SNI before forwarding any TLS bytes', () => {
   const upstream = socketDouble(), log: Record<string, unknown>[] = []
   let connected!: () => void
-  withProxyClient({ allow, log: (record: Record<string, unknown>) => log.push(record),
-    resolve: (_host: string, _options: unknown, cb: (error: null, address: string) => void) => cb(null, '104.18.32.47'),
+  withProxyClient({ allow, log: appendTo(log),
+    resolve: resolvePublicAddress,
     connect: (target: unknown, callback: () => void) => {
       expect(target).toEqual({ host: '104.18.32.47', port: 443 }); connected = callback; return upstream
     },
@@ -179,7 +181,7 @@ function registerEgressHalfCloseCases() {
 
   it('closes a client that ends before a complete request header (half-open never leaks a socket)', () => {
     const log: Array<Record<string, unknown>> = []
-    withProxyClient({ allow, log: (r: Record<string, unknown>) => log.push(r) }, (client) => {
+    withProxyClient({ allow, log: appendTo(log) }, (client) => {
       client.emit('data', Buffer.from('CONNECT chatgpt.com:443'))
       expect(client.end).not.toHaveBeenCalled()
       client.emit('end')
@@ -198,7 +200,7 @@ function registerEgressLoopbackCase() {
       expect(options).toEqual({ all: false })
       cb(null, '127.0.0.1')
     })
-    withProxyClient({ allow, log: (r: Record<string, unknown>) => log.push(r), resolve, connect }, (client) => {
+    withProxyClient({ allow, log: appendTo(log), resolve, connect }, (client) => {
       client.emit('data', Buffer.from('CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n'))
       expect(client.end).toHaveBeenCalledExactlyOnceWith('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
       expect(resolve).toHaveBeenCalledOnce()
@@ -270,7 +272,7 @@ function registerProxyRefusalCases(PROXY: string) {
     })
     vi.useFakeTimers()
     try {
-      expect(proxy.createEgressProxy({ allow, log: (r: Record<string, unknown>) => log.push(r) })).toBe(server)
+      expect(proxy.createEgressProxy({ allow, log: appendTo(log) })).toBe(server)
       client.emit('data', Buffer.from('CONNECT chat'))
       vi.advanceTimersByTime(9_999)
       expect(client.end).not.toHaveBeenCalled()
@@ -288,7 +290,7 @@ function registerProxyUpstreamFailureCase() {
   it('never writes an HTTP answer into the TLS stream when the upstream fails after 200', () => {
     const upstream = socketDouble()
     let connected!: () => void
-    withProxyClient({ allow, resolve: (_h: string, _o: unknown, cb: (e: Error | null, a?: string) => void) => cb(null, '104.18.32.47'), connect: (_t: unknown, on: () => void) => { connected = on; return upstream } }, client => {
+    withProxyClient({ allow, resolve: resolvePublicAddress, connect: (_t: unknown, on: () => void) => { connected = on; return upstream } }, client => {
       client.emit('data', Buffer.from('CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n'))
       connected()
       upstream.emit('error', new Error('reset'))

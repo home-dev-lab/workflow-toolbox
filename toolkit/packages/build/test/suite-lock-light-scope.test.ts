@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { isolatedModule } from './helpers/isolated-module.js'
 import ts from 'typescript'
+import { fixtureOs } from '../../../test-support/fixture-os.js'
+import { useSuiteLockTimers } from '../../../test-support/fixed-timers.js'
 // @ts-expect-error plugin runtime module
 import { guardLightRun, heavyJobAdvice, lightRunScope } from '../../../../plugin/bin/lib/suite-lock-light-scope.mjs'
 // @ts-expect-error plugin runtime module
@@ -16,7 +18,7 @@ import { readLightScopeFirings } from '../../../../plugin/bin/lib/host/suite-loc
 
 type Scope = { kind: 'single' | 'multi' | 'suite' | 'other'; files: string[] }
 const scope = (argv: string[]): Scope => lightRunScope(argv)
-beforeEach(() => vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }))
+beforeEach(useSuiteLockTimers)
 afterEach(() => vi.useRealTimers())
 
 const process = { env: {}, pid: 4242, platform: 'linux', argv: ['node', 'fixture'],
@@ -191,7 +193,7 @@ async function runCli(args: string[], env: CliEnv, cwd: string) {
   const identity = { currentPidNamespace: () => 'fixture-namespace', processStartTime: () => 1 }
   const platform = { hostPlatform: 'linux', readHostPlatform: () => 'linux', suiteLockBootClock: () => ({ uptimeMs: 1000, bootId: 'fixture-boot' }) }
   const sandbox = moduleSandbox({ 'node:fs': fs, 'node:child_process': { spawn: commandDouble(cwd) },
-    'node:os': { homedir: () => cwd, userInfo: () => ({ homedir: cwd }), tmpdir: () => cwd },
+    'node:os': fixtureOs(cwd),
     './host/pid-namespace.mjs': identity, './pid-namespace.mjs': identity,
     './host/platform.mjs': platform, './platform.mjs': platform,
     './host/suite-lock-resources.mjs': { startSuiteResourceSampler: () => undefined },

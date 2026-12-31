@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import http from 'node:http'
 import { once } from 'node:events'
 import { createEndpointRelay } from '../../../../plugin/bin/lib/host/lane-egress-proxy.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 
 test('default relay listener and connector forward a real streamed response', async () => {
   const events = [], requests = [], connections = new Set()
@@ -18,12 +19,12 @@ test('default relay listener and connector forward a real streamed response', as
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening')
   let bridge
   try {
-    bridge = createEndpointRelay({ host: '127.0.0.1', port: upstream.address().port, connections, observe: (event) => events.push(event) })
+    bridge = createEndpointRelay({ host: '127.0.0.1', port: upstream.address().port, connections, observe: appendTo(events) })
     bridge.listen(0, '127.0.0.1'); await once(bridge, 'listening')
     const body = await new Promise((resolve, reject) => {
       const request = http.request({ host: '127.0.0.1', port: bridge.address().port, method: 'POST', path: '/v1/chat/completions',
         headers: { authorization: 'Bearer synthetic', 'content-length': '2' } }, (response) => {
-        const chunks = []; response.on('data', (chunk) => chunks.push(chunk))
+        const chunks = []; response.on('data', appendTo(chunks))
         response.on('end', () => resolve(Buffer.concat(chunks).toString()))
       })
       request.on('error', reject); request.end('{}')

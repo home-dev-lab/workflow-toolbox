@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { moduleSandbox } from './helpers/module-sandbox.js'
 import { withoutRealDeps } from './helpers/no-real-deps.js'
 import { refusedPrograms } from './helpers/refused-programs.js'
+import { fixtureOs } from '../../../test-support/fixture-os.js'
+import { useSuiteLockTimers } from '../../../test-support/fixed-timers.js'
 // Long-running test: the root performance fix is tracked separately.
 const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
@@ -19,7 +21,7 @@ let load = (file: string) => import(file)
 let warning: ReturnType<typeof vi.fn>
 let transport: ReturnType<typeof privateTransport>
 beforeEach(() => {
-  vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+  useSuiteLockTimers()
   const root = temp()
   warning = vi.fn(() => true)
   transport = privateTransport()
@@ -28,7 +30,7 @@ beforeEach(() => {
   const sandbox = moduleSandbox({ 'node:fs': fs, 'node:net': transport.net,
     './lane-sandbox.mjs': { insideChildUserNamespace: () => false },
     'node:path': { ...path, resolve: (...parts: string[]) => path.resolve(root, ...parts) },
-    'node:os': { homedir: () => root, userInfo: () => ({ homedir: root }), tmpdir: () => root },
+    'node:os': fixtureOs(root),
     './pid-namespace.mjs': identity, './host/pid-namespace.mjs': identity,
     './platform.mjs': platform, './host/platform.mjs': platform,
     './host/suite-lock-resources.mjs': { startSuiteResourceSampler: () => undefined },

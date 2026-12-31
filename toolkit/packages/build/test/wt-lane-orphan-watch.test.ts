@@ -5,6 +5,7 @@ import path, { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
+import { missingFile } from '../../../test-support/filesystem-errors.mjs'
 vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), tmpdir: (await import('../../../test-support/host-volume.mjs')).hostTmpdir, homedir: () => '/fixture/home' }))
 vi.mock('node:fs', async (original) => {
   const { lotSevenFiles } = await import('./helpers/lot-seven-files.js')
@@ -85,7 +86,7 @@ describe('procfs availability', () => {
   })
   it('distinguishes a missing root from an unreadable root without attempting a listing', () => {
     const exists = vi.fn(() => false), readdir = vi.fn(() => [])
-    const stat = vi.fn(() => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) })
+    const stat = vi.fn(missingFile)
     const procfs = createProcfs({ platform: 'linux', exists, stat, readdir })
     expect(detectOrphanWatchers({ platform: 'linux', procfs })).toEqual({ status: 'unavailable', reason: MISSING_ROOT, orphans: [], reports: [] })
     expect(exists).toHaveBeenCalledExactlyOnceWith('/proc'); expect(readdir).not.toHaveBeenCalled()

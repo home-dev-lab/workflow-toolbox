@@ -15,6 +15,8 @@ import { DEFAULT_MAX, LANE_PROCESS_NAMES } from '../../../../plugin/bin/lib/wt-l
 import { validateLaneTiming } from '../../../../plugin/bin/lib/lane-deadline-core.mjs'
 // @ts-expect-error runtime .mjs module
 import { launcherEnvIdentity, launcherId } from '../../../../plugin/bin/lib/launcher-routing.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
+import { noRunningLanes } from '../../../test-support/lane-counter.js'
 
 const roots: string[] = []
 const PLATFORMS = ['linux', 'darwin', 'win32'] as const
@@ -107,7 +109,7 @@ it.each([16, 19])('T1 refuses an exported wt-lane launch at %i before any worker
   const { root, lockPath, artifacts, main, files, worker, record, delay } = privateLauncher()
   const messages: string[] = []
   const code = await main({ argv: ['--dir', root, '--model', 'openai/gpt-6.1-sol', '--brief', join(root, 'brief.md')], admissionOptions: {
-    lockPath, counter: () => ({ state: 'ok', count, pids: [] }), warn: (line: string) => messages.push(line),
+    lockPath, counter: () => ({ state: 'ok', count, pids: [] }), warn: appendTo(messages),
   } })
   expect(code).toBe(1)
   expect(messages.join('\n')).toContain(`Refused: ${count} lanes running, cap 16`)
@@ -122,7 +124,7 @@ it('T1 names the lanes queued on the suite lock that the refusal did not count',
   const { root, lockPath, main, files, worker, record } = privateLauncher()
   const messages: string[] = []
   const code = await main({ argv: ['--dir', root, '--model', 'openai/gpt-6.1-sol', '--brief', join(root, 'brief.md')], admissionOptions: {
-    lockPath, counter: () => ({ state: 'ok', count: 16, pids: [], liveCount: 19, excludedCount: 3 }), warn: (line: string) => messages.push(line),
+    lockPath, counter: () => ({ state: 'ok', count: 16, pids: [], liveCount: 19, excludedCount: 3 }), warn: appendTo(messages),
   } })
   expect(code).toBe(1)
   expect(messages).toEqual(['wt-lane: Refused: 16 lanes running (3 queued on the suite lock, not counted), cap 16; wait for a lane to exit, then retry the same wt-lane command'])
@@ -185,7 +187,7 @@ it.each(['pgrep unavailable', 'malformed pid', 'counter timed out'])('T3 explici
     launched = true
     await lease.waitUntilVisible(() => null)
     return 0
-  }, { lockPath, counter: () => ({ state: 'unknown', reason }), warn: (line: string) => messages.push(line) })
+  }, { lockPath, counter: () => ({ state: 'unknown', reason }), warn: appendTo(messages) })
   expect(code).toBe(0)
   expect(launched).toBe(true)
   expect(messages).toEqual([`wt-lane: lane count NOT MEASURED: ${reason}`])
@@ -219,8 +221,8 @@ it('T4 reclaims a positively dead owner, not an old live owner', async () => {
   const { lockPath } = setup()
   const { withLaneLaunchAdmission } = await load()
   writeFileSync(lockPath, JSON.stringify({ pid: 2147483647, startIdentity: 'dead', token: 'dead' }))
-  expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }) })).toBe(0)
-  const options = { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }), waitMs: 0 }
+  expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: noRunningLanes })).toBe(0)
+  const options = { lockPath, counter: noRunningLanes, waitMs: 0 }
   await withLaneLaunchAdmission(async () => {
     const before = readFileSync(lockPath, 'utf8')
     utimesSync(lockPath, new Date(0), new Date(0))
@@ -236,7 +238,7 @@ it('T4 releases the lock after a throwing counter or launch', async () => {
   const { withLaneLaunchAdmission } = await load()
   await expect(withLaneLaunchAdmission(() => 0, { lockPath, counter: () => { throw new Error('counter broke') } })).rejects.toThrow('counter broke')
   expect(existsSync(lockPath)).toBe(false)
-  await expect(withLaneLaunchAdmission(() => { throw new Error('spawn broke') }, { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }) })).rejects.toThrow('spawn broke')
+  await expect(withLaneLaunchAdmission(() => { throw new Error('spawn broke') }, { lockPath, counter: noRunningLanes })).rejects.toThrow('spawn broke')
   expect(existsSync(lockPath)).toBe(false)
 })
 
@@ -249,8 +251,8 @@ it.each([false, true])('only stops the verified original worker on failure (veri
   await expect(withLaneLaunchAdmission((lease: { trackWorker: (pid: number, verify: () => boolean) => void }) => {
     lease.trackWorker(pid, () => verified)
     throw Error('launch broke')
-  }, { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }),
-    warn: (line: string) => messages.push(line), stopWorker: (worker: number) => { calls.push(worker); return { status: 'ended' } } })).rejects.toThrow('launch broke')
+  }, { lockPath, counter: noRunningLanes,
+    warn: appendTo(messages), stopWorker: (worker: number) => { calls.push(worker); return { status: 'ended' } } })).rejects.toThrow('launch broke')
   expect(calls).toEqual(verified ? [pid] : [])
   expect(messages).toEqual(verified ? [] : ['wt-lane: admission worker cleanup NOT CONFIRMED: identity changed or not measured'])
   expect(existsSync(lockPath)).toBe(false)
@@ -277,7 +279,7 @@ it('releases promptly when a failed worker and its process group are already gon
     lease.trackWorker(2147483647)
     await lease.waitUntilVisible(() => null)
     return 0
-  }, { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }) })).toBe(0)
+  }, { lockPath, counter: noRunningLanes })).toBe(0)
   expect(existsSync(lockPath)).toBe(false)
 })
 
@@ -329,7 +331,7 @@ it('win32 defaults to an explicit unmeasured warning without invoking pgrep', as
   const { lockPath } = setup()
   const { withLaneLaunchAdmission } = await load()
   const messages: string[] = []
-  expect(await withLaneLaunchAdmission(() => 0, { lockPath, platform: 'win32', warn: (line: string) => messages.push(line) })).toBe(0)
+  expect(await withLaneLaunchAdmission(() => 0, { lockPath, platform: 'win32', warn: appendTo(messages) })).toBe(0)
   expect(messages).toEqual(['wt-lane: lane count NOT MEASURED: pgrep is unavailable on win32'])
 })
 
@@ -357,7 +359,7 @@ it('reclaims a reused PID only when its recorded birth identity differs', async 
   const { lockPath } = setup()
   const { withLaneLaunchAdmission } = await load()
   writeFileSync(lockPath, JSON.stringify({ pid: process.pid, startIdentity: 'previous-birth', token: 'reused' }))
-  expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }) })).toBe(0)
+  expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: noRunningLanes })).toBe(0)
   expect(existsSync(lockPath)).toBe(false)
 })
 
@@ -367,7 +369,7 @@ it.each(['empty', 'dead'])('recovers a %s abandoned reclaim mutex', async (state
   const reclaim = lockSibling(root, '.reclaim')
   mkdirSync(reclaim)
   if (state === 'dead') writeFileSync(join(reclaim, 'dead'), JSON.stringify({ pid: 2147483647, startIdentity: 'old', token: 'dead' }))
-  expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }) })).toBe(0)
+  expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: noRunningLanes })).toBe(0)
   expect(existsSync(reclaim)).toBe(false)
 })
 
@@ -379,7 +381,7 @@ it('warns if measurement becomes unknown while waiting for child visibility', as
   expect(await withLaneLaunchAdmission(async (lease: { waitUntilVisible: (readPid: () => null) => Promise<void> }) => {
     await lease.waitUntilVisible(() => null)
     return 0
-  }, { lockPath, counter: () => ++calls === 1 ? { state: 'ok', count: 0, pids: [] } : { state: 'unknown', reason: 'counter disappeared' }, warn: (line: string) => messages.push(line) })).toBe(0)
+  }, { lockPath, counter: () => ++calls === 1 ? { state: 'ok', count: 0, pids: [] } : { state: 'unknown', reason: 'counter disappeared' }, warn: appendTo(messages) })).toBe(0)
   expect(messages).toEqual(['wt-lane: lane count NOT MEASURED: counter disappeared'])
 })
 
@@ -397,7 +399,7 @@ it('reads a visibility measurement state only once before admitting its unknown 
     return 0
   }, { lockPath, counter: () => ++calls === 1 ? { state: 'ok', count: 0, pids: [] } : unknown,
     clock: () => now++, visibilityMs: 2, pollMs: 0, workerFinished: () => false, stopWorker: () => ({ status: 'ended' }),
-    warn: (line: string) => messages.push(line) }).catch(String)
+    warn: appendTo(messages) }).catch(String)
   expect(result, 'a visibility observation must not reread its counter state').toBe(0)
   expect(stateReads).toBe(1)
   expect(messages).toEqual(['wt-lane: lane count NOT MEASURED: counter unavailable'])
@@ -692,8 +694,8 @@ it.each([
   syncBuiltinESMExports()
   let outcome: unknown
   try {
-    outcome = await withLaneLaunchAdmission(() => 0, { lockPath, waitMs: 0, counter: () => ({ state: 'ok', count: 0, pids: [] }),
-      warn: (line: string) => messages.push(line) }).catch((caught: Error) => caught.message)
+    outcome = await withLaneLaunchAdmission(() => 0, { lockPath, waitMs: 0, counter: noRunningLanes,
+      warn: appendTo(messages) }).catch((caught: Error) => caught.message)
   } finally { vi.restoreAllMocks(); syncBuiltinESMExports() }
   if (busy) {
     expect(String(outcome)).toContain('admission lock busy or owner unmeasured')
@@ -707,7 +709,7 @@ it.each([
     const { releaseLaneLaunchAdmission } = await load()
     releaseLaneLaunchAdmission({ file: lockPath, owner: JSON.parse(owner) })
   }
-  expect(await withLaneLaunchAdmission(() => 0, { lockPath, waitMs: 0, counter: () => ({ state: 'ok', count: 0, pids: [] }) }), 'a failed unlink must not strand the next admission').toBe(0)
+  expect(await withLaneLaunchAdmission(() => 0, { lockPath, waitMs: 0, counter: noRunningLanes }), 'a failed unlink must not strand the next admission').toBe(0)
 })
 
 it('a visibility timeout cleans its worker once even when the launcher tracks it again afterwards', async () => {
@@ -722,7 +724,7 @@ it('a visibility timeout cleans its worker once even when the launcher tracks it
     try { await lease.waitUntilVisible(() => null) } finally { lease.trackWorker(2147483600, () => true) }
     return 0
   }, { lockPath, counter: () => ({ state: 'ok', count: 15, pids: [] }), clock: () => now++, visibilityMs: 2, pollMs: 0,
-    workerFinished: () => false, warn: (line: string) => messages.push(line),
+    workerFinished: () => false, warn: appendTo(messages),
     stopWorker: (pid: number) => { calls.push(pid); return { status: 'ended' } } }).catch((caught: Error) => caught)
   expect(String(error)).toContain('worker cleanup: ended (force-stop of worker pid 2147483600 accepted')
   expect(calls).toEqual([2147483600])
@@ -759,7 +761,7 @@ it.each(['unavailable', 'throws'])('warns and admits when ancestry snapshot %s i
     if (failure === 'throws') throw Error('snapshot unavailable')
     return { supported: false, reason: 'snapshot unavailable' }
   }, clock: () => now++, visibilityMs: 2, pollMs: 0, workerFinished: () => false,
-  warn: (line: string) => messages.push(line), stopWorker: (pid: number) => { stopped.push(pid); return { status: 'ended' } } }).catch(String)
+  warn: appendTo(messages), stopWorker: (pid: number) => { stopped.push(pid); return { status: 'ended' } } }).catch(String)
   expect(result, 'unmeasured ancestry must admit').toBe(0)
   expect(messages).toEqual(['wt-lane: lane count NOT MEASURED: snapshot unavailable'])
   expect(stopped, 'measurement failure must not stop the admitted worker').toEqual([])
@@ -778,7 +780,7 @@ it('names the live holder once to a long waiter, never suggesting deletion, and 
     now += 10_000
     if (now >= 200_000) reached()
     return now
-  }, pollMs: 1, warn: (line: string) => messages.push(line) })
+  }, pollMs: 1, warn: appendTo(messages) })
   await longWait
   releaseLaneLaunchAdmission(holder)
   const next = await pending

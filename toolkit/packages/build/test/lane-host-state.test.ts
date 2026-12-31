@@ -2,11 +2,13 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { EventEmitter } from 'node:events'
-import { afterEach, beforeEach, expect, it, vi, type TestContext } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, type TestContext, vi } from 'vitest'
 import { lanePrivateHost } from './helpers/lane-private-host.mjs'
 import { windowsHost } from './helpers/host-model.mjs'
 import { laneWaitResult } from './helpers/lane-wait-unit.mjs'
 import { advanceVirtualTime, installVirtualTime, virtualInterval } from './helpers/virtual-time.js'
+import { appendTo, writeTo } from '../../../test-support/captured-output.mjs'
+import { noRunningLanes } from '../../../test-support/lane-counter.js'
 let host: ReturnType<typeof lanePrivateHost>
 // The fake carries no platform: skip predicates read the runner's own, so the POSIX-only cases skip on a Windows runner.
 const runnerPlatform = globalThis.process.platform
@@ -31,6 +33,11 @@ const ensureLaneHostDir = (...args: unknown[]) => hostCall('ensureLaneHostDir', 
 const laneHostDir = (...args: unknown[]) => hostCall('laneHostDir', args) as string
 const laneHostStateRoot = (...args: unknown[]) => hostCall('laneHostStateRoot', args)
 const laneWritablePath = (...args: unknown[]) => hostCall('laneWritablePath', args)
+// The first load compiles the whole launcher (7 to 12 s): set-up time, never charged to whichever test comes first.
+beforeAll(() => {
+  const root = mkdtempSync(join(tmpdir(), 'lane-host-compile-')); dirs.push(root)
+  lanePrivateHost(root).load('wt-lane.mjs')
+}, 120_000)
 beforeEach(() => {
   installVirtualTime()
   const root = mkdtempSync(join(tmpdir(), 'lane-host-module-')); dirs.push(root)
@@ -146,7 +153,7 @@ it('retains the spawn reason when cleanup throws', async () => {
   const reasons: string[] = []
   const result = await spawnAndReportOpencode({
     spawnOpencode: () => { throw new Error('spawn denied') }, onChild: () => {}, onSpawn: () => {},
-    cleanup: () => { throw new Error('cleanup denied') }, writeFailure: (reason: string) => reasons.push(reason), log,
+    cleanup: () => { throw new Error('cleanup denied') }, writeFailure: appendTo(reasons), log,
   }).catch((error: Error) => error)
   expect(result).toBeNull()
   expect(reasons).toEqual(['opencode spawn failed: spawn denied'])
@@ -421,10 +428,10 @@ it.skipIf(runnerPlatform !== 'linux')('refuses launch while a legacy record name
 
 async function refusedLaunch(dir: string, argv: string[]) {
   const stderr: string[] = []
-  const write = vi.spyOn(host.process.stderr, 'write').mockImplementation(chunk => { stderr.push(String(chunk)); return true })
+  const write = vi.spyOn(host.process.stderr, 'write').mockImplementation(writeTo(stderr))
   try {
     let instant = 0
-    const status = await main({ argv, admissionOptions: { clock: () => ++instant, lockPath: join(dir, 'admission.lock'), counter: () => ({ state: 'ok', count: 0, pids: [] }) } })
+    const status = await main({ argv, admissionOptions: { clock: () => ++instant, lockPath: join(dir, 'admission.lock'), counter: noRunningLanes } })
     return { status, stderr: stderr.join('') }
   } finally { write.mockRestore(); installVirtualTime() }
 }

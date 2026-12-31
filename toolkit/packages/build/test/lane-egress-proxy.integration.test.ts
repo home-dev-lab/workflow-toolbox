@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 // @ts-expect-error shipped JavaScript host module
 import { createEgressProxy, egressLogWriter, readClientHello } from '../../../../plugin/bin/lib/host/lane-egress-proxy.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
+import { resolvePublicAddress } from '../../../test-support/egress-dns.js'
 
 const PROXY = fileURLToPath(new URL('../../../../plugin/bin/lib/host/lane-egress-proxy.mjs', import.meta.url))
 
@@ -39,8 +41,8 @@ async function tunnelWithServername(servername: string) {
   })
   const upstreamPort = await listen(upstream)
   const log: Array<Record<string, unknown>> = []
-  const server = createEgressProxy({ allow: new Set(['chatgpt.com']), log: (r: Record<string, unknown>) => log.push(r),
-    resolve: (_h: string, _o: unknown, cb: (e: Error | null, a: string) => void) => cb(null, '104.18.32.47'),
+  const server = createEgressProxy({ allow: new Set(['chatgpt.com']), log: appendTo(log),
+    resolve: resolvePublicAddress,
     connect: (target: unknown, onConnect: () => void) => {
       expect(target).toEqual({ host: '104.18.32.47', port: 443 })
       return net.connect(upstreamPort, '127.0.0.1', onConnect)

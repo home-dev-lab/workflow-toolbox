@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 import { afterEach, expect, it, vi } from 'vitest'
 // @ts-expect-error test-only isolated module adapter
 import { fixedDate, importPlugin as loadPlugin, runPlugin } from '../../../test-support/in-process-plugin.mjs'
@@ -171,7 +172,7 @@ it('F4 one budget carries unprinted candidates into the next polls and retries a
   expect(dueRelays(candidates, state, 1000 + 600000, 20)).toHaveLength(20)
   expect(dueRelays(candidates.slice(0, 1), { 'WAKE:0': { lastEmittedAt: 0, count: 4 } }, 3600001, 20).some((p: { key: string }) => p.key === 'WAKE:0')).toBe(true)
   const out: string[] = []
-  const budget = eventBudget((line: string) => out.push(line))
+  const budget = eventBudget(appendTo(out))
   first.forEach((p: { line: string }) => budget.emit(p.line))
   budget.emit('STALE: ordinary')
   budget.close()
@@ -216,7 +217,7 @@ it('F6 a rename refused while another writer holds the target (Windows EPERM/EAC
       if (calls.length === 1) throw refusal(code)
       fs.renameSync(from, to)
     }
-    expect(writeThrottle(file, { [code]: { lastEmittedAt: 1, count: 1 } }, { rename, pause: (ms: number) => pauses.push(ms) })).toBeNull()
+    expect(writeThrottle(file, { [code]: { lastEmittedAt: 1, count: 1 } }, { rename, pause: appendTo(pauses) })).toBeNull()
     expect(calls).toHaveLength(2)
     expect(pauses).toHaveLength(1)
     expect(pauses[0]).toBeGreaterThan(0)
@@ -228,7 +229,7 @@ it('F6 a rename refused while another writer holds the target (Windows EPERM/EAC
   let persistent = 0
   const waited: number[] = []
   const alwaysRefused = () => { persistent += 1; throw refusal('EPERM') }
-  expect(writeThrottle(file, { late: { lastEmittedAt: 2, count: 1 } }, { rename: alwaysRefused, pause: (ms: number) => waited.push(ms) })).toBe('throttle state unwritable')
+  expect(writeThrottle(file, { late: { lastEmittedAt: 2, count: 1 } }, { rename: alwaysRefused, pause: appendTo(waited) })).toBe('throttle state unwritable')
   expect(persistent).toBeGreaterThan(1)
   expect(waited).toHaveLength(persistent - 1)
   expect(waited.every((ms, index) => ms > 0 && (index === 0 || ms > (waited[index - 1] ?? 0)))).toBe(true)
@@ -858,7 +859,7 @@ it('restart: poll budget never commits an unprinted orphan', () => {
   fixture()
   const dir = join(temp!, 'decisions')
   const output: string[] = []
-  const budget = eventBudget((line: string) => output.push(line), 1)
+  const budget = eventBudget(appendTo(output), 1)
   expect(budget.emit('first', () => claimDecision(dir, 'first'))).toBe(true)
   expect(budget.emit('second', () => claimDecision(dir, 'second'))).toBe(false)
   expect(hasDecision(dir, 'first')).toBe(true)
@@ -938,7 +939,7 @@ it('restart: an aged-orphan claim that cannot be written is reported and never m
   const errors: unknown[] = []
   const live = { kind: 'WAKE', key: 'WAKE:live' }
   const aged = { kind: 'ORPHANED BY RESTART', key: 'WAKE:aged', aged: true }
-  expect(settleAged([aged, live], join(blocker, 'decisions'), (error: unknown) => errors.push(error))).toEqual([live])
+  expect(settleAged([aged, live], join(blocker, 'decisions'), appendTo(errors))).toEqual([live])
   expect(errors).toHaveLength(1)
 })
 

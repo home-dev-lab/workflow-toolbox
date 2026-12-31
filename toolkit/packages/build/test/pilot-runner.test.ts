@@ -35,6 +35,7 @@ import type * as Decisions from '../../../../plugin/bin/lib/host/pilot-decision-
 import type * as Account from '../../../../plugin/bin/lib/sdk-account-check.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import type * as ParentWake from '../../../../plugin/bin/lib/pilot-parent-wake.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 const integration = pilotSuiteIntegration()
 const host = integration ? pilotSuiteHost() : pilotMemoryHost()
 const { appendFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } = (integration ? nativeFs : host.fs) as typeof nativeFs
@@ -404,7 +405,7 @@ async function parentWakeDispute(wake = 'accepted', source = 'fallback', enabled
   writeFileSync(join(config, 'sessions', '123.json'), JSON.stringify({ name: 'test-parent' }))
   const result = await runSessions(f, query, {
     env: { ...process.env, CLAUDE_CONFIG_DIR: config },
-    parentWakeOptions: wakeOptions, log: (line: string) => logged.push(line), decisionStateRoot: join(f.root, 'decision-state'),
+    parentWakeOptions: wakeOptions, log: appendTo(logged), decisionStateRoot: join(f.root, 'decision-state'),
     createParentWakeManager: disputeWakeFactory(source),
     lifecycleOptions: { laneLauncher: f.launcher, laneWaitMs: 5_000, dodDecisions: { pollMs: 1, waitMs: source === 'expired' ? 0 : source === 'parent' ? 5_000 : 250 } },
     ...dependencies,
@@ -491,7 +492,7 @@ async function blockedRunnerScenario(mode: string) {
     }
     writeFileSync(file, content)
   }
-  const dependencies = { writeFile, costSessions: [], log: (line: string) => logs.push(line), lifecycleOptions: {
+  const dependencies = { writeFile, costSessions: [], log: appendTo(logs), lifecycleOptions: {
     boardContract: { boardId: 'fixture-board', listId: 'fixture-list' }, routeFinding: async () => ({ id: 'owner-recovery' }),
   } }
   // Existing cost checks may refuse publication; blocked evidence must survive it.
@@ -2496,7 +2497,7 @@ describe('SDK pilot runner: no-result bound', () => {
       },
       completeLite,
     ])
-    const result = await runSessions(f, query, { log: (line: string) => logs.push(line), setTimer: (run: () => void, ms: number) => { timers.push({ run, ms }); return timers.length }, clearTimer: () => {} })
+    const result = await runSessions(f, query, { log: appendTo(logs), setTimer: (run: () => void, ms: number) => { timers.push({ run, ms }); return timers.length }, clearTimer: () => {} })
     expect(seen).toHaveLength(2)
     expect(result).toMatchObject({ exitCode: 0, summary: { completed: true } })
     expect(result.summary.phase_sessions[0]).toMatchObject({ ended_by: 'no_result', calls_after_boundary: ['Read'], denied_after_boundary: ['Read'] })
@@ -2533,7 +2534,7 @@ describe('SDK pilot runner: boundary stream endings', () => {
       completeLite,
     ])
     const logs: string[] = []
-    const result = await runSessions(f, query, { log: (line: string) => logs.push(line) })
+    const result = await runSessions(f, query, { log: appendTo(logs) })
     expect(seen).toHaveLength(2)
     expect(result).toMatchObject({ exitCode: 0, summary: { completed: true, handoffs: 1 } })
     expect(result.summary.phase_sessions[0]).toMatchObject({ ended_by: 'turn-end' })

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { runCrossRepoTypecheck } from '../cross-repo-typecheck.ts'
+import { appendTo } from '../../test-support/captured-output.mjs'
 // Long-running test: the root performance fix is tracked separately.
 const LONG_RUNNING_TEST_TIMEOUT_MS = 120_000
 
@@ -55,7 +56,7 @@ function run(consumerRoot: string, producerToolkitRoot: string): { code: number;
     cwd: consumerRoot,
     env: { DWT_OBSERVE_ROOT: consumerRoot },
     producerToolkitRoot,
-    log: (line) => lines.push(line),
+    log: appendTo(lines),
   })
   return { code, lines }
 }
@@ -71,7 +72,7 @@ describe('cross-repo typecheck gate', () => {
       cwd: root,
       env: { DWT_OBSERVE_ROOT: missing },
       producerToolkitRoot: join(root, 'toolkit'),
-      log: (line) => lines.push(line),
+      log: appendTo(lines),
     })
 
     expect(code).toBe(0)

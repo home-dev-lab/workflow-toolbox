@@ -2250,6 +2250,10 @@ ${request.renderClaim(request.claim)}`;
       docs: ["README.md"]
     },
     {
+      sources: ["plugin/bin/wt-agent-effort-hook.mjs", "plugin/bin/lib/agent-effort.mjs"],
+      docs: ["README.md"]
+    },
+    {
       sources: [
         "plugin/bin/wt-grounding-sources.mjs",
         "plugin/bin/wt-grounding-prompt-hook.mjs",

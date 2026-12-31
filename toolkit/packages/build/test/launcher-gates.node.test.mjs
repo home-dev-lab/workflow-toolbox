@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -220,7 +221,7 @@ test('completed launcher gate events fall back to main through the existing orph
   const livenessDir = path.join(f.root, 'liveness'), lines = []
   mkdirSync(livenessDir)
   writeFileSync(path.join(livenessDir, `${f.id}.json`), JSON.stringify({ agentId: f.id, complete: true }))
-  const scan = createLaneExitNotices({ stateRoot: f.stateRoot, livenessDir, sessionId: 'fake_session', stdout: (line) => lines.push(line) })
+  const scan = createLaneExitNotices({ stateRoot: f.stateRoot, livenessDir, sessionId: 'fake_session', stdout: appendTo(lines) })
   scan(); scan()
   assert.equal(lines.filter((line) => line.startsWith('GATE finished')).length, 1, 'main receives one orphan completion')
   assert.ok(lines.some((line) => line.includes(`orphaned-launcher=${f.id}`)))

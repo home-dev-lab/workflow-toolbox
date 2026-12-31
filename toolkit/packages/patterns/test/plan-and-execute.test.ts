@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { FakeRuntime, parseDigest } from '@workflow-toolbox/runtime'
 import { planAndExecute } from '../src/plan-and-execute.js'
 import type { PlanAndExecuteOptions, PlannedSubtask, PlanAndExecuteResult } from '../src/plan-and-execute.js'
+import { captureSynthesisParts } from '../../../test-support/synthesis-prompt.js'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -358,10 +359,7 @@ describe('planAndExecute — partial workers null', () => {
     })
 
     await planAndExecute(rt, makeOptions({
-      synthesisPrompt: (results) => {
-        capturedResults.push(...results)
-        return 'synth'
-      },
+      synthesisPrompt: captureSynthesisParts(capturedResults),
     }))
 
     expect(capturedResults).toHaveLength(2)

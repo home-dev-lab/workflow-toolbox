@@ -8,6 +8,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { driveLoop, type DriveLoopDeps } from '../src/sdk-driver.js'
+import { iterOf } from '../../../test-support/finite-async-iterator.js'
 
 // ---------------------------------------------------------------------------
 // Fake SDK-shaped message builders + a finite fake AsyncIterator (same shape as
@@ -45,14 +46,6 @@ const initMessage = (version: string): unknown => ({
 })
 
 const resultMessage = (): unknown => ({ type: 'result' })
-
-/** A finite async iterator over a fixed list (mimics the SDK stream iterator). */
-function iterOf(items: readonly unknown[]): AsyncIterator<unknown> {
-  let i = 0
-  return {
-    next: () => Promise.resolve(i < items.length ? { value: items[i++], done: false } : { value: undefined, done: true }),
-  }
-}
 
 /** An iterator whose first `next()` rejects with an abort-shaped error — models
  *  the AbortController-driven timeout runDriverSession's timer triggers. */

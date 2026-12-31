@@ -2,13 +2,16 @@ import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { resolveConsent } from './lane-consent-check-core.mjs'
-import { COMPONENT_MODEL_DEFAULTS, DEFAULT_LANE_MODELS, EXECUTOR_DEFAULTS, EXECUTOR_VARIANT_BASES, PILOT_MODEL_DEFAULTS } from './executor-defaults.mjs'
+import { AGENT_EFFORT_DEFAULTS, agentEffortOption, COMPONENT_MODEL_DEFAULTS, DEFAULT_LANE_MODELS, EXECUTOR_DEFAULTS, EXECUTOR_VARIANT_BASES, PILOT_MODEL_DEFAULTS } from './executor-defaults.mjs'
 import { ADMISSION_OPTIONS, resolveAdmissionModule } from './host/admission-options.mjs'
 import { resolveModelSetting } from './model-setting-value.mjs'
 
 const PLUGIN_CONFIG_PREFIX = 'workflow-toolbox@'
 
 const DEFINITIONS = Object.freeze({
+  ...Object.fromEntries(Object.entries(AGENT_EFFORT_DEFAULTS).map(([name, defaultValue]) => [agentEffortOption(name), {
+    envKey: `WT_${agentEffortOption(name).toUpperCase()}`, type: 'string', defaultValue,
+  }])),
   ...Object.fromEntries(Object.entries(COMPONENT_MODEL_DEFAULTS).map(([key, defaultValue]) => [key, {
     envKey: `WT_${key.toUpperCase()}`, type: 'string', defaultValue,
   }])),

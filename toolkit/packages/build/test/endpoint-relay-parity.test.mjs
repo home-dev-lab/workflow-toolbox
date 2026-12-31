@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
@@ -10,7 +11,7 @@ const base = (createServer) => new Function('net', 'createRelayVerdict', 'relayO
 
 async function exercise(factory, observe, event) {
   const events = []
-  const fixture = endpointRelayFixture(observe ? { observe: (value) => events.push(value) } : {}, factory), socket = fixture.open()
+  const fixture = endpointRelayFixture(observe ? { observe: appendTo(events) } : {}, factory), socket = fixture.open()
   socket.send('request\u2603'); socket.upstream.emit('data', Buffer.from('response\u2603'))
   socket.client.emit('end'); socket.upstream.emit('end')
   const result = { requests: fixture.requests, sent: socket.sent(), received: socket.text(),

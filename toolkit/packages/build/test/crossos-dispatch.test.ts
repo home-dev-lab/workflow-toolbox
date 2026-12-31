@@ -1,3 +1,4 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -101,7 +102,7 @@ const AUTH = '.git/wt-push-authorized.json'
 const remoteBranch = (f: Fixture, sha = f.host) => f.world.remote.get(`refs/heads/card/ci-${sha.slice(0, 12)}`) ?? ''
 // Setup only: a branch already on the public remote, as a guarded push would have left it.
 const publishBranch = (f: Fixture) => f.world.remote.set(`refs/heads/card/ci-${f.host.slice(0, 12)}`, f.host)
-function output() { const lines: string[] = []; return { lines, print: (line: string) => lines.push(line) } }
+function output() { const lines: string[] = []; return { lines, print: appendTo(lines) } }
 function loggedGh(f: Fixture, log: string, failingJob = 'matrix (windows-latest)', conclusion = 'failure') {
   const fake = fakeGh(f, conclusion)
   const io = { ...fake.io, run(program: string, args: string[], opts: { cwd: string }) {

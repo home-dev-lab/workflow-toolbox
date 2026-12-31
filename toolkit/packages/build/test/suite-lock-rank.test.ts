@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { suiteAdmissionFixture } from './helpers/suite-lock-admission-fixture.js'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 
 // The in-process cases of suite-lock rank: ordering keys, project turns, size history, precedence, reclaim history and
 // pruning, each against a private temporary root. Date is faked from the file's fixture instant `now` in every case;
@@ -410,7 +411,7 @@ function registerLegacyDiagnostics() {
     const old = { ...ticket(1).record, pid: process.pid, levelOrderVersion: 2, lightGrantsGeneration: c.generation }
     queue.takeTicket(join(root, 'queue.d'), old)
     const lines: string[] = []
-    try { await lock.acquireSuiteLock({ root, env, project: 'alpha', size: 'S', waitS: 0, onWait: (line: string) => lines.push(line) }) } catch { /* expected timeout */ }
+    try { await lock.acquireSuiteLock({ root, env, project: 'alpha', size: 'S', waitS: 0, onWait: appendTo(lines) }) } catch { /* expected timeout */ }
     finally { lock.releaseSuiteLock(held) }
     const request = events(root).filter((event) => event.event === 'request').at(-1)
     expect(request).toMatchObject({ levelOrder: 'bounded-p0', sizeBonus: false })
@@ -664,7 +665,7 @@ function registerWaitAndBroker() {
     const root = temp(); const env = envFor(root)
     const held = await lock.acquireSuiteLock({ root, env })
     const lines: string[] = []
-    try { await expect(lock.acquireSuiteLock({ root, env, project: 'alpha', size: 'S', priority: 'P2', waitS: 0, onWait: (line: string) => lines.push(line) })).rejects.toThrow('timed out') }
+    try { await expect(lock.acquireSuiteLock({ root, env, project: 'alpha', size: 'S', priority: 'P2', waitS: 0, onWait: appendTo(lines) })).rejects.toThrow('timed out') }
     finally { lock.releaseSuiteLock(held) }
     expect(lines.join('\n')).toMatch(/rank P1.*declared P2.*size S \+1.*project alpha/)
   })

@@ -8,6 +8,7 @@ import { composeWakeBody, createWakeFence, buildWakeOptions, wakeParent, validat
 import { createAccountGate } from '../../../../plugin/bin/lib/sdk-account-check.mjs'
 // @ts-expect-error runtime ESM host command formatter
 import { pilotDecisionCommand } from '../../../../plugin/bin/lib/host/pilot-decision-store.mjs'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 
 const parent = 'test-parent [abc123]'
 const process = { execPath: '/runtime/node' }
@@ -257,7 +258,7 @@ describe('isolated wake SDK options', () => {
 describe('wake outcomes and separate accounting', () => {
   it('accepts only a fenced, correlated JSON success and deduplicates usage by assistant id', async () => {
     const logs: string[] = []
-    const receipt = await run(queryFor([assistant([send()]), assistant([], 'm1', 7), result([{ type: 'text', text: '{"success":true}' }])]), { log: (line: string) => logs.push(line) })
+    const receipt = await run(queryFor([assistant([send()]), assistant([], 'm1', 7), result([{ type: 'text', text: '{"success":true}' }])]), { log: appendTo(logs) })
     expect(receipt).toMatchObject({ outcome: 'transport-accepted', request_id: request.requestId, tool_use_id: 'send-1', account: { verdict: 'not_enforced' }, usage: { input: 2, output: 7, cache_creation: 4, cache_read: 5 }, models: ['test-model'] })
     expect(logs).toEqual([expect.stringContaining(`parent wake: transport-accepted request=${request.requestId} tool_use=send-1`)])
   })
@@ -282,7 +283,7 @@ describe('wake denial receipt', () => {
   })
   it('names the denied tool, never its input, in the receipt and the log line', async () => {
     const logs: string[] = []
-    const receipt = await run(queryFor([assistant([{ type: 'tool_use', name: 'ToolSearch', id: 'search', input: { query: 'select:ListAgents INJECTED' } }])]), { log: (line: string) => logs.push(line) })
+    const receipt = await run(queryFor([assistant([{ type: 'tool_use', name: 'ToolSearch', id: 'search', input: { query: 'select:ListAgents INJECTED' } }])]), { log: appendTo(logs) })
     expect(receipt).toMatchObject({ outcome: 'not-delivered:denied', denied_tool: 'ToolSearch' })
     expect(logs).toContain(`parent wake: not-delivered:denied request=${request.requestId} tool_use=none denied=ToolSearch`)
     expect(JSON.stringify(receipt) + logs.join('\n')).not.toContain('INJECTED')
@@ -296,7 +297,7 @@ describe('wake failure isolation', () => {
   })
   it('classifies a stream throw without logging model prose', async () => {
     const logs: string[] = []
-    expect((await run(() => (async function* () { yield assistant([]); throw new Error('untrusted decide text') })(), { log: (line: string) => logs.push(line) })).outcome).toBe('not-delivered:error')
+    expect((await run(() => (async function* () { yield assistant([]); throw new Error('untrusted decide text') })(), { log: appendTo(logs) })).outcome).toBe('not-delivered:error')
     expect(logs.join('\n')).not.toContain('untrusted')
   })
   it('aborts even a permanently hung iterator at its cap', async () => {
@@ -459,7 +460,7 @@ it.each(['Git Bash: safe\nPowerShell: & safe\nextra', 'Git Bash: safe\nPowerShel
 describe('expired wake requests', () => {
   it.each([99, 100])('logs not-sent:expired without opening a waker at deadline %i', async (deadline) => {
     const query = vi.fn(queryFor([assistant([])])); const logs: string[] = []
-    const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, now: () => 100, log: (line: string) => logs.push(line) })
+    const manager = createParentWakeManager({ parentSession: parent, parentMode: 'bypass', query, accountGate, env: {}, now: () => 100, log: appendTo(logs) })
     manager.start({ ...request, deadline })
     await Promise.resolve(); await manager.finish()
     expect(query).not.toHaveBeenCalled()
@@ -747,7 +748,7 @@ describe('wake retry before delivery', () => {
   it('starts a fresh waker after the fence refuses a relabelled body, and records both attempts', async () => {
     const query = sequence([[assistant([send({ message: 'wake-up', summary: 'wake-up' })])], [assistant([send()]), result('{"success":true}')]])
     const logs: string[] = []
-    const manager = managerFor(query, { log: (line: string) => logs.push(line) })
+    const manager = managerFor(query, { log: appendTo(logs) })
     manager.start(request)
     await vi.waitFor(() => expect(manager.receipts).toHaveLength(2))
     await manager.finish()
@@ -930,7 +931,7 @@ const uncorrelatedQuery = (reason: string, admitted = true) => ({ options }: Wak
 
 it.each(['timeout', 'stream-ended', 'aborted', 'error', 'denied'].flatMap((reason) => [true, false].map((admitted) => ({ reason, admitted }))))('classifies an uncorrelated $reason with admitted=$admitted from send evidence', async ({ reason, admitted }) => {
   const logs: string[] = []
-  const receipt = run(uncorrelatedQuery(reason, admitted), { timeoutMs: 5, log: (line: string) => logs.push(line) })
+  const receipt = run(uncorrelatedQuery(reason, admitted), { timeoutMs: 5, log: appendTo(logs) })
   await vi.advanceTimersByTimeAsync(5)
   const outcome = `${admitted ? 'unconfirmed' : 'not-delivered'}:${!admitted && reason === 'stream-ended' ? 'no-call' : reason}`
   expect(await receipt).toMatchObject({ outcome, tool_use_id: admitted ? 'send-1' : null })

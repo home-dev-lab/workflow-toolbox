@@ -1,3 +1,5 @@
+import { appendTo } from '../../../test-support/captured-output.mjs'
+import { permissionDenied } from '../../../test-support/filesystem-errors.mjs'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 const disk = vi.hoisted(() => new Map<string, string>())
@@ -60,7 +62,7 @@ describe('Stop scan session sharing', () => {
     const paths: string[] = []
     for (let session = 0; session < 5; session++) {
       scan.projectScan('/project.scan', { ...quiet, roots: ['/a', '/b', '/reports'], maxSteps: 2,
-        visit: (file: string) => paths.push(file) })
+        visit: appendTo(paths) })
     }
     expect(paths).toContain(join('/reports', 'file'))
   })
@@ -96,7 +98,7 @@ describe('Stop scan budget and publication', () => {
   })
 
   it('skips unreadable directories without calling a completed look bounded', () => {
-    const readdir = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }) }
+    const readdir = permissionDenied
     expect(scan.scanTurn({ ...quiet, roots: ['/denied'], readdir }).complete).toBe(true)
   })
 

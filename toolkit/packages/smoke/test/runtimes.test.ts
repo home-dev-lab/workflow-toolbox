@@ -1,3 +1,4 @@
+import { missingFile, permissionDenied } from '../../../test-support/filesystem-errors.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { posix, win32 } from 'node:path'
 
@@ -50,7 +51,7 @@ describe('resolveClaudeRuntime — candidate fallback', () => {
 
   it.each([undefined, ''])('uses PATH then the supplied home when CLAUDE_BIN is %s', (value) => {
     setup(value === undefined ? {} : { CLAUDE_BIN: value })
-    probe.mockImplementationOnce(() => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) })
+    probe.mockImplementationOnce(missingFile)
     expect(resolveClaudeRuntime()).toEqual({ path: posix.join('/fixture/home', '.local/bin/claude'), version: '9.9.9' })
     expect(probe.mock.calls.map(([binary]) => binary)).toEqual(['claude', posix.join('/fixture/home', '.local/bin/claude')])
   })
@@ -80,7 +81,7 @@ describe('resolveClaudeRuntime — platform and failure', () => {
 
   it('returns null when every probe fails, including the public wrapper', () => {
     setup()
-    probe.mockImplementation(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }) })
+    probe.mockImplementation(permissionDenied)
     expect(resolveClaudeRuntime()).toBeNull()
     expect(resolveClaudeBinary()).toBeNull()
     expect(probe.mock.calls.map(([binary]) => binary)).toEqual([

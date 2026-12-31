@@ -1,3 +1,4 @@
+import { missingFile } from '../../../test-support/filesystem-errors.mjs'
 import { createHash } from 'node:crypto'
 import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { moduleSandbox } from './helpers/module-sandbox.js'
@@ -904,7 +905,7 @@ it('R4 returns no identity for a child beneath a regular file when the host repo
     if (value === file) return file
     throw Object.assign(new Error('missing'), { code: 'ENOENT' })
   })
-  const lstat = vi.fn(() => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) })
+  const lstat = vi.fn(missingFile)
   const stat = vi.fn((value: string) => ({ isDirectory: () => value !== file }))
   expect(canonicalDirectory(input, { realpath: { native }, lstat, stat })).toBeNull()
   expect(stat).toHaveBeenCalledWith(file)

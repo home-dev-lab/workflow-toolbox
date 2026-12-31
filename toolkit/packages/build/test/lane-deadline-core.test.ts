@@ -12,14 +12,7 @@ import { createLaneWorkerState } from '../../../../plugin/bin/lib/lane-worker-st
 // @ts-expect-error standalone supervision module
 import { supervisionPaths } from '../../../../plugin/bin/lib/lane-supervisor-core.mjs'
 import { Writable } from 'node:stream'
-vi.mock('../../../../plugin/bin/lib/host/lane-host-dir.mjs', () => ({
-  laneHostDir: (worktree: string) => join(dirname(worktree), 'host-state'),
-  ensureLaneHostDir: (worktree: string) => {
-    const dir = join(dirname(worktree), 'host-state')
-    mkdirSync(dir, { recursive: true })
-    return dir
-  },
-}))
+vi.mock('../../../../plugin/bin/lib/host/lane-host-dir.mjs', () => import('../../../test-support/lane-host-directory.js'))
 // @ts-expect-error ESM runtime module
 import { activityEvidence, idleVerdict, liveDescendants, unattendedMaxSeconds } from '../../../../plugin/bin/lib/lane-deadline-core.mjs'
 

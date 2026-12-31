@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { moduleSandbox } from './helpers/module-sandbox.js'
+import { idleWatchClock } from '../../../test-support/idle-watch-clock.js'
 
 const lib = new URL('../../../../plugin/bin/lib/', import.meta.url).href
 const process = { pid: 4242, platform: globalThis.process.platform }
@@ -50,8 +51,7 @@ function procSnapshot(childUser = '0', childSystem = '0', parent = '4', { readLi
 }
 
 function harness(idleTimeout = 8, snapshot = procSnapshot('0', '0', '1')) {
-  vi.useFakeTimers({ now: 0, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
-  vi.setSystemTime(0)
+  vi.useFakeTimers(idleWatchClock)
   const root = mkdtempSync(join(tmpdir(), 'lane-idle-review-'))
   const worktree = join(root, 'worktree')
   mkdirSync(worktree)

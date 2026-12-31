@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
+import { noRunningLanes } from '../../../test-support/lane-counter.js'
+import { appendTo } from '../../../test-support/captured-output.mjs'
 
 const roots: string[] = []
 const fixture = fileURLToPath(new URL('./fixtures/lane-admission-e2e.mjs', import.meta.url))
@@ -57,7 +59,7 @@ it.skipIf(process.platform === 'win32')('reclaims the claim after an uncatchable
     child.kill('SIGKILL')
     await exited
     expect(existsSync(lockPath)).toBe(true)
-    expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: () => ({ state: 'ok', count: 0, pids: [] }) })).toBe(0)
+    expect(await withLaneLaunchAdmission(() => 0, { lockPath, counter: noRunningLanes })).toBe(0)
     expect(existsSync(lockPath)).toBe(false)
   } finally { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') }
 })
@@ -83,7 +85,7 @@ it.skipIf(process.platform === 'win32')('a hung default counter degrades to NOT 
     const code = await withLaneLaunchAdmission(async (lease: { waitUntilVisible: (readPid: () => null, terminal: () => boolean) => Promise<void> }) => {
       await lease.waitUntilVisible(() => null, () => true)
       return 0
-    }, { lockPath, platform: 'linux', warn: (line: string) => messages.push(line) })
+    }, { lockPath, platform: 'linux', warn: appendTo(messages) })
     expect(code).toBe(0)
   } finally { process.env.PATH = previousPath }
   expect(messages).toEqual(['wt-lane: lane count NOT MEASURED: pgrep did not answer in time for "opencode" and was stopped'])

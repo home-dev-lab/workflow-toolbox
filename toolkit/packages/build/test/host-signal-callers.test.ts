@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 // @ts-expect-error runtime .mjs helper
 import { pidAlive } from '../../../../plugin/bin/lib/artifact-server.mjs'
@@ -21,14 +21,7 @@ vi.mock('node:os', async () => {
   return { tmpdir: () => hostDirectory('/fixture/tmp'), homedir: () => '/fixture/home' }
 })
 
-vi.mock('../../../../plugin/bin/lib/host/lane-host-dir.mjs', () => ({
-  laneHostDir: (worktree: string) => join(dirname(worktree), 'host-state'),
-  ensureLaneHostDir: (worktree: string) => {
-    const dir = join(dirname(worktree), 'host-state')
-    mkdirSync(dir, { recursive: true })
-    return dir
-  },
-}))
+vi.mock('../../../../plugin/bin/lib/host/lane-host-dir.mjs', () => import('../../../test-support/lane-host-directory.js'))
 
 function unknownOwner() {
   return vi.spyOn(hostAdapter, 'readProcessLiveness').mockImplementation((pid: number) => {
