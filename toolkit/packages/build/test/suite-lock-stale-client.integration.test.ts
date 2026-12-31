@@ -1,13 +1,14 @@
 // Integration: two installed plugin copies run as separate Node processes; each copy's own module tree, its bounded loadability probe and the broker socket are what these currency cases prove.
 import { spawn, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import net from 'node:net'
 import { afterEach, expect, it } from 'vitest'
 import { sealedPluginCliEnv } from './helpers/sealed-plugin-cli-env.js'
+import { fileEvent } from './helpers/file-event.js'
 // @ts-expect-error Shared executable regression has no TypeScript declarations.
 import { assertCurrencyRefusal } from './helpers/suite-lock-currency.selftest.mjs'
 // @ts-expect-error Shared executable regression has no TypeScript declarations.
@@ -311,18 +312,8 @@ function runAsync(entry: string, args: string[], env: NodeJS.ProcessEnv, cwd: st
 // Resolves when the broker publishes its readiness marker; rejects if the broker exits first.
 function brokerReady(child: ReturnType<typeof spawn>, socket: string) {
   const marker = `${socket}.ready`
-  return new Promise<void>((resolve, reject) => {
-    const watcher = watch(dirname(socket))
-    const finish = (failure?: Error) => {
-      watcher.close(); child.off('exit', exited)
-      if (failure) reject(failure); else resolve()
-    }
-    const exited = (code: number | null, signal: string | null) => finish(new Error(`broker exited (${code ?? signal}) before readiness`))
-    watcher.on('change', () => { if (existsSync(marker)) finish() })
-    watcher.on('error', (cause) => finish(cause))
-    child.once('exit', exited)
-    if (existsSync(marker)) finish()
-  })
+  const waiting = fileEvent(dirname(socket), () => existsSync(marker), { child, description: marker })
+  return waiting.promise.finally(waiting.close)
 }
 
 async function stopBroker(child: ReturnType<typeof spawn>) {

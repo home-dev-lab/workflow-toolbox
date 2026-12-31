@@ -368,22 +368,25 @@ for (const withIdentity of [true, false]) {
 }
 
 function overlapHandshake() {
+  const helper = new URL('../../../test-support/file-event.mjs', import.meta.url).href
   return `const assert=await import('node:assert/strict'),fs=await import('node:fs');
-    function ready(file,call){return new Promise((resolve,reject)=>{
-      const watcher=fs.watch('.',check);
-      function check(){if(fs.existsSync(file)){watcher.close();resolve()}}check();
-      Promise.resolve(call).then((code)=>{watcher.close();
-        if(fs.existsSync(file))resolve();else reject(new Error('child exited before ready: '+code))},
-      (error)=>{watcher.close();reject(error)});
-    })}`
+    const {fileEvent}=await import(${JSON.stringify(helper)});
+    async function ready(file,call){
+      const waiting=fileEvent('.',()=>fs.existsSync(file),{description:file});
+      try {await Promise.race([waiting.promise,Promise.resolve(call).then(code=>{
+        if(!fs.existsSync(file))throw new Error('child exited before ready: '+code)
+      })])}finally{waiting.close()}
+    }`
 }
 
 function overlapCommand(index, parked) {
+  const helper = new URL('../../../test-support/file-event.mjs', import.meta.url).href
   return command(`const fs=await import('node:fs'),release='release-${index}';
-    const watcher=fs.watch('.',()=>{if(fs.existsSync(release)){
-      watcher.close();${parked ? 'fs.writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST,"synthetic park");' : ''}
-      process.exit(${parked ? 17 : 23});
-    }});fs.writeFileSync(release+'.ready','');`)
+    const {fileEvent}=await import(${JSON.stringify(helper)});
+    const waiting=fileEvent('.',()=>fs.existsSync(release),{description:release});
+    fs.writeFileSync(release+'.ready','');await waiting.promise.finally(waiting.close);
+    ${parked ? 'fs.writeFileSync(process.env.WT_SUITE_LOCK_PARK_REQUEST,"synthetic park");' : ''}
+    process.exit(${parked ? 17 : 23});`)
 }
 
 function isolatedOverlapArgs(f, index, parked) {

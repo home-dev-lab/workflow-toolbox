@@ -1,5 +1,6 @@
 import { spawnSync } from '../../../../test-support/bounded-hook-spawn.mjs'
-import { appendFileSync, chmodSync, copyFileSync, existsSync, readFileSync, watch, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { fileEvent } from '../../../../test-support/file-event.mjs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -20,16 +21,10 @@ async function stdinEofUntilRelease() {
   let input = ''
   for await (const chunk of process.stdin) input += chunk
   if (input !== '') throw new Error('fixture expected empty stdin')
-  await new Promise((resolve) => {
-    const release = () => {
-      if (!existsSync(path.join(cwd, 'release-worker'))) return
-      watcher.close()
-      resolve()
-    }
-    const watcher = watch(cwd, release)
-    process.stdout.write('STDIN_EOF\n')
-    release()
-  })
+  const marker = path.join(cwd, 'release-worker')
+  const waiting = fileEvent(cwd, () => existsSync(marker), { description: marker })
+  process.stdout.write('STDIN_EOF\n')
+  try { await waiting.promise } finally { waiting.close() }
   process.stdout.write('done\n')
 }
 

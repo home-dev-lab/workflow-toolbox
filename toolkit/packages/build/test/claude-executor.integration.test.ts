@@ -1,10 +1,11 @@
 // Integration: the real SDK's filesystem sandbox, rather than a tool callback double, is the purpose of this case.
 import { HOOK_SPAWN_TIMEOUT_MS, spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, watch } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { fileEvent } from './helpers/file-event.js'
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const roots: string[] = []
@@ -22,18 +23,14 @@ function realSdkFixture() {
 }
 
 function finalMarker(log: string) {
-  return new Promise<string>((resolve) => {
-    const watcher = watch(dirname(log), check)
-    // The test timeout is the hang bound; the watcher is closed when the test ends either way.
-    onTestFinished(() => watcher.close())
-    function check() {
-      if (!existsSync(log)) return
-      const last = readFileSync(log, 'utf8').trim().split(/\r?\n/).at(-1) ?? ''
-      if (!/^EXIT=\d+$/.test(last)) return
-      watcher.close(); resolve(last)
-    }
-    check()
+  let last = ''
+  const waiting = fileEvent(dirname(log), () => {
+    if (!existsSync(log)) return false
+    last = readFileSync(log, 'utf8').trim().split(/\r?\n/).at(-1) ?? ''
+    return /^EXIT=\d+$/.test(last)
   })
+  onTestFinished(waiting.close)
+  return waiting.promise.then(() => last).finally(waiting.close)
 }
 
 it.runIf(process.env.WT_CLAUDE_EXECUTOR_REAL_E2E === 'true')('keeps real SDK Bash writes inside the worktree', async () => {

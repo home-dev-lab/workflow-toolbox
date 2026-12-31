@@ -112,7 +112,7 @@ policyIt.each(['module import', 'policy call'])('publishes pending before a sync
   const f = fixture(`import { readFileSync, renameSync, writeFileSync } from 'node:fs'; ${source}`)
   const child = spawn(process.execPath, f.args, { cwd: f.repo, env: f.env, stdio: 'ignore' })
   const closed = once(child, 'close')
-  const entered = fileEvent(f.root, () => existsSync(join(f.root, 'pending-seen')))
+  const entered = fileEvent(f.root, () => existsSync(join(f.root, 'pending-seen')), { child, description: 'pending-seen' })
   try {
     await Promise.race([entered.promise, closed.then(() => { throw new Error('policy exited before entry') })])
     expect(readFileSync(join(f.root, 'pending-seen'), 'utf8')).toContain('PENDING: WT_SECOND_OPINION_ADMISSION')

@@ -124,7 +124,7 @@ it('serializes cache-miss publication against pruning across processes', async (
   for (const name of readdirSync(f.stateDir)) if (/^[a-f0-9]{64}\.json$/.test(name)) rmSync(path.join(f.stateDir, name))
   for (let index = 0; index < 80; index++) writeFileSync(path.join(f.stateDir, `${index.toString(16).padStart(64, '0')}.json`), '{}')
   const pruner = pruneWorker(f.stateDir, events)
-  const observed = fileEvent(f.root, () => existsSync(events) && readFileSync(events, 'utf8').includes('prune-start'))
+  const observed = fileEvent(f.root, () => existsSync(events) && readFileSync(events, 'utf8').includes('prune-start'), { child: pruner, description: `prune-start in ${events}` })
   try { await observed.promise } finally { observed.close() }
   const publisher = publishWorker(f.bin, f.stateDir, events), completed = Promise.all([exited(pruner), exited(publisher)])
   try { await lockAttempt(publisher) } finally { writeFileSync(events + '.release', 'release') }

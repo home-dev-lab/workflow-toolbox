@@ -1,7 +1,8 @@
 // Integration purpose: exercise detached workers, OS signals, sandbox execution and CLI interoperability.
 import { spawn as nativeSpawn, spawnSync as nativeSpawnSync, type ChildProcess } from '../../../test-support/bounded-hook-spawn.mjs'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync, watch } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from 'node:fs'
+import { fileEvent } from './helpers/file-event.js'
 import { getPriority, tmpdir } from 'node:os'
 import { dirname, join as pathJoin } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -181,26 +182,9 @@ function expectLiveChild(pid: number, argv = /opencode/, ms = 5000) {
   expect(state, message).toMatch(argv)
 }
 function watchForContent(file: string, pattern: RegExp): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const signal = AbortSignal.timeout(30_000)
-    const matches = () => existsSync(file) && pattern.test(readFileSync(file, 'utf8'))
-    let settled = false
-    const watcher = watch(dirname(file), { signal }, () => {
-      try { if (matches()) finish() } catch (error) { finish(error) }
-    })
-    const finish = (error?: unknown) => {
-      if (settled) return
-      settled = true
-      watcher.close()
-      signal.removeEventListener('abort', onAbort)
-      if (error) reject(error)
-      else resolve()
-    }
-    const onAbort = () => finish(new Error(`timed out waiting for ${pattern} in ${file}`))
-    signal.addEventListener('abort', onAbort, { once: true })
-    watcher.on('error', finish)
-    try { if (matches()) finish() } catch (error) { finish(error) }
-  })
+  const matches = () => existsSync(file) && pattern.test(readFileSync(file, 'utf8'))
+  const waiting = fileEvent(dirname(file), matches, { timeoutMs: 30_000, description: `${pattern} in ${file}` })
+  return waiting.promise.finally(waiting.close)
 }
 function stalledWaitWithEvidence(file: string, pattern: RegExp, evidence: { trace: string, status: string, journal: string, dir: string }, ms = 30_000, offset = 0) {
   try {
@@ -940,7 +924,7 @@ function registerLaunchLockCases() {
         if (sameIdentity({ pid: state.workerPid, argv: state.workerArgv, startTime: state.workerStartTime }, identity)) process.kill(state.workerPid, 'SIGTERM')
       }
     }
-  }, 15_000)
+  }, 60_000) // two full launches in a row: 13 to 22 s for the whole run when alone, load is not the subject
   it('does not release a launch lock after its owner record has been replaced', async () => {
     const f = fixture('sleep 0.2')
     f.env.WT_SLOW_PREFLIGHT_AT_COUNT = '1'
@@ -1533,7 +1517,7 @@ function registerOwnerNoticeCases() {
 function registerPlainDirectoryAttributionCases() {
   it.skipIf(process.platform !== 'linux')('attributes an allow-no-git lane from its plain-directory owner record [requires Linux /proc orphan enumeration]', () => {
     const f = fixture('echo $$ > "$PWD/opencode.pid"; sleep 30', true)
-    const runtime = join(f.root, 'fake-opencode-runtime.mjs'); writeFileSync(runtime, readFileSync(FAKE_OPENCODE, 'utf8').replace("'../../../../test-support/bounded-hook-spawn.mjs'", JSON.stringify(new URL('../../../test-support/bounded-hook-spawn.mjs', import.meta.url).href)))
+    const runtime = join(f.root, 'fake-opencode-runtime.mjs'); writeFileSync(runtime, readFileSync(FAKE_OPENCODE, 'utf8').replaceAll("'../../../../test-support/", `'${new URL('../../../test-support/', import.meta.url).href}`))
     writeFileSync(join(f.root, 'bin', 'opencode'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(runtime)} opencode "$@"\n`)
     const launch = run(f, ['--timeout', '60']); expect(launch.status, launch.stderr).toBe(0)
     const workerPid = Number(/^pid=(\d+)$/m.exec(launch.stdout)?.[1])
