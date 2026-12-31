@@ -80,13 +80,13 @@ function sectionOwner(directory) {
   } catch { return null }
 }
 
-function reclaimSection(directory) {
+export function reclaimSection(directory, { stat = statSync } = {}) {
   try {
-    const before = statSync(directory)
+    const before = stat(directory, { bigint: true })
     const owner = sectionOwner(directory)
-    if (owner ? !ticketIsStale({ holder: owner, ageMs: 0 }) : Date.now() - before.mtimeMs <= OWNED_SECTION_STALE_MS) return false
-    const confirmed = statSync(directory)
-    if (before.ino !== confirmed.ino || before.dev !== confirmed.dev) return false
+    if (owner ? !ticketIsStale({ holder: owner, ageMs: 0 }) : Date.now() - Number(before.mtimeMs) <= OWNED_SECTION_STALE_MS) return false
+    const confirmed = stat(directory, { bigint: true })
+    if (before.ino === 0n || confirmed.ino === 0n || before.ino !== confirmed.ino || before.dev !== confirmed.dev) return false
     const tombstone = `${directory}.${randomUUID()}.dead`
     renameSync(directory, tombstone)
     rmSync(tombstone, REMOVE_WITH_RETRY)
