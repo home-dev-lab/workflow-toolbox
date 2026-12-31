@@ -36,24 +36,19 @@ import path from 'node:path'
 import { harvest as harvestMarkdown } from '../skills/lesson-harvest/scripts/harvest-lessons.mjs'
 import { loadScanState } from './lib/host/stop-scan-files.mjs'
 import { projectScan, mergeShownReports, lessonNotice } from './lib/stop-scan.mjs'
+import { naturalExit } from './lib/natural-exit.mjs'
+import { readHookPayload } from './lib/host/read-hook-payload.mjs'
 
 // A hook that throws is a hook that breaks the turn it was meant to help. Every failure below
 // exits 0 in silence: this is an advisory, and an advisory that can break a session is not worth
 // having. The cost of that choice is stated rather than hidden — a broken harvester goes unnoticed
 // here, which is why the skill remains invocable by hand.
-function quit() {
-  process.exit(0)
-}
+const input = await readHookPayload(process.stdin)
+harvestTurn: {
+if (process.env.WT_LESSON_HARVEST_OFF) break harvestTurn
 
-if (process.env.WT_LESSON_HARVEST_OFF) quit()
-
-let input = {}
-try {
-  input = JSON.parse(readFileSync(0, 'utf8') || '{}')
-} catch {
-  quit()
-}
-if (typeof input?.agent_id === 'string' && input.agent_id) quit()
+if (input === null) break harvestTurn
+if (typeof input?.agent_id === 'string' && input.agent_id) break harvestTurn
 
 const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd()
 
@@ -187,7 +182,7 @@ const discovery = projectScan(scanPath, { roots: searchDirs, depth: 3,
 mergeShownReports(statePath, examined)
 
 if (!lessonNotice({ complete: discovery.complete, fresh: fresh.length > 0,
-  session: sessionKey, file: `${statePath}.notices` })) quit()
+  session: sessionKey, file: `${statePath}.notices` })) break harvestTurn
 
 // ⚠ It names the reports and their counts, NOT the lessons themselves. A Stop hook's output is
 // visible to the human as well as the model, and injecting several verbatim lessons at every turn
@@ -201,4 +196,5 @@ const context = (fresh.length
   (!discovery.complete && fresh.length ? '\nLesson discovery is unknown — scan bounded out; continuing next turn.' : '')
 
 process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'Stop', additionalContext: context } })}\n`)
-process.exit(0)
+}
+naturalExit(0, process.stdin)

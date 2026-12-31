@@ -66,6 +66,7 @@ async function invokeHook(payload: unknown, env: NodeJS.ProcessEnv) {
     return Buffer.byteLength(text)
   } }
   const process = { env, argv: ['node', HOOK], platform: 'linux', cwd: () => env.HOME,
+    stdout: { write: (text: string) => { result.stdout += text } },
     stderr: { write: (text: string) => { result.stderr += text } } }
   const sandbox = moduleSandbox({ 'node:fs': adapter, 'node:os': { homedir: () => env.HOME, tmpdir },
     'node:child_process': { spawn: () => { throw new Error('unexpected child') } },
@@ -75,6 +76,10 @@ async function invokeHook(payload: unknown, env: NodeJS.ProcessEnv) {
     'node:fs': { readFileSync: (fd: number, encoding: string) => { expect([fd, encoding]).toEqual([0, 'utf8']); return raw } },
     'node:os': { homedir: () => env.HOME }, 'node:path': path,
     './lib/fail-open-trace.mjs': load('fail-open-trace.mjs'),
+    './lib/natural-exit.mjs': { naturalExit: (code: number) => { result.status = code } },
+    './lib/host/read-hook-payload.mjs': { readHookPayload: () => {
+      try { return JSON.parse(raw || '') } catch { return null }
+    } },
     './lib/guard-journal.mjs': load('guard-journal.mjs'), './lib/host/entry-guard.mjs': load('host/entry-guard.mjs'),
     './lib/host/rule-narrative-process.mjs': load('host/rule-narrative-process.mjs'),
     './lib/rule-narrative-detect.mjs': { addedLines, detectNarrative },

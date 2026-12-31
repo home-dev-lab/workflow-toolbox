@@ -11,6 +11,8 @@
 // print `{}`, exit 0.
 
 import { findJournalByTaskId, transcriptDirFor } from './source.js'
+import { naturalExit } from '../../../../plugin/bin/lib/natural-exit.mjs'
+import { readHookPayload } from '../../../../plugin/bin/lib/host/read-hook-payload.mjs'
 import { parseJournal, agentEvents } from './journal.js'
 import { diagnoseRun } from './diagnose.js'
 import { buildAuditReport } from './report.js'
@@ -34,27 +36,15 @@ import {
   writeGivenUpTasks,
 } from './stop-state.js'
 
-function readStdin(): Promise<string> {
-  return new Promise((resolve) => {
-    let data = ''
-    process.stdin.setEncoding('utf8')
-    process.stdin.on('data', (c) => {
-      data += c
-    })
-    process.stdin.on('end', () => resolve(data))
-    process.stdin.on('error', () => resolve(data))
-  })
-}
-
 function emit(output: string): void {
   process.stdout.write(output)
-  process.exit(0)
+  naturalExit(0, process.stdin)
 }
 
 async function main(): Promise<void> {
-  let raw = ''
+  let input
   try {
-    raw = await readStdin()
+    input = await readHookPayload(process.stdin) as Record<string, unknown> | null
   } catch {
     emit('{}')
     return
@@ -62,8 +52,7 @@ async function main(): Promise<void> {
 
   let payload
   try {
-    const input = JSON.parse(raw) as Record<string, unknown>
-    if (typeof input.agent_id === 'string' && input.agent_id) process.exit(0)
+    if (typeof input?.agent_id === 'string' && input.agent_id) return naturalExit(0, process.stdin)
     payload = parseStopPayload(input)
   } catch {
     emit('{}')
@@ -218,5 +207,5 @@ stopHookEntry.catch((error) => {
     // Writing the trace must not itself become the reason the hook fails closed.
   }
   process.stdout.write('{}')
-  process.exit(0)
+  naturalExit(0, process.stdin)
 })

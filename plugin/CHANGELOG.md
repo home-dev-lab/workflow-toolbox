@@ -5,6 +5,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- Six more hooks end by themselves once their answer is written, instead of cutting the process short: a long answer
+  always arrives whole, and a hook no longer hangs when its input stays open.
 - Config-context and live-config hooks, model help, lane consent, answer extraction, and lesson harvesting now end naturally so pending output can drain. Added a regression check for new bare process exits and slow-pipe coverage for the shared natural-exit helper.
 - The batch bridge to opencode, the session heartbeat hook, the wake channel and the report check now end naturally, so a slow reader gets their whole answer; the heartbeat hook no longer waits for its input to be closed.
 - Both publish guards now recognize package-manager options before `publish`, including recursive and filtered workspace releases.

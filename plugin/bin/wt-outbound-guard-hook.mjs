@@ -46,6 +46,8 @@ import { runFailOpenHook } from './lib/fail-open-trace.mjs';
 import { agentHasNoMessagingTool, finalTextIsDeliveredByHarness } from './lib/subagent-delivery-shape.mjs';
 import { pluginName, resolvePluginDataDir } from './lib/plugin-data-dir.mjs';
 import { pilotCardIds } from './lib/pilot-card-ids.mjs';
+import { naturalExit } from './lib/natural-exit.mjs';
+import { readHookPayload } from './lib/host/read-hook-payload.mjs';
 
 function ownershipFields(input) {
   const cardIds = pilotCardIds(input?.prompt);
@@ -199,12 +201,7 @@ function append(file, record) {
   appendFileSync(file, JSON.stringify(record) + '\n');
 }
 
-let payload = null;
-try {
-  payload = JSON.parse(readFileSync(0, 'utf8'));
-} catch {
-  process.exit(0);
-}
+let payload;
 
 function main() {
   const event = payload?.hook_event_name;
@@ -217,7 +214,7 @@ function main() {
     const agentType = typeof payload?.agent_type === 'string' ? payload.agent_type : '';
     const cwd = typeof payload?.cwd === 'string' ? payload.cwd : '';
     if (agentHasNoMessagingTool(agentType, cwd) || finalTextIsDeliveredByHarness(payload)) {
-      process.exit(0);
+      return naturalExit(0, process.stdin);
     }
   }
 
@@ -272,11 +269,11 @@ function main() {
         ? payload.tool_input.description.slice(0, 160) : null,
       at: now,
     });
-    process.exit(0);
+    return naturalExit(0, process.stdin);
   }
 
   // Everything below concerns a SUB-AGENT's own turn. The main loop's text is delivered.
-  if (!agentId) process.exit(0);
+  if (!agentId) return naturalExit(0, process.stdin);
 
   // ---- 2. outbound acts: this agent made something leave its transcript.
   if (event === 'PostToolUse') {
@@ -296,7 +293,7 @@ function main() {
         });
       }
     }
-    process.exit(0);
+    return naturalExit(0, process.stdin);
   }
 
   // ---- 3. the agent is finishing. Did anything ever leave?
@@ -326,7 +323,7 @@ function main() {
 
     // Delivered during this arc: nothing to say. Already nudged during this arc: say nothing
     // again — one nudge per arc is what makes a loop impossible.
-    if (arc.some((r) => r.t === 'out') || arc.some((r) => r.t === 'nudged')) process.exit(0);
+    if (arc.some((r) => r.t === 'out') || arc.some((r) => r.t === 'nudged')) return naturalExit(0, process.stdin);
 
     append(file, {
       t: 'nudged', agentId, name: normalizeName(payload?.agent_type ?? agentId), event, at: now,
@@ -349,10 +346,13 @@ function main() {
       'If you genuinely had nothing to deliver, just end your turn again — this check fires\n' +
       'only once and will not stop you a second time.\n'
     );
-    process.exit(2); // block the stop; stderr goes back to the model
+    return naturalExit(2, process.stdin); // block the stop; stderr goes back to the model
   }
 
-  process.exit(0);
+  return naturalExit(0, process.stdin);
 }
 
-runFailOpenHook('wt-outbound-guard-hook.mjs', main);
+readHookPayload(process.stdin, (input) => {
+  payload = input;
+  if (payload !== null) runFailOpenHook('wt-outbound-guard-hook.mjs', main);
+});

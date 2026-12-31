@@ -39,8 +39,14 @@ export function consentHarvestFixture(paths = path) {
       return result.stdout
     }
     const sandbox = moduleSandbox({ 'node:fs': adapter, 'node:path': paths, 'node:os': { homedir: () => '/fixture/fallback-home' },
-      'node:child_process': { execFileSync: runner } }, { process, Date: FixtureDate, console: { log: (text: string) => { stdout += `${text}\n` } } },
-    (file) => readFileSync(file, 'utf8').replace(/catch\s*\((\w+)\)\s*\{/g, 'catch ($1) { if ($1?.fixtureExit) throw $1;'))
+      'node:child_process': { execFileSync: runner },
+      './lib/host/read-hook-payload.mjs': { readHookPayload: () => {
+        let value = null
+        try { value = JSON.parse(input || '{}') } catch { /* malformed input */ }
+        return value
+      } } }, { process, Date: FixtureDate, console: { log: (text: string) => { stdout += `${text}\n` } } },
+    (file) => readFileSync(file, 'utf8').replace('await readHookPayload', 'readHookPayload')
+      .replace(/catch\s*\((\w+)\)\s*\{/g, 'catch ($1) { if ($1?.fixtureExit) throw $1;'))
     fs.mkdirSync(dirname(entry), { recursive: true })
     if (!fs.existsSync(entry)) fs.writeFileSync(entry, '')
     try { sandbox.load(entry) } catch (error) { if (error !== exit) throw error }

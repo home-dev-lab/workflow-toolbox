@@ -137,6 +137,56 @@ function findJournalByTaskId(taskId, opts = {}) {
   return best;
 }
 
+// ../plugin/bin/lib/natural-exit.mjs
+function naturalExit(code, input) {
+  process.exitCode = code;
+  if (input) {
+    input.pause();
+    input.destroy();
+  }
+}
+
+// ../plugin/bin/lib/host/read-hook-payload.mjs
+function readHookPayload(input, callback = () => {
+}) {
+  return new Promise((resolve2) => {
+    let raw = "";
+    const finish = (value) => {
+      input.removeListener("data", onData);
+      input.removeListener("end", onEnd);
+      input.removeListener("error", onError);
+      input.pause();
+      input.destroy();
+      callback(value);
+      resolve2(value);
+    };
+    const onError = () => finish(null);
+    const onEnd = () => {
+      let value = null;
+      try {
+        value = JSON.parse(raw);
+      } catch {
+      }
+      finish(value);
+    };
+    const onData = (chunk) => {
+      raw += chunk;
+      let value;
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        if (raw.endsWith("\n") && !/^\s*[\[{]/.test(raw)) finish(null);
+        return;
+      }
+      finish(value);
+    };
+    input.setEncoding("utf8");
+    input.on("data", onData);
+    input.once("end", onEnd);
+    input.once("error", onError);
+  });
+}
+
 // packages/debugger/src/diagnose.ts
 var BUDGET_HINT = /budget|token target|\bfloor\b|remaining|exhaust/i;
 var SCHEMA_THROW_HINT = /without calling StructuredOutput/i;
@@ -1338,33 +1388,21 @@ function writeGivenUpTasks(cwd, tasks) {
 }
 
 // packages/debugger/src/stop-hook.ts
-function readStdin() {
-  return new Promise((resolve2) => {
-    let data = "";
-    process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (c) => {
-      data += c;
-    });
-    process.stdin.on("end", () => resolve2(data));
-    process.stdin.on("error", () => resolve2(data));
-  });
-}
 function emit(output) {
   process.stdout.write(output);
-  process.exit(0);
+  naturalExit(0, process.stdin);
 }
 async function main() {
-  let raw = "";
+  let input;
   try {
-    raw = await readStdin();
+    input = await readHookPayload(process.stdin);
   } catch {
     emit("{}");
     return;
   }
   let payload;
   try {
-    const input = JSON.parse(raw);
-    if (typeof input.agent_id === "string" && input.agent_id) process.exit(0);
+    if (typeof input?.agent_id === "string" && input.agent_id) return naturalExit(0, process.stdin);
     payload = parseStopPayload(input);
   } catch {
     emit("{}");
@@ -1469,5 +1507,5 @@ stopHookEntry.catch((error) => {
   } catch {
   }
   process.stdout.write("{}");
-  process.exit(0);
+  naturalExit(0, process.stdin);
 });

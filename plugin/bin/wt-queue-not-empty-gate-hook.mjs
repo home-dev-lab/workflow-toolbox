@@ -142,6 +142,8 @@ import { decisionActivity, STOP_SCAN_BUDGET_MS } from './lib/stop-scan.mjs'
 import { expireMarker, expireOwnedMarkers } from './lib/queue-gate-marker-expiry.mjs'
 import { parseQueueSnapshot } from './lib/queue-snapshot-contract.mjs'
 import { positiveMilliseconds, proposalAge } from './lib/proposal-age.mjs'
+import { naturalExit } from './lib/natural-exit.mjs'
+import { readHookPayload } from './lib/host/read-hook-payload.mjs'
 
 const STATE_DIR = process.env.WT_QUEUE_GATE_DIR
   || join(homedir(), '.local', 'state', 'wt-queue-gate')
@@ -165,27 +167,16 @@ function resolveActivityRoot(start) {
   }
 }
 
-function readStdin() {
-  try {
-    return JSON.parse(readFileSync(0, 'utf8') || '{}')
-  } catch {
-    return {}
-  }
-}
-
-// FAIL OPEN, ALWAYS. A guard that cannot read its inputs must let the turn end.
-function bail() {
-  process.exit(0)
-}
-
-const input = readStdin()
+const payload = await readHookPayload(process.stdin)
+queueTurn: {
+const input = payload || {}
 // A Stop hook that already blocked is re-entered with this flag. The harness explicitly asks the
 // hook not to continue, so return before probing or recording the same decision again.
-if (input.stop_hook_active === true) bail()
+if (input.stop_hook_active === true) break queueTurn
 const transcriptPath = input.transcript_path
 const sessionId = input.session_id || 'unknown'
 const cwd = input.cwd || process.cwd()
-if (!transcriptPath || !existsSync(transcriptPath)) bail()
+if (!transcriptPath || !existsSync(transcriptPath)) break queueTurn
 
 const stateFile = join(
   STATE_DIR,
@@ -198,7 +189,6 @@ function runningBail() {
   } catch {
     // Suppression bookkeeping never changes a running verdict.
   }
-  bail()
 }
 
 // This is bounded at 100 names: stale queue evidence and this hook's own cooldown records cannot
@@ -225,7 +215,7 @@ const subagentsDir = join(dirname(transcriptPath), sessionId, 'subagents')
 try {
   for (const f of readdirSync(subagentsDir)) {
     if (!f.endsWith('.jsonl')) continue
-    if (statSync(join(subagentsDir, f)).mtimeMs >= transcriptCutoff) runningBail() // something is running
+    if (statSync(join(subagentsDir, f)).mtimeMs >= transcriptCutoff) { runningBail(); break queueTurn } // something is running
   }
 } catch {
   /* no subagents dir yet — nothing in flight, keep going */
@@ -247,7 +237,7 @@ const worktreeScan = activityRoot
   : suiteUmbrellaWorktrees(cwd, { deadline: scanDeadline })
 const activityScanFile = join(STATE_DIR, `activity-${queueSnapshotSlug(activityRoot || cwd)}.scan`)
 const activityStatus = stopActivityScan(worktreeScan, activityCutoff, activityScanFile, { deadline: scanDeadline })
-if (activityStatus === 'recent') runningBail()
+if (activityStatus === 'recent') { runningBail(); break queueTurn }
 
 const processScan = scanLiveLaneProcesses({
   procRoot: process.env.WT_QUEUE_GATE_PROC_ROOT || undefined,
@@ -269,7 +259,7 @@ function underProjectRoot(path) {
   const rel = relative(root, candidate)
   return rel === '' || (!rel.startsWith('..') && !rel.startsWith('/'))
 }
-if (processScan.processes.some((entry) => underProjectRoot(entry.dir))) runningBail()
+if (processScan.processes.some((entry) => underProjectRoot(entry.dir))) { runningBail(); break queueTurn }
 
 // --- 2. Does this project have a tracker wired to this guard at all? ---------------------
 // ⚠ THE ABSTRACTION POINT — see the header. No marker ever written ⇒ silent, permanently, for
@@ -305,9 +295,9 @@ if (!existsSync(snapshot)) {
       snapshotAncestor = resolved.ancestor
     }
   } catch {
-    bail() // a failed fallback lookup must never make the guard block
+    break queueTurn // a failed fallback lookup must never make the guard block
   }
-  if (!snapshotAncestor) bail()
+  if (!snapshotAncestor) break queueTurn
 }
 
 // --- 3. Is there open work? ---------------------------------------------------------------
@@ -344,7 +334,7 @@ try {
   // then, not up to two hours later.
   const until = snap.workBlockedUntil
   const validDeadline = typeof until === 'number' && Number.isFinite(until)
-  if (snap.workPossible === false && validDeadline && Date.now() < until) bail()
+  if (snap.workPossible === false && validDeadline && Date.now() < until) break queueTurn
 
   const age = Date.now() - (snap.at || 0)
   // ⚠ `Number(snap.open)` alone was wrong — found by cross-family review. `Number('')`,
@@ -372,14 +362,14 @@ try {
   queueStatus = 'malformed' // exists, but unreadable/corrupt JSON — see FAIL-CLOSED above
 }
 if (queue.kind === 'known' && queue.startable === 0) {
-  bail()
+  break queueTurn
 }
 if (queue.kind === 'known') {
   openCount = queue.startable
   nextItem = queue.next
   snapshotAgeMin = Math.round((Date.now() - queue.at) / 60_000)
 }
-if (openCount === 0) runningBail() // the queue really is empty — stopping needs no justification
+if (openCount === 0) { runningBail(); break queueTurn } // the queue really is empty — stopping needs no justification
 
 // --- 4. Anti-loop / identical-decision suppression -----------------------------------------
 // ⚠ Keyed by session AND project (not session alone) — found by cross-family review: a bare
@@ -405,15 +395,15 @@ try {
   /* first time */
 }
 if (priorState?.decisionState === decisionState) {
-  if (Date.now() - (priorState.lastBlockedAt || 0) < COOLDOWN_MIN * 60_000) bail()
+  if (Date.now() - (priorState.lastBlockedAt || 0) < COOLDOWN_MIN * 60_000) break queueTurn
 }
-if (!priorState?.decisionState && Date.now() - (priorState?.lastBlockedAt || 0) < COOLDOWN_MIN * 60_000) bail()
+if (!priorState?.decisionState && Date.now() - (priorState?.lastBlockedAt || 0) < COOLDOWN_MIN * 60_000) break queueTurn
 
 try {
   mkdirSync(STATE_DIR, { recursive: true })
   writeFileSync(stateFile, JSON.stringify({ lastBlockedAt: Date.now(), decisionState }), 'utf8')
 } catch {
-  bail() // cannot record the block ⇒ cannot bound it ⇒ do not block at all
+  break queueTurn // cannot record the block ⇒ cannot bound it ⇒ do not block at all
 }
 
 // Emission shape — three exist for a Stop hook; this is a deliberate choice among them, not the
@@ -531,4 +521,5 @@ process.stdout.write(
     },
   }),
 )
-process.exit(0)
+}
+naturalExit(0, process.stdin)

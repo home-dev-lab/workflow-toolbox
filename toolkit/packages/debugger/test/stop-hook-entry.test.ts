@@ -39,6 +39,8 @@ async function runHook(input: string, setup: Setup = {}): Promise<{ stdout: stri
   let exited!: () => void
   const done = new Promise<void>((resolve) => { exited = resolve })
   const stdin = {
+    pause: () => {}, destroy: () => {}, removeListener: () => {},
+    once: (event: string, listener: () => void) => { if (event === 'end') listener(); return stdin },
     setEncoding: (encoding: string) => { expect(encoding).toBe('utf8'); return stdin },
     on: (event: string, listener: (value?: string) => void) => {
       if (event === 'data') listener(input)
@@ -51,6 +53,7 @@ async function runHook(input: string, setup: Setup = {}): Promise<{ stdout: stri
     stdout: { write: (text: string) => { output.stdout += text; return true } },
     stderr: { write: (text: string) => { output.stderr += text; return true } },
     exit: (code: number) => { expect(code).toBe(0); exited() },
+    set exitCode(code: number) { expect(code).toBe(0); exited() },
   })
   await done
   if (output.stdout === '{}' && input.includes('session-characterization')) {
