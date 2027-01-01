@@ -10,6 +10,7 @@ import { listProcessTable } from '../../../../plugin/bin/lib/second-opinion-core
 
 type Attempt = { code?: string, takesMs: number }
 type RunOptions = { timeout: number }
+type RunResult = { status: number | null; stdout: string; error?: { code: string } }
 const TIMED_OUT = 'process discovery failed: powershell.exe ETIMEDOUT'
 const BROKER_ROW = '42 1 1000 100000 /openai-codex/codex/scripts/app-server-broker.mjs\n'
 const timeout = (takesMs = 5_000): Attempt => ({ code: 'ETIMEDOUT', takesMs })
@@ -17,7 +18,7 @@ const timeoutsOf = (run: { mock: { calls: unknown[][] } }) => run.mock.calls.map
 
 // Plays one scripted attempt per listing command on a fake clock; an exhausted script answers at once.
 function scriptedRun(attempts: Attempt[], clock: { ms: number }, stdout: () => string) {
-  return vi.fn((_command: string, _args: string[], _options: RunOptions) => {
+  return vi.fn<(command: string, args: string[], options: RunOptions) => RunResult>(() => {
     const { code, takesMs } = attempts.shift() ?? { takesMs: 0 }
     clock.ms += takesMs
     return code ? { status: null, stdout: 'truncated', error: { code } } : { status: 0, stdout: stdout() }
