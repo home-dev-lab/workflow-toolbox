@@ -279,10 +279,10 @@ function registerSnapshotContracts() {
     expect(host.readProcessSnapshot()).toEqual({ supported: false, processes: [], reason: `process discovery failed: ${command} ${cause}` })
   })
 
-  it('retries timed-out Windows discovery through the production caller budget', () => {
+  it('retries timed-out Windows discovery inside the caller retry budget', () => {
     const run = vi.fn().mockReturnValueOnce({ status: null, error: { code: 'ETIMEDOUT' } }).mockReturnValue({ status: 0, stdout: '' })
     const host = createHostAdapter({ platform: 'win32', invoke: { run, now: () => 0 } })
-    expect(host.readProcessSnapshot({ timeoutMs: 10_000 }).supported).toBe(true)
+    expect(host.readProcessSnapshot({ retryBudget: { remainingMs: 5_000 } }).supported).toBe(true)
     expect(run).toHaveBeenCalledTimes(2)
   })
 

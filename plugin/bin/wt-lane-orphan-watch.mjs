@@ -378,7 +378,7 @@ function sweepWatcher(state) {
   reportWatcherOrphans(terminateOrphanWatchers(), state)
   const staging = stagingLaneDirs(options.project)
   const helperFixture = readHelperFixture()
-  const table = helperFixture === null ? listProcessTable(hostAdapter, cleanupProcessSnapshotOptions()) : { supported: true, processes: helperFixture.map(helperFixtureRow) }
+  const table = helperFixture === null ? listProcessTable(hostAdapter, cleanupProcessSnapshotOptions(process.env)) : { supported: true, processes: helperFixture.map(helperFixtureRow) }
   reportIdleHelpers(table, helperFixture, state)
   const known = records(options.project, state.recordReader, [...staging, ...processRecordDirs(options.project, table)], Boolean(state.tracePath))
   disableWatchedTrace(state, known)

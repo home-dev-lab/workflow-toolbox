@@ -25,6 +25,8 @@ import { isLiveSandboxedLane, laneDescendantPids, posixCommandArgs, reportableOp
 import { ancestorPids, isOpencodeCommand, ownedOpencodePids, reportUnattributed } from '../../../../plugin/bin/lib/lane-opencode-attribution.mjs'
 // @ts-expect-error runtime module
 import { sessionLauncherNotice, launcherRestartFlag } from '../../../../plugin/bin/lib/launcher-routing.mjs'
+// @ts-expect-error runtime module
+import { cleanupProcessSnapshotOptions } from '../../../../plugin/bin/lib/host/process-snapshot-budget.mjs'
 
 const WATCHER = fileURLToPath(new URL('../../../../plugin/bin/wt-lane-orphan-watch.mjs', import.meta.url))
 type Row = { pid: number; ppid: number; command: string; startTime: number; cwd: string; argv?: string[]; elapsedMs?: number }
@@ -43,11 +45,11 @@ function processFixture(root: string, pid: number, cwd: string, ppid = 1, startT
   symlinkSync(cwd, join(dir, 'cwd'))
 }
 
-function watcherHost(tables: Row[][], records: object[] = []) {
+function watcherHost(tables: Row[][], records: object[] = [], env: Record<string, string> = {}) {
   let sweep = 0, stdout = '', stderr = ''
   const calls: unknown[][] = []
   const process = { pid: 999, argv: ['node', WATCHER, '--project', '/project'], cwd: () => '/project', exitCode: 0,
-    env: { WT_LANE_WATCH_TEST_MAX_SWEEPS: String(tables.length), CLAUDE_CODE_SESSION_ID: 'slot-owner' },
+    env: { WT_LANE_WATCH_TEST_MAX_SWEEPS: String(tables.length), CLAUDE_CODE_SESSION_ID: 'slot-owner', ...env },
     stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } } }
   const current = () => tables[sweep]!
   const inspectProcess = (pid: number) => { const found = current().find(item => item.pid === pid); return found ? { ...found, argv: found.argv ?? posixCommandArgs(found.command) } : null }
@@ -61,8 +63,8 @@ function watcherHost(tables: Row[][], records: object[] = []) {
     stagingLaneDirs: () => [], registeredWorktrees: () => ({ status: 'known', worktrees: [] }), suiteUmbrellaWorktrees: () => ({ status: 'known', worktrees: [] }),
     createWatcherRecordReader: () => ({ read: () => records, settle: () => {} }), createLaneExitNotices: () => () => calls.push(['exit-notices']),
     classifyLane: () => ({ status: 'running', child: 'running' }), inspectProcess, latestWorktreeWrite: () => ({ status: 'known', at: 1_800_000_000_000 }),
-    listProcessTable: () => ({ supported: true, processes: current() }), listProcessRelationships: () => ({ status: 'known', processes: [] }),
-    listBrokers: () => ({ supported: false }), hostAdapter: {}, cleanupProcessSnapshotOptions: () => ({ timeoutMs: 15_000 }), resolvePluginDataDir: () => ({ dir: '/data' }),
+    listProcessTable: (_adapter: unknown, listing: unknown) => { calls.push(['list', listing]); return { supported: true, processes: current() } }, listProcessRelationships: () => ({ status: 'known', processes: [] }),
+    listBrokers: () => ({ supported: false }), hostAdapter: {}, cleanupProcessSnapshotOptions, resolvePluginDataDir: () => ({ dir: '/data' }),
     resolveWorkflowToolboxOption: orphanWatchOption,
     appendSupervisorJournal: (dir: string, event: object) => calls.push(['journal', dir, event]), argvSummary: (argv: string[]) => argv.join(' '),
     writeLauncherLine: (text: string) => { stdout += `${text}\n` }, shellQuote: (text: string) => `'${text}'`,
@@ -139,6 +141,24 @@ describe('watcher recovery episodes', () => {
     const failure = `watcher orphan detection /proc read failed: ${code}; will retry`
     expect(result.stdout.split('\n').filter(Boolean)).toEqual([failure, RECOVERED, failure, RECOVERED])
     expect(result.calls.filter((call: unknown[]) => call[0] === 'detect')).toEqual([['detect', 0], ['detect', 1], ['detect', 2], ['detect', 3]])
+  })
+})
+
+describe('watcher process listing', () => {
+  it.each([
+    { name: 'the default', env: {}, remainingMs: 15_000, warnings: 0 },
+    { name: 'a valid setting', env: { WT_PROCESS_CLEANUP_TIMEOUT_MS: '4000' }, remainingMs: 4_000, warnings: 0 },
+    { name: 'an invalid setting', env: { WT_PROCESS_CLEANUP_TIMEOUT_MS: '15s' }, remainingMs: 15_000, warnings: 1 },
+  ])('gives each sweep its own extra time from $name', async ({ env, remainingMs, warnings }) => {
+    const warn = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+    try {
+      const result = await watcherHost([[], []], [], env)
+      expect(result.stderr).not.toContain('sweep failed')
+      const listings = result.calls.filter((call) => call[0] === 'list').map((call) => call[1])
+      expect(listings).toEqual([{ retryBudget: { remainingMs } }, { retryBudget: { remainingMs } }])
+      expect(listings[0]).not.toBe(listings[1])
+      expect(warn.mock.calls.filter(([text]) => String(text).startsWith('WT_PROCESS_CLEANUP_TIMEOUT_MS: "15s"'))).toHaveLength(warnings)
+    } finally { warn.mockRestore() }
   })
 })
 

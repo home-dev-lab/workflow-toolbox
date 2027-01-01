@@ -48,19 +48,21 @@ export function readProcessSnapshot(invoke, options = {}) {
   return { supported: true, processes }
 }
 
-function readSnapshotCommand(invoke, { timeoutMs = PROCESS_READ_TIMEOUT_MS } = {}) {
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 1) throw new RangeError('process snapshot timeoutMs must be at least 1 ms')
+// The first attempt always gets the full read timeout. A timeout, and nothing else, is tried again while the
+// caller's shared budget lasts; the budget object is charged here so that several listings can draw from it.
+function readSnapshotCommand(invoke, { retryBudget = { remainingMs: 0 } } = {}) {
   const now = invoke.now ?? (() => performance.now())
-  const deadline = now() + timeoutMs
-  let remaining = timeoutMs
-  for (;;) {
-    const attemptMs = Math.min(PROCESS_READ_TIMEOUT_MS, remaining)
+  const attempt = (timeout) => invoke.run(processSnapshotOperation.command, processSnapshotOperation.args, { timeout })
+  let result = attempt(PROCESS_READ_TIMEOUT_MS)
+  while (result.error?.code === 'ETIMEDOUT' && retryBudget.remainingMs >= 1) {
+    const timeout = Math.floor(Math.min(PROCESS_READ_TIMEOUT_MS, retryBudget.remainingMs))
     const started = now()
-    const result = invoke.run(processSnapshotOperation.command, processSnapshotOperation.args, { timeout: Math.max(1, Math.floor(attemptMs)) })
-    // Charge at least the requested attempt on ETIMEDOUT, including with captured invocations.
-    remaining = Math.min(deadline - now(), remaining - Math.max(attemptMs, now() - started))
-    if (result.error?.code !== 'ETIMEDOUT' || remaining < 1) return result
+    result = attempt(timeout)
+    const elapsed = now() - started
+    // A timed-out attempt costs at least its timeout, so a clock that stands still cannot retry forever.
+    retryBudget.remainingMs -= result.error?.code === 'ETIMEDOUT' ? Math.max(timeout, elapsed) : elapsed
   }
+  return result
 }
 
 export const resolveCanonicalPath = (invoke, input) => invoke.realpath(input)

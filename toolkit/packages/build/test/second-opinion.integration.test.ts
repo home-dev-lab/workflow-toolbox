@@ -98,15 +98,16 @@ function windowsTimeoutHarness(f: ReturnType<typeof detachedBrokerFixture>) {
   ].join('\n')
 }
 
-it.skipIf(process.platform !== 'linux')('real second-opinion run cleans up after the Windows stand-in listing times out once', () => {
+it.skipIf(process.platform !== 'linux').each([undefined, '15s'])('real second-opinion run cleans up after the Windows stand-in listing times out once (retry setting %s)', (setting) => {
   const f = detachedBrokerFixture('fast')
   const harness = join(f.repo, 'windows-timeout.mjs')
   writeFileSync(harness, windowsTimeoutHarness(f))
-  const result = spawnSync(process.execPath, [harness], { env: { ...cliEnv(f.env), HOME: f.home }, encoding: 'utf8', timeout: 20_000 })
+  const result = spawnSync(process.execPath, [harness], { env: { ...cliEnv(f.env), HOME: f.home, WT_PROCESS_CLEANUP_TIMEOUT_MS: setting }, encoding: 'utf8', timeout: 20_000 })
   const output = readFileSync(f.out, 'utf8')
   process.stdout.write(`${result.stdout}${output}`)
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout).toContain('Windows listing attempt 1: ETIMEDOUT')
+  expect(result.stderr.includes('WT_PROCESS_CLEANUP_TIMEOUT_MS: "15s"')).toBe(setting === '15s')
   expect(output).toMatch(/stopped broker\/app-server process family pid \d+ started by this call/)
   const { appPid, brokerPid } = detachedPids(f)
   expect(waitFor(() => !processExists(appPid) && !processExists(brokerPid))).toBe(true)
