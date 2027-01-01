@@ -45,15 +45,43 @@ const DOUBLE_ESCAPES = new Set(['$', '`', '"', '\\', '\n'])
 function flushWords(state) {
   if (state.words.length) state.commands.push(state.words)
   const words = unwrapCommand(state.words)
-  if (stdinShell(words)) {
-    for (const spec of state.pipeHeredocs) spec.shell = true
-    if (state.pipeInput !== null) state.commands.push([words[0], '-c', state.pipeInput])
-  }
+  const input = state.wordInput.splice(0)
+  if (stdinShell(words)) executeInput(state, words[0], input)
   state.words = []
 }
 
+function executeInput(state, shell, input) {
+  for (const spec of [...state.pipeHeredocs, ...input]) spec.shell = true
+  const texts = [state.pipeInput, ...input.map(({ text }) => text)].filter((text) => typeof text === 'string')
+  state.commands.push(...texts.map((text) => [shell, '-c', text]))
+}
+
+const STDIN_FILES = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'])
+
+/** Does this shell execute its standard input? A script file or a -c body makes stdin plain data. */
 function stdinShell(words) {
-  return SHELLS.has(commandName(words[0])) && words.slice(1).every((word) => /^(?:-|--|-[seuvx]+)$/.test(word))
+  if (!SHELLS.has(commandName(words[0]))) return false
+  let index = 1
+  while (/^[-+]./.test(words[index])) {
+    const option = words[index++]
+    if (option === '--') break
+    const verdict = stdinOption(option)
+    if (verdict !== null) return verdict
+    if (shellOptionValue(option)) index++
+  }
+  return stdinOperand(words[words[index] === '-' ? index + 1 : index])
+}
+
+function stdinOperand(word) {
+  return word === undefined || STDIN_FILES.has(word)
+}
+
+// -c takes its code from the argument, -n executes nothing, -s reads stdin whatever follows.
+function stdinOption(word) {
+  if (!/^-[^-]/.test(word)) return null
+  const letters = word.slice(1).split(/[oO]/)[0]
+  if (/[cn]/.test(letters)) return false
+  return letters.includes('s') ? true : null
 }
 
 function heredocBody(state, { delimiter, tabs }) {
@@ -205,10 +233,13 @@ function redirect(state) {
   while (/[\t ]/.test(state.text[state.index] || '\n')) state.index++
   const start = state.index
   const delimiter = shellWord(state)
-  const shell = SHELLS.has(commandName(unwrapCommand(state.words)[0]))
-  if (operator === '<<<' && shell) state.commands.push(...simpleCommands(delimiter, state.depth + 1, state.splitSubstitutions))
-  if (operator === '<<' || operator === '<<-') state.heredocs.push({ delimiter,
-    tabs: operator === '<<-', shell, quoted: /['"\\]/.test(state.text.slice(start, state.index)) })
+  // Whether the command executes this input is known only once all of its words are read.
+  if (operator === '<<<') state.wordInput.push({ text: delimiter })
+  if (operator !== '<<' && operator !== '<<-') return
+  const spec = { delimiter, tabs: operator === '<<-', shell: false,
+    quoted: /['"\\]/.test(state.text.slice(start, state.index)) }
+  state.heredocs.push(spec)
+  state.wordInput.push(spec)
 }
 
 function arrayAssignment(state) {
@@ -278,7 +309,7 @@ function appendWord(state) {
 function scanShell(text, index = 0, end = '', depth = 0, splitSubstitutions = false) {
   if (depth > 24) throw new Error('shell nesting limit exceeded')
   const state = { text, index, depth, end, commands: [], words: [], heredocs: [],
-    parens: 0, pipeInput: null, pipeHeredocs: [], splitSubstitutions }
+    parens: 0, pipeInput: null, pipeHeredocs: [], wordInput: [], splitSubstitutions }
   while (state.index < text.length) {
     if (scanEnd(state)) { state.index++; flushWords(state); return state }
     scanStep(state)
@@ -436,7 +467,7 @@ function shellBody(words) {
 }
 
 function shellOptionValue(option) {
-  return /^-[^-]*[oO]$/.test(option) || ['--rcfile', '--init-file'].includes(option)
+  return /^[-+][^-]*[oO]$/.test(option) || ['--rcfile', '--init-file'].includes(option)
 }
 
 function scriptBody(words) {
@@ -466,7 +497,8 @@ function afterWatch(words) {
 
 /** Return simple command argv arrays, including substitutions and explicit shell -c bodies.
  * Quoted arguments remain ONE word; no search ever treats their contents as command heads.
- * Shell stdin is code; unquoted data heredocs contribute only their substitutions.
+ * Stdin is code only for a shell that executes it (no script file, no -c body); any other
+ * unquoted heredoc contributes only its substitutions.
  * The 'guard' mode additionally retains non-enumerable source words and assignment
  * prefixes, so a caller can distinguish quoted expansions without evaluating them.
  */

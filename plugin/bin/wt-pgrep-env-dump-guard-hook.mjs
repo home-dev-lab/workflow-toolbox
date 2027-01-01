@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { runFailOpenHook } from './lib/fail-open-trace.mjs'
 import { emitGuardNotice, guardMode, recordGuardEvent } from './lib/guard-journal.mjs'
 import { commandName, simpleCommands } from './lib/command-invocation.mjs'
-import { listingEnvironmentOverride, safePgrep, safePs } from './lib/process-listing-safe.mjs'
+import { joinsPids, listingEnvironmentOverride, safePgrep, safePs } from './lib/process-listing-safe.mjs'
 
 function readInput() {
   try { return JSON.parse(readFileSync(0, 'utf8')) || {} } catch { return {} }
@@ -17,16 +17,17 @@ const NOTICE = '[workflow-toolbox pgrep-env-dump guard] This command is outside 
   'pgrep/ps forms (or could not be parsed). A full listing can dump ' +
   'exported environment values from process command lines into the transcript. Use ' +
   '`pgrep -f <pattern>` (PIDs only), `pgrep -c -f <pattern>` (count only), or for one ' +
-  'already-identified PID: `ps -o comm= -p <pid>` (process identification).'
+  'already-identified PID: `ps -o comm= -p <pid>` (process identification). A literal `ps -o` field ' +
+  'list without process arguments, such as `ps -eo pid,etime,comm`, is accepted for any selection.'
 
-function fullListing(words, override) {
+function fullListing(words, override, joinedPids) {
   // Unknown executable expansions are not evidence of a process-listing command.
   if (/[$`]/.test(words[0])) return false
   const command = commandName(words[0])
   if (!['ps', 'pgrep'].includes(command)) return false
   if (override) return true
   if (command === 'pgrep') return !safePgrep(words)
-  return command === 'ps' && !safePs(words)
+  return !safePs(words, { joinedPids })
 }
 
 function journal(input, hit, refuse, command, unparsed) {
@@ -62,9 +63,11 @@ function classify(command) {
 
 function listingHit(commands) {
   let override = process.env.PS_FORMAT !== undefined || process.env.PS_PERSONALITY !== undefined
+  let joinedPids = false
   for (const words of commands) {
     override ||= listingEnvironmentOverride(words)
-    if (fullListing(words, override)) return true
+    if (fullListing(words, override, joinedPids)) return true
+    joinedPids ||= commandName(words[0]) === 'pgrep' && joinsPids(words)
   }
   return false
 }
