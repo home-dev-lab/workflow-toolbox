@@ -4,6 +4,8 @@ import { eventReason } from './host/launcher-maildir.mjs'
 export { launcherId } from './host/launcher-events.mjs'
 
 const LAUNCHER_MISSING_GRACE_MS = 120_000
+// "main" names the main session itself. No liveness signal is published for it, so it is never waited for.
+const isMainSessionLauncher = (id) => id === 'main'
 const singleLine = (value) => String(value).replace(/[\r\n\u2028\u2029]/g, ' ')
 export const launcherEnvIdentity = (env = process.env) => env.WT_LAUNCHER_AGENT ?? null
 export const launcherRestartFlag = (record, quote) => record.launcherAgentId ? ` --launcher-agent ${quote(record.launcherAgentId)}` : ''
@@ -59,14 +61,21 @@ export function routeLauncherEvent(record, event, options = {}) {
   }
 }
 
-export function storedLauncherRoute(event, options = {}) {
-  const id = event.launcherAgentId
+function agentRecovery(id, event, options) {
   let reason
   try { reason = launcherRecoveryReason(id, event, options, LAUNCHER_MISSING_GRACE_MS) }
   catch (error) { reason = 'liveness-unknown'; eventReason(options, 'launcher-routing-failed', error) }
   const suffix = reason === 'complete' ? ` orphaned-launcher=${id}` : reason ? ' launcher state unknown' : ''
+  return { main: Boolean(reason), suffix }
+}
+
+// A "main" notice still goes through its mailbox: the claim is what delivers it only once,
+// including one that was already waiting there.
+export function storedLauncherRoute(event, options = {}) {
+  const id = event.launcherAgentId
+  const { main, suffix } = isMainSessionLauncher(id) ? { main: true, suffix: '' } : agentRecovery(id, event, options)
   const line = `${event.line}${suffix}`
-  return { main: Boolean(reason), line, deliver: (write) => {
+  return { main, line, deliver: (write) => {
     const delivered = takeLauncherEvent(id, { ...options, name: event.name, deliver: () => completeLauncherWrite(write, line) })
     return Boolean(delivered)
   } }
