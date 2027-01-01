@@ -5,6 +5,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- A lane you launch from your main session with `--launcher-agent main` now tells you as soon as it ends, instead of two
+  minutes later with "launcher state unknown".
 - On Windows, a process listing that times out is now tried again instead of leaving a cleanup undone. This covers the
   cleanup after a second opinion and the lane watcher's sweeps. Every listing keeps its full 5-second first attempt;
   `WT_PROCESS_CLEANUP_TIMEOUT_MS` (default 15000) sets the extra time that one cleanup, or one sweep, may spend on

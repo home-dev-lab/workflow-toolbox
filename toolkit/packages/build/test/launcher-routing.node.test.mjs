@@ -244,3 +244,29 @@ for (const start of [1768478400000, 1800014400000]) {
     monotonic = 120001; s.sweep(); assert.equal(s.lines.length, 1)
   })
 }
+
+// "main" names the session that is always there: no liveness signal is ever published for it.
+const mainLane = (t) => { const f = fixture(t); f.record.launcherAgentId = 'main'; return f }
+const waitingInMainMailbox = (f) => events.appendLauncherEvent('main', { ownerSessionId: 'session',
+  key: `session:${f.record.worktree}:${f.record.runId}:exit`, line: 'LANE exited: waiting launcher-agent=main' }, f.options)
+
+test('a lane launched by main reaches main at once, without an unknown state, once', (t) => {
+  const f = mainLane(t), s = scanner(f); s.sweep()
+  assert.equal(s.lines.length, 1)
+  assert.match(s.lines[0], /^LANE exited: owner=session /)
+  assert.doesNotMatch(s.lines[0], /launcher state unknown|orphaned-launcher=/)
+  s.sweep(); const restarted = scanner(f); restarted.sweep()
+  assert.equal(s.lines.length, 1)
+  assert.deepEqual(restarted.lines, [])
+  assert.equal(f.record.launcherAgentId, 'main')
+})
+
+for (const recorded of [true, false]) {
+  test(`a notice already waiting for main is delivered once, lane record present=${recorded}`, (t) => {
+    const f = mainLane(t); waitingInMainMailbox(f)
+    if (!recorded) f.record.ownerSessionId = 'foreign'
+    const s = scanner(f); s.sweep(); s.sweep()
+    assert.deepEqual(s.lines, ['LANE exited: waiting launcher-agent=main'])
+    assert.equal(events.takeLauncherEvent('main', f.options), null)
+  })
+}
