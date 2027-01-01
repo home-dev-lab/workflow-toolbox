@@ -39,7 +39,7 @@ describe('a listing that prints arguments is reported wherever it runs', () => {
 
 const EXECUTED_INPUT = [
   'bash <<E', "bash <<'E'", 'bash -s arg <<E', 'bash -s -- -v arg <<E', 'sh -o pipefail <<E', 'sh -eo pipefail <<E',
-  'bash +x <<E', 'bash +O extglob <<E', 'bash --rcfile file <<E', 'bash - <<E', 'bash -- <<E', 'bash /dev/stdin <<E',
+  'bash +x <<E', 'bash +O extglob <<E', 'bash --rcfile file <<E', 'bash - <<E', 'bash -- <<E', 'bash /dev/stdin <<E', 'bash /dev/fd/0 <<E', 'bash /proc/self/fd/0 <<E',
   'env A=1 bash <<E', 'nice -n 5 bash -s arg <<E', 'sudo -u root sh <<E', 'bash <<E -s arg', '<<E bash', 'zsh -f <<-E',
   'cat <<E | bash', 'cat <<E | bash -s arg', 'cat <<E | sh -o pipefail',
 ]
