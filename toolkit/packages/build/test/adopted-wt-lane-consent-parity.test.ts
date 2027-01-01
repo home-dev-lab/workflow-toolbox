@@ -55,6 +55,19 @@ function adoptedLauncher() {
   return { config, project, plugin, launch }
 }
 
+it('reads a receipt even when its watcher never announces publication', async () => {
+  const project = projectWithLaneLog('silent receipt fixture\n')
+  const receipt = join(project, 'receipt')
+  vi.useFakeTimers()
+  try {
+    const ready = waitForReceipt(receipt, project, receiptWatcher().watchImpl)
+    writeFileSync(receipt, 'ready')
+    await vi.advanceTimersByTimeAsync(20)
+    await ready
+    expect(readFileSync(receipt, 'utf8')).toBe('ready')
+  } finally { vi.useRealTimers() }
+})
+
 function registerReceiptTests() {
   it.each(['absent', 'empty', 'ready'])('awaits a receipt whose initial state is %s', async (state) => {
     const project = projectWithLaneLog('receipt fixture\n')

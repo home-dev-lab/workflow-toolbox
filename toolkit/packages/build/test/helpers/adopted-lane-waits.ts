@@ -36,12 +36,15 @@ export function waitForReceipt(file: string, project: string, watchImpl: Receipt
   // Creation can precede the writer's write syscall; the receipt must have content before reading it.
   const ready = () => { try { return readFileSync(file, 'utf8').length > 0 } catch { return false } }
   return new Promise<void>((resolve, reject) => {
+    // Events are only a fast path: independently read receipts after lost announcements.
+    const poller = setInterval(() => { if (ready()) { watcher.close(); resolve() } }, 20)
     // Register before checking so a write between setup and the first check cannot be missed.
     const watcher = watchImpl(dirname(file), { signal: AbortSignal.timeout(CHILD_TIMEOUT_MS) }, () => {
       if (ready()) { watcher.close(); resolve() }
     })
-    watcher.on('error', (error) => { watcher.close(); reject(error) })
+    watcher.on('error', (error) => { clearInterval(poller); watcher.close(); reject(error) })
     watcher.on('close', () => {
+      clearInterval(poller)
       if (ready()) resolve()
       else reject(new Error(`the lane child never wrote ${file}; lane log tail: ${laneLogTail(project, 20)}`))
     })

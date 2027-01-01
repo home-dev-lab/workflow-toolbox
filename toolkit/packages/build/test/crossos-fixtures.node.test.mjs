@@ -49,7 +49,10 @@ test('receipt readiness follows injected events for absent, empty, ready and abo
   for (const state of ['absent', 'empty', 'ready', 'aborted']) {
     const controller = new AbortController()
     let content = state === 'absent' || state === 'aborted' ? undefined : state === 'ready' ? 'ready' : ''
+    // The poller is held and never fires: only the injected events move this test.
+    const pollers = new Set()
     const { waitForReceipt, receiptWatcher } = sourceFunctions(file, ['waitForReceipt', 'receiptWatcher'], {
+      setInterval: (poll) => { pollers.add(poll); return poll }, clearInterval: (poll) => pollers.delete(poll),
       EventEmitter, dirname: path.dirname, CHILD_TIMEOUT_MS: 60_000, laneLogTail: () => 'fixture log',
       AbortSignal: { timeout: () => controller.signal },
       readFileSync: () => { if (content === undefined) throw new Error('missing'); return content },
@@ -63,6 +66,7 @@ test('receipt readiness follows injected events for absent, empty, ready and abo
       await ready
       assert.equal(content, 'ready')
     }
+    assert.equal(pollers.size, 0, `${state}: the poller outlived the wait`)
   }
 })
 
