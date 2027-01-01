@@ -7,6 +7,8 @@ import { expect, it } from 'vitest'
 import { exerciseExitedChild, exerciseRealFamily } from './helpers/host-family.js'
 // @ts-expect-error shipped JavaScript host module
 import { createHostAdapter } from '../../../../plugin/bin/lib/host/adapter.mjs'
+// @ts-expect-error shipped JavaScript host module
+import { cleanupProcessSnapshotOptions } from '../../../../plugin/bin/lib/host/process-snapshot-budget.mjs'
 
 it('reads positive available memory from the production host with a named source', () => {
   const memory = createHostAdapter().readAvailableMemory()
@@ -40,8 +42,7 @@ it.skipIf(process.env.WT_HOST_CONTRACT_REAL !== '1')('answers native process rel
   const relationships = host.readProcessRelationships()
   expect(relationships.status).toBe('known')
   expect(relationships.processes.find((row: { pid: number }) => row.pid === process.pid)?.parentPid).toBe(process.ppid)
-  let snapshot = host.readProcessSnapshot()
-  for (let attempt = 1; attempt < 3 && !snapshot.supported && /\bETIMEDOUT$/.test(snapshot.reason ?? ''); attempt++) snapshot = host.readProcessSnapshot()
+  const snapshot = host.readProcessSnapshot(cleanupProcessSnapshotOptions())
   expect(snapshot.supported, snapshot.reason).toBe(true)
   expect(snapshot.processes.find((row: { pid: number }) => row.pid === process.pid)?.ppid).toBe(process.ppid)
 })

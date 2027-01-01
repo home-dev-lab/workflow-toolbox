@@ -31,16 +31,6 @@ function evidenceHost(platform: typeof platforms[number]) {
 
 const contractHost = evidenceHost
 
-// The product bounds a Windows process read at 5 s (plugin/bin/lib/host/win32.mjs); a cold runner can exceed it once.
-// The real-host contract retries a timed-out read, never any other failure.
-const REAL_READ_ATTEMPTS = 3
-const timedOut = (read: { supported: boolean, reason?: string }) => !read.supported && /\bETIMEDOUT$/.test(read.reason ?? '')
-function readWithTimeoutRetry<T extends { supported: boolean, reason?: string }>(read: () => T, attempts = REAL_READ_ATTEMPTS): T {
-  let result = read()
-  for (let attempt = 1; attempt < attempts && timedOut(result); attempt++) result = read()
-  return result
-}
-
 let assertions = 0
 let namedSkips = 0
 const skippedPlatforms = new Set<string>()
@@ -289,19 +279,11 @@ function registerSnapshotContracts() {
     expect(host.readProcessSnapshot()).toEqual({ supported: false, processes: [], reason: `process discovery failed: ${command} ${cause}` })
   })
 
-  it('retries a timed-out real-host read and never a different failure', () => {
-    const timeout = { supported: false, reason: 'process discovery failed: powershell.exe ETIMEDOUT' }
-    const ok = { supported: true }
-    const slowOnce = vi.fn().mockReturnValueOnce(timeout).mockReturnValue(ok)
-    expect(readWithTimeoutRetry(slowOnce)).toBe(ok)
-    expect(slowOnce).toHaveBeenCalledTimes(2)
-    const refused = { supported: false, reason: 'process discovery failed: powershell.exe exited 1' }
-    const other = vi.fn().mockReturnValue(refused)
-    expect(readWithTimeoutRetry(other)).toBe(refused)
-    expect(other).toHaveBeenCalledTimes(1)
-    const always = vi.fn().mockReturnValue(timeout)
-    expect(readWithTimeoutRetry(always)).toBe(timeout)
-    expect(always).toHaveBeenCalledTimes(REAL_READ_ATTEMPTS)
+  it('retries timed-out Windows discovery inside the caller retry budget', () => {
+    const run = vi.fn().mockReturnValueOnce({ status: null, error: { code: 'ETIMEDOUT' } }).mockReturnValue({ status: 0, stdout: '' })
+    const host = createHostAdapter({ platform: 'win32', invoke: { run, now: () => 0 } })
+    expect(host.readProcessSnapshot({ retryBudget: { remainingMs: 5_000 } }).supported).toBe(true)
+    expect(run).toHaveBeenCalledTimes(2)
   })
 
   contract('refuses process snapshot replay when public evidence has no captured operation', platforms, (platform) => {

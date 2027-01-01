@@ -243,9 +243,9 @@ function runCodex({ companion, cwd, effort, request, namedPaths = [], env, signa
   return superviseCodex(state, maxOutputBytes)
 }
 
-export function listProcessTable(adapter) {
+export function listProcessTable(adapter, options) {
   try {
-    return adapter.readProcessSnapshot()
+    return options === undefined ? adapter.readProcessSnapshot() : adapter.readProcessSnapshot(options)
   } catch {}
   return { supported: false, processes: [], reason: 'process discovery unavailable on this platform' }
 }
