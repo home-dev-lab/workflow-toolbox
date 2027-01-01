@@ -1,3 +1,5 @@
+import { STDIN_PATHS } from './host/stdin-paths.mjs'
+
 /** Strip heredoc BODIES — never real shell in the segment they sit in, always pure data. */
 export function stripHeredocs(cmd) {
   return cmd.replace(
@@ -56,8 +58,6 @@ function executeInput(state, shell, input) {
   state.commands.push(...texts.map((text) => [shell, '-c', text]))
 }
 
-const STDIN_FILES = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'])
-
 /** Does this shell execute its standard input? A script file or a -c body makes stdin plain data. */
 function stdinShell(words) {
   if (!SHELLS.has(commandName(words[0]))) return false
@@ -73,7 +73,7 @@ function stdinShell(words) {
 }
 
 function stdinOperand(word) {
-  return word === undefined || STDIN_FILES.has(word)
+  return word === undefined || STDIN_PATHS.has(word)
 }
 
 // -c takes its code from the argument, -n executes nothing, -s reads stdin whatever follows.
