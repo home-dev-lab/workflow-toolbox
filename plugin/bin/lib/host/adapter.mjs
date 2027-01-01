@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { createCodexBrokerOwnership } from './codex-broker-ownership.mjs'
+import { createCodexBrokerOwnership } from './process-snapshot-budget.mjs'
 import { freemem } from 'node:os'
 import * as darwin from './darwin.mjs'
 import * as linux from './linux.mjs'
@@ -22,7 +22,7 @@ export function createHostAdapter({ platform = process.platform, invoke, evidenc
   const adapter = {
     platform,
     readProcessRelationships: () => implementation.readProcessRelationships(invocation),
-    readProcessSnapshot: () => implementation.readProcessSnapshot(invocation),
+    readProcessSnapshot: (options) => implementation.readProcessSnapshot(invocation, options),
     readAvailableMemory: () => readAvailableMemory(platform, invocation),
     resolveCanonicalPath: (input) => implementation.resolveCanonicalPath(invocation, input),
     endProcessFamily: (pid) => implementation.endProcessFamily(invocation, pid),

@@ -5,6 +5,11 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- On Windows, a process listing that times out is now tried again instead of leaving a cleanup undone. This covers the
+  cleanup after a second opinion and the lane watcher's sweeps. Every listing keeps its full 5-second first attempt;
+  `WT_PROCESS_CLEANUP_TIMEOUT_MS` (default 15000) sets the extra time that one cleanup, or one sweep, may spend on
+  further attempts. A value that is not a positive number is replaced by the default, with one warning line.
+
 - The reminder about similar earlier cards now shows only when a command really starts a run. A command that only names
   the launcher, in a search, a file read or a quoted text, no longer triggers it.
 - Six more hooks end by themselves once their answer is written, instead of cutting the process short: a long answer

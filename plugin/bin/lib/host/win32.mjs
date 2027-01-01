@@ -35,8 +35,8 @@ export function readProcessRelationships(invoke) {
   return parseProcessRelationships(invoke.run(processRelationshipOperation.command, processRelationshipOperation.args, { timeout: PROCESS_READ_TIMEOUT_MS }))
 }
 
-export function readProcessSnapshot(invoke) {
-  const result = invoke.run(processSnapshotOperation.command, processSnapshotOperation.args, { timeout: PROCESS_READ_TIMEOUT_MS })
+export function readProcessSnapshot(invoke, options = {}) {
+  const result = readSnapshotCommand(invoke, options)
   const failure = processSnapshotFailure(result, processSnapshotOperation.command)
   if (failure) return failure
   const processes = String(result.stdout ?? '').split(/\r?\n/).flatMap((line) => {
@@ -46,6 +46,23 @@ export function readProcessSnapshot(invoke) {
       : []
   })
   return { supported: true, processes }
+}
+
+// The first attempt always gets the full read timeout. A timeout, and nothing else, is tried again while the
+// caller's shared budget lasts; the budget object is charged here so that several listings can draw from it.
+function readSnapshotCommand(invoke, { retryBudget = { remainingMs: 0 } } = {}) {
+  const now = invoke.now ?? (() => performance.now())
+  const attempt = (timeout) => invoke.run(processSnapshotOperation.command, processSnapshotOperation.args, { timeout })
+  let result = attempt(PROCESS_READ_TIMEOUT_MS)
+  while (result.error?.code === 'ETIMEDOUT' && retryBudget.remainingMs >= 1) {
+    const timeout = Math.floor(Math.min(PROCESS_READ_TIMEOUT_MS, retryBudget.remainingMs))
+    const started = now()
+    result = attempt(timeout)
+    const elapsed = now() - started
+    // A timed-out attempt costs at least its timeout, so a clock that stands still cannot retry forever.
+    retryBudget.remainingMs -= result.error?.code === 'ETIMEDOUT' ? Math.max(timeout, elapsed) : elapsed
+  }
+  return result
 }
 
 export const resolveCanonicalPath = (invoke, input) => invoke.realpath(input)

@@ -11,6 +11,8 @@ import { canonicalPath } from './helpers/canonical-path.js'
 import { createSecondOpinionDependencies, listProcessRelationships, listProcessTable, requestNamedPaths, runSecondOpinion } from '../../../../plugin/bin/lib/second-opinion-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { createHostAdapter } from '../../../../plugin/bin/lib/host/adapter.mjs'
+// @ts-expect-error shipped JavaScript host module
+import { cleanupProcessSnapshotOptions } from '../../../../plugin/bin/lib/host/process-snapshot-budget.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { LaneSandboxRefusal, laneSandboxReadRemedyAllowed, laneWritableForLaunch, resolveLaneSandbox } from '../../../../plugin/bin/lib/host/lane-sandbox.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -70,13 +72,46 @@ const fixtureMarkers: string[] = []
 function reapFixtureProcesses() {
   const markers = fixtureMarkers.splice(0)
   if (markers.length === 0) return
-  const table = listProcessTable(createHostAdapter({ platform: process.platform }))
+  const table = listProcessTable(createHostAdapter({ platform: process.platform }), cleanupProcessSnapshotOptions())
   if (!table.supported) throw new Error(`cannot stop fixture processes: ${table.reason}`)
   for (const entry of table.processes as { pid: number, command: string }[]) {
     if (entry.pid === process.pid || !markers.some((marker) => entry.command.includes(marker))) continue
     try { process.kill(entry.pid, 'SIGKILL') } catch (error) { if (errorCode(error) !== 'ESRCH') throw error }
   }
 }
+
+function windowsTimeoutHarness(f: ReturnType<typeof detachedBrokerFixture>) {
+  const adapterUrl = pathToFileURL(resolve(__dirname, '../../../../plugin/bin/lib/host/adapter.mjs')).href
+  const coreUrl = pathToFileURL(resolve(__dirname, '../../../../plugin/bin/lib/second-opinion-core.mjs')).href
+  return [
+    `import { createHostAdapter } from ${JSON.stringify(adapterUrl)}`,
+    `import { createSecondOpinionDependencies, runSecondOpinion } from ${JSON.stringify(coreUrl)}`,
+    'const native = createHostAdapter(); const starts = new Map(); const ended = new Set(); let first = true; let elapsed = 0',
+    'const adapter = createHostAdapter({ platform: "win32", invoke: { now: () => elapsed,',
+    'run: (_command, _args, { timeout }) => { if (first) { first = false; elapsed += timeout; console.log("Windows listing attempt 1: ETIMEDOUT"); return { status: null, error: { code: "ETIMEDOUT" } } }',
+    'const table = native.readProcessSnapshot(); if (!table.supported) throw Error(table.reason);',
+    'return { status: 0, stdout: table.processes.filter(p => !ended.has(p.pid)).map(p => { const key = `${p.pid}:${p.startIdentity}`; if (!starts.has(key)) starts.set(key, Math.round(p.startTime)); return `${p.pid} ${p.ppid} ${p.elapsedMs} ${starts.get(key)} ${p.command}` }).join("\\n") } },',
+    'killTree: pid => { const table = native.readProcessSnapshot(); const family = new Set([pid]); let size; do { size = family.size; for (const p of table.processes) if (family.has(p.ppid)) family.add(p.pid) } while (size !== family.size);',
+    'for (const p of [...family].reverse()) { try { process.kill(p, "SIGKILL"); ended.add(p) } catch (e) { if (e.code !== "ESRCH") throw e } } return { status: "ended" } } } })',
+    'const own = adapter.createCodexBrokerOwnership; adapter.createCodexBrokerOwnership = env => { const o = own(env); o.capture = () => null; return o }',
+    `process.exitCode = await runSecondOpinion(${JSON.stringify({ ...f.options, route: 'astra' })}, createSecondOpinionDependencies(adapter), process.env)`,
+  ].join('\n')
+}
+
+it.skipIf(process.platform !== 'linux').each([undefined, '15s'])('real second-opinion run cleans up after the Windows stand-in listing times out once (retry setting %s)', (setting) => {
+  const f = detachedBrokerFixture('fast')
+  const harness = join(f.repo, 'windows-timeout.mjs')
+  writeFileSync(harness, windowsTimeoutHarness(f))
+  const result = spawnSync(process.execPath, [harness], { env: { ...cliEnv(f.env), HOME: f.home, WT_PROCESS_CLEANUP_TIMEOUT_MS: setting }, encoding: 'utf8', timeout: 20_000 })
+  const output = readFileSync(f.out, 'utf8')
+  process.stdout.write(`${result.stdout}${output}`)
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.stdout).toContain('Windows listing attempt 1: ETIMEDOUT')
+  expect(result.stderr.includes('WT_PROCESS_CLEANUP_TIMEOUT_MS: "15s"')).toBe(setting === '15s')
+  expect(output).toMatch(/stopped broker\/app-server process family pid \d+ started by this call/)
+  const { appPid, brokerPid } = detachedPids(f)
+  expect(waitFor(() => !processExists(appPid) && !processExists(brokerPid))).toBe(true)
+})
 
 function fixture(consented: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'wt-second-opinion-'))
