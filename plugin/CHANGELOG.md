@@ -5,6 +5,8 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- A card pilot now reads the quota pace before each agent it starts: under "slow down" it finishes its card with only the
+  agents the next step needs, and under "take more work" it starts independent steps together.
 - A lane you launch from your main session with `--launcher-agent main` now tells you as soon as it ends, instead of two
   minutes later with "launcher state unknown".
 - On Windows, a process listing that times out is now tried again instead of leaving a cleanup undone. This covers the

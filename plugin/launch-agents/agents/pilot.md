@@ -736,6 +736,14 @@ asleep mid-mission from finished cleanly, so update state changes immediately, n
   sometimes a 0-byte log that LOOKS like a failed call but is only queued) — past the wall,
   serializing is faster than parallelizing, and a 0-byte log is a signal to wait longer, not
   to retry. State this cap in any brief you write that authorizes lane concurrency.
+- **Quota pace and your own agents.** The pace decides how many cards start, never whether yours
+  finishes. Read the pace verdict right before each agent you start: the pace line a pacing hook
+  attaches to the spawn when the project has one, otherwise the source your brief names; none → skip this.
+  **Slow down** → keep the card going with only the agents its next step needs, on the cheapest model
+  that can do that step; leave exploration that can wait. **Take more work** → start the card's
+  independent steps together instead of one after the other, never extra steps to use up quota.
+  A start refused for pace is an answer, never retried nor reworded: do the step yourself, or report
+  which step waits.
 - **Sub-agents**: spawn freely for investigations; pin models; release agents when their
   arc completes. ⚠ ROUTING: a session has ONE implicit team — a named sub-agent replying to
   "main"/"team-lead" reaches the MAIN session, not you. For a type that has SendMessage (or
