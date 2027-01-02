@@ -111,10 +111,10 @@ it('compares pilot effective remappings and complete variant metadata', async ()
   try {
     // @ts-expect-error Standalone executable profile adapter.
     const { profileModels } = await import('../../../test-support/model-entry-selections.mjs')
-    const env = { CLAUDE_CONFIG_DIR: root, ANTHROPIC_DEFAULT_OPUS_MODEL: 'synthetic/remapped' }
+    const env = { CLAUDE_CONFIG_DIR: root, ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-synthetic-remapped' }
     const old = profileModels(await selectionRuntime(true, env)), current = profileModels(await selectionRuntime(false, env))
     expect(current['pilot.details']).toEqual(old['pilot.details'])
-    expect(current['pilot.details']).toMatchObject({ effective: 'synthetic/remapped', remappedBy: 'ANTHROPIC_DEFAULT_OPUS_MODEL (env)' })
+    expect(current['pilot.details']).toMatchObject({ effective: 'claude-synthetic-remapped', remappedBy: 'ANTHROPIC_DEFAULT_OPUS_MODEL (env)' })
     expect(() => assertDeclaredSelection('pilot.details', old['pilot.details'], { ...current['pilot.details'], effective: 'synthetic/wrong' })).toThrow('undeclared default change')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
