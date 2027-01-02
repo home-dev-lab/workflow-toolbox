@@ -38,7 +38,7 @@ function parseDiff(text, includeDeleted = false) {
   return files
 }
 function diffEntry(file, old, status, includeDeleted) {
-  return { path: file, source: old,
+  return { path: file, source: old, ...(status[0] === 'R' ? { moved: true } : {}),
     added: (includeDeleted ? 'AT' : 'ART').includes(status[0]) || !inScope(old), ...(status[0] === 'D' ? { deleted: true } : {}) }
 }
 function clearIndexStatCache(root, env) {
