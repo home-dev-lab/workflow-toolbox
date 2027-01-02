@@ -164,7 +164,7 @@ function companionEnd(mode: 'hang' | 'normal' | 'error' | 'fast') {
   if (mode === 'fast') {
     return [
       "publish('companion.pid', process.pid)",
-      "const ready = setInterval(() => { if (!existsSync(join(process.cwd(), 'app-server.pid'))) return; clearInterval(ready); mkdirSync(stateDir, { recursive: true }); writeFileSync(join(stateDir, 'broker.json'), JSON.stringify({ pid: child.pid })); process.exit(0) }, 5)",
+      "const ready = setInterval(() => { if (!existsSync(join(process.cwd(), 'app-server.pid'))) return; clearInterval(ready); mkdirSync(stateDir, { recursive: true }); writeFileSync(join(stateDir, 'broker.json'), JSON.stringify({ pid: child.pid })); console.error('[codex] Turn completed.'); console.log('fake astra answer'); process.exit(0) }, 5)",
     ]
   }
   return [
@@ -174,7 +174,7 @@ function companionEnd(mode: 'hang' | 'normal' | 'error' | 'fast') {
     // while the companion lives, so a fixed 100 ms lifetime raced a slow `ps` on loaded macOS runners.
     mode === 'hang'
       ? 'setInterval(() => {}, 1000)'
-      : `const until = Date.now() + 10_000; const tick = setInterval(() => { if (existsSync(join(process.cwd(), ${JSON.stringify(BROKER_SEEN_MARKER)})) || Date.now() > until) { clearInterval(tick); process.exit(${mode === 'normal' ? 0 : 7}) } }, 10)`,
+      : `const until = Date.now() + 10_000; const tick = setInterval(() => { if (existsSync(join(process.cwd(), ${JSON.stringify(BROKER_SEEN_MARKER)})) || Date.now() > until) { clearInterval(tick); console.error('[codex] Turn ${mode === 'normal' ? 'completed' : 'failed'}.'); console.log('fake astra answer'); process.exit(${mode === 'normal' ? 0 : 7}) } }, 10)`,
   ]
 }
 
@@ -213,6 +213,8 @@ function detachedBrokerFixture(mode: 'hang' | 'normal' | 'error' | 'fast' = 'han
 
 // Pins the sandbox decision so an exact-output assertion does not depend on this host's bubblewrap.
 const noSandbox = () => ({ kind: 'none', line: 'lane sandbox: none (pinned by the test)', wrap: (bin: string, args: string[]) => [bin, args] })
+// A sandboxed companion that succeeded: its answer on stdout, the end of the provider's turn on stderr.
+const completedCompanion = (answer: string) => [process.execPath, ['-e', `process.stdout.write(${JSON.stringify(`${answer}\n`)}); process.stderr.write('[codex] Turn completed.\\n')`]]
 
 function lines(file: string) {
   return readFileSync(file, 'utf8').trimEnd().split(/\r?\n/)
@@ -587,7 +589,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     writeFileSync(f.request, `Review ${named}`)
     const unreadable = vi.fn((candidates: string[][], { exempt }: { exempt: string[] }) => candidates.filter((group) => !exempt.includes(group[0]!)).map((group) => ({ path: group[0]!, reason: null })))
     const adapter = { platform: 'linux', createCodexBrokerOwnership: (env: Record<string, string>) => ({ env, stop: vi.fn(() => []), capture: vi.fn() }) }
-    const deps = createSecondOpinionDependencies(adapter, { resolveSandbox: () => ({ kind: 'bwrap', gitHistoryHidden: true, line: 'sandbox', unreadable, dispose: vi.fn(), wrap: () => [process.execPath, ['-e', '']] }) })
+    const deps = createSecondOpinionDependencies(adapter, { resolveSandbox: () => ({ kind: 'bwrap', gitHistoryHidden: true, line: 'sandbox', unreadable, dispose: vi.fn(), wrap: () => completedCompanion('ran') }) })
     deps.resolveCodexCompanion = () => join(f.repo, 'scripts', 'codex-companion.mjs')
     expect(await runSecondOpinion({ ...f.options, route: 'astra' }, deps, { ...f.env, WT_SECOND_OPINION_UNREAD: named.slice(0, -1) })).toBe(2)
     expect(unreadable.mock.calls[0]![1].exempt).toEqual([named.slice(0, -1)])
@@ -606,7 +608,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     writeFileSync(f.request, `State lives in ${dir}. Review the code.`)
     const unreadable = vi.fn((candidates: string[][]) => candidates.flatMap((group) => [dir, file].filter((p) => group.includes(p)).map((p) => (p === dir ? { path: p, reason: null, directory: true } : { path: p, reason: null }))))
     const adapter = { platform: 'linux', createCodexBrokerOwnership: (env: Record<string, string>) => ({ env, stop: vi.fn(() => []), capture: vi.fn() }) }
-    const wrap = vi.fn(() => [process.execPath, ['-e', "process.stdout.write('ran\\n')"]])
+    const wrap = vi.fn(() => completedCompanion('ran'))
     const deps = createSecondOpinionDependencies(adapter, { resolveSandbox: () => ({ kind: 'bwrap', gitHistoryHidden: true, line: 'sandbox', unreadable, dispose: vi.fn(), wrap }) })
     deps.resolveCodexCompanion = () => join(f.repo, 'scripts', 'codex-companion.mjs')
     expect(await runSecondOpinion({ ...f.options, route: 'astra' }, deps, f.env)).toBe(0)
@@ -1332,13 +1334,13 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     }
     const resolveSandbox = (request: Record<string, unknown>) => {
       requests.push(request)
-      return { kind: 'bwrap', gitHistoryHidden: true, line: 'lane sandbox: bwrap (codex; writable /fixture)', unreadable: vi.fn(() => []), wrap: () => [process.execPath, ['-e', "process.stdout.write('ran inside the wrapper\\n')"]] }
+      return { kind: 'bwrap', gitHistoryHidden: true, line: 'lane sandbox: bwrap (codex; writable /fixture)', unreadable: vi.fn(() => []), wrap: () => completedCompanion('ran inside the wrapper') }
     }
     const deps = createSecondOpinionDependencies(adapter, { resolveSandbox })
     deps.resolveCodexCompanion = () => companion
 
     expect(await runSecondOpinion({ ...f.options, route: 'astra' }, deps, f.env)).toBe(0)
-    expect(lines(f.out)).toEqual(['ROUTE=gpt-astra', 'lane sandbox: bwrap (codex; writable /fixture)', 'ran inside the wrapper', 'EXIT=0'])
+    expect(lines(f.out)).toEqual(['ROUTE=gpt-astra', 'lane sandbox: bwrap (codex; writable /fixture)', 'ran inside the wrapper', '[codex] Turn completed.', 'EXIT=0'])
     expect(brokerInChildPidNamespace).toHaveBeenCalledOnce()
     expect(requests).toEqual([expect.objectContaining({ profile: 'codex', cwd: f.options.repo, paths: { readable: [f.repo] } })])
   })

@@ -2,6 +2,9 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { EventEmitter } from 'node:events'
+import { resolve } from 'node:path'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error runtime module
 import { runSecondOpinion } from '../../../../plugin/bin/lib/second-opinion-core.mjs'
 const roots: string[] = []
@@ -81,3 +84,105 @@ it('passes cancellation into the SDK without sleeping', async () => {
   expect(lines(f.out)).toEqual(['ROUTE=claude-opus', 'query aborted', 'EXIT=1'])
 })
 import { codexAnswer } from '../../../test-support/agent-results.js'
+
+function companionHarness() {
+  vi.useFakeTimers()
+  const child = Object.assign(new EventEmitter(), {
+    pid: 1234, stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(),
+  })
+  const stop = vi.fn(() => ['owned tree stopped'])
+  const dispose = vi.fn(), writeBackAuth = vi.fn(), capture = vi.fn()
+  const spawn = vi.fn(() => child)
+  const runtime = moduleSandbox({ 'node:child_process': { spawn } }, {
+    process, console, setInterval, clearInterval, setTimeout, clearTimeout,
+  }).load(resolve(import.meta.dirname, '../../../../plugin/bin/lib/second-opinion-core.mjs'))
+  const create = runtime.createSecondOpinionDependencies as (adapter: unknown, options: unknown) => Record<string, unknown>
+  const deps = create({ platform: 'linux', createCodexBrokerOwnership: (env: unknown) => ({ env, stop, capture }) }, {
+    resolveSandbox: () => ({ kind: 'none', line: 'sandbox', dispose, writeBackAuth,
+      wrap: (bin: string, args: string[]) => [bin, args] }),
+  })
+  deps.resolveCodexCompanion = () => '/fake/codex-companion.mjs'
+  const f = fixture(true)
+  const running = runSecondOpinion(f.options, deps, f.env)
+  const emit = (stream: 'stdout' | 'stderr', text: string) => child[stream].emit('data', Buffer.from(text))
+  return { ...f, child, stop, dispose, writeBackAuth, capture, spawn, running, emit }
+}
+
+afterEach(() => vi.useRealTimers())
+
+it('rejects a cut answer even when the companion closes successfully', async () => {
+  const f = companionHarness()
+  f.emit('stdout', 'cut answer\n')
+  f.child.emit('close', 0, null)
+  expect(await f.running).toBe(1)
+  expect(lines(f.out)).toEqual(['ROUTE=gpt-astra', 'sandbox', 'cut answer',
+    'INCOMPLETE: provider terminal event or non-empty answer missing.', 'owned tree stopped', 'EXIT=1'])
+})
+
+it.each(['stdout-first', 'stderr-first'])('ends an open companion after the final answer goes quiet (%s)', async (order) => {
+  const f = companionHarness(), settled = vi.fn()
+  void f.running.then(settled)
+  if (order === 'stdout-first') f.emit('stdout', 'whole answer\n')
+  f.emit('stderr', '[codex] Turn comp')
+  f.emit('stderr', 'leted.\n')
+  if (order === 'stderr-first') f.emit('stdout', 'whole answer\n')
+  await vi.advanceTimersByTimeAsync(1999)
+  expect(settled).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(settled).toHaveBeenCalledWith(0)
+  expect(f.child.kill).toHaveBeenCalledWith('SIGTERM')
+  expect(f.stop).toHaveBeenCalledOnce()
+  expect(f.dispose).toHaveBeenCalledOnce()
+  expect(f.writeBackAuth).toHaveBeenCalledOnce()
+  expect(lines(f.out)).toEqual(['ROUTE=gpt-astra', 'sandbox', 'whole answer',
+    '[codex] Turn completed.', 'owned tree stopped', 'EXIT=0'])
+  f.child.emit('close', null, 'SIGTERM')
+  expect(f.stop).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['answer text', '[codex] Turn completed.\n', ''],
+  ['captured message', 'answer\n', '[codex] Assistant message captured: [codex] Turn completed.\n'],
+  ['inferred completion', 'answer\n', '[codex] Turn completion inferred after the main thread finished and subagent work drained.\n'],
+  ['unterminated event', 'answer\n', '[codex] Turn completed.'],
+  ['empty answer', '', '[codex] Turn completed.\n'],
+  ['failed turn', 'quota used up\n', '[codex] Turn failed.\n[codex] Codex error: quota used up\n'],
+])('does not complete on %s', async (_name, stdout, stderr) => {
+  const f = companionHarness()
+  f.emit('stdout', stdout); f.emit('stderr', stderr)
+  const settled = vi.fn(); void f.running.then(settled)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(settled).not.toHaveBeenCalled()
+  f.child.emit('close', 0, null)
+  expect(await f.running).toBe(1)
+  const text = readFileSync(f.out, 'utf8')
+  expect(text).toContain(stdout)
+  expect(text).toContain(stderr)
+  expect(text).toContain('\nINCOMPLETE: ')
+})
+
+it('restarts the quiet period on stdout and waits for its final newline', async () => {
+  const f = companionHarness(), settled = vi.fn()
+  void f.running.then(settled)
+  f.emit('stderr', '[codex] Turn completed.\n')
+  f.emit('stdout', 'first\n')
+  await vi.advanceTimersByTimeAsync(1500)
+  f.emit('stdout', 'last')
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(settled).not.toHaveBeenCalled()
+  f.emit('stdout', '\n')
+  await vi.advanceTimersByTimeAsync(1999)
+  expect(settled).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(settled).toHaveBeenCalledWith(0)
+  expect(readFileSync(f.out, 'utf8')).toContain('first\nlast\n')
+})
+
+it.each([0, 7])('requires a zero close status even with the terminal event (status %s)', async (code) => {
+  const f = companionHarness()
+  f.emit('stderr', '[codex] Turn completed.\n')
+  f.emit('stdout', 'answer without newline')
+  f.child.emit('close', code, null)
+  expect(await f.running).toBe(code)
+  expect(readFileSync(f.out, 'utf8').includes('INCOMPLETE:')).toBe(code !== 0)
+})

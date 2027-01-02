@@ -45,7 +45,7 @@ writeFileSync(join(scripts, 'codex-companion.mjs'), [
   'broker.unref()',
   "mark('broker.pid', broker.pid)",
   "const stateDir = join(process.env.CLAUDE_PLUGIN_DATA, 'state', 'e2e')",
-  "const ready = setInterval(() => { if (!existsSync(join(process.env.CLAUDE_PLUGIN_DATA, 'app-server-ready'))) return; clearInterval(ready); mkdirSync(stateDir, { recursive: true }); writeFileSync(join(stateDir, 'broker.json'), JSON.stringify({ pid: broker.pid })); console.log('fake astra answer'); process.exit(0) }, 5)",
+  "const ready = setInterval(() => { if (!existsSync(join(process.env.CLAUDE_PLUGIN_DATA, 'app-server-ready'))) return; clearInterval(ready); mkdirSync(stateDir, { recursive: true }); writeFileSync(join(stateDir, 'broker.json'), JSON.stringify({ pid: broker.pid })); console.error('[codex] Turn completed.'); console.log('fake astra answer'); process.exit(0) }, 5)",
 ].join('\n'))
 const request = join(root, 'request.md')
 const out = join(root, 'answer.log')
