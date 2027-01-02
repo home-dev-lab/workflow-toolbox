@@ -461,6 +461,32 @@ function fixtureDiff(root: string, args: string[]) {
     expect(await text(server, 'decide', { cardId: '1', decision: 'accept', reason: 'because', assessment: 'One. Two.', tool_use_id: 'ok' })).toBe('decided accept card=1'); expect(JSON.parse(readFileSync(join(cardDir, 'decision.json'), 'utf8')).assessment).toBe('One. Two.')
   })
 
+  it('keeps a failed decision judging and retries the same tool_use_id after persistence is repaired', async () => {
+    const { cardDir, server } = waveFixture(); receipts(cardDir)
+    const decisionPath = join(cardDir, 'decision.json'); mkdirSync(decisionPath)
+    const before = readdirSync(cardDir).sort()
+    const input = { cardId: '1', decision: 'accept', reason: 'because', assessment: 'Covered.', tool_use_id: 'retry' }
+    const failure = await text(server, 'decide', input)
+    expect(failure).toContain(`refused: cannot write ${decisionPath}:`)
+    expect(server.state()).toEqual({ cards: { 1: 'judging' }, judgmentWritten: false, allDecided: false })
+    expect(readdirSync(cardDir).sort()).toEqual(before)
+    rmSync(decisionPath, { recursive: true })
+    expect(await text(server, 'decide', input)).toBe('decided accept card=1')
+    expect(JSON.parse(readFileSync(decisionPath, 'utf8'))).toEqual({ decision: 'accept', reason: 'because', assessment: 'Covered.' })
+    expect(server.state()).toEqual({ cards: { 1: 'accepted' }, judgmentWritten: false, allDecided: true })
+    expect(await text(server, 'decide', input)).toBe('decided accept card=1')
+    expect(await text(server, 'decide', { ...input, reason: 'changed' })).toContain('unique tool_use_id')
+    expect(readdirSync(cardDir).sort()).toEqual(before)
+  })
+
+  it('decides even when an earlier attempt left a temporary file it could not clean', async () => {
+    const { cardDir, server } = waveFixture(); receipts(cardDir)
+    const leftover = join(cardDir, `decision.json.${process.pid}.tmp`); writeFileSync(leftover, 'stale')
+    expect(await text(server, 'decide', { cardId: '1', decision: 'accept', reason: 'because', assessment: 'Covered.', tool_use_id: 'leftover' })).toBe('decided accept card=1')
+    expect(JSON.parse(readFileSync(join(cardDir, 'decision.json'), 'utf8')).reason).toBe('because')
+    expect(readFileSync(leftover, 'utf8')).toBe('stale')
+  })
+
   it.each([1, 2])('requires escalation rather than rejection for pilot EXIT=%s', async (exit) => {
     const { cardDir, server } = waveFixture(); receipts(cardDir, { pilot: exit })
     expect(await text(server, 'decide', { cardId: '1', decision: 'reject', reason: 'x', assessment: 'One.', tool_use_id: `exit-${exit}` })).toContain(`pilot EXIT=${exit} requires escalate: ${join(cardDir, 'pilot.log')}`)

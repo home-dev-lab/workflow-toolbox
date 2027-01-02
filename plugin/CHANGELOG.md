@@ -527,6 +527,9 @@ One touched file grew (biggest touched file 1298 -> 1641 lines); the repository-
 
 - Run cost on Windows: capture and the reader now match the forward-slash directory spelling OpenCode stores for the worktree realpath, so Windows lanes are priced instead of reported missing
 - workflow-composer references: api-reference, capability-needs, model-and-agent-routing and observer-definitions now match the current code (bridge default models, required probes, verify-wrapper model precedence, guard fail-open scope, capability refusal for a required need, observer definitionFile resolution)
+- The wave lifecycle `decide` tool now writes `decision.json` (through a uniquely named temporary file and a rename)
+  before it marks the card decided. A failed write returns a refusal and leaves the card judging, so the same call can
+  be retried once the cause is repaired; previously the card was left decided with no decision file and every retry was refused.
 - wt-tsls always installs its native watch cap, refuses startup only when that cap cannot be installed, and skips nested TypeScript below 5.
   Its preload now safely rolls back only its own changes and confirms compiler sharing during entry execution, including preserved symlink entries.
 - wt-tsls no longer exits by its own SIGTERM when its forced stop ends a backend that was slow to exit after the client closed its input; it now exits 0, while a crash, a client signal, a SIGTERM that ended the backend before the forced stop, or one received after the forced stop failed to send its own TERM still surfaces (a foreign SIGTERM arriving inside the one-second forced window after its own TERM was delivered is indistinguishable and reads as 0)
