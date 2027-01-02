@@ -196,6 +196,11 @@ export const PLUGIN_BIN_DOC_DECISIONS: readonly PluginBinDocDecision[] = [
     reason: 'The Unreleased changelog announces report-only sweeps; CLI --help describes invocation, but no operator guide documents the command yet.',
   },
   {
+    script: 'plugin/bin/wt-lane-prune.mjs',
+    status: 'missing-doc-surface',
+    reason: 'The changelog and CLI --help describe conservative host-state archiving; no operator guide covers this command yet.',
+  },
+  {
     script: 'plugin/bin/wt-worktree-sweep-hook.mjs',
     status: 'missing-doc-surface',
     reason: 'The Unreleased changelog announces report-only session hooks, but no operator guide documents the session summary and throttled background report yet.',
@@ -1158,6 +1163,7 @@ export const DOCS_PROVENANCE: readonly ProvenanceEntry[] = [
     // the envelope agentType detection.
     sources: [
       'plugin/bin/wt-opencode-verify.mjs',
+      'plugin/bin/lib/executor-defaults.mjs',
       'plugin/bin/lib/host/lane-sandbox.mjs',
       'toolkit/packages/std/src/resolve-effort.ts',
       'toolkit/packages/patterns/src/envelope-contract.ts',
@@ -1173,7 +1179,7 @@ export const DOCS_PROVENANCE: readonly ProvenanceEntry[] = [
   {
     // api-reference quotes the verifier bridge default model and the fenced agent
     // definitions that omit CLAUDE.md and restrict tools.
-    sources: ['plugin/bin/wt-opencode-verify.mjs', 'plugin/agents/lean.md', 'plugin/agents/leaf-readonly.md'],
+    sources: ['plugin/bin/wt-opencode-verify.mjs', 'plugin/bin/lib/executor-defaults.mjs', 'plugin/agents/lean.md', 'plugin/agents/leaf-readonly.md'],
     docs: ['plugin/skills/workflow-composer/references/api-reference.md'],
   },
   {

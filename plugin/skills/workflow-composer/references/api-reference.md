@@ -48,8 +48,9 @@ spawned agent). [documented]
 > `<role>Type` routes that role to a subagent type — the cross-family lever); the
 > `adversarialVerification` **`verifierType`** option for a cross-family (e.g.
 > `codex:codex-rescue` (GPT), or `workflow-toolbox:opencode-verifier` (any
-> `opencode` model, `openai/gpt-6-sol` by default — pick a non-GPT provider via
-> `OPENCODE_MODEL` for genuine third-family decorrelation)) verifier; and the two
+> `opencode` model; the `opencode_verify_model` option defaults to `openai/gpt-6.1-sol`,
+> with `WT_OPENCODE_VERIFY_MODEL` as its environment override — pick a non-GPT provider via
+> the task's `OPENCODE_MODEL` directive for genuine third-family decorrelation)) verifier; and the two
 > launch-time config helpers, `withAgentDefaults(rt, defaults)` (wrap `rt` once →
 > all downstream agents inherit `model`/`effort`/`agentType`/…) and
 > `parseConfig(args)` → `WorkflowConfig`. The raw-runtime primitives those build on

@@ -37,7 +37,7 @@ export function assertOverlappingOccurrences() {
   for (const [raw, key, maskedValue] of [['X-X', 'aX-X-X', 'a*****'], ['X-X', 'X-X-X', '*****'], ['ABABAB', 'prefix-ABABABAB-suffix', 'prefix-masked**-suffix'], ['é-é', 'aé-é-é', 'amasked**']]) {
     for (const escaped of [false, true]) {
       const text = record({ [key]: 1, text: raw, overlap: key });
-      const result = repair(escaped ? text.replace(raw[0], `\\u${raw.charCodeAt(0).toString(16).padStart(4, '0')}`) : text, [replacement(raw)]);
+      const result = repair(escaped ? text.replace(raw[0], () => `\\u${raw.charCodeAt(0).toString(16).padStart(4, '0')}`) : text, [replacement(raw)]);
       assert.equal(Object.keys(result.input)[0].includes(raw), false, 'boundary-valid overlapping held key occurrence survived repair');
       assert.equal(result.text.includes(raw), false, 'overlapping held value occurrence survived repair');
       assert.equal(result.input.overlap, maskedValue, 'every overlapping value occurrence must be included in one repair span');

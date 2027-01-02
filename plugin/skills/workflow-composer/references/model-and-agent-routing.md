@@ -129,8 +129,10 @@
     - **Decorrelate by FAMILY, per role-pair.** The value is a producer and its verifier
       on UNRELATED model families. Fixed families: `codex:codex-rescue` = GPT/OpenAI;
       the standard subagent = Claude/Anthropic. The opencode bridge's family is
-      *configured, not fixed* — it runs whatever `OPENCODE_MODEL:` selects (`openai/gpt-6-sol`
-      when unspecified — the SAME family as `codex:codex-rescue`, so a caller pairing the
+      *configured, not fixed* — the task's `OPENCODE_MODEL:` directive selects the external
+      model. Without an explicit selection, the `opencode_verify_model` option defaults to
+      `openai/gpt-6.1-sol` (`WT_OPENCODE_VERIFY_MODEL` is its environment override) — the
+      SAME family as `codex:codex-rescue`, so a caller pairing the
       two for decorrelation MUST set `OPENCODE_MODEL` to a non-OpenAI provider, e.g.
       `amazon-bedrock`; discover with `opencode models`) — so state
       WHICH model the proposal assumes. Routing producer AND verifier to the SAME

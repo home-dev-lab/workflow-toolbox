@@ -1,6 +1,6 @@
 // observer-def.ts — the per-run OBSERVERS section of a delegated launch's args
-// (observers-custom design; sibling of capabilities.ts, which owns the machine-side
-// resolution the definitions' abstract `requires` are matched against).
+// (observers-custom design; sibling of capabilities.ts, which owns the workflow's
+// agent-role provisioning rather than an observer's own capability resolution).
 //
 // Contract: `--args` JSON may carry an `observers` section — an array of observer
 // DEFINITIONS (inline or `definitionFile`). Local files under workflow roots are loaded,
@@ -10,8 +10,8 @@
 // data: what to observe (role/phase selectors matched against
 // wt-meta transcript heads), the brain mandate, the wt-comm types it may emit, its
 // permitted actions, and its ABSTRACT capability needs. No concrete tool and no
-// machine path may appear here — the machine-owned resolution travels separately in
-// `capabilities` (sibling section, never merged).
+// machine path may appear in a definition. The launcher stamps machine-owned needs on the
+// entry as `resolution`; `capabilities` is the separate sibling for workflow agent roles.
 //
 //   observers: [
 //     { definition: { schemaVersion, name, description, watch, cadenceMs?, brain,

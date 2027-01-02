@@ -10,7 +10,7 @@
 // capabilities OVER the sidecar resolution (precedence §3.3: server-BARE default <
 // sidecar resolution < caller args). Fail-loud → capabilities null.
 
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -46,6 +46,21 @@ const sidecar: CapabilitySidecar = {
 }
 
 const base = { registry, availability: { serena: true }, webAvailable: true, requesterCwd: '/proj', callerCapabilities: null as CapabilitiesSpec | null }
+
+it('warns only for non-local observer files and names local file resolution accurately', () => {
+  const observers = [{ definitionFile: 'local.observer.json' }, { definitionFile: 'remote.observer.json' }]
+  const warnings = observerDefinitionFileWarnings(observers, true, new Set(['local.observer.json']))
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toContain('remote.observer.json')
+  expect(warnings[0]).toContain('local workflow roots')
+  expect(warnings[0]).not.toContain('only inline observer definitions are')
+})
+
+it('documents observer resolution on the entry separately from role capabilities', () => {
+  const header = readFileSync(new URL('../src/observer-def.ts', import.meta.url), 'utf8').split('\nimport ')[0]!
+  expect(header).toContain('entry as `resolution`')
+  expect(header).not.toContain('machine-owned resolution travels separately in')
+})
 
 // ------------------------------- sidecarPathFor (unit) -------------------------------
 

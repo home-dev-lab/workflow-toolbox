@@ -30,8 +30,24 @@ import { LEAN_AGENT_TYPE, LEAF_AGENT_TYPE } from '@workflow-toolbox/patterns'
 import { PATTERN_NAMES } from '@workflow-toolbox/scaffold'
 import { MAX_STAGES, MAX_PIPELINE_DEPTH, MAX_LOOP_ITERATIONS } from '@workflow-toolbox/pipeline-spec'
 import { MAX_WORKFLOW_BYTES, lintWorkflowSource } from '../src/lint.js'
+// @ts-expect-error shipped runtime module
+import { COMPONENT_MODEL_DEFAULTS } from '../../../../plugin/bin/lib/executor-defaults.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+
+it.each(['api-reference.md', 'model-and-agent-routing.md'])('composer %s follows the configured verifier model contract', (name) => {
+  const text = readFileSync(join(REPO_ROOT, 'plugin/skills/workflow-composer/references', name), 'utf8')
+  expect(text).toContain('`opencode_verify_model`')
+  expect(text).toContain(`\`${COMPONENT_MODEL_DEFAULTS.opencode_verify_model}\``)
+  expect(text).toContain('`WT_OPENCODE_VERIFY_MODEL`')
+})
+
+it.each(['plugin/agents/opencode-verifier.md', 'plugin/launch-agents/agents/opencode-verifier.md'])('%s delegates unspecified model selection to the CLI resolver', (file) => {
+  const text = readFileSync(join(REPO_ROOT, file), 'utf8')
+  expect(text).toContain('omit `-m` and `--fallback-model`')
+  expect(text).toContain('`opencode_verify_model`')
+  expect(text).not.toContain('The primary model is that directive or')
+})
 
 // ---------------------------------------------------------------------------
 // Doc surfaces under contract — the always-read authoring/consumer surfaces.

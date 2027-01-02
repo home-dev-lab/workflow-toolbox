@@ -6,6 +6,10 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 // @ts-expect-error shipped JavaScript module outside the TypeScript package
 import { scrubPromptStorage } from '../../../../plugins/wt-secret-guard/hooks/prompt-storage-host.js'
+// @ts-expect-error shipped JavaScript module outside the TypeScript package
+import { locateReplacements } from '../../../../plugins/wt-secret-guard/hooks/prompt-storage.js'
+// @ts-expect-error shipped JavaScript lock module
+import { assertOverlappingOccurrences } from '../../../../plugins/wt-secret-guard/hooks/key-repair-round3-locks.mjs'
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, '../../../../plugins/wt-secret-guard')
 const POSIX_RANGE = join(PLUGIN_ROOT, 'hooks', 'prompt-storage-range.mjs')
@@ -58,6 +62,41 @@ async function posixWrite(path: string, offset: number, expected: Buffer, replac
 
 async function journal(path: string, text: string) {
   return run([process.execPath, JOURNAL_APPEND, path], text)
+}
+
+it('executes the joined overlapping key/value repair locks', () => {
+  assertOverlappingOccurrences()
+})
+
+it.each(['\n', '\r\n'])('writes a planned key repair with the native helper on %j records', async (ending) => {
+  const root = await fixture('key-ending')
+  const path = join(root, 'transcript.jsonl')
+  const raw = 'synthetic-held-key'
+  const before = Buffer.from(`${JSON.stringify({ type: 'tool_use', id: 'key-ending', input: { [raw]: 'retained' } })}${ending}`)
+  await writeFile(path, before)
+  const identity = await stat(path, { bigint: true })
+  const [change] = locateReplacements(before.toString(), [{ raw, token: 'masked' }], { kind: 'tool-use', toolUseId: 'key-ending' })
+  const result = await plannedKeyWrite(path, before, identity.ino, change)
+  expect(result, result.stderr).toMatchObject({ status: 0 })
+  const after = await readFile(path)
+  expect(after.length).toBe(before.length)
+  expect((await stat(path, { bigint: true })).ino).toBe(identity.ino)
+  expect(after.toString()).not.toContain(raw)
+  expect(Object.values(JSON.parse(after.toString()).input)).toEqual(['retained'])
+  expect(after.subarray(-ending.length).toString()).toBe(ending)
+})
+
+type PlannedKeyChange = { offset: number, length: number, expected: string, replacement: string, recordOffset: number, recordLength: number, toolUseId: string }
+
+async function plannedKeyWrite(path: string, before: Buffer, inode: bigint, change: PlannedKeyChange) {
+  if (process.platform !== 'win32') return posixWrite(path, change.offset, Buffer.from(change.expected), Buffer.from(change.replacement), inode,
+    { length: change.recordLength, toolUseId: change.toolUseId })
+  return run([
+    'powershell.exe', '-NoProfile', '-NonInteractive', '-File', join(PLUGIN_ROOT, 'hooks', 'prompt-storage-range.ps1'),
+    path, String(change.offset), String(change.length), 'write', Buffer.from(change.replacement).toString('base64'),
+    Buffer.from(change.expected).toString('base64'), String(before.length), before.subarray(0, 64).toString('base64'),
+    String(change.recordOffset), String(change.recordLength), change.toolUseId,
+  ])
 }
 
 describe.skipIf(process.platform === 'win32')('POSIX native prompt-storage range helper [requires POSIX inode semantics]', () => {
