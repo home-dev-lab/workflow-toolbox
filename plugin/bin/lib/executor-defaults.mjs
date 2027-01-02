@@ -1,4 +1,5 @@
 // Shared by model routing, effort resolution, and the options display.
+export const HARNESS_MODEL_ALIASES = Object.freeze(['haiku', 'sonnet', 'opus', 'fable'])
 export const AGENT_EFFORT_DEFAULTS = Object.freeze({
   'index-groomer': 'low',
   'opencode-envelope': 'low',
@@ -38,7 +39,7 @@ export const CODE_MODEL_VARIANT_PROFILE = /gpt-5\.6-sol/i
 export function executorFamilyForModel(model) {
   if (typeof model !== 'string') return null
   if (/^[^/\s]+\/[^/\s]+$/.test(model)) return 'gpt-lane'
-  if (['haiku', 'sonnet', 'opus', 'fable'].includes(model)) return 'claude-sdk'
+  if (HARNESS_MODEL_ALIASES.includes(model)) return 'claude-sdk'
   return null
 }
 

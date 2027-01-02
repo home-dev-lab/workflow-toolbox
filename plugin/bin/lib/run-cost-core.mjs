@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { HARNESS_MODEL_ALIASES } from './executor-defaults.mjs'
 import { loadModelPrices, priceRunCost } from './model-prices.mjs'
 import { attachLaneCosts, collectLaneCosts } from './host/run-cost-lanes.mjs'
 
@@ -61,14 +62,14 @@ function modelName(row) {
   } catch { return 'unknown' }
 }
 
-function laneFamily(lane) {
+export function laneFamily(lane) {
   let executorFamily = null
   if (lane.executor === 'claude-sdk') executorFamily = 'anthropic'
   else if (lane.executor === 'gpt-lane' || lane.executor === 'opencode') executorFamily = 'openai'
   const model = String(lane.model ?? '').toLowerCase()
   let modelFamily = null
   if (model.startsWith('openai/') || model.startsWith('gpt-')) modelFamily = 'openai'
-  else if (model.startsWith('anthropic/') || model.startsWith('claude-') || /^(?:opus|sonnet|haiku)$/.test(model)) modelFamily = 'anthropic'
+  else if (model.startsWith('anthropic/') || model.startsWith('claude-') || HARNESS_MODEL_ALIASES.includes(model)) modelFamily = 'anthropic'
   if (executorFamily && modelFamily && executorFamily !== modelFamily) return null
   return executorFamily ?? modelFamily
 }

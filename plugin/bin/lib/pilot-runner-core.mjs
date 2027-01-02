@@ -854,7 +854,7 @@ function initializePilotRoute(context) {
   announcePilotTimeout(timeoutExplicit, timeoutSeconds, routing, log)
   options = { ...options, timeout: timeoutSeconds, timeoutExplicit }
   const executorProfile = (dependencies.resolveExecutorProfile ?? defaultResolveExecutorProfile)({ worktree: options.dir, route: routing.route, hard: options.hard, env, settingsEnv: profileEnv })
-  log(`route=${routing.route} reasons=${routing.reasons.join(',')} model=${model.value} effective=${model.effective} variant=${modelVariant.value} variant_origin=${modelVariant.origin} executor=${executorProfile.executor}${executorProfile.executors ? ' executors=' + Object.entries(executorProfile.executors).map(([role, family]) => role + ':' + family).join(',') : ''}`)
+  log(`route=${routing.route} reasons=${routing.reasons.join(',')} model=${model.value} effective=${model.effective} variant=${modelVariant.value} variant_origin=${modelVariant.origin} executor=${executorProfile.executor}${describeExecutorRoles(executorProfile)}`)
   const report = join(options.dir, '.lane', 'pilot-report.md')
   const usagePath = join(options.dir, '.lane', 'usage.json')
   const summaryPath = join(options.dir, '.lane', 'summary.json')
@@ -870,6 +870,11 @@ function initializePilotRoute(context) {
   const decisionCli = pilotDecisionCli()
   Object.assign(context, { options, executorProfile, report, usagePath, summaryPath, transcriptPath, started,
     runId, defaultDecisionStateRoot, decisionStateRoot, decisionStateFile, decisionCli })
+}
+
+function describeExecutorRoles({ executors, effectiveModels }) {
+  const pairs = (map) => Object.entries(map).map(([role, value]) => role + ':' + value).join(',')
+  return (executors ? ' executors=' + pairs(executors) : '') + (effectiveModels ? ' executor_effective=' + pairs(effectiveModels) : '')
 }
 
 function announcePilotTimeout(timeoutExplicit, timeoutSeconds, routing, log) {
@@ -1152,6 +1157,8 @@ function publishPilotSummary(context) {
   const { messages, totals, turns, injectedTurns, silenceInjections, longestToolCall, startedTools, sdkStreamError,
     servedModel, servedModelFirstTurn, awaitingFidelityReceipt, incompleteReason, transcript } = state
    const summary = { ...lifecycleSummary, route: routing.route, runner_timeout_seconds: options.timeout, runner_timeout_explicit: options.timeoutExplicit, runner_started_at: new Date(started).toISOString(), runner_ended_at: new Date(ended).toISOString(), partial, deferred, ...usageEvidence(messages, totals, turns.length, usageUnclosed()), injected_turns: injectedTurns, silence_injections: silenceInjections, minutes: (ended - started) / 60000, ...toolCallFields(longestToolCall, startedTools, ended), budget: budgetReceipt(started, ended, options.timeout), sdk_stream_error: sdkStreamError, model: model.value, effective_model: model.effective, variant: modelVariant.value, variant_origin: modelVariant.origin, executor_variants: describeExecutorVariants(executorProfile.models, { ...env, ...profileEnv }, executorProfile.executor), dod_disputes: lifecycleServer.dodDisputes(), requested_model: model.value, requested_model_source: model.source, requested_model_effective: model.effective, requested_model_remapped_by: model.remappedBy, served_model: servedModel, served_model_first_turn: servedModelFirstTurn, served_model_agreement: servedModelAgreementValue, account: account.summary(), report_exists: exists(report), awaiting_fidelity_receipt: awaitingFidelityReceipt, completed: completedNormally, reason: completedNormally ? undefined : incompleteReason ?? 'stream ended without awaiting_fidelity lifecycle receipt' }
+  summary.executor_effective_models = executorProfile.effectiveModels
+  summary.executor_models_remapped_by = executorProfile.modelRemappedBy
   // One SDK query per lifecycle phase: each session's own calls, how it ended, and its account verdict.
   summary.phase_sessions = phaseSessions.map((item) => ({ session: item.index, ...Object.fromEntries(PHASE_SESSION_FIELDS.map((field) => [field, item[field] ?? null])) }))
   summary.handoffs = phaseSessions.filter((item) => item.handedOff).length

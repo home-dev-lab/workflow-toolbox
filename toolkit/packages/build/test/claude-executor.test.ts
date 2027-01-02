@@ -244,9 +244,18 @@ function argumentFixture() {
   return { root, worktree, cli: join(ROOT, 'plugin/bin/wt-claude-executor.mjs') }
 }
 
-async function argumentRun(argv: string[]) {
+it('refuses a GPT-remapped Claude executor before resolving the SDK', async () => {
+  const f = argumentFixture(); const brief = join(f.root, 'brief.md')
+  writeFileSync(brief, `Write the report to \`${join(f.worktree, '.lane', 'refutation-report.test.md')}\`.`)
+  const result = await argumentRun([f.cli, '--dir', f.worktree, '--model', 'opus', '--brief', brief, '--role', 'refutation'],
+    { ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-test' })
+  expect(result.status).toBe(2)
+  expect(result.stderr).toMatch(/executor refutation.*resolves to non-Claude model gpt-test/)
+})
+
+async function argumentRun(argv: string[], env = {}) {
   const result = { status: 0, stdout: '', stderr: '' }
-  const process = { argv: ['/fixture/node', ...argv], env: {},
+  const process = { argv: ['/fixture/node', ...argv], env,
     stdout: { write: (text: string) => { result.stdout += text } },
     stderr: { write: (text: string) => { result.stderr += text } } }
   const sandbox = moduleSandbox({ 'node:fs': fs, './host/lane-host-dir.mjs': hostPaths }, { process })

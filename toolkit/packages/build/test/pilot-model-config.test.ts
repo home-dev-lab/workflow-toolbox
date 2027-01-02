@@ -13,6 +13,52 @@ import { resolveRoleVariant } from '../../../../plugin/bin/lib/lane-model-allowl
 import { EXECUTOR_DEFAULTS } from '../../../../plugin/bin/lib/executor-defaults.mjs'
 
 const GPT_STANDARD = EXECUTOR_DEFAULTS['gpt-lane'].standard as Record<string, string>
+it('rejects a Claude executor alias remapped to GPT in the launch environment', () => {
+  expect(() => resolveExecutorProfile({ worktree: '/w', route: 'FULL',
+    env: { WT_EXECUTOR_REFUTATION_MODEL: 'opus' }, settingsEnv: { ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-test' },
+    resolveConsentImpl: () => ({ outcome: 'true' }),
+  })).toThrow(/executor refutation.*resolves to non-Claude model gpt-test/)
+})
+
+it('records effective executor models and remap provenance', () => {
+  const options = { worktree: '/w', route: 'FULL', env: {}, settingsEnv: {}, resolveConsentImpl: () => ({ outcome: 'not_true' }) }
+  const plain = resolveExecutorProfile(options)
+  expect(plain.effectiveModels).toEqual(plain.models)
+  expect(plain.modelRemappedBy).toEqual({ critic: null, code: null, review: null, refutation: null })
+  const mapped = resolveExecutorProfile({ ...options, settingsEnv: { ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-test' } })
+  expect(mapped.effectiveModels.refutation).toBe('claude-opus-test')
+  expect(mapped.modelRemappedBy.refutation).toBe('ANTHROPIC_DEFAULT_OPUS_MODEL (settings)')
+})
+
+it('checks Windows case-insensitive remaps and blank profile overrides', () => {
+  const options = { worktree: '/w', route: 'FULL', env: { ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-test' }, resolveConsentImpl: () => ({ outcome: 'not_true' }) }
+  expect(resolveExecutorProfile({ ...options, settingsEnv: { ANTHROPIC_DEFAULT_OPUS_MODEL: '' } }).effectiveModels.refutation).toBe('opus')
+  expect(() => resolveExecutorProfile({ ...options, platform: 'win32', env: {}, settingsEnv: { anthropic_default_opus_model: 'gpt-test' } }))
+    .toThrow(/resolves to non-Claude model gpt-test/)
+})
+
+it.each(['haiku', 'sonnet', 'opus', 'fable'])('checks the filtered launch remap for %s from both sources', alias => {
+  const key = `ANTHROPIC_DEFAULT_${alias.toUpperCase()}_MODEL`
+  const options = { worktree: '/w', route: 'FULL', resolveConsentImpl: () => ({ outcome: 'true' }) }
+  for (const source of ['env', 'settingsEnv']) {
+    const env = { WT_EXECUTOR_REFUTATION_MODEL: alias, ...(source === 'env' ? { [key]: 'gpt-test' } : {}) }
+    expect(() => resolveExecutorProfile({ ...options, env, settingsEnv: source === 'settingsEnv' ? { [key]: 'gpt-test' } : {} }))
+      .toThrow(new RegExp(`executor refutation.*resolves to non-Claude model gpt-test via ${key}`))
+  }
+  const filtered = resolveExecutorProfile({ ...options, env: { WT_EXECUTOR_REFUTATION_MODEL: alias, [key]: 'token=gpt-test' }, settingsEnv: {} })
+  expect(filtered.effectiveModels.refutation).toBe(alias)
+})
+
+it.each(['us.anthropic.claude-opus-test-v1:0', 'anthropic/claude-opus-test', 'Claude-Opus-test'])(
+  'accepts a Claude remap %s and honors profile launch precedence', model => {
+    const profile = resolveExecutorProfile({ worktree: '/w', route: 'FULL',
+      env: { ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-test' }, settingsEnv: { ANTHROPIC_DEFAULT_OPUS_MODEL: model },
+      resolveConsentImpl: () => ({ outcome: 'not_true' }),
+    })
+    expect(profile.effectiveModels.refutation).toBe(model)
+    expect(profile.modelRemappedBy.refutation).toBe('ANTHROPIC_DEFAULT_OPUS_MODEL (settings)')
+  })
+
 vi.mock('node:os', async (importOriginal) => {
   const os = await importOriginal<typeof import('node:os')>()
   return { ...os, homedir: () => '/fixture/home', default: { ...os, homedir: () => '/fixture/home' } }
@@ -56,6 +102,7 @@ function spawnSync(program: string, argv: string[], options: { env?: Record<stri
 
 function executorEntryModules() {
   return {
+    'node:process': { platform: 'linux' },
     './lib/claude-executor-env.mjs': {}, './lib/host/opencode-session-store.mjs': {},
     './lib/model-fallback-core.mjs': {}, './lib/host/model-fallback-files.mjs': {},
     './lib/sdk-resolution.mjs': {}, './lib/sdk-role-profile.mjs': {},

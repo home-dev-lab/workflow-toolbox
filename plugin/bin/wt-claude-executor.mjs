@@ -8,7 +8,7 @@ import { claudeExecutorEnv, executorSandboxCredentials } from './lib/claude-exec
 import { ensureLaneHostDir } from './lib/host/lane-host-dir.mjs'
 import { usageDirectory } from './lib/host/opencode-session-store.mjs'
 import { resolveRoleVariant, variantRefusal } from './lib/lane-model-allowlist.mjs'
-import { assertHarnessAlias } from './lib/pilot-model-config.mjs'
+import { assertClaudeExecutorModel, assertHarnessAlias } from './lib/pilot-model-config.mjs'
 import { createModelTracker, modelWarnings } from './lib/model-fallback-core.mjs'
 import { appendWarnings } from './lib/host/model-fallback-files.mjs'
 import { resolveAgentSdk, resolvedAgentSdkCodePaths } from './lib/sdk-resolution.mjs'
@@ -119,7 +119,7 @@ async function main() {
   ensureLaneHostDir(options.dir)
   // Argument-only refusals come before the brief is read: they must not depend on filesystem
   // shape (macOS tmpdir resolves through /private, which the brief's report-path check sees).
-  try { assertHarnessAlias(options.model) } catch (error) { process.stderr.write(`wt-claude-executor: ${error instanceof Error ? error.message : String(error)}\n`); return 2 }
+  try { assertHarnessAlias(options.model); assertClaudeExecutorModel(options.role, options.model, process.env) } catch (error) { process.stderr.write(`wt-claude-executor: ${error instanceof Error ? error.message : String(error)}\n`); return 2 }
   if (options.variant) {
     const refusal = variantRefusal(options.variant, options.model)
     if (refusal) { process.stderr.write(`${refusal}\n`); return 2 }
