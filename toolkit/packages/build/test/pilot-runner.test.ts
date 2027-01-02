@@ -2225,6 +2225,21 @@ describe('SDK pilot runner', () => {
 
 })
 
+it('records effective executor models and their remap provenance', async () => {
+  const f = fixture(); const logged: string[] = []
+  const effectiveModels = { code: 'sonnet', refutation: 'claude-opus-test' }
+  const modelRemappedBy = { code: null, refutation: 'ANTHROPIC_DEFAULT_OPUS_MODEL (settings)' }
+  const result = await runPilot({ card: '1', cardFile: f.cardFile, dir: f.dir, contract: f.contract,
+    mailbox: join(f.root, 'none'), timeout: 1, hard: false }, {
+    query: () => (async function* () { yield initMessage() })(), resolvePilotModels: models,
+    log: (line: string) => logged.push(line),
+    resolveExecutorProfile: () => ({ executor: 'claude-sdk', models: { code: 'sonnet', refutation: 'opus' }, effectiveModels, modelRemappedBy }),
+  })
+  expect(logged[0]).toContain('executor_effective=code:sonnet,refutation:claude-opus-test')
+  expect(result.summary.executor_effective_models).toEqual(effectiveModels)
+  expect(result.summary.executor_models_remapped_by).toEqual(modelRemappedBy)
+})
+
 describe('SDK pilot runner: fresh phase queries', () => {
 
   it('ends the discovery session at its turn end and opens the next phase in a fresh, identically configured query', async () => {

@@ -8,7 +8,7 @@ import { claudeExecutorEnv, executorSandboxCredentials } from './lib/claude-exec
 import { ensureLaneHostDir } from './lib/host/lane-host-dir.mjs'
 import { usageDirectory } from './lib/host/opencode-session-store.mjs'
 import { resolveRoleVariant, variantRefusal } from './lib/lane-model-allowlist.mjs'
-import { assertHarnessAlias } from './lib/pilot-model-config.mjs'
+import { assertClaudeExecutorModel, assertHarnessAlias } from './lib/pilot-model-config.mjs'
 import { createModelTracker, modelWarnings } from './lib/model-fallback-core.mjs'
 import { appendWarnings } from './lib/host/model-fallback-files.mjs'
 import { resolveAgentSdk, resolvedAgentSdkCodePaths } from './lib/sdk-resolution.mjs'
@@ -108,26 +108,53 @@ async function worker(options) {
   return terminalCode ?? code
 }
 
+function errorText(error) { return error instanceof Error ? error.message : String(error) }
+
+function argumentRefusal(options, isWorker) {
+  if (options.error) return `wt-claude-executor: ${options.error}\n${usage()}`
+  if (!existsSync(options.dir) || !statSync(options.dir).isDirectory()) return `wt-claude-executor: --dir is not a directory: ${options.dir}`
+  if (!existsSync(options.brief)) return `wt-claude-executor: --brief does not exist: ${options.brief}`
+  return isWorker && !options.sdkPath ? 'wt-claude-executor: worker requires parent-resolved --sdk-path' : null
+}
+
+// Argument-only refusals come before the brief is read: they must not depend on filesystem
+// shape (macOS tmpdir resolves through /private, which the brief's report-path check sees).
+function requestRefusal(options) {
+  try {
+    assertHarnessAlias(options.model)
+    assertClaudeExecutorModel(options.role, options.model, process.env)
+    const refusal = options.variant ? variantRefusal(options.variant, options.model) : null
+    if (refusal) return refusal
+    executorBrief(options)
+    return null
+  } catch (error) { return `wt-claude-executor: ${errorText(error)}` }
+}
+
+function workerArgs(options, sdkPath) {
+  const optional = (flag, value) => value ? [flag, value] : []
+  return [process.argv[1], '--worker', '--sdk-path', sdkPath, '--dir', options.dir, '--model', options.model,
+    ...optional('--variant', options.variant), ...optional('--variant-origin', options.variantOrigin),
+    '--brief', options.brief, '--log', options.log, '--timeout', String(options.timeout), '--role', options.role,
+    ...optional('--knowledge-base-index', options.knowledgeBaseIndex)]
+}
+
+function refuse(message) {
+  process.stderr.write(`${message}\n`)
+  return 2
+}
+
 async function main() {
   const isWorker = process.argv[2] === '--worker'
   const options = parseExecutorArgs(process.argv.slice(isWorker ? 3 : 2))
   if (options.help) { process.stdout.write(`${usage()}\n`); return 0 }
-  if (options.error) { process.stderr.write(`wt-claude-executor: ${options.error}\n${usage()}\n`); return 2 }
-  if (!existsSync(options.dir) || !statSync(options.dir).isDirectory()) { process.stderr.write(`wt-claude-executor: --dir is not a directory: ${options.dir}\n`); return 2 }
-  if (!existsSync(options.brief)) { process.stderr.write(`wt-claude-executor: --brief does not exist: ${options.brief}\n`); return 2 }
-  if (isWorker && !options.sdkPath) { process.stderr.write('wt-claude-executor: worker requires parent-resolved --sdk-path\n'); return 2 }
+  const badArgument = argumentRefusal(options, isWorker)
+  if (badArgument) return refuse(badArgument)
   ensureLaneHostDir(options.dir)
-  // Argument-only refusals come before the brief is read: they must not depend on filesystem
-  // shape (macOS tmpdir resolves through /private, which the brief's report-path check sees).
-  try { assertHarnessAlias(options.model) } catch (error) { process.stderr.write(`wt-claude-executor: ${error instanceof Error ? error.message : String(error)}\n`); return 2 }
-  if (options.variant) {
-    const refusal = variantRefusal(options.variant, options.model)
-    if (refusal) { process.stderr.write(`${refusal}\n`); return 2 }
-  }
-  try { executorBrief(options) } catch (error) { process.stderr.write(`wt-claude-executor: ${error instanceof Error ? error.message : String(error)}\n`); return 2 }
+  const badRequest = requestRefusal(options)
+  if (badRequest) return refuse(badRequest)
   if (isWorker) return worker(options)
   const resolution = resolveAgentSdk({ projectDir: options.dir, writableRoots: [options.dir] })
-  const child = spawn(process.execPath, [process.argv[1], '--worker', '--sdk-path', resolution.entryPath, '--dir', options.dir, '--model', options.model, ...(options.variant ? ['--variant', options.variant] : []), ...(options.variantOrigin ? ['--variant-origin', options.variantOrigin] : []), '--brief', options.brief, '--log', options.log, '--timeout', String(options.timeout), '--role', options.role, ...(options.knowledgeBaseIndex ? ['--knowledge-base-index', options.knowledgeBaseIndex] : [])], { detached: true, stdio: 'ignore', env: claudeExecutorEnv(process.env) })
+  const child = spawn(process.execPath, workerArgs(options, resolution.entryPath), { detached: true, stdio: 'ignore', env: claudeExecutorEnv(process.env) })
   child.unref()
   process.stdout.write(`pid=${child.pid}\nlog=${options.log}\n`)
   return 0

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { HARNESS_MODEL_ALIASES } from '../executor-defaults.mjs'
 import { laneHostDir } from './lane-host-dir.mjs'
 import { defaultOpenCodeDb, queryOpenCodeSessions, usageDirectory } from './opencode-session-store.mjs'
 import { priceRunCost } from '../model-prices.mjs'
@@ -165,7 +166,7 @@ function receiptEntries(record, assigned, helpers) {
 function unavailableFamily(lane, helpers) {
   const executor = String(lane.executor ?? '').toLowerCase()
   const model = String(lane.model ?? '').toLowerCase()
-  const anthropic = model.startsWith('anthropic/') || model.startsWith('claude-') || /^(?:opus|sonnet|haiku)$/.test(model)
+  const anthropic = model.startsWith('anthropic/') || model.startsWith('claude-') || HARNESS_MODEL_ALIASES.includes(model)
   const openai = model.startsWith('openai/') || model.startsWith('gpt-')
   const contradictory = executor === 'claude-sdk' && openai || ['gpt-lane', 'opencode'].includes(executor) && anthropic
   return `lane usage family unavailable for ${helpers.laneLabel(lane)}: ${contradictory ? 'contradictory executor/model family evidence' : 'executor and model do not identify Anthropic or OpenAI'}`

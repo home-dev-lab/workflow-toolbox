@@ -1,8 +1,10 @@
+import { platform as runtimePlatform } from 'node:process'
+import { claudeExecutorEnv } from './claude-executor-env.mjs'
 import { resolveConsent } from './lane-consent-check-core.mjs'
 import { resolveRoleVariant } from './lane-model-allowlist.mjs'
 import { readWorkflowToolboxPluginOption, readWorkflowToolboxSettingsEnv } from './plugin-options.mjs'
 import { resolveModelSetting } from './model-setting-value.mjs'
-import { EXECUTOR_DEFAULTS, executorFamilyForModel, PILOT_MODEL_DEFAULTS } from './executor-defaults.mjs'
+import { EXECUTOR_DEFAULTS, executorFamilyForModel, HARNESS_MODEL_ALIASES as ALIASES, PILOT_MODEL_DEFAULTS } from './executor-defaults.mjs'
 
 // Owner decision 2026-09-22: every harness and SDK pilot/orchestrator cell runs on Opus. The 0.3.280
 // SDK floor makes the alias resolve to Opus 5.5, so hard cards no longer need a separate Fable route.
@@ -22,7 +24,6 @@ const MODEL_KEYS = {
 // the owner's machines (Frederic, wt-suite #1536, 2026-09-09). So a raw provider model in a
 // WT_*_MODEL key is refused with THAT remedy, and the resolver reports the EFFECTIVE model the
 // profile will actually run, so the spawn line never claims "sonnet" about a terra pilot.
-const ALIASES = ['haiku', 'sonnet', 'opus', 'fable']
 const GPT_PILOT_MESSAGE =
   'a raw provider model is not a harness model: keep the alias (sonnet, opus, fable) and remap it in the profile env with ANTHROPIC_DEFAULT_<ALIAS>_MODEL, the way GPT sessions run here'
 
@@ -89,7 +90,36 @@ function resolveExecutorModel(role, selected, consent) {
   return family
 }
 
-export function resolveExecutorProfile({ worktree, route, hard = false, env = {}, settingsEnv = readWorkflowToolboxSettingsEnv(env), resolveConsentImpl = resolveConsent, readPluginOption = readWorkflowToolboxPluginOption }) {
+function isClaudeModel(model) {
+  const id = String(model).toLowerCase()
+  return ALIASES.includes(id) || /(?:^|[/.:])claude-/.test(id)
+}
+
+export function executorEffectiveModel(alias, launchEnv, platform = runtimePlatform) {
+  if (!ALIASES.includes(alias)) return { effective: alias, remappedBy: null }
+  const key = remapKey(alias)
+  const hits = Object.entries(launchEnv).filter(([name, value]) =>
+    (platform === 'win32' ? name.toUpperCase() : name) === key && typeof value === 'string' && value.trim())
+  const [name, value] = hits.find(([, mapped]) => !isClaudeModel(mapped.trim())) ?? hits[0] ?? []
+  return name ? { effective: value.trim(), remappedBy: name } : { effective: alias, remappedBy: null }
+}
+
+export function assertClaudeExecutorModel(role, alias, env, { platform = runtimePlatform, source = 'arguments' } = {}) {
+  const resolved = executorEffectiveModel(alias, claudeExecutorEnv(env, platform, { warn: () => {} }), platform)
+  if (!isClaudeModel(resolved.effective)) {
+    throw new Error(`executor ${role} model ${alias} from ${source} resolves to non-Claude model ${resolved.effective} via ${resolved.remappedBy}; use a Claude profile remap or select an explicit provider/model executor with lane consent`)
+  }
+  return resolved
+}
+
+function resolveExecutorEffectiveModel(role, selected, family, { env, settingsEnv, platform }) {
+  if (family !== 'claude-sdk') return { effective: selected.value, remappedBy: null }
+  const resolved = assertClaudeExecutorModel(role, selected.value, { ...env, ...settingsEnv }, { platform, source: selected.source })
+  if (resolved.remappedBy) resolved.remappedBy = `${resolved.remappedBy} (${Object.hasOwn(settingsEnv, resolved.remappedBy) ? 'settings' : 'env'})`
+  return resolved
+}
+
+export function resolveExecutorProfile({ worktree, route, hard = false, env = {}, settingsEnv = readWorkflowToolboxSettingsEnv(env), platform = runtimePlatform, resolveConsentImpl = resolveConsent, readPluginOption = readWorkflowToolboxPluginOption }) {
   if (!['LITE', 'FULL'].includes(route)) throw new Error(`unknown executor route: ${String(route)}`)
   const consent = resolveConsentImpl(worktree, env).outcome
   const executor = consent === 'true' ? 'gpt-lane' : 'claude-sdk'
@@ -98,13 +128,16 @@ export function resolveExecutorProfile({ worktree, route, hard = false, env = {}
     const plugin = readPluginOption(option, { env })
     const selected = resolveModelInput(plugin, key, env, settingsEnv, defaults[role])
     const family = resolveExecutorModel(role, selected, consent)
-    return [role, { value: selected.value, source: selected.source, family, variant: resolveRoleVariant(role, selected.value, { env, settingsEnv, readPluginOption }) }]
+    const effective = resolveExecutorEffectiveModel(role, selected, family, { env, settingsEnv, platform })
+    return [role, { value: selected.value, source: selected.source, family, ...effective, variant: resolveRoleVariant(role, selected.value, { env, settingsEnv, readPluginOption }) }]
   }))
   return {
     executor,
     executors: Object.fromEntries(Object.entries(resolved).map(([role, model]) => [role, model.family])),
     models: Object.fromEntries(Object.entries(resolved).map(([role, model]) => [role, model.value])),
     modelSources: Object.fromEntries(Object.entries(resolved).map(([role, model]) => [role, model.source])),
+    effectiveModels: Object.fromEntries(Object.entries(resolved).map(([role, model]) => [role, model.effective])),
+    modelRemappedBy: Object.fromEntries(Object.entries(resolved).map(([role, model]) => [role, model.remappedBy])),
     variants: Object.fromEntries(Object.entries(resolved).map(([role, model]) => [role, model.variant.value])),
     variantOrigins: Object.fromEntries(Object.entries(resolved).map(([role, model]) => [role, model.variant.origin])),
   }

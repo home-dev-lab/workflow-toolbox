@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
-import { aggregateRunCosts, appendCostReport, attributePilotTurns, computeRunCost as nativeCompute, costReportSection, formatAggregate, matchLaneSessions, unknownRunCost } from '../../../../plugin/bin/lib/run-cost-core.mjs'
+import { aggregateRunCosts, appendCostReport, attributePilotTurns, computeRunCost as nativeCompute, costReportSection, formatAggregate, laneFamily, matchLaneSessions, unknownRunCost } from '../../../../plugin/bin/lib/run-cost-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { priceRunCost } from '../../../../plugin/bin/lib/model-prices.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -58,6 +58,12 @@ const PRICE_TABLE = new URL('../../../../plugin/pricing/model-prices.json', impo
 type LaneFixture = { phase: string, round: number | null, started_at: number, ended_at: number, [key: string]: unknown }
 
 const roots: string[] = []
+it('attributes every harness alias including fable and rejects conflicting executor evidence', () => {
+  for (const model of ['haiku', 'sonnet', 'opus', 'fable']) {
+    expect(laneFamily({ model })).toBe('anthropic')
+    expect(laneFamily({ model, executor: 'gpt-lane' })).toBeNull()
+  }
+})
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_800_000_000_000) })
 afterEach(() => vi.useRealTimers())
 const root = () => { const value = mkdtempSync(join(tmpdir(), 'wt-run-cost-')); roots.push(value); return value }
@@ -523,9 +529,9 @@ describe('run cost', () => {
     expect(cost.unknown).toEqual([])
   })
 
-  it('reports contradictory executor and model evidence on one lane as unknown', () => {
+  it.each(['anthropic/claude-sonnet-5', 'fable'])('reports contradictory executor and model evidence on one lane as unknown: %s', (model) => {
     const fixture = laneFamiliesFixture()
-    const contradictory = { ...fixture.gpt.lane, executor: 'opencode', model: 'anthropic/claude-sonnet-5' }
+    const contradictory = { ...fixture.gpt.lane, executor: 'opencode', model }
     const { lane, sessions } = archiveDerivedLaneCost(fixture.gpt.route, [contradictory], [fixture.gpt.session])
 
     const cost = computeRunCost({ laneDir: lane, worktree: fixture.gpt.worktree, sessions })

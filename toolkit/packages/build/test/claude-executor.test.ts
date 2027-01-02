@@ -244,9 +244,18 @@ function argumentFixture() {
   return { root, worktree, cli: join(ROOT, 'plugin/bin/wt-claude-executor.mjs') }
 }
 
-async function argumentRun(argv: string[]) {
+it('refuses a GPT-remapped Claude executor before resolving the SDK', async () => {
+  const f = argumentFixture(); const brief = join(f.root, 'brief.md')
+  writeFileSync(brief, `Write the report to \`${join(f.worktree, '.lane', 'refutation-report.test.md')}\`.`)
+  const result = await argumentRun([f.cli, '--dir', f.worktree, '--model', 'opus', '--brief', brief, '--role', 'refutation'],
+    { ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-test' })
+  expect(result.status).toBe(2)
+  expect(result.stderr).toMatch(/executor refutation.*resolves to non-Claude model gpt-test/)
+})
+
+async function argumentRun(argv: string[], env = {}) {
   const result = { status: 0, stdout: '', stderr: '' }
-  const process = { argv: ['/fixture/node', ...argv], env: {},
+  const process = { argv: ['/fixture/node', ...argv], env,
     stdout: { write: (text: string) => { result.stdout += text } },
     stderr: { write: (text: string) => { result.stderr += text } } }
   const sandbox = moduleSandbox({ 'node:fs': fs, './host/lane-host-dir.mjs': hostPaths }, { process })
@@ -255,7 +264,7 @@ async function argumentRun(argv: string[]) {
   const source = readFileSync(argv[0]!, 'utf8')
   const usage = () => 'Usage: node wt-claude-executor.mjs --dir <worktree> --model <alias> --brief <file> --role <tdd|critic|review|refutation> [--variant <name>] [--knowledge-base-index <path>] [--log <path>] [--timeout 5400]'
   const allowlist = sandbox.load(join(ROOT, 'plugin/bin/lib/lane-model-allowlist.mjs'))
-  const { main } = sourceFunctions(argv[0], ['main'], { ...core, ...model, process, usage, path, Error,
+  const { main } = sourceFunctions(argv[0], ['errorText', 'argumentRefusal', 'requestRefusal', 'workerArgs', 'refuse', 'main'], { ...core, ...model, process, usage, path, Error,
     ...allowlist,
     existsSync, statSync: fs.statSync, ensureLaneHostDir: () => {},
     spawn: () => { throw new Error('argument rejection launched a worker') },
