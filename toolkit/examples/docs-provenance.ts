@@ -1151,6 +1151,38 @@ export const DOCS_PROVENANCE: readonly ProvenanceEntry[] = [
     ],
   },
   {
+    // Routing facts the model-and-agent-routing reference quotes from these modules: the
+    // verifier bridge default model and admission snapshot, the verify-wrapper model
+    // precedence, the required probes of the bundled compositions, OPENCODE_WORKDIR
+    // auto-injection, the user opencode config location, the scaffold fence wiring, and
+    // the envelope agentType detection.
+    sources: [
+      'plugin/bin/wt-opencode-verify.mjs',
+      'plugin/bin/lib/host/lane-sandbox.mjs',
+      'toolkit/packages/std/src/resolve-effort.ts',
+      'toolkit/packages/patterns/src/envelope-contract.ts',
+      'toolkit/packages/scaffold/src/scaffold.ts',
+      'toolkit/examples/opencode-routing.ts',
+      'toolkit/examples/pr-review.workflow.ts',
+      'toolkit/examples/docs-audit.workflow.ts',
+      'toolkit/examples/coverage-audit.workflow.ts',
+      'toolkit/examples/dev-ground.workflow.ts',
+    ],
+    docs: ['plugin/skills/workflow-composer/references/model-and-agent-routing.md'],
+  },
+  {
+    // api-reference quotes the verifier bridge default model and the fenced agent
+    // definitions that omit CLAUDE.md and restrict tools.
+    sources: ['plugin/bin/wt-opencode-verify.mjs', 'plugin/agents/lean.md', 'plugin/agents/leaf-readonly.md'],
+    docs: ['plugin/skills/workflow-composer/references/api-reference.md'],
+  },
+  {
+    // observer-definitions describes how the launcher resolves an observer definitionFile
+    // under its local workflow roots.
+    sources: ['toolkit/packages/debugger/src/observe-cli.ts', 'toolkit/packages/debugger/src/launch-capabilities.ts'],
+    docs: ['plugin/skills/workflow-composer/references/observer-definitions.md'],
+  },
+  {
     // Knowledge-base/report verification helper CLIs used by fidelity checking.
     sources: ['plugin/bin/wt-memory-index-check.mjs', 'plugin/bin/wt-verdict-cap-check.mjs'],
     docs: ['plugin/agents/fidelity-checker.md', 'plugin/launch-agents/agents/fidelity-checker.md'],

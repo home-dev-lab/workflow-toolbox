@@ -526,6 +526,9 @@ One touched file grew (biggest touched file 1298 -> 1641 lines); the repository-
   retain the refusal with restart guidance.
 
 - Run cost on Windows: capture and the reader now match the forward-slash directory spelling OpenCode stores for the worktree realpath, so Windows lanes are priced instead of reported missing
+- workflow-composer references: api-reference, capability-needs, model-and-agent-routing and observer-definitions now match the current code (bridge default models, required probes, verify-wrapper model precedence, guard fail-open scope, capability refusal for a required need, observer definitionFile resolution)
+- wt-tsls always installs its native watch cap, refuses startup only when that cap cannot be installed, and skips nested TypeScript below 5.
+  Its preload now safely rolls back only its own changes and confirms compiler sharing during entry execution, including preserved symlink entries.
 - wt-tsls no longer exits by its own SIGTERM when its forced stop ends a backend that was slow to exit after the client closed its input; it now exits 0, while a crash, a client signal, a SIGTERM that ended the backend before the forced stop, or one received after the forced stop failed to send its own TERM still surfaces (a foreign SIGTERM arriving inside the one-second forced window after its own TERM was delivered is indistinguishable and reads as 0)
 - The session-start duplicate-hook notice now reads settings hook commands word by word: it recognises `node` after a
   separator without a space, after leading blanks or a newline, as an absolute binary or behind `env NAME=value`, and with

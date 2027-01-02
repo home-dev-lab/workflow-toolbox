@@ -137,17 +137,17 @@ content observation, respectively).
 
 ## The selector coupling — the no-match footgun
 
-**`watch.roles` / `watch.phases` are matched against the `wt-meta` LABEL of the observed
-agents' transcript heads** — the ROLE (and phase) segment of the label an `agent()` call
-carries. Toolkit patterns auto-label their agents with the pattern's own stage name; a
+**`watch.roles` matches role segments of the `wt-meta` label; `watch.phases` matches the
+separate `wt-meta` phase field in the observed agents' transcript heads.** When both
+selectors are present, both must match. Toolkit patterns auto-label their agents with the pattern's own stage name; a
 hand-rolled `agent()` call carries whatever `label` you pass it. So:
 
 > If `watch.roles` does not equal the role segment of the labels your observed agents
 > actually emit, the observer sits in a named `no-match` state forever (never silent, but
 > never useful). Align `watch.roles` with your agents' stage/`label` names.
 
-Only toolkit-built runs (whose artifacts emit the `wt-meta` head tag) are matchable; a
-non-toolkit or bare-prompt run degrades to a named `no-match`.
+Matching requires the `wt-meta` head tag, which toolkit-built runs emit automatically;
+a hand-written run can emit the same tag. A run without it degrades to a named `no-match`.
 
 ## The launch bridge — `args.observers`
 
@@ -175,9 +175,11 @@ violation at once and the run is never launched; an absent section is unchanged 
 **The launcher owns the `resolution` field.** You never write it yourself: the launcher
 resolves each need against the machine registry and stamps the result onto the entry, and
 any caller-supplied `resolution` is **stripped** before that happens (it is a trust
-boundary — a definition may not smuggle a concrete resolution past the registry). In v0 the
-launcher resolves an **inline** `definition` only; a `definitionFile` entry is passed
-through as-is, so an observer whose `requires` must resolve should be inlined. Because this
+boundary — a definition may not smuggle a concrete resolution past the registry). The
+launcher resolves an **inline** `definition` and a `definitionFile` available under its
+local workflow roots (with realpath containment and shared validation). A non-local
+`definitionFile` remains a server-side pass-through; inline it when launcher-side
+resolution must be guaranteed. Because this
 field is validated by the shared observers contract (unknown keys fail loud), the launcher
 and the companion server must agree on that contract's version — see the version-skew note
 in `docs/public/known-issues.md`.
