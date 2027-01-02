@@ -43,10 +43,11 @@ function makeSandbox(tag: string) {
   ]) {
     writeFileSync(join(file === REAL_HOOK ? binDir : libDir, basename(file)), readFileSync(file, 'utf8'))
   }
-  // plugin-data-dir.mjs takes its default carry-over filesystem from bin/lib/host.
+  // plugin-data-dir.mjs takes its carry-over and that carry-over's default filesystem from bin/lib/host.
   mkdirSync(join(libDir, 'host'), { recursive: true })
-  const carryFs = join(REAL_PLUGIN_ROOT, 'bin', 'lib', 'host', 'legacy-carry-filesystem.mjs')
-  writeFileSync(join(libDir, 'host', basename(carryFs)), readFileSync(carryFs, 'utf8'))
+  for (const name of ['legacy-carry.mjs', 'legacy-carry-filesystem.mjs']) {
+    writeFileSync(join(libDir, 'host', name), readFileSync(join(REAL_PLUGIN_ROOT, 'bin', 'lib', 'host', name), 'utf8'))
+  }
 
   return {
     root,

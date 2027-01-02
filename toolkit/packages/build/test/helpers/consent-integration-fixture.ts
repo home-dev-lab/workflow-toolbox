@@ -40,7 +40,9 @@ async function launch(f: Launch) {
     stdout: { write: (s: string) => { stdout += s } }, stderr: { on() {}, write: (s: string) => { stderr += s } } }
   const modules = launchModules(f)
   const entry = fileURLToPath(new URL('../../../../../plugin/bin/wt-lane.mjs', import.meta.url))
-  const api = moduleSandbox({ ...modules, 'node:fs': { ...f.fs, realpathSync: (file: string) => file }, 'node:path': f.paths,
+  // Like node:fs, realpathSync carries a .native form; the install inspection resolves each directory through it.
+  const realpathSync = Object.assign((file: string) => file, { native: (file: string) => { f.fs.statSync(file); return file } })
+  const api = moduleSandbox({ ...modules, 'node:fs': { ...f.fs, realpathSync }, 'node:path': f.paths,
     'node:os': { constants, homedir: () => f.env.HOME },
     './lib/host/entry-guard.mjs': { isInvokedDirectly: () => false } },
   { process, Date: Clock, setImmediate: (fn: () => void) => fn(), console }).load(entry)

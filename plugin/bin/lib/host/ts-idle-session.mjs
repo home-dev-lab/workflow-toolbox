@@ -10,6 +10,7 @@ import { acceptTsRegistration, consumeTsUnregisterReply, releaseTsRegistrations,
 
 const TS_IDLE_MS = 60_000
 const STOP_MS = 5000
+const FINISH_MS = 1000
 const QUEUE_LIMIT = 16 * 1024 * 1024
 
 function idleSetting(value) {
@@ -34,7 +35,24 @@ function finish(state, code, signal) {
   state.streams.input.off('data', state.receive)
   for (const [signal, handler] of state.signals ?? []) state.signalSource.off(signal, handler)
   if (signal) state.streams.exitSignal(signal)
-  else state.streams.output.write('', () => state.streams.exit(code))
+  else finishOutput(state, code)
+}
+
+function finishOutput(state, code) {
+  let exited = false
+  const exit = () => {
+    if (exited) return
+    exited = true
+    clearTimeout(timer)
+    state.streams.exit(code)
+  }
+  const finishMs = state.options.finishMs ?? FINISH_MS
+  // Referenced: Node must preserve the backend's exit code even when no other handle remains.
+  const timer = setTimeout(() => {
+    try { state.streams.stderr.write(`wt-tsls: output drain exceeded ${finishMs}ms; exiting\n`) } catch { /* Exit cannot depend on stderr. */ }
+    exit()
+  }, finishMs)
+  state.streams.output.write('', exit)
 }
 
 function fail(state, error) {

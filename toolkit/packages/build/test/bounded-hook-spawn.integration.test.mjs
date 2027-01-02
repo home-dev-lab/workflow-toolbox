@@ -1,11 +1,12 @@
 // integration: verifies native child termination, native result parity, and relocated module loading.
 import assert from 'node:assert/strict'
 import { spawnSync as nativeSpawnSync, execFileSync as nativeExecFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test as nodeTest } from 'node:test'
+import { setTimeout as pollTick } from 'node:timers/promises'
 import { isInvokedDirectly } from '../../../../plugin/bin/lib/host/entry-guard.mjs'
 import ts from 'typescript'
 import { nativeSynchronousImportLines, scanNativeHookTestImports, scanSpawningTestFiles } from '../../../scripts/spawning-test-files.mjs'
@@ -200,13 +201,23 @@ function generatedLauncherTemplates() {
   return templates
 }
 
-function runRelocatedLauncher(template, remove = rmSync) {
+function assertLauncherOutput(template, result, root) {
+  const writesReport = template.includes('writeFileSync(report')
+  const report = join(root, 'report.md')
+  assert.equal(result.stdout, writesReport ? '' : 'pid=0\n', 'launcher stdout must match its template kind')
+  assert.equal(existsSync(report), writesReport, 'report presence must match the template kind')
+  if (writesReport) assert.equal(readFileSync(report, 'utf8'), 'report\n')
+  assert.ok(existsSync(join(root, 'cli-ran')), 'launcher must invoke the fake CLI')
+  assert.equal(realpathSync.native(readFileSync(join(root, 'cli-ran'), 'utf8')), realpathSync.native(root), 'fake CLI must inherit the fixture cwd')
+}
+
+function runRelocatedLauncher(template, remove = rmSync, { appendWait = true, onSuccess = () => {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bounded-launcher-import-'))
   try {
     mkdirSync(join(root, '.lane'))
     const cli = join(root, 'fake-cli.mjs'), file = join(root, 'launcher.mjs')
     const log = join(root, 'run.log'), brief = join(root, 'brief.md'), report = join(root, 'report.md')
-    writeFileSync(cli, 'process.stdout.write("pid=0\\n")')
+    writeFileSync(cli, "import { writeFileSync } from 'node:fs'; writeFileSync('cli-ran', process.cwd()); process.stdout.write('pid=0\\n')")
     writeFileSync(log, 'LANE_NONCE=fixture\n')
     writeFileSync(brief, `Write the report to \`${report}\``)
     const render = new Function('BOUNDED_SPAWN_URL', 'fakeSource', 'realLauncher', 'hermeticPath', 'helperSource', 'old', `return ${template}`)
@@ -221,16 +232,16 @@ function runRelocatedLauncher(template, remove = rmSync) {
         helper.ref();
       });
     `
-    writeFileSync(file, source + waitForHelper)
+    writeFileSync(file, appendWait ? source + waitForHelper : source)
     const result = nativeSpawnSync(process.execPath, [file, '--dir', root, '--log', log, '--brief', brief], {
       cwd: root, encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL',
     })
     assert.equal(result.error, undefined)
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stderr, '')
-    if (template.includes('helper.unref()')) assert.ok(existsSync(join(root, 'helper-finished')), 'detached helper must finish before launcher cleanup')
-    if (existsSync(report)) assert.equal(readFileSync(report, 'utf8'), 'report\n')
-    else assert.equal(result.stdout, 'pid=0\n')
+    if (appendWait && template.includes('helper.unref()')) assert.ok(existsSync(join(root, 'helper-finished')), 'detached helper must finish before launcher cleanup')
+    assertLauncherOutput(template, result, root)
+    onSuccess()
   } finally { remove(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }
 }
 
@@ -242,13 +253,55 @@ test('all generated synchronous lifecycle launchers resolve the bounded helper f
 
 test('relocated launcher cleanup configures retries and reports a removal error', () => {
   const error = Object.assign(new Error('fixture removal denied'), { code: 'EPERM' })
+  let succeeded = false
   const remove = (root, options) => {
     try {
       assert.deepEqual(options, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
       throw error
     } finally { rmSync(root, options) }
   }
-  assert.throws(() => runRelocatedLauncher(generatedLauncherTemplates()[0], remove), candidate => candidate === error)
+  assert.throws(() => runRelocatedLauncher(generatedLauncherTemplates()[0], remove, { onSuccess: () => { succeeded = true } }), candidate => {
+    assert.equal(succeeded, true, 'launcher success assertions must run before the removal error')
+    return candidate === error
+  })
+})
+
+test('relocated launcher cleanup cannot hide an undefined or broken template', () => {
+  for (const template of [undefined, '`throw new Error("broken launcher")`']) {
+    const error = new Error('fixture removal denied')
+    let succeeded = false
+    const remove = (root, options) => { rmSync(root, options); throw error }
+    assert.throws(() => {
+      assert.throws(() => runRelocatedLauncher(template, remove, { onSuccess: () => { succeeded = true } }), candidate => {
+        assert.equal(succeeded, true, 'launcher success assertions must run before the removal error')
+        return candidate === error
+      })
+    }, /launcher success assertions must run before the removal error/)
+  }
+})
+
+async function waitForHelperFinish(root) {
+  const marker = join(root, 'helper-finished'), deadline = Date.now() + 30_000
+  while (!existsSync(marker) && Date.now() < deadline) await pollTick(10)
+  assert.ok(existsSync(marker), 'detached helper must finish before unmodified launcher cleanup')
+}
+
+test('relocated launcher unmodified templates exit successfully with their expected output', async () => {
+  const templates = generatedLauncherTemplates()
+  assert.equal(templates.length, 4)
+  assert.deepEqual(templates.map(template => template.includes('writeFileSync(report')), [false, false, false, true])
+  for (const template of templates) {
+    let cleanup, succeeded = false
+    try {
+      runRelocatedLauncher(template, (root, options) => { cleanup = { root, options } },
+        { appendWait: false, onSuccess: () => { succeeded = true } })
+    } finally {
+      if (cleanup) {
+        try { if (succeeded && template.includes('helper.unref()')) await waitForHelperFinish(cleanup.root) }
+        finally { rmSync(cleanup.root, cleanup.options) }
+      }
+    }
+  }
 })
 
 function fixture() {

@@ -101,3 +101,75 @@ describe('plugin data directory resolver', () => {
   })
 })
 import { logLine } from '../../../test-support/captured-output.mjs'
+
+function concurrentPublication(publisher: string) {
+  const { root, fallback, dataDir, options } = carryOverFixture()
+  let published = false
+  const publish = (from: fs.PathLike, to: fs.PathLike) => {
+    if (published) return
+    published = true
+    if (publisher === 'resolver') resolvePluginDataDir(options)
+    else { mkdirSync(dataDir, { recursive: true }); writeFileSync(to, 'canonical\n') }
+    mkdirSync(fallback, { recursive: true }); writeFileSync(from, 'late\n')
+  }
+  try {
+    resolvePluginDataDir({ ...options, fs: { ...fs,
+      renameSync(from: fs.PathLike, to: fs.PathLike) { publish(from, to); fs.renameSync(from, to) },
+      linkSync(from: fs.PathLike, to: fs.PathLike) { publish(from, to); fs.linkSync(from, to) },
+    } })
+    expect(readFileSync(join(dataDir, 'original.ndjson'), 'utf8'), 'canonical rows survive concurrent publication')
+      .toBe(publisher === 'resolver' ? '{"original":true}\n' : 'canonical\n')
+    expect(readFileSync(join(fallback, 'original.ndjson'), 'utf8')).toBe('late\n')
+    resolvePluginDataDir(options)
+    expect(readFileSync(join(fallback, 'original.ndjson'), 'utf8')).toBe('late\n')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+describe('legacy publication is no-replace', () => {
+  it.each(['resolver', 'canonical writer'])('preserves canonical and legacy rows under a concurrent %s', concurrentPublication)
+  it('retains a cross-device source instead of copying and deleting live state', () => {
+    const { root, fallback, dataDir, options } = carryOverFixture()
+    const refuse = () => { throw Object.assign(new Error('cross-device'), { code: 'EXDEV' }) }
+    try {
+      resolvePluginDataDir({ ...options, fs: { ...fs, renameSync: refuse, linkSync: refuse } })
+      expect(readFileSync(join(fallback, 'original.ndjson'), 'utf8')).toBe('{"original":true}\n')
+      expect(existsSync(join(dataDir, 'original.ndjson'))).toBe(false)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+})
+
+it('preserves a writer replacement made after linking and compares full inode identities', () => {
+  const { root, fallback, dataDir, options } = carryOverFixture()
+  let replaced = false
+  try {
+    resolvePluginDataDir({ ...options, fs: { ...fs,
+      linkSync(from: fs.PathLike, to: fs.PathLike) {
+        fs.linkSync(from, to)
+        if (replaced) return
+        replaced = true
+        writeFileSync(join(fallback, 'replacement.tmp'), 'newer\n')
+        fs.renameSync(join(fallback, 'replacement.tmp'), from)
+      },
+    } })
+    expect(readFileSync(join(dataDir, 'original.ndjson'), 'utf8')).toBe('{"original":true}\n')
+    expect(readFileSync(join(fallback, 'original.ndjson'), 'utf8')).toBe('newer\n')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('recovers directory claims after an interrupted publication', () => {
+  const { root, fallback, dataDir, options } = carryOverFixture()
+  mkdirSync(join(fallback, 'records')); writeFileSync(join(fallback, 'records', 'row.json'), 'row\n')
+  try {
+    resolvePluginDataDir({ ...options, fs: { ...fs,
+      renameSync(from: fs.PathLike, to: fs.PathLike) {
+        if (String(from).includes('.legacy-carry-claim-')) throw new Error('interrupted claim')
+        fs.renameSync(from, to)
+      },
+    } })
+    expect(fs.readdirSync(fallback).some(name => name.startsWith('.legacy-carry-claim-'))).toBe(true)
+    expect(fs.readdirSync(dataDir).some(name => name.startsWith('.legacy-carry-claim-'))).toBe(false)
+    resolvePluginDataDir(options)
+    expect(readFileSync(join(dataDir, 'records', 'row.json'), 'utf8')).toBe('row\n')
+    expect(existsSync(fallback)).toBe(false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})

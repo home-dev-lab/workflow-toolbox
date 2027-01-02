@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import * as streams from 'node:stream'
 import { isDeepStrictEqual } from 'node:util'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Writable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -81,6 +81,85 @@ function fixture(overrides: Record<string, unknown> = {}) {
   disposals.push(() => { for (const run of children) { run.close(); for (const s of [run.backend.stdin, run.backend.stdout, run.backend.stderr]) s.destroy() }; input.destroy(); output.destroy(); stderr.destroy() })
   return { input, output, stderr, children, start, received, exit, exitSignal, send, spawn, initialize, signals }
 }
+
+function blockedOutput(overrides: Record<string, unknown> = {}, code = 7, signal: string | null = null) {
+  let release: (() => void) | undefined
+  const output = new Writable({ write(chunk, _encoding, done) { if (chunk.length) release = done; else done() } })
+  const run = fixture({ output, finishMs: 25, ...overrides })
+  const errors: string[] = []
+  run.stderr.on('data', chunk => errors.push(chunk.toString()))
+  run.send({ id: 1, method: 'initialize', params: {} }); run.spawn()
+  run.children[0]!.answer(1, { capabilities: {} })
+  run.children[0]!.close(signal ? null : code, signal)
+  disposals.push(() => output.destroy())
+  return { ...run, errors, release: () => release!() }
+}
+
+it.each([0, 1, 7])('bounds blocked output after backend settlement with exit code %s', async code => {
+  const run = blockedOutput({}, code)
+  await vi.advanceTimersByTimeAsync(24)
+  expect(run.exit).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(run.exit, 'blocked output must exit once after the backend settled').toHaveBeenCalledExactlyOnceWith(code)
+  expect(run.errors.join('')).toContain('wt-tsls: output drain exceeded 25ms; exiting\n')
+  run.release(); await vi.advanceTimersByTimeAsync(100)
+  expect(run.exit).toHaveBeenCalledTimes(1)
+})
+
+it('clears the output bound when normal drain wins', async () => {
+  const run = blockedOutput()
+  await vi.advanceTimersByTimeAsync(24)
+  run.release(); await vi.advanceTimersByTimeAsync(0)
+  expect(run.exit).toHaveBeenCalledExactlyOnceWith(7)
+  expect(vi.getTimerCount()).toBe(0)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(run.errors.join('')).not.toContain('output drain exceeded')
+  expect(run.exit).toHaveBeenCalledTimes(1)
+})
+
+it('bounds blocked output at one second by default', async () => {
+  const run = blockedOutput({ finishMs: undefined })
+  await vi.advanceTimersByTimeAsync(999)
+  expect(run.exit).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(run.exit).toHaveBeenCalledExactlyOnceWith(7)
+})
+
+it('keeps the output bound referenced until the backend exit code is delivered', async () => {
+  const output = new Writable({ write() {} })
+  const run = fixture({ output, finishMs: 25 })
+  disposals.push(() => output.destroy())
+  run.send({ id: 1, method: 'initialize', params: {} }); run.spawn()
+  run.children[0]!.answer(1, { capabilities: {} })
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  run.children[0]!.close(7)
+  await vi.advanceTimersByTimeAsync(0)
+  const at = timers.mock.calls.findIndex(call => call[1] === 25)
+  expect(at, 'finish must arm its output bound').toBeGreaterThanOrEqual(0)
+  expect(timers.mock.results[at]!.value.hasRef()).toBe(true)
+  await vi.advanceTimersByTimeAsync(25)
+  expect(run.exit).toHaveBeenCalledExactlyOnceWith(7)
+})
+
+it('exits on the output bound even when its diagnostic throws', async () => {
+  const stderr = new PassThrough(), write = stderr.write.bind(stderr)
+  stderr.write = ((chunk: string) => {
+    if (String(chunk).includes('output drain exceeded')) throw new Error('stderr gone')
+    return write(chunk)
+  }) as typeof stderr.write
+  const run = blockedOutput({ stderr })
+  await vi.advanceTimersByTimeAsync(25)
+  expect(run.exit).toHaveBeenCalledExactlyOnceWith(7)
+  stderr.destroy()
+})
+
+it('preserves signal exit without waiting for blocked output', async () => {
+  const run = blockedOutput({ groupOwnership: () => 'empty' }, 7, 'SIGTERM')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(run.exitSignal).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+  expect(run.exit).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+})
 
 it('routes server replies and exit during replacement initialization', async () => {
   const run = fixture(); run.initialize(); await sleepBackend(run)

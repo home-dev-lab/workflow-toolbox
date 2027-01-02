@@ -20,7 +20,8 @@ export { briefEvidenceLines } from './lib/lane-helpers.mjs'
 import { fileURLToPath } from 'node:url'
 import { resolveConsent } from './lib/lane-consent-check-core.mjs'
 import { evaluateConsentGate } from './lib/lane-consent-gate-core.mjs'
-import { effectiveSkillDiscoveryRefusal, materialiseAllowedSkills, opencodeChildEnv, opencodeSkillFenceRefusal, spawnOpencode, suiteLockCli, verifyEffectiveOpencodeSkillDiscovery, verifyOpencodeSkillFence } from './lib/opencode-skill-fence.mjs'
+import { effectiveSkillDiscoveryRefusal, materialiseAllowedSkills, opencodeChildEnv, opencodeSkillFenceRefusal, resolveLaneInstallSandbox, spawnOpencode, suiteLockCli, verifyEffectiveOpencodeSkillDiscovery, verifyOpencodeSkillFence } from './lib/opencode-skill-fence.mjs'
+import { nodeModulesReadRefusal } from './lib/host/lane-install-readability.mjs'
 import { resolveLaneSkillAllowlist } from './lib/lane-skill-allowlist.mjs'
 import { laneModelRefusal, resolveRoleVariant, variantRefusal } from './lib/lane-model-allowlist.mjs'
 import { appendSupervisorJournal, argvSummary, claimCurrentSupervision, classifyLane, inspectProcess, laneHardBoundAt, latestWorktreeWrite, legacySupervision, processEvidenceStatus, readCurrentSupervision, readLogTail, sameIdentity, shellQuote, supervisionPaths, terminateLane, writeJsonAtomic } from './lib/lane-supervisor-core.mjs'
@@ -1378,7 +1379,7 @@ function installProblemOf(fs, candidate) {
   return problem ? { problem, command: kind.command } : null
 }
 
-export function missingInstallRefusal(dir, fs = { existsSync, readdirSync, readFileSync }) {
+export function missingInstallRefusal(dir, fs = { existsSync, readdirSync, readFileSync }, resolveSandbox = () => resolveLaneInstallSandbox(dir)) {
   let entries = []
   try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { /* the lane dir is checked elsewhere */ }
   const candidates = [dir, ...entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name.toLowerCase() !== 'node_modules').map((entry) => path.join(dir, entry.name)).sort()]
@@ -1386,7 +1387,7 @@ export function missingInstallRefusal(dir, fs = { existsSync, readdirSync, readF
     const found = installProblemOf(fs, candidate)
     if (found) return `Refused: dependencies of ${candidate} are not installed (${found.problem}); a lane cannot install them inside its sandbox. Run on the host first: (cd ${shellPath(candidate)} && ${found.command}), or pass --allow-missing-install for a lane that needs no dependencies or must install inside its sandbox.`
   }
-  return null
+  return nodeModulesReadRefusal(candidates, resolveSandbox)
 }
 
 function writeEnvLog(dir) {

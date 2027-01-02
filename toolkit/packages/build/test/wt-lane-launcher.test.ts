@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as fs from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { laneLauncherUnitHost, launcherParser } from './helpers/lane-launcher-unit-host.js'
+import { moduleSandbox } from './helpers/module-sandbox.js'
 // @ts-expect-error ESM module-linking adapter.
 import { sourceFunctions } from '../../../test-support/source-functions.mjs'
 
@@ -10,6 +13,99 @@ const PROCESS_CAPTURE_RETRY_MS = 10
 const PROCESS_CAPTURE_SCHEDULING_MARGIN_MS = 100
 const DARWIN_PROVIDER_MISS_TTL_MS = 100
 const parse = (args: string[]) => launcherParser(laneLauncherUnitHost())(args)
+
+function installCheck() {
+  const host = laneLauncherUnitHost()
+  host.files.mkdirSync('/fixture', { recursive: true })
+  host.files.mkdirSync('/fixture/node_modules/.pnpm', { recursive: true })
+  host.files.writeFileSync('/fixture/pnpm-lock.yaml', 'lockfileVersion: 9.0\n')
+  host.files.writeFileSync('/fixture/node_modules/.pnpm/lock.yaml', 'lockfileVersion: 9.0\n')
+  const read = vi.fn(() => 'Refused: linked dependencies are outside the lane sandbox readable/writable set')
+  const sandbox = () => ({ kind: 'bwrap' })
+  const { missingInstallRefusal } = host.functions(['missingInstallRefusal'], {
+    existsSync: host.files.existsSync, readdirSync: host.files.readdirSync, readFileSync: host.files.readFileSync,
+    installProblemOf: () => null, nodeModulesReadRefusal: read, resolveLaneInstallSandbox: sandbox,
+  })
+  return { read, sandbox, check: () => missingInstallRefusal('/fixture') }
+}
+
+describe('wt-lane install namespace validation', () => {
+  it('checks namespace readability even when every install marker matches', () => {
+    const run = installCheck()
+    expect(run.check(), 'matching lockfiles must not bypass sandbox readability').toContain('outside the lane sandbox readable/writable set')
+    expect(run.read).toHaveBeenCalledExactlyOnceWith(['/fixture'], expect.any(Function))
+  })
+})
+
+const installRoots: string[] = []
+afterEach(() => { for (const root of installRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
+
+function installNamespace(hidden = true) {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'install-namespace-')); installRoots.push(root)
+  const project = path.join(root, 'project'), target = path.join(root, 'outside')
+  fs.mkdirSync(project); fs.mkdirSync(target)
+  fs.writeFileSync(path.join(project, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n')
+  const modules = path.join(project, 'node_modules')
+  fs.symlinkSync(target, modules, 'junction')
+  const dispose = vi.fn(), wrap = vi.fn(() => ['/fixture/probe', []])
+  const sandbox = { kind: 'bwrap', env: {}, wrap, dispose }
+  const run = vi.fn((_command: string, _args: string[], options: { input: string }) => {
+    const entries = (JSON.parse(options.input) as string[]).map(file => {
+      const stat = fs.statSync(file, { bigint: true })
+      return [file, hidden ? { unknown: 'ENOENT' } : `${stat.dev}:${stat.ino}`]
+    })
+    return { status: 0, stdout: JSON.stringify(Object.fromEntries(entries)) }
+  })
+  const loaded = moduleSandbox({ 'node:child_process': { spawnSync: run },
+    './lane-sandbox.mjs': { laneSandboxReadRemedyAllowed: () => true },
+  }, { process: { platform: process.platform, execPath: process.execPath }, Buffer }).load(path.join(ROOT, 'plugin/bin/lib/host/lane-install-readability.mjs'))
+  const check = loaded.nodeModulesReadRefusal as (candidates: string[], resolve: () => object) => string | null
+  return { project, target, modules, sandbox, run, dispose, check: (override = sandbox) => check([project], () => override) }
+}
+
+describe('install readability probes the actual namespace once', () => {
+  it('refuses hidden linked dependencies with an offline remedy and disposes the sandbox', () => {
+    const f = installNamespace()
+    expect(f.check()).toContain(`real target ${fs.realpathSync.native(f.target)}`)
+    expect(f.check()).toContain('CI=true pnpm install --frozen-lockfile --offline')
+    expect(f.check()).toContain('WT_LANE_SANDBOX_READ=')
+    expect(f.run.mock.calls[0]![2].input).toContain('node_modules')
+    expect(f.dispose).toHaveBeenCalledTimes(3)
+  })
+  it('accepts identical visible installs and skips probing unsandboxed hosts', () => {
+    const f = installNamespace(false)
+    expect(f.check()).toBeNull()
+    f.run.mockClear()
+    expect(f.check({ ...f.sandbox, kind: 'none' })).toBeNull()
+    expect(f.run).not.toHaveBeenCalled()
+    expect(f.dispose).toHaveBeenCalledTimes(2)
+  })
+  it('names a failed probe exit status and still disposes its sandbox', () => {
+    const f = installNamespace()
+    f.run.mockReturnValue({ status: 3, stdout: '' })
+    expect(f.check()).toContain('install-probe-unknown: 3')
+    expect(f.dispose).toHaveBeenCalledOnce()
+  })
+})
+
+describe('install tree discovery follows containers rather than payloads', () => {
+  const tree = () => moduleSandbox({}, { process, Buffer }).load(path.join(ROOT, 'plugin/bin/lib/host/lane-install-tree.mjs'))
+  it('inspects nested workspaces, stores and second-hop package links', () => {
+    const f = installNamespace(false), nested = path.join(f.project, 'packages', 'app', 'node_modules')
+    fs.mkdirSync(path.dirname(nested), { recursive: true }); fs.symlinkSync(f.target, nested, 'junction')
+    const local = path.join(f.project, 'local-package')
+    fs.mkdirSync(local)
+    fs.symlinkSync(local, path.join(f.target, 'package'), 'junction')
+    fs.symlinkSync(f.target, path.join(local, 'dependency'), 'junction')
+    const inspect = tree().inspectInstallTree as (paths: string[], options?: object) => { paths: { modules: string }[], discoveryTruncated: boolean }
+    const result = inspect([f.project])
+    expect(result.paths.map(item => item.modules)).toContain(nested)
+    expect(result.paths.some(item => item.modules.endsWith(path.join('node_modules', 'package', 'dependency')))).toBe(true)
+    expect(inspect([f.project], { workspaceLimit: 1 }).discoveryTruncated).toBe(true)
+    expect(() => inspect([f.project], { limit: 1 })).toThrow('entry budget 1 exceeded')
+    expect(() => inspect([f.project], { enumerationLimit: 1 })).toThrow('enumeration budget 1 exceeded')
+  })
+})
 
 describe('wt-lane deadline visibility options', () => {
   it('defaults to a twenty-minute idle window with enforcement off', () => {

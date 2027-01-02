@@ -23,6 +23,52 @@ import type { ProcessIdentity } from './helpers/artifact-server-control.js'
 const SERVER = fileURLToPath(new URL('../../../../plugin/bin/wt-artifact-server.mjs', import.meta.url))
 const ENSURE = fileURLToPath(new URL('../../../../plugin/bin/wt-artifact-server-ensure.mjs', import.meta.url))
 const NODE = '/fixture/node'
+
+async function statusFixture(evidence: { status: string; reason?: string }, kind = 'unknown', pid: unknown = 123) {
+  const state = { pid: 123, port: 48001, baseUrl: 'http://localhost:48001', remoteUrl: null,
+    roots: [{ name: 'reports', path: '/reports' }], processIdentity: { status: 'known', pid: 123, startIdentity: 'birth' } }
+  const inspect = vi.fn(() => evidence)
+  const lib = { artifactServerProcessStatus: inspect }
+  const imports = { ...privateUrlImports(lib, privateFs),
+    './lib/artifact-tailnet.mjs': { formatTailnetStatus: () => 'tailnet: unavailable' },
+    './lib/host/entry-guard.mjs': { isInvokedDirectly: () => false } }
+  const command = await isolatedModule(pathToFileURL(SERVER), imports, {
+    process: { env: {}, exitCode: undefined }, Buffer, URL, Date: FixtureDate,
+  }) as { runArtifactServer: (args: string[], options: object) => Promise<number> }
+  let stdout = ''
+  const code = await command.runArtifactServer(['status'], { readDiscovery: () => state,
+    probe: async () => ({ kind, health: { pid } }), stdout: { write: (text: string) => { stdout += text } } })
+  return { stdout, code, inspect, state }
+}
+
+describe('artifact status separates health reachability from process exit', () => {
+  it.each(['unknown', 'free', 'foreign', 'ours'])('keeps unconfirmed exit unknown after health probe %s', async kind => {
+    const run = await statusFixture({ status: 'unknown', reason: 'PROCESS_STATE_UNAVAILABLE on win32' }, kind, 456)
+    expect(run.stdout, 'unconfirmed health must not declare the recorded process stopped').toMatch(/^artifact server: unknown /)
+    expect(run.stdout).toContain(`health probe ${kind}`)
+    expect(run.stdout).toContain('PROCESS_STATE_UNAVAILABLE on win32')
+    expect(run.stdout).toContain('recorded state (not verified):\nport: 48001')
+    expect(run.inspect).toHaveBeenCalledExactlyOnceWith(123, undefined, run.state.processIdentity)
+    expect(run.code).toBe(0)
+  })
+  it('reports stale state only on confirmed exit, including recorded birth mismatch', async () => {
+    expect((await statusFixture({ status: 'gone' }, 'free')).stdout).toBe('artifact server: stopped (stale state)\n')
+  })
+})
+
+describe('artifact status healthy and mismatching answers', () => {
+  it('keeps matching health running without consulting process liveness', async () => {
+    const run = await statusFixture({ status: 'gone' }, 'ours')
+    expect(run.stdout).toMatch(/^artifact server: running\nport: 48001\n/)
+    expect(run.stdout).not.toContain('not verified')
+    expect(run.inspect).not.toHaveBeenCalled()
+  })
+  it('names both mismatching PIDs and safely describes malformed answers', async () => {
+    expect((await statusFixture({ status: 'running' }, 'ours', 456)).stdout).toContain('answering pid 456, recorded pid 123')
+    expect((await statusFixture({ status: 'running' }, 'ours', {})).stdout).toContain('answering pid (invalid), recorded pid 123')
+  })
+})
+
 const temporaryDirs: string[] = []
 const URL_HOSTS = [
   { platform: 'linux', mode: 0o600, uid: 1000 },

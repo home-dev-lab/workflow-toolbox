@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process'
 import { readFile, readdir } from 'node:fs/promises'
 import { constants } from 'node:os'
 import { createProcfs } from './procfs.mjs'
-import { processStateEnded } from './process-signals.mjs'
 import { unknownSuiteResources } from '../suite-lock-resources.mjs'
 
 // An asynchronous first census, then at most one per second; never awaited on release.
@@ -30,7 +29,7 @@ function linuxStat(pid, stat, ticks) {
   const [ppid, user, system, birth, childUser, childSystem] = [fields[1], fields[11], fields[12], fields[19], fields[13], fields[14]].map(Number)
   if (fields.length < 20 || ![ppid, user, system, birth, childUser, childSystem].every(nonnegative)) throw new Error('invalid stat')
   return { pid: Number(pid), ppid, identity: `${pid}:${birth}`, cpuMs: (user + system + childUser + childSystem) / ticks * 1000,
-    childCpuMs: (childUser + childSystem) / ticks * 1000, zombie: processStateEnded(fields[0]) }
+    childCpuMs: (childUser + childSystem) / ticks * 1000 }
 }
 
 async function linuxRows(procfs, ticks, signal) {
@@ -103,21 +102,60 @@ function retainedCpuTotal(processes, retained, credits) {
   return processes.reduce((sum, row) => sum + row.cpuMs, 0) + [...credits.values()].reduce((sum, cpu) => sum + cpu, 0)
 }
 
-// The kernel prints the Vm block only while the task owns an address space. An exiting
-// process drops it before its zombie state is set, so status and stat can both still say
-// running. A status with a State line and no Vm field at all is that process, not a broken source.
+const THREADS = /^Threads:[ \t]+(\d+)[ \t]*$/m
+const THREAD_LOOKS = 4
+const THREAD_SCAN_MAX = 4096
+
+// A missing Vm block describes only the named task, not the whole process: a leading
+// thread can exit while other threads retain the shared address space. Threads follows
+// the Vm block, so a status truncated before that line cannot establish its absence.
 function withoutAddressSpace(status) {
-  return /^State:\s+\S/m.test(status) && !/^Vm[A-Za-z]+:/m.test(status)
+  return /^State:[ \t]+\S/m.test(status) && THREADS.test(status) && !/^Vm[A-Za-z]+:/m.test(status)
 }
 
 function linuxMemory(status) {
   const rss = /^VmRSS:\s+(\d+)\s+kB\s*$/m.exec(status)
   const hwm = /^VmHWM:\s+(\d+)\s+kB\s*$/m.exec(status)
-  if (!rss && withoutAddressSpace(status)) return 0 // Nothing resident once the address space is released.
   if (!rss || (/^VmHWM:/m.test(status) && !hwm)) throw new Error('resident memory unavailable')
   const sizes = [rss[1], hwm?.[1] ?? rss[1]].map(Number)
   if (!sizes.every(nonnegative)) throw new Error('invalid resident memory')
   return Math.max(...sizes) / 1024
+}
+
+async function threadWithAddressSpace(procfs, pid, threads, options) {
+  for (const thread of threads) {
+    try {
+      const status = await procfs.readThreadStatus(pid, thread, options)
+      if (!withoutAddressSpace(status)) return status
+    } catch (error) { if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error }
+  }
+  return undefined
+}
+
+// Threads share memory. Re-list after exits and recheck the leader (exec can replace it).
+// Enumeration is not a snapshot: TID reuse inside one scan remains a sampling limitation.
+async function threadedResidentStatus(procfs, pid, options) {
+  const read = new Set([String(pid)])
+  let budget = THREAD_SCAN_MAX
+  for (let look = 0; look < THREAD_LOOKS; look++) {
+    options.signal?.throwIfAborted()
+    const unread = (await procfs.listProcessThreads(pid)).filter(name => /^[1-9]\d*$/.test(name) && !read.has(name))
+    const scanned = unread.slice(0, budget)
+    budget -= scanned.length
+    for (const thread of scanned) read.add(thread)
+    const holder = await threadWithAddressSpace(procfs, pid, scanned, options)
+    if (holder !== undefined) return holder
+    if (scanned.length < unread.length) throw new Error('thread scan bound')
+    const leader = await procfs.readProcessStatus(pid, options)
+    if (!withoutAddressSpace(leader)) return leader
+    if (unread.length === 0) return null
+  }
+  throw new Error('threads kept changing')
+}
+
+async function residentStatus(procfs, pid, status, options) {
+  if (!withoutAddressSpace(status)) return status
+  return THREADS.exec(status)[1] === '1' ? null : threadedResidentStatus(procfs, pid, options)
 }
 
 /** @knipTestSeam Signal tables injected by suite-lock-resources.selftest.mjs. */
@@ -141,10 +179,12 @@ async function linuxFamilyRow(procfs, ticks, before, signal) {
   try {
     const options = { encoding: 'utf8', signal }
     const status = await procfs.readProcessStatus(before.pid, options)
+    // All thread reads precede the closing identity check.
+    const resident = await residentStatus(procfs, before.pid, status, options)
     const current = linuxStat(before.pid, await procfs.readProcessStat(before.pid, options), ticks)
     if (current.identity !== before.identity) return unknown('pid-reused')
     if (current.cpuMs < before.cpuMs || current.childCpuMs < before.childCpuMs) return unknown('census-incoherent')
-    return { ...current, memMiB: linuxMemory(status), ignoresChildCpu: ignoresChildCpu(status) }
+    return { ...current, memMiB: resident === null ? 0 : linuxMemory(resident), ignoresChildCpu: ignoresChildCpu(status) }
   } catch (error) {
     if (['ENOENT', 'ESRCH'].includes(error.code)) return null // Exit races are not unavailable sources.
     throw error

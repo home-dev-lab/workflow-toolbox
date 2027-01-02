@@ -576,7 +576,7 @@ async function exitDuringStatusRead() {
 
 async function zombieAndUnavailableStatus() {
   const { createSuiteResourceReader } = await hostModule()
-  for (const status of ['State:\tZ (zombie)\n', '', new Error('denied')]) {
+  for (const status of ['State:\tZ (zombie)\nThreads:\t1\n', '', new Error('denied')]) {
     const reader = createSuiteResourceReader({ platform: 'linux', run: async () => '100', list: async () => ['1'],
       read: async (file) => {
         if (!file.endsWith('/status')) return procStat(1, 0, 100).replace(') S ', ') Z ')
@@ -584,7 +584,7 @@ async function zombieAndUnavailableStatus() {
         return status
       } })
     const result = await reader(1)
-    if (status === 'State:\tZ (zombie)\n') assert.equal(result.processes[0].memMiB, 0, 'an explicitly observed zombie has no resident memory')
+    if (status === 'State:\tZ (zombie)\nThreads:\t1\n') assert.equal(result.processes[0].memMiB, 0, 'an explicitly observed zombie has no resident memory')
     else assert.equal(result.unknown, 'source-unavailable', 'missing or denied status must not masquerade as a zero-memory zombie')
   }
 }
@@ -593,8 +593,8 @@ async function exitingProcessWithoutAddressSpace() {
   const { createSuiteResourceReader } = await hostModule()
   // Both shapes were recorded on a real churning tree: the address space is released before the zombie state is set.
   const windows = [
-    ['Name:\tbash\nState:\tR (running)\nSigIgn:\t0000000000000000\n', 'S'],
-    ['Name:\tbash\nState:\tZ (zombie)\nSigIgn:\t0000000000000000\n', 'S'],
+    ['Name:\tbash\nState:\tR (running)\nThreads:\t1\nSigIgn:\t0000000000000000\n', 'S'],
+    ['Name:\tbash\nState:\tZ (zombie)\nThreads:\t1\nSigIgn:\t0000000000000000\n', 'S'],
   ]
   for (const [exiting, statState] of windows) {
     const reader = createSuiteResourceReader({ platform: 'linux', run: async () => '100', list: async () => ['1', '2'],

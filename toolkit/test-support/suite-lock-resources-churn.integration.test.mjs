@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -87,7 +88,61 @@ async function realChurn() {
 export const resourceChurnCases = [
   ['real multilevel churn yields complete bounded peaks', realChurn],
   ['real child allocation freed between samples remains in the memory peak', betweenSampleMemory],
+  ['real process whose leading thread exited keeps memory held by its surviving thread', exitedLeaderMemory],
 ]
+
+const EXIT_CALL = { x64: 60, arm64: 93 }
+const LEADER_EXIT = [
+  'import ctypes, os, sys, threading, time',
+  'def hold():',
+  '    block = bytearray(96 * 1024 * 1024)',
+  '    for offset in range(0, len(block), 4096): block[offset] = 1',
+  '    ready.set()',
+  '    time.sleep(45)',
+  '    os._exit(0)',
+  'ready = threading.Event()',
+  'threading.Thread(target=hold).start()',
+  'ready.wait()',
+  'print("ready", flush=True)',
+  'ctypes.CDLL(None).syscall(int(sys.argv[1]), 0)',
+].join('\n')
+
+function firstOutput(child) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('thread fixture silent for 10000ms')), 10_000)
+    const settle = outcome => { clearTimeout(timer); resolve(outcome) }
+    child.stdout.once('data', chunk => settle(String(chunk).trim()))
+    child.once('error', error => { clearTimeout(timer); reject(error) })
+    child.once('exit', code => settle(`left with ${code}`))
+  })
+}
+
+async function leaderGone(pid) {
+  for (let i = 0; i < 100; i++) {
+    const status = await readFile(`/proc/${pid}/status`, 'utf8')
+    if (/^State:[ \t]+Z/m.test(status) && !/^Vm/m.test(status)) return
+    await delay(50)
+  }
+  throw new Error('the leading thread did not exit')
+}
+
+async function exitedLeaderMemory() {
+  if (process.platform !== 'linux' || !EXIT_CALL[process.arch]) { console.log('SKIP requires Linux x64/arm64 procfs and python3'); return }
+  const { createSuiteResourceReader } = await import(hostUrl)
+  const child = spawn('python3', ['-c', LEADER_EXIT, String(EXIT_CALL[process.arch])], { stdio: ['ignore', 'pipe', 'inherit'] })
+  try {
+    assert.equal(await firstOutput(child), 'ready', 'the surviving thread must hold its allocation')
+    await leaderGone(child.pid)
+    const result = await createSuiteResourceReader()(child.pid)
+    assert.equal(result.unknown, undefined)
+    assert.ok(result.processes[0].memMiB >= 96 && result.processes[0].memMiB < 256,
+      '96 MiB held by the surviving thread plus runtime must read between 96 and 256 MiB')
+  } finally {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit'); child.kill('SIGKILL'); await exited
+    }
+  }
+}
 
 if (process.argv.includes('--churn-worker')) await churnWorker()
 else if (process.argv.includes('--memory-worker')) memoryWorker()
