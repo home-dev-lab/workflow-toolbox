@@ -62,14 +62,16 @@ function modelName(row) {
   } catch { return 'unknown' }
 }
 
+const EXECUTOR_FAMILIES = new Map([['claude-sdk', 'anthropic'], ['gpt-lane', 'openai'], ['opencode', 'openai']])
+
+function modelFamilyOf(model) {
+  if (/^(openai\/|gpt-)/.test(model)) return 'openai'
+  return /^(anthropic\/|claude-)/.test(model) || HARNESS_MODEL_ALIASES.includes(model) ? 'anthropic' : null
+}
+
 export function laneFamily(lane) {
-  let executorFamily = null
-  if (lane.executor === 'claude-sdk') executorFamily = 'anthropic'
-  else if (lane.executor === 'gpt-lane' || lane.executor === 'opencode') executorFamily = 'openai'
-  const model = String(lane.model ?? '').toLowerCase()
-  let modelFamily = null
-  if (model.startsWith('openai/') || model.startsWith('gpt-')) modelFamily = 'openai'
-  else if (model.startsWith('anthropic/') || model.startsWith('claude-') || HARNESS_MODEL_ALIASES.includes(model)) modelFamily = 'anthropic'
+  const executorFamily = EXECUTOR_FAMILIES.get(lane.executor) ?? null
+  const modelFamily = modelFamilyOf(String(lane.model ?? '').toLowerCase())
   if (executorFamily && modelFamily && executorFamily !== modelFamily) return null
   return executorFamily ?? modelFamily
 }

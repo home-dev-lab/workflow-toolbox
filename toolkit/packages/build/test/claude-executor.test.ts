@@ -264,7 +264,7 @@ async function argumentRun(argv: string[], env = {}) {
   const source = readFileSync(argv[0]!, 'utf8')
   const usage = () => 'Usage: node wt-claude-executor.mjs --dir <worktree> --model <alias> --brief <file> --role <tdd|critic|review|refutation> [--variant <name>] [--knowledge-base-index <path>] [--log <path>] [--timeout 5400]'
   const allowlist = sandbox.load(join(ROOT, 'plugin/bin/lib/lane-model-allowlist.mjs'))
-  const { main } = sourceFunctions(argv[0], ['main'], { ...core, ...model, process, usage, path, Error,
+  const { main } = sourceFunctions(argv[0], ['errorText', 'argumentRefusal', 'requestRefusal', 'workerArgs', 'refuse', 'main'], { ...core, ...model, process, usage, path, Error,
     ...allowlist,
     existsSync, statSync: fs.statSync, ensureLaneHostDir: () => {},
     spawn: () => { throw new Error('argument rejection launched a worker') },

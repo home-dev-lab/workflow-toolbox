@@ -22,7 +22,7 @@ export function executorWorkerUnit(cli: string, dependencies: Dependencies, proc
   const modules = ['claude-executor-env', 'pilot-model-config', 'lane-model-allowlist', 'model-fallback-core']
     .map(name => sandbox.load(path.join(coreDir, `${name}.mjs`)))
   const fallback = sandbox.load(path.join(coreDir, 'host/model-fallback-files.mjs'))
-  return sourceFunctions(pathToFileURL(cli).href, ['finish', 'executorRepositoryPrompt', 'worker', 'main'], {
+  return sourceFunctions(pathToFileURL(cli).href, ['finish', 'executorRepositoryPrompt', 'worker', 'errorText', 'argumentRefusal', 'requestRefusal', 'workerArgs', 'refuse', 'main'], {
     ...core, ...role, ...Object.assign({}, ...modules), ...fallback, ...dependencies,
     ...(dependencies.fs as object), path, fileURLToPath, process, Error, AbortController, Date,
     ensureLaneHostDir: () => {}, usageDirectory: (directory: string) => (dependencies.fs as { realpathSync: { native: (file: string) => string } }).realpathSync.native(directory),
