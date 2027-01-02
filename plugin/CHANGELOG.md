@@ -181,6 +181,19 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - The act-bound half of `wt-sdlc` now arrives beside the first edit instead of refusing it. It still
   refuses once before an agent spawn, a review skill, a review file or an external lane.
 - A pilot orchestrator wakes itself with its own bounded background wait on the reports it expects, instead of asking the main session to watch and ping it, and the pilot-wave skill no longer tells the main session to watch too: whoever started the work waits for it. Each round of a card has its own report name, so an old report cannot end a wait. Both definitions also carry the duties they need when no rule file is loaded, the message sent after a session restart, and an order to report a guard refusal instead of working around it.
+- workflow-composer references: api-reference, capability-needs, model-and-agent-routing and observer-definitions now match the current code (bridge default models, required probes, verify-wrapper model precedence, guard fail-open scope, capability refusal for a required need, observer definitionFile resolution)
+- The wave lifecycle `decide` tool now writes `decision.json` (through a uniquely named temporary file and a rename)
+  before it marks the card decided. A failed write returns a refusal and leaves the card judging, so the same call can
+  be retried once the cause is repaired; previously the card was left decided with no decision file and every retry was refused.
+- Finished lane host directories can now be archived with `node plugin/bin/wt-lane-prune.mjs`
+  (`--dry-run` reports counts and examples). Archiving requires that the lane's worktree is gone,
+  at least 24 hours without changes, fully readable state, no launch lock, and proof that every recorded
+  worker and child is gone by PID and start time. Any doubt keeps the directory; a real run refuses to
+  start inside a lane sandbox.
+- wt-tsls always installs its native watch cap, refuses startup only when that cap cannot be installed, and skips nested TypeScript below 5.
+  Its preload now safely rolls back only its own changes and confirms compiler sharing during entry execution, including preserved symlink entries.
+- The pilot template and the wt-implementer agents now set autoCompactWindow: 250000, so these sub-agents compact at about 217k tokens of context instead of inheriting the session's window (the key requires Claude Code 2.1.296 or later)
+- Unmarked HTML pages from the artifact server no longer block Orca's annotation tool: they are served with `sandbox allow-scripts` and `script-src 'none'`, so the browser's injected script can run while page scripts, inline handlers and `javascript:` URLs stay blocked and the page keeps its opaque origin. Scripting enabled for the document also lets a meta refresh navigate on its own and hides `<noscript>` content. Rich, annotatable, interactive and non-HTML policies are unchanged.
 
 ## [0.206.0] - 2026-12-15
 
@@ -536,17 +549,6 @@ One touched file grew (biggest touched file 1298 -> 1641 lines); the repository-
   retain the refusal with restart guidance.
 
 - Run cost on Windows: capture and the reader now match the forward-slash directory spelling OpenCode stores for the worktree realpath, so Windows lanes are priced instead of reported missing
-- workflow-composer references: api-reference, capability-needs, model-and-agent-routing and observer-definitions now match the current code (bridge default models, required probes, verify-wrapper model precedence, guard fail-open scope, capability refusal for a required need, observer definitionFile resolution)
-- The wave lifecycle `decide` tool now writes `decision.json` (through a uniquely named temporary file and a rename)
-  before it marks the card decided. A failed write returns a refusal and leaves the card judging, so the same call can
-  be retried once the cause is repaired; previously the card was left decided with no decision file and every retry was refused.
-- Finished lane host directories can now be archived with `node plugin/bin/wt-lane-prune.mjs`
-  (`--dry-run` reports counts and examples). Archiving requires that the lane's worktree is gone,
-  at least 24 hours without changes, fully readable state, no launch lock, and proof that every recorded
-  worker and child is gone by PID and start time. Any doubt keeps the directory; a real run refuses to
-  start inside a lane sandbox.
-- wt-tsls always installs its native watch cap, refuses startup only when that cap cannot be installed, and skips nested TypeScript below 5.
-  Its preload now safely rolls back only its own changes and confirms compiler sharing during entry execution, including preserved symlink entries.
 - wt-tsls no longer exits by its own SIGTERM when its forced stop ends a backend that was slow to exit after the client closed its input; it now exits 0, while a crash, a client signal, a SIGTERM that ended the backend before the forced stop, or one received after the forced stop failed to send its own TERM still surfaces (a foreign SIGTERM arriving inside the one-second forced window after its own TERM was delivered is indistinguishable and reads as 0)
 - The session-start duplicate-hook notice now reads settings hook commands word by word: it recognises `node` after a
   separator without a space, after leading blanks or a newline, as an absolute binary or behind `env NAME=value`, and with
@@ -562,8 +564,6 @@ One touched file grew (biggest touched file 1298 -> 1641 lines); the repository-
 ### Added
 
 - wt-suite-lock warns when a light run covers several test files or a whole suite (node --test, vitest, pnpm/npm test; the toolkit's Vitest globalSetup for 2 to 8 selected files too), records each firing and its hold in light-scope.jsonl under the lock root, and lists them with wt-suite-lock light-scope. WT_SUITE_LOCK_LIGHT_SCOPE=refuse refuses instead; the default stays warn until at least 20 firings over at least 3 days are each confirmed to cover two or more test files with no false hit. The message names the command to run instead: with WT_SUITE_LOCK_HEAVY_JOB set to a heavy-job wrapper, that wrapper with --project, --expected-min and --suite-lock; with the variable unset (the public default) or inside a lane, the exclusive wt-suite-lock run -- <command>, with that reason. Blind spot: a script file (bash x.sh) and a shell string (bash -c "...") are opaque and never flagged; in a lane the warning prints but the host record is not written.
-- The pilot template and the wt-implementer agents now set autoCompactWindow: 250000, so these sub-agents compact at about 217k tokens of context instead of inheriting the session's window (the key requires Claude Code 2.1.296 or later)
-- Unmarked HTML pages from the artifact server no longer block Orca's annotation tool: they are served with `sandbox allow-scripts` and `script-src 'none'`, so the browser's injected script can run while page scripts, inline handlers and `javascript:` URLs stay blocked and the page keeps its opaque origin. Scripting enabled for the document also lets a meta refresh navigate on its own and hides `<noscript>` content. Rich, annotatable, interactive and non-HTML policies are unchanged.
 
 ## [0.200.1] - 2026-11-13
 
