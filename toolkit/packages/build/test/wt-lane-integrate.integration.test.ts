@@ -30,7 +30,10 @@ afterEach(() => {
 })
 
 function command(program: string, args: string[], options: Record<string, unknown> = {}) {
-  return spawnSync(program, args, { encoding: 'utf8', env: { ...process.env, ...HERMETIC }, ...options })
+  // Children resolve plugin and user state inside the owned root. HOME stays: version-manager shims find node through it.
+  return spawnSync(program, args, { encoding: 'utf8', env: { ...process.env, ...HERMETIC,
+    CLAUDE_CONFIG_DIR: join(packageManagerRoot, 'config'), CLAUDE_PLUGIN_DATA: join(packageManagerRoot, 'data'),
+    XDG_STATE_HOME: join(packageManagerRoot, 'state') }, ...options })
 }
 
 it.each([0, 7])('local pnpm executes the quality script and preserves its exit status: %s', status => {
