@@ -11,6 +11,7 @@ import { quoteRemedyWord } from './remedy-quote.mjs'
 import { resolveWorkflowToolboxOption } from './plugin-options.mjs'
 
 const CODEX_OUTPUT_LIMIT_BYTES = 64 * 1024 * 1024
+const CODEX_ANSWER_QUIET_MS = 2_000
 // The Claude fallback always runs Opus at xhigh; the caller's --effort drives only the Astra route.
 const OPUS_EFFORT = 'xhigh'
 export { requestNamedPaths }
@@ -156,6 +157,7 @@ function stopCodex(state, reason = null) {
   if (state.cleanup) return state.cleanup
   if (reason) state.interrupted ??= reason
   clearInterval(state.captureTimer)
+  clearTimeout(state.answerTimer)
   state.captureBroker()
   if (state.companionAlive) state.child.kill('SIGTERM')
   state.cleanup = state.ownership.stop()
@@ -167,7 +169,7 @@ function stopCodex(state, reason = null) {
 }
 
 function collectCodexOutput(state, stream, chunk, maxOutputBytes) {
-  if (state.overflow) return
+  if (state.overflow || state.finished) return
   state.outputBytes += chunk.length
   if (state.outputBytes > maxOutputBytes) {
     state.overflow = true
@@ -177,6 +179,45 @@ function collectCodexOutput(state, stream, chunk, maxOutputBytes) {
     return
   }
   state.chunks[stream].push(chunk)
+  if (stream === 'stderr') collectCodexProgress(state, chunk)
+  else {
+    state.answerQuiet = false
+    clearTimeout(state.answerTimer)
+    state.answerTimer = setTimeout(() => {
+      state.answerQuiet = true
+      state.completeIfQuiet()
+    }, CODEX_ANSWER_QUIET_MS)
+  }
+  state.completeIfQuiet()
+}
+
+function collectCodexProgress(state, chunk) {
+  const lines = `${state.progressTail ?? ''}${chunk.toString()}`.split('\n')
+  state.progressTail = lines.pop()
+  for (const line of lines) {
+    if (line === '[codex] Turn completed.') state.turnCompleted = true
+  }
+}
+
+function codexAnswerResult(state, code) {
+  const stdout = Buffer.concat(state.chunks.stdout).toString()
+  let stderr = Buffer.concat(state.chunks.stderr).toString()
+  const complete = state.turnCompleted && stdout.trim() && code === 0
+  if (!complete) {
+    const reason = code === 0 ? 'provider terminal event or non-empty answer missing.' : 'companion did not close successfully.'
+    stderr += `${stderr && !stderr.endsWith('\n') ? '\n' : ''}INCOMPLETE: ${reason}\n`
+  }
+  return { status: complete ? 0 : code || 1, stdout, stderr, cleanup: state.cleanup }
+}
+
+function codexQuietCompletion(state, finish) {
+  state.completeIfQuiet = () => {
+    if (state.finished || !state.companionAlive || !state.turnCompleted || !state.answerQuiet) return
+    const stdout = Buffer.concat(state.chunks.stdout).toString()
+    if (!stdout.trim() || !stdout.endsWith('\n')) return
+    state.stopEverything()
+    finish(codexAnswerResult(state, 0))
+  }
 }
 
 function codexOverflowResult(state, maxOutputBytes) {
@@ -185,26 +226,27 @@ function codexOverflowResult(state, maxOutputBytes) {
 
 function codexCompletion(state, maxOutputBytes) {
   return new Promise((resolve) => {
-    let settled = false
     const finish = (result) => {
-      if (settled) return
-      settled = true
+      if (state.finished) return
+      state.finished = true
       clearInterval(state.captureTimer)
+      clearTimeout(state.answerTimer)
       state.removeListeners()
       resolve({ ...result, interrupted: state.interrupted, sandbox: state.sandbox.line, notes: state.directoryNote ? [state.directoryNote] : [] })
     }
+    codexQuietCompletion(state, finish)
     state.child.once('error', (error) => {
       state.stopEverything()
       finish(state.overflow
         ? codexOverflowResult(state, maxOutputBytes)
         : { status: 1, stdout: Buffer.concat(state.chunks.stdout).toString(), stderr: `${Buffer.concat(state.chunks.stderr).toString()}${error.message}\n`, cleanup: state.cleanup })
     })
-    state.child.once('close', (code, childSignal) => {
+    state.child.once('close', (code) => {
       state.companionAlive = false
       state.stopEverything()
       finish(state.overflow
         ? codexOverflowResult(state, maxOutputBytes)
-        : { status: code ?? (childSignal ? 1 : 0), stdout: Buffer.concat(state.chunks.stdout).toString(), stderr: Buffer.concat(state.chunks.stderr).toString(), cleanup: state.cleanup })
+        : codexAnswerResult(state, code ?? 1))
     })
   })
 }
