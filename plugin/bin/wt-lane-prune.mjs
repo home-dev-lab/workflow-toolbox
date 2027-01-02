@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { pruneLaneHosts } from './lib/host/lane-host-prune.mjs'
 import { isInvokedDirectly } from './lib/host/entry-guard.mjs'
+import { handleHelpFlag } from './lib/cli-help.mjs'
 
 const HELP = `Usage: node wt-lane-prune.mjs [--dry-run]
 Archives a host state directory only when ALL of these hold: its lane's worktree is gone (the host marker and every
@@ -16,11 +17,9 @@ namespace.
 `
 
 export function main(argv = process.argv.slice(2)) {
-  if (argv.includes('--help')) {
-    process.stdout.write(HELP)
-    return 0
-  }
-  if (argv.some((arg) => arg !== '--dry-run')) throw new Error('Usage: node wt-lane-prune.mjs [--dry-run]')
+  handleHelpFlag(argv, HELP, { valueFlags: [], booleanFlags: ['--dry-run'] })
+  const unknown = argv.find((arg) => arg !== '--dry-run')
+  if (unknown !== undefined) throw new Error(`unknown argument: ${unknown}. Usage: node wt-lane-prune.mjs [--dry-run]`)
   const result = pruneLaneHosts({ dryRun: argv.includes('--dry-run') })
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   return 0

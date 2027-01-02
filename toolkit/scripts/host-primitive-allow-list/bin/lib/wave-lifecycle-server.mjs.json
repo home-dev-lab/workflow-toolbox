@@ -1,8 +1,8 @@
 {
   "fs import": 1,
   "readFileSync": 4,
-  "mkdirSync": 2,
+  "mkdirSync": 1,
   "existsSync": 1,
   "realpathSync": 2,
-  "writeFileSync": 2
+  "writeFileSync": 1
 }
