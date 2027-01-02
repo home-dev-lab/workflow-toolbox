@@ -22,7 +22,7 @@ import { createWaveServer } from '../../../../plugin/bin/lib/wave-lifecycle-serv
 import { createSdkJudge as createJudge, waveCanUseTool } from '../../../../plugin/bin/lib/orchestrator-judge.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { parseOrchestratorArgs, reviewBase, runOrchestrator } from '../../../../plugin/bin/lib/orchestrator-runner-core.mjs'
-vi.mock('../../../../plugin/bin/lib/plugin-options.mjs', () => ({ resolveWorkflowToolboxOption: () => ({ value: 'http://board.test/mcp' }), readWorkflowToolboxPluginOption: () => ({ present: false }) }))
+vi.mock('../../../../plugin/bin/lib/plugin-options.mjs', () => ({ resolveWorkflowToolboxOption: (key: string, { env }: { env?: NodeJS.ProcessEnv } = {}) => ({ value: key === 'context_plugin_root' ? env?.WT_CONTEXT_PLUGIN_ROOT ?? '' : 'http://board.test/mcp' }), readWorkflowToolboxPluginOption: () => ({ present: false }) }))
 const CONTEXT_PREFIX = 'mcp__plugin_context-mode_context-mode__'
 const CONTEXT_MODE_TOOLS = {
   batchExecute: `${CONTEXT_PREFIX}ctx_batch_execute`, doctor: `${CONTEXT_PREFIX}ctx_doctor`, execute: `${CONTEXT_PREFIX}ctx_execute`,
@@ -33,12 +33,12 @@ const contextRoot = mkdtempSync(join(tmpdir(), 'wt-orchestrator-context-'))
 realFs.mkdirSync(join(contextRoot, '.claude-plugin')); realFs.mkdirSync(join(contextRoot, 'hooks'))
 realFs.writeFileSync(join(contextRoot, '.claude-plugin/plugin.json'), '{}\n')
 realFs.writeFileSync(join(contextRoot, 'hooks/hooks.json'), '{}\n')
-const fixtureEnv = { HOME: contextRoot, CLAUDE_CONFIG_DIR: contextRoot, WT_CONTEXT_MODE_ROOT: contextRoot, WT_LSP_TYPESCRIPT_SERVER: join(contextRoot, 'missing-typescript-language-server') }
+const fixtureEnv = { HOME: contextRoot, CLAUDE_CONFIG_DIR: contextRoot, WT_CONTEXT_PLUGIN_ROOT: contextRoot, WT_LSP_TYPESCRIPT_SERVER: join(contextRoot, 'missing-typescript-language-server') }
 afterAll(() => rmSync(contextRoot, { recursive: true, force: true }))
 function createSdkJudge(options: Record<string, unknown>) {
   return createJudge({ ...options, env: fixtureEnv })
 }
-const resolveContextModeRoot = (env: NodeJS.ProcessEnv) => env.WT_CONTEXT_MODE_ROOT || join(env.CLAUDE_CONFIG_DIR || join(env.HOME ?? '', '.claude'), 'plugins', 'cache', 'context-mode', 'context-mode', '1.0.177')
+const resolveContextModeRoot = (env: NodeJS.ProcessEnv) => env.WT_CONTEXT_PLUGIN_ROOT || join(env.CLAUDE_CONFIG_DIR || join(env.HOME ?? '', '.claude'), 'plugins', 'cache', 'context-mode', 'context-mode', '1.0.177')
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(ROOT, 'plugin/bin/wt-run-orchestrator.mjs')

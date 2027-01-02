@@ -6,7 +6,6 @@ const { readFileSync } = fs
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
-import { addedLines, detectNarrative } from '../../../../plugin/bin/lib/rule-narrative-detect.mjs'
 import { renderNarrativeMessage, splitTimeoutMs } from '../../../../plugin/bin/lib/rule-narrative-split.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -26,7 +25,7 @@ function fixture(tag: string) {
   roots.push(root)
   const home = join(root, 'home')
   mkdirSync(home, { recursive: true })
-  return { root, home, env: { HOME: home } }
+  return { root, home, env: { HOME: home, WT_NARRATIVE_PEOPLE: 'Marlowe' } }
 }
 
 type HookRun = {
@@ -82,7 +81,7 @@ async function invokeHook(payload: unknown, env: NodeJS.ProcessEnv) {
     } },
     './lib/guard-journal.mjs': load('guard-journal.mjs'), './lib/host/entry-guard.mjs': load('host/entry-guard.mjs'),
     './lib/host/rule-narrative-process.mjs': load('host/rule-narrative-process.mjs'),
-    './lib/rule-narrative-detect.mjs': { addedLines, detectNarrative },
+    './lib/rule-narrative-detect.mjs': load('rule-narrative-detect.mjs'),
     './lib/rule-narrative-split.mjs': { renderNarrativeMessage, splitTimeoutMs,
       splitNarrative: async () => ({ ok: false, reason: 'fixture proposal unavailable' }) },
   }, { process: { env }, AbortController, setTimeout: () => 1, clearTimeout: () => {} })
@@ -132,7 +131,7 @@ function writePayload(filePath: string, content: string, cwd: string) {
       ['+%Y-%m-%dT%H:%M:%S', false, 'strftime token stays quiet'],
       ['card #1827047859321570464', false, 'numeric card id stays quiet'],
       ['arXiv:2509.23055', false, 'arxiv id stays quiet'],
-      ['(Frederic, 27/07)', true, 'day/month fires'],
+      ['(Marlowe, 27/07)', true, 'day/month fires'],
       ['Measured 2026-08-06', true, 'iso fires'],
       ['le 04/08 matin', true, 'day/month in prose fires'],
       ['28/07/2026', true, 'day/month/year fires'],
@@ -164,11 +163,11 @@ function writePayload(filePath: string, content: string, cwd: string) {
     const f = fixture('people-detector')
     const file = join(f.root, 'plugin', 'rules', 'shipped.md')
 
-    const fire = await runHook(writePayload(file, 'Frederic prefers this wording.', f.root), f.env)
+    const fire = await runHook(writePayload(file, 'Marlowe prefers this wording.', f.root), f.env)
     expect(fire.decision).toBe('deny')
-    expect(fire.reason).toContain('PEOPLE: "Frederic"')
+    expect(fire.reason).toContain('PEOPLE: "Marlowe"')
 
-    const quiet = await runHook(writePayload(file, 'Frederick prefers this wording.', f.root), f.env)
+    const quiet = await runHook(writePayload(file, 'Marlow prefers this wording.', f.root), f.env)
     expect(quiet.stdout).toBe('')
   })
 
@@ -194,7 +193,7 @@ function writePayload(filePath: string, content: string, cwd: string) {
       tool_input: {
         file_path: file,
         edits: [
-          { old_string: 'legacy (Frederic, 27/07)', new_string: 'Directive only.' },
+          { old_string: 'legacy (Marlowe, 27/07)', new_string: 'Directive only.' },
           { old_string: 'keep', new_string: 'Measured 2026-08-06' },
         ],
       },
@@ -203,20 +202,20 @@ function writePayload(filePath: string, content: string, cwd: string) {
     expect(run.decision).toBe('deny')
     expect(run.reason).toContain('DATE (ISO): "2026-08-06"')
     expect(run.reason).not.toContain('27/07')
-    expect(run.reason).not.toContain('Frederic')
+    expect(run.reason).not.toContain('Marlowe')
   })
 
   it('exempts a line carrying the escape hatch marker', async () => {
     const f = fixture('escape')
     const file = join(f.root, '.claude', 'rules', 'quoted.md')
-    const run = await runHook(writePayload(file, 'Quote (Frederic, 27/07) <!-- rule-lint: allow -->', f.root), f.env)
+    const run = await runHook(writePayload(file, 'Quote (Marlowe, 27/07) <!-- rule-lint: allow -->', f.root), f.env)
     expect(run.stdout).toBe('')
   })
 
   it('ignores a blatant violation on a non-rule path as the negative control', async () => {
     const f = fixture('negative-control')
     const file = join(f.root, 'tmp', 'notes.md')
-    const run = await runHook(writePayload(file, 'Frederic said this on 28/07/2026.', f.root), f.env)
+    const run = await runHook(writePayload(file, 'Marlowe said this on 28/07/2026.', f.root), f.env)
     expect(run.status).toBe(0)
     expect(run.stdout).toBe('')
   })

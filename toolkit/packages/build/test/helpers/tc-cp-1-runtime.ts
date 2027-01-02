@@ -90,6 +90,6 @@ export function eventRole() {
   const loaded = host.run('lib/sdk-role-profile.mjs', {}, {}, [], { 'node:fs': fs })
   const prepare = loaded.load(new URL('../../../../../plugin/bin/lib/sdk-role-profile.mjs', import.meta.url)).prepareSdkRole as
     (role: string, options: Record<string, unknown>) => { hooks: { PreToolUse: Array<{ hooks: Array<(input: unknown) => Promise<unknown>> }> } }
-  return prepare('tdd', { worktree: '/fixture', exists: () => true, env: { WT_CONTEXT_MODE_ROOT: '/fixture/context-mode' },
+  return prepare('tdd', { worktree: '/fixture', exists: () => true, env: { WT_CONTEXT_PLUGIN_ROOT: '/fixture/context-mode' },
     adapterOptions: { runScript: async () => ({ code: 1, stdout: '', stderr: 'fixture failure' }), log: () => {} } })
 }

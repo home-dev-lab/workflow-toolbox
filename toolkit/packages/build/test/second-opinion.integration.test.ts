@@ -932,7 +932,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     const call = calls[0]?.[0]
     expect(call).toBeDefined()
     expect(call).toMatchObject({ companion: '/fake/codex-companion.mjs', cwd: f.repo, effort: 'medium' })
-    expect(call?.request).toContain('MCP tools (including context-mode) are NOT available')
+    expect(call?.request).toContain('MCP tools are NOT available')
     expect(call?.request).toContain('Question with facts and sources.')
     expect(lines(f.out)[0]).toBe('ROUTE=gpt-astra')
     expect(lines(f.out).at(-1)).toBe('EXIT=0')

@@ -1,8 +1,8 @@
-import { readFileSync, realpathSync, statSync } from '../host/worktree-sweep-io.mjs'
+import { readFileSync, realpathSync, statSync, sweepPlatform } from '../host/worktree-sweep-io.mjs'
 import path from 'node:path'
 
 // An unrecognised layout always falls back to Git; this is only a per-run key.
-export function commonRepository(file, { platform = process.platform } = {}) {
+export function commonRepository(file, { platform = sweepPlatform() } = {}) {
   try {
     const marker = path.join(file, '.git')
     let dir = marker

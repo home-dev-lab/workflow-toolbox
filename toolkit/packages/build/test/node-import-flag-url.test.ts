@@ -312,7 +312,7 @@ describe('node --import / --loader arguments are URLs', () => {
       'toolkit/packages/build/test/suite-lock-levels.integration.test.ts',
       'plugin/bin/lib/host/ts-process.mjs',
       'toolkit/packages/build/test/ts-language-server-launcher.integration.test.ts',
-      'plugins/wt-rules-on-demand/test/clean-env.mjs',
+      'toolkit/test-support/plugins/wt-rules-on-demand/test/clean-env.mjs',
     ]))
     expect(violations).toEqual([])
   })
