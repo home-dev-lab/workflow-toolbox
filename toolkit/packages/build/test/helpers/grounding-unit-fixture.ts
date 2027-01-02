@@ -7,7 +7,7 @@ import { memoryFiles } from './memory-files.js'
 
 const memory = memoryFiles()
 export const files = memory.fs as unknown as typeof NativeFs
-export const process = { env: { HOME: '/fixture/home' }, execPath: '/fixture/node' }
+export const process = { env: { HOME: '/fixture/home', WT_CHAT_TOOL_PREFIX: 'mcp__plugin_atrium_atrium__' }, execPath: '/fixture/node' }
 export const tmpdir = () => '/fixture/tmp'
 const root = fileURLToPath(new URL('../../../../../', import.meta.url))
 let epoch = 1_797_120_000_000
@@ -20,7 +20,7 @@ files.mkdirSync(tmpdir(), { recursive: true })
 function load(file: string, env: NodeJS.ProcessEnv, cwd: string, input = '', args: string[] = []) {
   let stdout = '', stderr = ''
   const exit = (code: number) => { throw new Error(`unexpected exit ${code}`) }
-  const privateProcess = { env, cwd: () => cwd, pid: 42, ppid: 1, platform: 'linux',
+  const privateProcess = { env: { WT_CHAT_TOOL_PREFIX: 'mcp__plugin_atrium_atrium__', ...env }, cwd: () => cwd, pid: 42, ppid: 1, platform: 'linux',
     argv: ['/fixture/node', file, ...args], exitCode: 0, exit,
     stdout: { write: (text: string) => { stdout += text } }, stderr: { write: (text: string) => { stderr += text } } }
   const fs = { ...files, readFileSync: (path: string | number, encoding?: unknown) =>

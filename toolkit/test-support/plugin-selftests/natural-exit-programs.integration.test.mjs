@@ -35,7 +35,7 @@ function run(file, args, options) {
   return new Promise((resolve) => {
     const started = performance.now()
     const child = spawn(process.execPath, ['--import', pathToFileURL(options.preload).href,
-      fileURLToPath(new URL(file, import.meta.url)), ...args], {
+      fileURLToPath(new URL(file, new URL('../../../plugin/bin/lib/', import.meta.url))), ...args], {
       cwd: options.root, env: { PATH: process.env.PATH, HOME: options.root,
         CLAUDE_CONFIG_DIR: options.root, XDG_STATE_HOME: options.root,
          WT_WAKE_SPOOL: join(options.root, 'spool'), ...options.env }, stdio: ['pipe', 'pipe', 'pipe'],

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { test } from 'node:test'
 
-const helper = new URL('./natural-exit.mjs', import.meta.url).href
+const source = new URL('../../../plugin/bin/lib/', import.meta.url)
+const helper = new URL('./natural-exit.mjs', source).href
 const cliCases = [
   ['../wt-opencode-json-extractor.mjs', [], 1, /Unknown usage/],
   ['../wt-pilot-models.mjs', ['--help'], 0, /Usage:/],
@@ -55,7 +56,7 @@ for (const leaveOpen of [false, true]) {
 
 for (const [file, args, code, message] of cliCases) {
   test(`${file} preserves early-return status and output`, { timeout: 30_000 }, async () => {
-    const url = new URL(file, import.meta.url)
+    const url = new URL(file, source)
     const script = `process.argv = ['node', ${JSON.stringify(url.pathname)}, ...${JSON.stringify(args)}];
       await import(${JSON.stringify(url.href)});`
     const result = await collect(script, true)

@@ -64,7 +64,7 @@ async function service(root: string, specs: Array<{ name: string; priority?: str
       const api = spec.api ?? lock
       const promise = api.acquireSuiteLock({ root, env: envFor(root, { WT_SUITE_LOCK_PRIORITY: spec.priority }),
         ...(spec.priority === 'release' ? { priority: 'release' } : {}), light: spec.light, argv: [spec.name],
-        waitS: 5, staleS: 5, pollMs: 10, signal: abort.signal, ...(spec.now ? { now: spec.now } : {}),
+        waitS: 5, pollMs: 10, signal: abort.signal, ...(spec.now ? { now: spec.now } : {}),
       }).then(async (lease: { holder: { leaseId: string; level?: number } }) => {
         inside += 1; peak = Math.max(peak, inside)
         expect(lock.readSuiteLock({ root }).holder.leaseId).toBe(lease.holder.leaseId)

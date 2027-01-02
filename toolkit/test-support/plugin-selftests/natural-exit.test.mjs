@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { naturalExit } from './natural-exit.mjs'
+import { naturalExit } from '../../../plugin/bin/lib/natural-exit.mjs'
 
 test('naturalExit sets the code and releases an owned input in order', () => {
   const previous = process.exitCode

@@ -1301,7 +1301,7 @@ await test('[WIR5-03 changed][Arbiter fix 2 services] executable identities clas
   const brokerRoot = join(isolated, 'atr-clean-test'); mkdirSync(join(brokerRoot, 'bin'), { recursive: true }); writeFileSync(join(brokerRoot, 'package.json'), JSON.stringify({ name: 'atrium' })); writeFileSync(join(brokerRoot, 'bin', 'broker.js'), '');
   const fixtures = [[600, 1, ['codex', 'app-server']], [610, 1, ['bun', join(brokerRoot, 'bin', 'broker.js')]], [620, 1, ['python3', '-m', 'http.server', '8765']], [630, 1, ['node', '/plugin/bin/wt-artifact-server.mjs', 'serve']], [640, 1, ['node', '/tools/codex-companion.mjs', 'task', 'active']], [641, 640, ['codex', 'app-server']], [650, 1, ['bash', '-c', 'echo atrium broker']], [660, 1, ['bash', '-c', 'python3 -m http.server']], [670, 1, ['bash', '-c', 'codex app-server']], [680, 1, ['bash', '-c', 'wt-artifact-server.mjs serve']]];
   for (const [pid, ppid, args] of fixtures) { mkdirSync(join(isolatedPaths.procRoot, String(pid)), { recursive: true }); writeFileSync(join(isolatedPaths.procRoot, String(pid), 'status'), `PPid:\t${ppid}\n`); writeFileSync(join(isolatedPaths.procRoot, String(pid), 'cmdline'), args.join('\0') + '\0'); writeFileSync(join(isolatedPaths.procRoot, String(pid), 'stat'), `${pid} (fixture) S ${ppid} ${Array(17).fill('0').join(' ')} 1940000\n`); }
-  const snapshot = await readSnapshot({ process: processCapability }, isolatedPaths);
+  const snapshot = await readSnapshot({ process: processCapability }, { ...isolatedPaths, layout: { ...hooksModule.WORKFLOW_TOOLBOX_LAYOUT, services: { brokerPackage: 'atrium', brokerLabel: 'Atrium broker' } } });
   assert.deepEqual(snapshot.services.items.map((item) => item.label).sort(), ['Artifact server', 'Atrium broker', 'HTTP server']);
   assert.deepEqual(snapshot.helpers.items.map((item) => item.pid), [600]);
   assert.deepEqual(snapshot.services.items.map((item) => item.pid).sort(), [610, 620, 630]);
@@ -2394,7 +2394,7 @@ await test('[Step 6 DoD 5] Services and Idle helpers have exact readable muted e
     services: { count: 1, items: [{ id: 'service:1', label: 'Atrium broker', age: '1 min' }] },
     helpers: { count: 1, oldest: '2 min', items: [{ id: 'helper:2', label: 'Codex app-server', age: '2 min' }] }, collectedAt: paths.now });
   for (const [name, meaning] of [
-    ['Services', '· long-lived servers (links, Atrium)'],
+    ['Services', '· long-lived servers (links, chat)'],
     ['Idle helpers', '· Codex servers left after Astra calls, safe to stop'],
   ]) {
     const lines = descendants(tree, (item) => item.name === 'Text' && item.props.children.includes(meaning));

@@ -116,7 +116,7 @@ export function pinOwnerKey({ config, answer, now = Date.now() }) {
       pinnedAt: new Date(now).toISOString(), pinnedFrom: { room_id: a.room_id, question_id: a.question_id, answer_id: a.answer_id, request_id: a.context.request_id } }
     writeOwnerPin(config.ownerKeysFile, pin)
     logException(config, { outcome: 'pinned', ...result.verified, answer_id_verified: false, at: pin.pinnedAt })
-    return { pinned: pin, limit: 'TOFU: check the responder identity with Atrium get_owner. Rotation requires deliberately deleting this pin and pinning again.' }
+    return { pinned: pin, limit: 'TOFU: check the responder identity in the channel where the user answers you. Rotation requires deliberately deleting this pin and pinning again.' }
   } catch (error) { return { failure: { cause: error.message } } }
 }
 
@@ -125,8 +125,9 @@ export function exceptionHelp(statement, failure, repo) {
   const file = failure.file ? ' in ' + failure.file : ''
   const lines = [`Owner signature exception unavailable [${failure.cause}]${file}.`]
   if (failure.cause === 'install-predates-exceptions') lines.push(`Reinstall: ${reinstall}`)
-  if (failure.cause === 'no-pinned-owner-key') lines.push(`Call Atrium request_authorization with exactly ${JSON.stringify(PIN_STATEMENT)}, save its returned JSON, then run node plugin/bin/wt-signature-exception.mjs pin --repo ${JSON.stringify(repo)} --attestation <file>. Verify the identity with Atrium get_owner (TOFU).`)
-  if (statement) lines.push(`The main session calls Atrium request_authorization with exactly this text:\n${statement}\nRelay the returned JSON unmodified to the installed config's exceptionInboxDir as a .json file, then retry the same push within the signed freshness window (at most 13 minutes from the request).`)
+  if (failure.cause === 'no-pinned-owner-key') lines.push(`${authorizationToolHint()} with exactly ${JSON.stringify(PIN_STATEMENT)}, save its returned JSON, then run node plugin/bin/wt-signature-exception.mjs pin --repo ${JSON.stringify(repo)} --attestation <file>. Verify the responder identity in the user's channel (TOFU).`)
+  if (statement) lines.push(`${authorizationToolHint()} with exactly this text:\n${statement}\nRelay the returned JSON unmodified to the installed config's exceptionInboxDir as a .json file, then retry the same push within the signed freshness window (at most 13 minutes from the request).`)
   lines.push('One signed Yes covers one ref update attempt, including a failed push or dry-run. Other refs need separate answers. A plain message, report or environment variable does not open this exception. A relayed signed No or clarification vetoes it; unrelayed answers are not visible.')
   return lines.join('\n')
 }
+import { authorizationToolHint } from './optional-tools.mjs'

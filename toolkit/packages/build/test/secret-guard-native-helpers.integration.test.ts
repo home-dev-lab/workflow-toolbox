@@ -9,7 +9,7 @@ import { scrubPromptStorage } from '../../../../plugins/wt-secret-guard/hooks/pr
 // @ts-expect-error shipped JavaScript module outside the TypeScript package
 import { locateReplacements } from '../../../../plugins/wt-secret-guard/hooks/prompt-storage.js'
 // @ts-expect-error shipped JavaScript lock module
-import { assertOverlappingOccurrences } from '../../../../plugins/wt-secret-guard/hooks/key-repair-round3-locks.mjs'
+import { assertOverlappingOccurrences } from '../../../test-support/plugins/wt-secret-guard/hooks/key-repair-round3-locks.mjs'
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, '../../../../plugins/wt-secret-guard')
 const POSIX_RANGE = join(PLUGIN_ROOT, 'hooks', 'prompt-storage-range.mjs')

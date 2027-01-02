@@ -7,6 +7,8 @@ import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { canonicalPath } from './helpers/canonical-path.js'
+// @ts-expect-error JavaScript fixture helper
+import { cleanupFixtureResources } from '../../../test-support/second-opinion-cleanup.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
 import { createSecondOpinionDependencies, listProcessRelationships, listProcessTable, requestNamedPaths, runSecondOpinion } from '../../../../plugin/bin/lib/second-opinion-core.mjs'
 // @ts-expect-error runtime .mjs helper under plugin/bin/lib/
@@ -46,11 +48,10 @@ it('resolves the admitted Opus SDK from the original repository and executes its
   expect(query).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'already scanned prompt', options: expect.objectContaining({ cwd: executionRepo }) }))
 })
 const roots: string[] = []
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks()
-  reapFixtureProcesses()
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-})
+  await reapFixtureProcesses()
+}, 30_000)
 
 // The CLI resolves an admission policy from these variables BEFORE the fixture's settings.json
 // (plugin/bin/lib/plugin-options.mjs, resolveWorkflowToolboxOption -> admissionResolution), so a host that
@@ -71,12 +72,19 @@ function cliEnv(fixtureEnv: Record<string, string>) {
 const fixtureMarkers: string[] = []
 function reapFixtureProcesses() {
   const markers = fixtureMarkers.splice(0)
-  if (markers.length === 0) return
-  const table = listProcessTable(createHostAdapter({ platform: process.platform }), cleanupProcessSnapshotOptions())
-  if (!table.supported) throw new Error(`cannot stop fixture processes: ${table.reason}`)
-  for (const entry of table.processes as { pid: number, command: string }[]) {
-    if (entry.pid === process.pid || !markers.some((marker) => entry.command.includes(marker))) continue
-    try { process.kill(entry.pid, 'SIGKILL') } catch (error) { if (errorCode(error) !== 'ESRCH') throw error }
+  return cleanupFixtureResources({ markers, roots: roots.splice(0), selfPid: process.pid,
+    list: () => markers.length ? listProcessTable(createHostAdapter({ platform: process.platform }), cleanupProcessSnapshotOptions()) : { supported: true, processes: [] },
+    kill: stopFixturePid,
+    remove: (root: string) => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+  })
+}
+
+async function stopFixturePid(pid: number) {
+  process.kill(pid, 'SIGKILL')
+  const deadline = performance.now() + 5_000
+  while (processExists(pid)) {
+    if (performance.now() >= deadline) throw Error(`fixture pid ${pid} remained alive after SIGKILL`)
+    await new Promise(resolve => setTimeout(resolve, 25))
   }
 }
 
@@ -346,10 +354,10 @@ function dependencies(overrides: Record<string, unknown> = {}) {
       "const pidIn = (name) => { try { return Number(readFileSync(join(repo, name), 'utf8')) } catch { return 0 } }",
       `const adapter = createHostAdapter({ platform: ${JSON.stringify(adapterPlatform)} })`,
       'const readSnapshot = adapter.readProcessSnapshot',
-      'adapter.readProcessSnapshot = () => {',
+      'adapter.readProcessSnapshot = (options) => {',
       '  const seen = existsSync(marker)',
       '  if (!seen) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150)',
-      '  const table = readSnapshot()',
+      '  const table = readSnapshot(options)',
       "  const family = [pidIn('broker.pid'), pidIn('app-server.pid')]",
       "  if (!seen && table.supported && family.every((pid) => pid && table.processes.some((item) => item.pid === pid))) writeFileSync(marker, '')",
       '  return table',
@@ -369,9 +377,9 @@ function dependencies(overrides: Record<string, unknown> = {}) {
       "const companionUnreaped = () => { const pid = pidIn('companion.pid'); if (!pid) return true; try { process.kill(pid, 0); return true } catch { return false } }",
       `const adapter = createHostAdapter({ platform: ${JSON.stringify(adapterPlatform)} })`,
       'const readSnapshot = adapter.readProcessSnapshot',
-      'adapter.readProcessSnapshot = () => {',
+      'adapter.readProcessSnapshot = (options) => {',
       '  const hide = companionUnreaped()',
-      '  const table = readSnapshot()',
+      '  const table = readSnapshot(options)',
       "  const broker = pidIn('broker.pid')",
       '  return hide && table.supported ? { ...table, processes: table.processes.filter((item) => item.pid !== broker) } : table',
       '}',
@@ -389,7 +397,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
       'const readSnapshot = adapter.readProcessSnapshot',
       'let brokerSeen = false',
       `const isBroker = ({ command }) => String(command).includes('app-server-broker') && String(command).includes(${JSON.stringify(basename(join(f.repo, '..')))})`,
-      'adapter.readProcessSnapshot = () => { const table = readSnapshot(); brokerSeen ||= table.supported && table.processes.some(isBroker); return table }',
+      'adapter.readProcessSnapshot = (options) => { const table = readSnapshot(options); brokerSeen ||= table.supported && table.processes.some(isBroker); return table }',
       `runSecondOpinion(${JSON.stringify({ ...f.options, route: 'astra' })}, createSecondOpinionDependencies(adapter), process.env)`,
       `setInterval(() => { if (brokerSeen && existsSync(${JSON.stringify(f.appPidFile)})) process.exit(19) }, 5)`,
     ].join('\n')
@@ -924,7 +932,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     const call = calls[0]?.[0]
     expect(call).toBeDefined()
     expect(call).toMatchObject({ companion: '/fake/codex-companion.mjs', cwd: f.repo, effort: 'medium' })
-    expect(call?.request).toContain('MCP tools (including context-mode) are NOT available')
+    expect(call?.request).toContain('MCP tools are NOT available')
     expect(call?.request).toContain('Question with facts and sources.')
     expect(lines(f.out)[0]).toBe('ROUTE=gpt-astra')
     expect(lines(f.out).at(-1)).toBe('EXIT=0')

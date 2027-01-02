@@ -117,22 +117,30 @@ it('rejects new oversized functions', async () => {
   const root = fixture(); write(root, 'plugin/new.mjs', 'export function long() {\n' + 'console.log(1)\n'.repeat(41) + '}\n')
   expect((await run(root)).status).toBe(1)
 })
-it.each([false, true])('a moved violating file is added code (staged=%s)', async (staged) => {
+it.each([false, true])('a file moved without a change adds no code (staged=%s)', async (staged) => {
   const root = fixture({ 'plugin/old.mjs': violation(11) })
   renameSync(join(root, 'plugin/old.mjs'), join(root, 'plugin/new.mjs'))
   if (staged) git(root, 'add', '-A')
-  expect((await run(root)).status).toBe(1)
+  const result = await run(root)
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.stdout).toContain('1 files checked')
 })
 it('rename from excluded source is added code', async () => {
   const root = fixture({ 'plugin/fixtures/old.mjs': violation(11) })
   renameSync(join(root, 'plugin/fixtures/old.mjs'), join(root, 'plugin/new.mjs'))
   expect((await run(root)).status).toBe(1)
 })
-it('a moved and edited violating file is added code', async () => {
+it.each([false, true])('extensionless rename inherits debt only with a Node shebang (%s)', async (node) => {
+  const text = (node ? '#!/usr/bin/env node\n' : '') + violation(11)
+  const root = fixture({ 'plugin/bin/snippet': text })
+  renameSync(join(root, 'plugin/bin/snippet'), join(root, 'plugin/snippet.mjs'))
+  expect((await run(root)).status).toBe(node ? 0 : 1)
+})
+it.each([[11, 0], [12, 1]])('a moved and edited file answers only for what it changed: %i branches', async (branches, status) => {
   const root = fixture({ 'plugin/old.mjs': violation(11) })
   renameSync(join(root, 'plugin/old.mjs'), join(root, 'plugin/new.mjs'))
-  write(root, 'plugin/new.mjs', violation(11) + 'export const addition = 1\n')
-  expect((await run(root)).status).toBe(1)
+  write(root, 'plugin/new.mjs', violation(branches) + 'export const addition = 1\n')
+  expect((await run(root)).status).toBe(status)
 })
 it('rename to ignored fixtures is visibly skipped', async () => {
   const root = fixture({ 'plugin/old.mjs': violation(11) })
@@ -298,8 +306,10 @@ it.each(['added', 'renamed', 'committed'])('checks extensionless Node shebang co
   const text = '#!/usr/bin/env node\n' + oversized()
   const root = fixture(mode === 'renamed' ? { 'plugin/bin/old.mjs': text } : {})
   const base = git(root, 'rev-parse', 'HEAD')
-  if (mode === 'renamed') renameSync(join(root, 'plugin/bin/old.mjs'), join(root, 'plugin/bin/run-task'))
-  else write(root, 'plugin/bin/run-task', text)
+  if (mode === 'renamed') {
+    renameSync(join(root, 'plugin/bin/old.mjs'), join(root, 'plugin/bin/run-task'))
+    write(root, 'plugin/bin/run-task', '#!/usr/bin/env node\n' + oversized('long', 45))
+  } else write(root, 'plugin/bin/run-task', text)
   const args = mode === 'committed' ? ['--base', base, '--subject-ref', commit(root)] : []
   expect((await run(root, args)).status).toBe(1)
 })

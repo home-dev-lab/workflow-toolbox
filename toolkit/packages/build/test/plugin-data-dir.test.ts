@@ -17,13 +17,13 @@ afterEach(() => { for (const root of selftestRoots.splice(0)) rmSync(root, { rec
 
 function spawnSync(command: string, args: string[], options: { encoding: string; env: { TMPDIR: string } }) {
   expect(command).toBe('/fixture/node')
-  expect(args).toEqual([join(ROOT, 'plugin/bin/lib/plugin-data-dir.selftest.mjs')])
+  expect(args).toEqual([join(ROOT, 'toolkit/test-support/plugin-selftests/plugin-data-dir.selftest.mjs')])
   expect(options.encoding).toBe('utf8')
   selftestRoots.push(options.env.TMPDIR)
   const result = inProcessCli(pathToFileURL(args[0]!), {
     modules: { 'node:fs': fs, 'node:assert/strict': { ...assert,
       deepEqual: (actual: unknown, expected: unknown) => expect(actual).toEqual(expected) }, 'node:path': path,
-      'node:os': { tmpdir: () => options.env.TMPDIR }, './plugin-data-dir.mjs': dataDir },
+      'node:os': { tmpdir: () => options.env.TMPDIR }, '../../../plugin/bin/lib/plugin-data-dir.mjs': dataDir },
     globals: { console: { log: logLine(text => { output += text }) } },
   })
   return { ...result, stdout: result.stdout + output }
@@ -53,7 +53,7 @@ function carryOverFixture() {
 
 describe('plugin data directory resolver', () => {
   it('accepts only this plugin data directory and preserves the XDG fallback', () => {
-    const result = spawnSync(process.execPath, [join(ROOT, 'plugin/bin/lib/plugin-data-dir.selftest.mjs')], {
+    const result = spawnSync(process.execPath, [join(ROOT, 'toolkit/test-support/plugin-selftests/plugin-data-dir.selftest.mjs')], {
       encoding: 'utf8',
       env: { ...process.env, TMPDIR: mkdtempSync(join(tmpdir(), 'wt-plugin-data-test-')) },
     })

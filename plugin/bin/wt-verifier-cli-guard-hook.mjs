@@ -302,7 +302,7 @@ const exactBashCommand = (block, command) => block?.input?.command === command
 const recordBlocks = (record) => record?.message?.content
 
 /** True when `candidate` is (or is an ancestor of) `cwd` — the exact shape of the bug found
- *  2026-07-27 (root-hygiene guard, toolkit/scripts/test/wt-suite-root-hygiene.test.ts): a
+ *  A root-hygiene guard measurement: a
  *  process whose `os.tmpdir()` resolved to a PROJECT directory instead of a real system temp
  *  location, so every marker file it wrote landed in the repo/umbrella root instead of /tmp. A
  *  genuine system temp dir is never an ancestor of a project working directory under

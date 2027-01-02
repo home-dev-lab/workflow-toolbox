@@ -2602,14 +2602,14 @@ function reportOrphans(set, dir, root, version, allItems, args) {
 
 // --- --migrate --dry-run --------------------------------------------------------------------
 //
-// Card 1835727457 scope split (Frederic, 06/08 evening): "if we're very careful, I can stop
+// Scope split: "if we're very careful, I can stop
 // my sessions and run a batch. But we need a dry-run mode to really see what it's going to
 // do." This is that mode, and ONLY that mode — the actual move is deliberately NOT
 // implemented anywhere in this script. `--migrate` without `--dry-run` refuses outright
 // (see main()) so the code cannot be run "because it's ready"; running the real migration
 // needs a human decision this script does not make.
 //
-// What the dry-run must show, per Frederic's own second comment on the card, in this order:
+// What the dry-run must show, per the user's clarification, in this order:
 //   1. every file it would move, source → destination, absolute paths
 //   2. every file it would LEAVE at the root, WITH THE REASON
 //   3. the set LOADED before/after, in file count AND bytes
@@ -2686,38 +2686,7 @@ function planMigrationItems(flatDir, wtDir, set) {
       })
       continue
     }
-    if (c.state === 'hand-authored') {
-      stays.push({ file, from, reason: 'hand-authored — no workflow-toolbox banner; adopt never manages or moves it', duplicateRisk: false })
-      continue
-    }
-    if (c.state === 'symlink') {
-      stays.push({
-        file,
-        from,
-        reason: `symlink → ${c.linkTarget || '?'} — migration does not follow or move symlinks; see the second-config-dir section`,
-        duplicateRisk: false,
-      })
-      continue
-    }
-    if (c.state === 'edited' || c.state === 'edited-unknown') {
-      // adopt NEVER overwrites or moves a locally-edited copy (the same rule --install
-      // follows). It stays at the flat root. But a later bare `--install --set rules` targets
-      // the NEW default (rules/wt/) and, finding this file ABSENT there, WOULD write a fresh
-      // shipped copy — so the edited copy and the fresh copy both end up loaded. That is the
-      // duplicate Frederic's comment names explicitly, and it exists independent of whether
-      // rules/wt/<file> happens to already be there today.
-      stays.push({
-        file,
-        from,
-        reason:
-          'locally edited — adopt never overwrites or moves an edited copy. Move it by hand once ' +
-          'you are satisfied with the diff, or it stays loaded from BOTH locations the next time ' +
-          '--install runs (it writes a fresh copy at the new default location, since this file is ' +
-          'absent there)',
-        duplicateRisk: true,
-      })
-      continue
-    }
+    if (migrationStay(c, file, from, stays)) continue
     // clean — the only state eligible for an actual move.
     if (realFile(to)) {
       stays.push({
@@ -2731,6 +2700,27 @@ function planMigrationItems(flatDir, wtDir, set) {
     moves.push({ file, from, to })
   }
   return { moves, stays }
+}
+
+function migrationStay(c, file, from, stays) {
+  if (c.state === 'hand-authored') {
+    stays.push({ file, from, reason: 'hand-authored — no workflow-toolbox banner; adopt never manages or moves it', duplicateRisk: false })
+    return true
+  }
+  if (c.state === 'symlink') {
+    stays.push({ file, from, reason: `symlink → ${c.linkTarget || '?'} — migration does not follow or move symlinks; see the second-config-dir section`, duplicateRisk: false })
+    return true
+  }
+  if (c.state === 'edited' || c.state === 'edited-unknown') {
+    // A later install writes a fresh managed copy while the edited flat-root copy stays loaded.
+    stays.push({ file, from, reason:
+      'locally edited — adopt never overwrites or moves an edited copy. Move it by hand once ' +
+      'you are satisfied with the diff, or it stays loaded from BOTH locations the next time ' +
+      '--install runs (it writes a fresh copy at the new default location, since this file is ' +
+      'absent there)', duplicateRisk: true })
+    return true
+  }
+  return false
 }
 
 /** Report what a `<secondary>/rules/<file>` per-file symlink (this machine's pre-migration
@@ -2887,6 +2877,24 @@ function migrateDryRun(dir, args) {
   if (stays.length === 0) process.stdout.write('  (none)\n')
   for (const s of stays) process.stdout.write(`  STAY ${s.file}: ${s.from} — ${s.reason}\n`)
 
+  reportMigrationProjection(flatDir, wtDir, moves, stays)
+  reportSecondaryMigration(args, flatDir, wtDir, moves, stays)
+  const wouldDuplicate = stays.some((s) => s.duplicateRisk)
+  process.stdout.write(
+    `\nadopt:migrate --dry-run: ${moves.length} move(s), ${stays.length} stay(s), ` +
+      `duplicate-after-migration risk: ${wouldDuplicate ? 'YES' : 'no'}\n`,
+  )
+  if (wouldDuplicate) {
+    process.stdout.write(
+      'adopt:migrate: EXITING NON-ZERO — at least one file would be loaded from two locations ' +
+        'after migration (see the STAY reasons marked above). Resolve those before running any ' +
+        'real migration.\n',
+    )
+    process.exitCode = 1
+  }
+}
+
+function reportMigrationProjection(flatDir, wtDir, moves, stays) {
   const before = listMdFilesRecursive(flatDir)
   const afterList = before.map((entry) => {
     const move = moves.find((m) => m.from === entry.file)
@@ -2894,8 +2902,7 @@ function migrateDryRun(dir, args) {
   })
   // Project the duplicate this migration would eventually cause: a stay with duplicateRisk
   // means a FUTURE bare --install would additionally write a fresh copy at the wt/ location,
-  // so the projected "after" set counts that file twice — the number IS the intuition Frederic
-  // asked this report to replace.
+  // so the projected "after" set counts that file twice.
   const projectedExtra = stays.filter((s) => s.duplicateRisk).map((s) => {
     let bytes = 0
     try {
@@ -2913,7 +2920,9 @@ function migrateDryRun(dir, args) {
       `  after (projected, incl. what a following --install would add): ${afterProjected.length} file(s), ` +
       `${sumBytes(afterProjected)} byte(s)\n`,
   )
+}
 
+function reportSecondaryMigration(args, flatDir, wtDir, moves, stays) {
   process.stdout.write('\n4. Second config dir (per-file symlinks):\n')
   if (args.secondaryDir) {
     const symlinkLines = planSecondaryDirSymlinks(args.secondaryDir, flatDir, wtDir, moves, stays)
@@ -2935,19 +2944,6 @@ function migrateDryRun(dir, args) {
     )
   }
 
-  const wouldDuplicate = stays.some((s) => s.duplicateRisk)
-  process.stdout.write(
-    `\nadopt:migrate --dry-run: ${moves.length} move(s), ${stays.length} stay(s), ` +
-      `duplicate-after-migration risk: ${wouldDuplicate ? 'YES' : 'no'}\n`,
-  )
-  if (wouldDuplicate) {
-    process.stdout.write(
-      'adopt:migrate: EXITING NON-ZERO — at least one file would be loaded from two locations ' +
-        'after migration (see the STAY reasons marked above). Resolve those before running any ' +
-        'real migration.\n',
-    )
-    process.exitCode = 1
-  }
 }
 
 // --- --migrate --execute ----------------------------------------------------------------

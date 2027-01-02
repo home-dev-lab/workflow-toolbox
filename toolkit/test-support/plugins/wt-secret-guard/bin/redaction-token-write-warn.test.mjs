@@ -10,7 +10,7 @@ const payload = (name, data) => ({ hook_event_name: 'PreToolUse', tool_name: nam
 test('parsed hook warns only using additionalContext for all generic surfaces', async () => {
   const cases = [['Write', { content: token }], ['Edit', { new_string: token }], ['MultiEdit', { edits: [{ new_string: token }] }], ['NotebookEdit', { new_source: token }], ['Bash', { command: `git commit -m '${token}'` }], ['mcp__atrium__speak', { text: token }]]
   for (const [name, data] of cases) {
-    const output = JSON.parse(await warningLine(payload(name, data)))
+    const output = JSON.parse(await warningLine(payload(name, data), undefined, { chatToolPrefix: 'mcp__atrium__' }))
     assert.deepEqual(Object.keys(output), ['hookSpecificOutput'])
     assert.deepEqual(Object.keys(output.hookSpecificOutput), ['hookEventName', 'additionalContext'])
     assert.equal(output.hookSpecificOutput.hookEventName, 'PreToolUse')
@@ -76,7 +76,7 @@ test('plugin registers all persisted generic tools with a five-second timeout', 
   const config = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../.claude-plugin/plugin.json'), 'utf8'))
   assert.ok(config.hooks.PreToolUse, 'PreToolUse matcher must be registered')
   const entry = config.hooks.PreToolUse[0]
-  const tools = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'mcp__plugin_atrium_atrium__speak', 'mcp__plugin_atrium_atrium__amend_held_message', 'mcp__plugin_atrium_atrium__edit_message', 'mcp__atrium__speak']
+  const tools = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'mcp__.*']
   assert.deepEqual(entry.matcher.split('|'), tools)
   assert.equal(entry.hooks[0].timeout, 5)
   assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/bin/redaction-token-write-warn.mjs"')

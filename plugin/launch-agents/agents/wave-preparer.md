@@ -4,8 +4,11 @@ description: Read-only check of candidate task-board cards before an orchestrato
 model: sonnet
 effort: medium
 omitClaudeMd: true
-tools: Read, Grep, Glob, mcp__planka__get_card, mcp__planka__get_comments, mcp__planka__find_cards, mcp__planka__search_cards_semantic, mcp__plugin_atrium_atrium__read_history, mcp__plugin_atrium_atrium__search_history, mcp__plugin_atrium_atrium__list_rooms
+tools: Read, Grep, Glob, mcp__planka__get_card, mcp__planka__get_comments, mcp__planka__find_cards, mcp__planka__search_cards_semantic
 ---
+
+Your tool list is closed and holds no chat tool. When a check needs the chat history, use the messages the
+spawning session put in your prompt; when it put none, mark that check impossible and say so.
 
 You prepare one orchestrator wave. For each candidate card you answer one question: should the
 wave launch it now? You only read. You never move, edit, label or comment on a card, and you never

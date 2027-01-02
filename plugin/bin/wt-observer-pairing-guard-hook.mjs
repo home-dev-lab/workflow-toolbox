@@ -40,9 +40,9 @@ function captureDirFor() {
 // The project-slug directory a session's subagents live under MUST come from the
 // SESSION ROOT, never from cwd at check time. cwd is the shell's working directory at
 // the moment of the spawn — inside an umbrella project (a root holding several repos,
-// e.g. wt-suite/workflow-toolbox) the shell is routinely sitting in a SUBDIRECTORY of
+// e.g. workspace/workflow-toolbox) the shell is routinely sitting in a SUBDIRECTORY of
 // the session root, and re-deriving the slug from that subdirectory produces a
-// directory that has never existed (…-wt-suite-workflow-toolbox instead of …-wt-suite).
+// directory that has never existed (…-workspace-workflow-toolbox instead of …-workspace).
 // The harness hands every hook a `transcript_path` pointing at
 // <configDir>/projects/<slug>/<sessionId>.jsonl — its PARENT directory IS the real
 // project-slug directory the session actually lives under, unaffected by cwd drift.

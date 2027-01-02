@@ -4,9 +4,10 @@ import { fileURLToPath } from 'node:url'
 import { authorizationDestination, exceptionStatement, findOwnerException, pinOwnerKey, PIN_STATEMENT } from '../signature-exception.mjs'
 import { exceptionStatus, readJson, signatureCommand } from './signature-exception-io.mjs'
 import { identity, isPinnedEngine, verifyInstall } from './push-guard-runtime.mjs'
+import { authorizationToolHint } from '../optional-tools.mjs'
 
 const USAGE = 'Usage: wt-signature-exception.mjs (pin --attestation <file> | status | preview --remote <name> --ref <full-ref> --new <sha>) --repo <path>'
-export const signatureExceptionHelp = `${USAGE}\nPin setup: call Atrium request_authorization with exactly ${JSON.stringify(PIN_STATEMENT)}, save the returned JSON, then use pin. Check the identity with Atrium get_owner; the first pin is TOFU. Rotation requires deliberately deleting the old pin and pinning again. Preview never consumes an answer.\n`
+export const signatureExceptionHelp = `${USAGE}\nPin setup: ${authorizationToolHint()} with exactly ${JSON.stringify(PIN_STATEMENT)}, save the returned JSON, then use pin. Check the identity in the channel where the user answers you; the first pin is TOFU. Rotation requires deliberately deleting the old pin and pinning again. Preview never consumes an answer.\n`
 function parse(args) {
   const [command, ...flags] = args
   if (!['pin', 'preview', 'status'].includes(command)) throw Error(USAGE)
@@ -60,7 +61,7 @@ export function runSignatureExceptionCli(args) {
     let result
     if (opts.command === 'preview') result = preview(opts, config)
     else if (opts.command === 'pin') {
-      if (!opts.attestation) throw Error(`${USAGE}\nRequest Atrium authorization for exactly: ${PIN_STATEMENT}`)
+      if (!opts.attestation) throw Error(`${USAGE}\n${authorizationToolHint()} for exactly: ${PIN_STATEMENT}`)
       result = pinOwnerKey({ config, answer: readJson(opts.attestation) })
     } else result = { ...exceptionStatus(config), limit: 'TOFU; only relayed attestations are visible; answer_id is unverified transport metadata.' }
     console.log(JSON.stringify(result))

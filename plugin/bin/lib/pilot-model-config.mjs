@@ -21,7 +21,7 @@ const MODEL_KEYS = {
 // A pilot's model is always a HARNESS alias (or a full claude-* id). A GPT pilot is not a
 // different runner: it is the same alias launched under a profile whose env remaps it —
 // `ANTHROPIC_DEFAULT_SONNET_MODEL=gpt-5.6-terra` behind a local proxy is how GPT sessions run on
-// the owner's machines (Frederic, wt-suite #1536, 2026-09-09). So a raw provider model in a
+// the user's machines. So a raw provider model in a
 // WT_*_MODEL key is refused with THAT remedy, and the resolver reports the EFFECTIVE model the
 // profile will actually run, so the spawn line never claims "sonnet" about a terra pilot.
 const GPT_PILOT_MESSAGE =

@@ -1,8 +1,5 @@
 {
   "name": "deep-search-provider-layer",
   "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node --test test/*.test.js"
-  }
+  "type": "module"
 }

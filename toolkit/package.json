@@ -6,6 +6,8 @@
     "node": ">=20"
   },
   "scripts": {
+    "test:deep-search": "node test-support/plugin-test-runner.mjs wt-deep-search --test",
+    "test:rules-on-demand": "node test-support/plugin-test-runner.mjs wt-rules-on-demand --test",
     "typecheck": "node scripts/with-suite-lease.mjs --static -- pnpm -r typecheck",
     "lint": "node scripts/with-suite-lease.mjs --static -- node scripts/lint-gate.mjs",
     "quality:lint": "node scripts/with-suite-lease.mjs --static -- node scripts/quality-root-gate.mjs lint",

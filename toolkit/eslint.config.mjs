@@ -114,6 +114,13 @@ const warningCeilings = Object.fromEntries(
 export default tseslint.config(
   ...tseslint.configs.recommended,
   {
+    // Relocated plugin fixtures retain the parser plugins and discard convention of their source area.
+    files: ['test-support/plugins/**/*.{mjs,js}', 'toolkit/test-support/plugins/**/*.{mjs,js}'],
+    languageOptions: { globals: globals.node },
+    plugins: { sonarjs },
+    rules: { '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }] },
+  },
+  {
     files: ['plugin/bin/**/*.{mjs,js}', '../plugin/bin/**/*.{mjs,js}'],
     ignores: ['**/*.test.*', '**/*.selftest.*', '**/fixtures/**'],
     plugins: { 'natural-exit': { rules: { 'no-bare-process-exit': noBareProcessExit } } },
@@ -130,6 +137,8 @@ export default tseslint.config(
       '!../plugins/**/*.js',
       '!probes/**/*.js',
       '!../probes/**/*.js',
+      '!test-support/plugins/**/*.js',
+      '!toolkit/test-support/plugins/**/*.js',
       '!.dependency-cruiser.cjs',
       '!toolkit/.dependency-cruiser.cjs',
       'plugin/**/fixtures/**',

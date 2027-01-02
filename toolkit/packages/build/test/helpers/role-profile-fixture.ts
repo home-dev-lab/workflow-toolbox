@@ -20,7 +20,7 @@ export function roleProfileFixture() {
   for (const file of ['.claude-plugin/plugin.json', 'hooks/hooks.json']) {
     fs.mkdirSync(dirname(join(context, file)), { recursive: true }); fs.writeFileSync(join(context, file), '{}')
   }
-  const process = { env: { HOME: root, PATH: '/synthetic/bin', WT_CONTEXT_MODE_ROOT: context },
+  const process = { env: { HOME: root, PATH: '/synthetic/bin', WT_CONTEXT_MODE_ROOT: context, WT_CONTEXT_PLUGIN_ROOT: context },
     platform: 'linux', execPath: '/synthetic/node', cwd: () => root, stderr: new PassThrough() }
   const sandbox = moduleSandbox({ 'node:fs': fs, 'node:child_process': { spawn: guardProcess(process) },
     'node:os': { homedir: () => root } }, { process, console, Date: FixedDate })

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { carryOverAllowed, pluginName, resolvePluginDataDir } from './plugin-data-dir.mjs'
+import { carryOverAllowed, pluginName, resolvePluginDataDir } from '../../../plugin/bin/lib/plugin-data-dir.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'wt-plugin-data-'))
 const name = pluginName()

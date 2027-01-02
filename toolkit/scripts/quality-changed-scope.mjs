@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ESLint } from 'eslint'
 import { LINT_SCOPE_EXCLUSIONS } from '../eslint.config.mjs'
+import { inScope } from './quality-changed-git.mjs'
 
 // Use ESLint's own glob implementation, including brace expansion and dotfiles.
 const require = createRequire(import.meta.url)
@@ -21,12 +22,18 @@ export function createScopeCheck(root) {
   }
 }
 
+// A moved file answers for what the move changed, like any edited file. Its old folder must have been checked too,
+// or unchecked debt would enter unseen.
+async function keepsItsDebt(file, reasonFor) {
+  return file.moved === true && inScope(file.source) && !(await reasonFor(file.source))
+}
+
 export async function selectChangedScope(root, files) {
   const reasonFor = createScopeCheck(root), selected = [], skipped = []
   for (const file of files) {
     const reason = await reasonFor(file.path)
     if (reason) skipped.push({ path: file.path, reason })
-    else selected.push(file)
+    else selected.push(await keepsItsDebt(file, reasonFor) ? { ...file, added: false } : file)
   }
   return { selected, skipped }
 }

@@ -22,9 +22,6 @@ const ALLOWED_TOOLS = [
   'mcp__planka__get_comments',
   'mcp__planka__find_cards',
   'mcp__planka__search_cards_semantic',
-  'mcp__plugin_atrium_atrium__read_history',
-  'mcp__plugin_atrium_atrium__search_history',
-  'mcp__plugin_atrium_atrium__list_rooms',
 ]
 
 function frontmatterOf(content: string): string {

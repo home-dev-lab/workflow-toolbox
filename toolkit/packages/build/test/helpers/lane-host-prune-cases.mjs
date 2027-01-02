@@ -244,7 +244,7 @@ export function runLookupKeepsAgeCase(prune, ensure) {
     const slot = path.join(dir, 'supervision')
     mkdirSync(slot, { mode: 0o700 })
     writeFileSync(path.join(slot, 'current.json'), JSON.stringify({ runId: '1-2' }))
-    writeFileSync(path.join(slot, '1-2.json'), JSON.stringify({ ...f.record, exitedAt: stale.toISOString(), worktree: realpathSync(worktree) }))
+    writeFileSync(path.join(slot, '1-2.json'), JSON.stringify({ ...f.record, exitedAt: stale.toISOString(), worktree: realpathSync.native(worktree) }))
     for (const target of [path.join(slot, 'current.json'), path.join(slot, '1-2.json'), path.join(dir, 'worktree'), slot, dir]) utimesSync(target, stale, stale)
     ensure(worktree, options)
     rmSync(worktree, { recursive: true })

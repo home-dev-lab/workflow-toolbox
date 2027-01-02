@@ -47,7 +47,7 @@ async function allowed(f, tool, order, body, kind = 'assignment', redaction = tr
   const before = f.testState();
   const dispatches = [];
   const chain = matchedHooks(f, tool, order);
-  f.configure({ ownerChannelRedaction: redaction });
+  f.configure({ chatToolPrefix: 'mcp__atrium__', ownerChannelRedaction: redaction });
   try {
     const dispatch = async (event) => { dispatches.push(event); return { text: 'sent' }; };
     const run = chain.reduceRight((next, hook) => (event) => hook(f.$, event, next), dispatch);
@@ -60,7 +60,7 @@ async function allowed(f, tool, order, body, kind = 'assignment', redaction = tr
     assert.deepEqual(f.testState(), before, 'speak changed release state');
     if (code) assert.ok(handleOwnerRelease({ origin: { kind: 'bridge' }, text: `${line(token)} ${code}` }, () => {}).released,
       'speak consumed or changed pending confirmation');
-  } finally { f.configure({ ownerChannelRedaction: true }); }
+  } finally { f.configure({ chatToolPrefix: 'mcp__atrium__', ownerChannelRedaction: true }); }
 }
 
 async function allowedLocks(f) {
@@ -90,9 +90,9 @@ async function allowedLocks(f) {
     f.freshVault(() => allowed(f, adapters[0], 'catch-first', (token) => `Please paste this line:\r\n${line(token)}\r\nThen confirm on your console.`)));
   await f.test('release line raw body refused with redaction disabled', () => f.freshVault(async () => {
     const token = f.tokenize('assignment', value);
-    f.configure({ ownerChannelRedaction: false });
+    f.configure({ chatToolPrefix: 'mcp__atrium__', ownerChannelRedaction: false });
     try { await denied(f, { tool: adapters[0], text: `${line(token)}\n${value}` }, 'disabled'); }
-    finally { f.configure({ ownerChannelRedaction: true }); }
+    finally { f.configure({ chatToolPrefix: 'mcp__atrium__', ownerChannelRedaction: true }); }
   }));
 }
 

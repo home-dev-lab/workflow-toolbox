@@ -321,20 +321,25 @@ export function outboundClaimTool(payload, configured = '') {
   const tool = String(payload?.tool_name ?? '')
   const patterns = String(configured || '').split(/[\n,]/).map((item) => item.trim()).filter(Boolean)
   if (patterns.some((pattern) => toolPatternMatches(pattern, tool))) return true
-  if (tool.startsWith('mcp__')) {
-    const action = tool.split('__').at(-1) || ''
-    if (/atrium/i.test(tool) && action === 'speak') return true
-    if (/slack/i.test(tool) && /(?:^|_)send(?:_|$)/i.test(action)) return true
-    if (/(?:comment|message|reply)/i.test(action) && /(?:^|_)(?:add|create|post|send|speak|update)(?:_|$)/i.test(action)) return true
-    return false
-  }
+  if (tool.startsWith('mcp__')) return outboundMcpClaim(tool)
   if (tool !== 'Bash') return false
+  return outboundBashClaim(payload)
+}
+
+function outboundBashClaim(payload) {
   const segments = String(payload?.tool_input?.command ?? '').split(/[;&|]/).map((part) => part.trim())
   return segments.some((segment) => {
     const words = segment.split(/\s+/)
     return (words[0] === 'gh' && ['pr', 'issue'].includes(words[1]) && words[2] === 'comment')
       || (words[0] === 'jira' && words.includes('comment'))
   })
+}
+
+function outboundMcpClaim(tool) {
+  const action = tool.split('__').at(-1) || ''
+  if (chatTools('speak').includes(tool)) return true
+  if (/slack/i.test(tool) && /(?:^|_)send(?:_|$)/i.test(action)) return true
+  return /(?:comment|message|reply)/i.test(action) && /(?:^|_)(?:add|create|post|send|speak|update)(?:_|$)/i.test(action)
 }
 
 export function retryKey(payload, lastUserKey) {
@@ -362,3 +367,4 @@ export function boundedFamilyNames(entries, maxLength = 300) {
 export function readHookPayload() {
   try { return JSON.parse(readFileSync(0, 'utf8')) } catch { return null }
 }
+import { chatTools } from '../optional-tools.mjs'

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { readHookPayload } from './read-hook-payload.mjs'
+import { readHookPayload } from '../../../plugin/bin/lib/host/read-hook-payload.mjs'
 
 for (const text of ['{}\n', '{\n"session_id":"synthetic"\n}\n', 'invalid\n']) {
   test(`reads one payload without waiting for EOF: ${JSON.stringify(text)}`, async () => {

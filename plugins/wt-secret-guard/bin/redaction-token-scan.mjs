@@ -3,10 +3,7 @@ import path from 'node:path'
 
 export const TOKEN_SOURCE = 'secret:[a-z-]+#[a-f0-9]{6}'
 const MAX_FILE_BYTES = 1024 * 1024
-const ATRIUM = new Set([
-  'mcp__plugin_atrium_atrium__speak', 'mcp__atrium__speak',
-  'mcp__plugin_atrium_atrium__amend_held_message', 'mcp__plugin_atrium_atrium__edit_message',
-])
+const CHAT_ACTIONS = new Set(['speak', 'amend_held_message', 'edit_message'])
 const FILE_FIELDS = { Write: 'content', Edit: 'new_string', NotebookEdit: 'new_source' }
 const EDIT_OPTIONS = new Set(['--edit', '-e', '-c', '--reedit-message', '-t', '--template'])
 const COMMAND_SEPARATORS = new Set([';', '&', '|', '\n'])
@@ -349,7 +346,8 @@ function scanFileFields(findings, tool, data) {
 }
 
 function scanMcpFields(findings, tool, data, options) {
-  if (ATRIUM.has(tool)) addText(findings, 'atrium', 'strings', strings(data).join('\n'))
+  const prefixes = chatPrefixes(options.chatToolPrefix ?? '')
+  if (prefixes.some((prefix) => tool.startsWith(prefix) && CHAT_ACTIONS.has(tool.slice(prefix.length)))) addText(findings, 'chat', 'strings', strings(data).join('\n'))
   if ((options.mcpTextTools || []).includes(tool)) addText(findings, 'board', 'strings', strings(data).join('\n'))
 }
 
@@ -380,3 +378,4 @@ export function warningContext(tool, result) {
     + 'use a neutral paraphrase or removal when the meaning is unknown; never guess a hidden value. '
     + "Check a file with grep -nE 'secret:[a-z-]+#[a-f0-9]{6}' <file>. This hook never blocks."
 }
+import { chatPrefixes } from '../hooks/config.js'

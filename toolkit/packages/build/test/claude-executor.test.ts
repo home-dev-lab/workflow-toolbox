@@ -78,7 +78,7 @@ function fixture() {
   const context = join(root, 'context-mode')
   mkdirSync(join(context, '.claude-plugin'), { recursive: true }); mkdirSync(join(context, 'hooks'))
   writeFileSync(join(context, '.claude-plugin/plugin.json'), '{}'); writeFileSync(join(context, 'hooks/hooks.json'), '{}')
-  return { root, worktree, cli: join(ROOT, 'plugin', 'bin', 'wt-claude-executor.mjs'), env: { WT_CONTEXT_MODE_ROOT: context, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: pluginData, WT_AGENT_SDK_PATH: join(sdk, 'index.cjs'), XDG_STATE_HOME: state } }
+  return { root, worktree, cli: join(ROOT, 'plugin', 'bin', 'wt-claude-executor.mjs'), env: { WT_CONTEXT_PLUGIN_ROOT: context, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: pluginData, WT_AGENT_SDK_PATH: join(sdk, 'index.cjs'), XDG_STATE_HOME: state } }
 }
 
 type QueryOptions = { tools: string[]; plugins: { path: string }[]; env: NodeJS.ProcessEnv; settingSources: string[]; model: string; sandbox: unknown; abortController: AbortController; canUseTool: (tool: string, input: object) => Promise<unknown> }

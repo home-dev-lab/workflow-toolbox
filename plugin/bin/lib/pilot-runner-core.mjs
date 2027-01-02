@@ -304,7 +304,7 @@ function atomicWrite(file, content, writeFile = writeFileSync) {
 }
 
 // One total per BILLED class, never a grand sum: classes are priced differently and OpenAI output already
-// includes reasoning, so adding them double-counts (owner, wt-suite #2913).
+// includes reasoning, so adding them double-counts.
 function indexedCostTotals(cost) {
   if (!Array.isArray(cost?.phases)) return { phase_totals: {}, run_total: 'unknown' }
   const fields = ['input', 'cache_write', 'cache_read', 'output', 'reasoning']

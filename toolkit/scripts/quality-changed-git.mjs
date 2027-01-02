@@ -38,7 +38,7 @@ function parseDiff(text, includeDeleted = false) {
   return files
 }
 function diffEntry(file, old, status, includeDeleted) {
-  return { path: file, source: old,
+  return { path: file, source: old, ...(status[0] === 'R' ? { moved: true } : {}),
     added: (includeDeleted ? 'AT' : 'ART').includes(status[0]) || !inScope(old), ...(status[0] === 'D' ? { deleted: true } : {}) }
 }
 function clearIndexStatCache(root, env) {
@@ -49,7 +49,7 @@ function clearIndexStatCache(root, env) {
   git(root, ['read-tree', tree], env)
 }
 export function changedFiles(root, base, subject, includeDeleted = false) {
-  if (subject) return parseDiff(git(root, ['diff', '-M', '--name-status', '-z', base, subject, '--']), includeDeleted)
+  if (subject) return classifyMoves(root, base, parseDiff(git(root, ['diff', '-M', '--name-status', '-z', base, subject, '--']), includeDeleted))
   const temp = mkdtempSync(join(tmpdir(), 'wt-quality-index-'))
   try {
     const index = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'index']).trim()
@@ -63,8 +63,12 @@ export function changedFiles(root, base, subject, includeDeleted = false) {
     const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z'], env).split('\0')
       .filter((file) => inScope(file) && lstatSync(join(root, file)).isFile() && codeShebang(root, undefined, file))
     if (untracked.length) git(root, ['add', '--intent-to-add', '--', ...untracked], env)
-    return parseDiff(git(root, ['diff', '-M', '--name-status', '-z', base, '--'], env), includeDeleted)
+    return classifyMoves(root, base, parseDiff(git(root, ['diff', '-M', '--name-status', '-z', base, '--'], env), includeDeleted))
   } finally { rmSync(temp, { recursive: true, force: true }) }
+}
+function classifyMoves(root, base, files) {
+  return files.map((file) => file.moved && !isCodeSubject(root, base, file.source)
+    ? { ...file, moved: false, added: true } : file)
 }
 export function isCodeSubject(root, ref, file) {
   if (ref) return !git(root, ['ls-tree', '-z', ref, '--', file]).startsWith('120000 ') && codeShebang(root, ref, file)
