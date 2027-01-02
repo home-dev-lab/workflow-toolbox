@@ -8,10 +8,11 @@ import { sweepPathIdentity } from '../host/sweep-path-identity.mjs'
 import { hostNamespaceEvidence, recordedProcessPresence, scanSweepProcesses } from '../host/sweep-processes.mjs'
 import { archiveLimit, baseProven, gitIndexLock, gitVerdict, reachableObjects } from './git.mjs'
 import { entryBoundary, inventoryTree, isIndexLock, outsideSweep, sourceBoundary } from './paths.mjs'
+import { attemptObservation, entryIdentity, retainedObservations, scheduledNames } from './progress.mjs'
 
 const UNKNOWN_PROCESS = 'unknown-process'
 const ENTRY_INVENTORY_BUDGET_MS = 120_000
-const SCAN_BUDGET_MS = 30 * 60_000
+const SCAN_BUDGET_MS = 20 * 60_000
 
 function recordedLane(file, options) {
   const record = path.join(file, '.lane', 'pid')
@@ -103,7 +104,7 @@ function scanEntry(name, boundary, options) {
   const context = entryContext(file, boundary, options)
   const inventory = inventoryTree(file, { ...boundary, indexLock: context.indexLock, indexLockKey: context.indexLockKey, deadline: options.deadline, clock: options.clock })
   const verdict = registration?.locked ? { reason: 'locked' } : candidate(file, inventory, context)
-  return measuredVerdict(entry, inventory, options, registration, verdict)
+  return { ...measuredVerdict(entry, inventory, options, registration, verdict), ...(inventory.reason ? { scanIncomplete: true } : {}) }
 }
 
 function scanOptions(options, boundary) {
@@ -118,12 +119,20 @@ function scanOptions(options, boundary) {
 
 function scanEntries(boundary, options) {
   let scanExpired = false
-  return boundary.names.map(name => {
+  const observations = retainedObservations(boundary, options.previousState)
+  const entries = scheduledNames(boundary, options.previousState).map(name => {
     const started = options.clock()
     // Latch the global stop: even a wall-clock rollback cannot resume the sweep.
     scanExpired ||= started > options.scanDeadline
-    return scanEntry(name, boundary, { ...options, scanExpired, deadline: started + options.entryBudgetMs })
+    const file = path.join(boundary.source, name)
+    const before = scanExpired ? null : entryIdentity(file)
+    const entry = scanEntry(name, boundary, { ...options, scanExpired, deadline: Math.min(options.scanDeadline, started + options.entryBudgetMs) })
+    const observation = attemptObservation(file, before, entry, options.now)
+    if (observation) observations.set(name, observation)
+    else if (!scanExpired) observations.delete(name)
+    return entry
   })
+  return { entries, scanState: { version: 1, source: boundary.source, entries: [...observations.values()] } }
 }
 
 export function scanProject(options) {
@@ -142,9 +151,9 @@ export function scanProject(options) {
     outsideSweep: outsideSweep(project, boundary.source, { ...config, registry: boundary.registry }) }
   if (boundary.reason) return report
   const context = scanOptions(config, boundary)
-  const entries = scanEntries(boundary, context)
+  const { entries, scanState } = scanEntries(boundary, context)
   const counts = Object.fromEntries([...new Set(entries.map(entry => entry.reason))].map(reason => [reason, entries.filter(entry => entry.reason === reason).length]))
-  return { ...report, entries, summary: { entries: entries.length, counts, moved: 0, purged: 0,
+  return { ...report, entries, scanState, summary: { entries: entries.length, counts, moved: 0, purged: 0,
     nonDumpable: context.holders.nonDumpable, foreignUnreadable: context.holders.foreignUnreadable,
     mismatchExcluded: context.holders.mismatchExcluded, namespace: context.namespace, hashedBytes: context.budget.bytes } }
 }
