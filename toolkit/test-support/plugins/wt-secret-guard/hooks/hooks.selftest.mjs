@@ -16,7 +16,7 @@ import { verdictForBash, verdictForPath } from './secret-read-policy.js';
 import { classifyOutbound } from './outbound-tools.js';
 import { bulkFixtureCounts, runSelftestCase } from './selftest-isolation.mjs';
 
-const configure = (options = {}) => configurePlugin({ chatToolPrefix: 'mcp__atrium__', ...options });
+const configure = (options = {}) => configurePlugin({ ...options, chatToolPrefix: 'mcp__atrium__,mcp__plugin_atrium_atrium__' });
 configure();
 const corpus = JSON.parse(readFileSync(new URL('./fixtures/secret-guard-corpus.json', import.meta.url), 'utf8'));
 

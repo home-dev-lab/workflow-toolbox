@@ -28,5 +28,7 @@ try {
   assert.ok(auditPublicSurface(root, [author, unused]).includes('exceptions:1: unused exception (Synthetic stale exception)'))
   console.log('RED confirmed: exceptions:1: unused exception (Synthetic stale exception)')
   assert.deepEqual(auditPublicSurface(root, [author]), [])
+  writeFileSync(join(root, 'plugin/.claude-plugin/plugin.json'), JSON.stringify({ author: manifest.author, description: 'Atrium wt-suite' }))
+  assert.equal(auditPublicSurface(root, [author]).filter((hit) => hit.includes('forbidden')).length, 2)
   console.log('PASS: five forbidden categories, unused exception, clean control')
 } finally { rmSync(root, { recursive: true, force: true }) }

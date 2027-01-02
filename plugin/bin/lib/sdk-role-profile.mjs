@@ -225,6 +225,7 @@ export function prepareSdkRole(role, { worktree, env = process.env, pluginRoot =
   const pluginPaths = [pilotGuard, ...optionalPluginPath(contextMode), ...optionalPluginPath(skillPlugin)]
   const protectedWritePaths = [...new Set([...pluginPaths, ...guardPaths, ...loadedCodePaths])]
   const log = adapterOptions?.log ?? ((line) => process.stderr.write(`${line}\n`))
+  if (!contextMode) log(`SDK role ${role}: context service absent: set context_plugin_root to its installed plugin directory.`)
   log(`SDK role ${role}: LSP absent: ${LSP_DISABLED.reason}`)
   if (unlistedSkills.length > 0) log(`SDK role ${role}: skills loaded through the role plugin but never listed by the initialization receipt (user-invocable: false): ${unlistedSkills.join(', ')}`)
   return { profile, worktree, pluginPaths, guardPaths, protectedWritePaths, skillPlugin, unlistedSkills, lsp: LSP_DISABLED, hooks: guardHooks(profile, guardPaths, { env, ...adapterOptions }) }

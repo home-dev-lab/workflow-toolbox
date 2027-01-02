@@ -22,7 +22,7 @@
     },
     "chat_tool_prefix": {
       "type": "string", "title": "Chat MCP tool prefix", "default": "", "required": false,
-      "description": "Exact MCP prefix including its trailing double underscore, for authorization, owner lookup and chat sends. Empty disables chat-specific recognition. Environment fallback: WT_CHAT_TOOL_PREFIX."
+      "description": "Comma-separated MCP prefixes including their trailing double underscores, for authorization, owner lookup and chat sends. Empty disables chat-specific recognition. Environment fallback: WT_CHAT_TOOL_PREFIX."
     },
     "narrative_people": {
       "type": "string", "title": "Names checked in rule narratives", "default": "", "required": false,

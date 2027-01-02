@@ -130,6 +130,12 @@ it('rename from excluded source is added code', async () => {
   renameSync(join(root, 'plugin/fixtures/old.mjs'), join(root, 'plugin/new.mjs'))
   expect((await run(root)).status).toBe(1)
 })
+it.each([false, true])('extensionless rename inherits debt only with a Node shebang (%s)', async (node) => {
+  const text = (node ? '#!/usr/bin/env node\n' : '') + violation(11)
+  const root = fixture({ 'plugin/bin/snippet': text })
+  renameSync(join(root, 'plugin/bin/snippet'), join(root, 'plugin/snippet.mjs'))
+  expect((await run(root)).status).toBe(node ? 0 : 1)
+})
 it.each([[11, 0], [12, 1]])('a moved and edited file answers only for what it changed: %i branches', async (branches, status) => {
   const root = fixture({ 'plugin/old.mjs': violation(11) })
   renameSync(join(root, 'plugin/old.mjs'), join(root, 'plugin/new.mjs'))

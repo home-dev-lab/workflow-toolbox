@@ -77,8 +77,8 @@ const FIXED_CRITIC_ROUNDS = 3
 const contextModeRoot = join(host.root, 'context-mode')
 mkdirSync(join(contextModeRoot, '.claude-plugin'), { recursive: true }); mkdirSync(join(contextModeRoot, 'hooks'))
 writeFileSync(join(contextModeRoot, '.claude-plugin', 'plugin.json'), '{}\n'); writeFileSync(join(contextModeRoot, 'hooks', 'hooks.json'), '{}\n')
-process.env.WT_CONTEXT_MODE_ROOT = contextModeRoot
-const resolveContextModeRoot = (env: NodeJS.ProcessEnv) => env.WT_CONTEXT_MODE_ROOT || join(env.CLAUDE_CONFIG_DIR || join(env.HOME ?? '', '.claude'), 'plugins', 'cache', 'context-mode', 'context-mode', '1.0.177')
+process.env.WT_CONTEXT_PLUGIN_ROOT = contextModeRoot
+const resolveContextModeRoot = (env: NodeJS.ProcessEnv) => env.WT_CONTEXT_PLUGIN_ROOT || join(env.CLAUDE_CONFIG_DIR || join(env.HOME ?? '', '.claude'), 'plugins', 'cache', 'context-mode', 'context-mode', '1.0.177')
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const CLI = join(ROOT, 'plugin/bin/wt-pilot-runner.mjs')
@@ -107,9 +107,10 @@ const roots: string[] = []
 const neverFiringTimer = { setTimer: () => 0, clearTimer: () => {} }
 const runPilot = (options: { dir: string; [key: string]: unknown }, dependencies: { decisionStateRoot?: string; [key: string]: unknown }) => rawRunPilot(options, {
   ...neverFiringTimer,
-  env: process.env, now: Date.now, sleep: async () => {}, costSessions: [],
+  now: Date.now, sleep: async () => {}, costSessions: [],
   ...(!integration ? { resolveExecutorProfile: () => ({ executor: 'gpt-lane', models: GPT_LANE_MODELS }) } : {}),
   ...dependencies,
+  env: { WT_CONTEXT_PLUGIN_ROOT: contextModeRoot, ...(dependencies.env as NodeJS.ProcessEnv ?? process.env) },
   decisionStateRoot: dependencies.decisionStateRoot ?? join(options.dir, '..', 'decision-state'),
 })
 function fixture() {

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { classifyOutbound, describeFindings, base64Utf8, reduceFindings } from './outbound-tools.js';
 import { tokenize, testState, testVaultSnapshot, testRestoreVault } from './token-vault.js';
 import { config, configure as configurePlugin } from './config.js';
-const configure = (options = {}) => configurePlugin({ chatToolPrefix: 'mcp__atrium__', ...options });
+const configure = (options = {}) => configurePlugin({ chatToolPrefix: 'mcp__atrium__,mcp__plugin_atrium_atrium__', ...options });
 import { planOwnerChannel } from './owner-channel.js';
 import { rows, objectRows } from './fixtures/value-boundary-rows.mjs';
 import { runBudgetRefusalLocks } from './budget-refusal-locks.mjs';

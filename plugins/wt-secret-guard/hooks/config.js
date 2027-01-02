@@ -13,7 +13,18 @@ let configured = defaults;
 
 function chatPrefix(value) {
   if (typeof value !== 'string') return '';
-  return /^mcp__[\w-]+__$/.test(value.trim()) ? value.trim() : '';
+  return chatPrefixes(value).join(',');
+}
+
+const warned = new Set();
+export function chatPrefixes(value = '') {
+  const prefixes = value.split(',').map((part) => part.trim()).filter(Boolean);
+  const valid = (prefix) => /^mcp__(?:(?!__)[\w-])+__$/.test(prefix);
+  if (prefixes.some((prefix) => !valid(prefix)) && !warned.has(value)) {
+    warned.add(value);
+    console.warn('chatToolPrefix: expected comma-separated mcp__server__ prefixes (including the final __).');
+  }
+  return [...new Set(prefixes.filter(valid))];
 }
 
 export function configure(options = {}) {

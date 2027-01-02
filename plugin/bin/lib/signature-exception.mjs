@@ -125,8 +125,9 @@ export function exceptionHelp(statement, failure, repo) {
   const file = failure.file ? ' in ' + failure.file : ''
   const lines = [`Owner signature exception unavailable [${failure.cause}]${file}.`]
   if (failure.cause === 'install-predates-exceptions') lines.push(`Reinstall: ${reinstall}`)
-  if (failure.cause === 'no-pinned-owner-key') lines.push(`Use the session's signed authorization tool with exactly ${JSON.stringify(PIN_STATEMENT)}, save its returned JSON, then run node plugin/bin/wt-signature-exception.mjs pin --repo ${JSON.stringify(repo)} --attestation <file>. Verify the responder identity in the user's channel (TOFU).`)
-  if (statement) lines.push(`Use the session's signed authorization tool with exactly this text:\n${statement}\nRelay the returned JSON unmodified to the installed config's exceptionInboxDir as a .json file, then retry the same push within the signed freshness window (at most 13 minutes from the request).`)
+  if (failure.cause === 'no-pinned-owner-key') lines.push(`${authorizationToolHint()} with exactly ${JSON.stringify(PIN_STATEMENT)}, save its returned JSON, then run node plugin/bin/wt-signature-exception.mjs pin --repo ${JSON.stringify(repo)} --attestation <file>. Verify the responder identity in the user's channel (TOFU).`)
+  if (statement) lines.push(`${authorizationToolHint()} with exactly this text:\n${statement}\nRelay the returned JSON unmodified to the installed config's exceptionInboxDir as a .json file, then retry the same push within the signed freshness window (at most 13 minutes from the request).`)
   lines.push('One signed Yes covers one ref update attempt, including a failed push or dry-run. Other refs need separate answers. A plain message, report or environment variable does not open this exception. A relayed signed No or clarification vetoes it; unrelayed answers are not visible.')
   return lines.join('\n')
 }
+import { authorizationToolHint } from './optional-tools.mjs'

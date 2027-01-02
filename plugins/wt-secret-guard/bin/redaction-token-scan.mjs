@@ -346,8 +346,8 @@ function scanFileFields(findings, tool, data) {
 }
 
 function scanMcpFields(findings, tool, data, options) {
-  const prefix = options.chatToolPrefix ?? ''
-  if (prefix && tool.startsWith(prefix) && CHAT_ACTIONS.has(tool.slice(prefix.length))) addText(findings, 'chat', 'strings', strings(data).join('\n'))
+  const prefixes = chatPrefixes(options.chatToolPrefix ?? '')
+  if (prefixes.some((prefix) => tool.startsWith(prefix) && CHAT_ACTIONS.has(tool.slice(prefix.length)))) addText(findings, 'chat', 'strings', strings(data).join('\n'))
   if ((options.mcpTextTools || []).includes(tool)) addText(findings, 'board', 'strings', strings(data).join('\n'))
 }
 
@@ -378,3 +378,4 @@ export function warningContext(tool, result) {
     + 'use a neutral paraphrase or removal when the meaning is unknown; never guess a hidden value. '
     + "Check a file with grep -nE 'secret:[a-z-]+#[a-f0-9]{6}' <file>. This hook never blocks."
 }
+import { chatPrefixes } from '../hooks/config.js'

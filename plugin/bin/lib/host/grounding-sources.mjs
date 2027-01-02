@@ -337,7 +337,7 @@ function outboundBashClaim(payload) {
 
 function outboundMcpClaim(tool) {
   const action = tool.split('__').at(-1) || ''
-  if (chatTool('speak') && tool === chatTool('speak')) return true
+  if (chatTools('speak').includes(tool)) return true
   if (/slack/i.test(tool) && /(?:^|_)send(?:_|$)/i.test(action)) return true
   return /(?:comment|message|reply)/i.test(action) && /(?:^|_)(?:add|create|post|send|speak|update)(?:_|$)/i.test(action)
 }
@@ -367,4 +367,4 @@ export function boundedFamilyNames(entries, maxLength = 300) {
 export function readHookPayload() {
   try { return JSON.parse(readFileSync(0, 'utf8')) } catch { return null }
 }
-import { chatTool } from '../optional-tools.mjs'
+import { chatTools } from '../optional-tools.mjs'

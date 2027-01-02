@@ -8,13 +8,17 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - Windows: let a timed-out process listing use the remaining cleanup retry allowance in one attempt, allowing slow PowerShell discovery to finish while retaining failed-read diagnostics.
 - Windows: canonicalize shared-repository keys with native realpaths and case folding so worktree sweep reads each shared registry and reachable-object set once.
 - General rules describe the user's own response channel rather than assuming a particular chat service.
-  Set `chat_tool_prefix` to the exact MCP prefix, including trailing `__` (for example,
-  `mcp__team_chat__`), to enable chat-specific authorization guidance and outbound recognition.
+  Set `chat_tool_prefix` to comma-separated MCP prefixes, including trailing `__` (for example,
+  `mcp__team_chat__,mcp__plugin_team_chat__`), to enable chat-specific authorization guidance
+  and chat recognition.
   `narrative_people` accepts comma- or newline-separated names; date checks remain active when empty.
   SDK roles load a context service only when `context_plugin_root` names its installed directory.
   `chat_broker_package` optionally identifies that service's chat broker in the running-work pane.
   All four settings default to empty. In the secret guard, the separate `chatToolPrefix` setting
-  enables the configured `speak` text-body adapter; empty leaves chat-specific adapters inactive.
+  accepts the same comma form and enables message-body redaction for the configured `speak` tools.
+  Until filled, chat recognition, message-body redaction and SDK roles' context service are inactive;
+  raw secret-bearing MCP inputs are still refused. The wave preparer keeps its closed tool list: give it
+  the chat messages it needs in its prompt.
 
 - Claude executor roles reject non-Claude profile remaps before launch, report effective models and their sources, and share harness aliases with cost attribution (including Fable).
 - Second opinions require the provider's terminal event and a non-empty answer; completed answers release lingering companion trees after two seconds of stdout silence.

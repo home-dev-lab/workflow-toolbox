@@ -28,9 +28,9 @@ function wordsAt(root) {
   return new RegExp(`atrium|context-mode|wt-suite|${escaped}`, 'gi')
 }
 
-function exempt(entry, file, line, word, owner) {
+function exempt(entry, file, line, word) {
   if (!entry.file.test(file) || !entry.word.test(word)) return false
-  if (entry.authorOnly) return line.includes(JSON.stringify(owner))
+  if (entry.authorOnly) return false // The exact author field was removed structurally before scanning.
   if (entry.lockOnly) return !line.replaceAll(/wt-suite-lock[\w.-]*/g, '').match(/wt-suite/i)
   return !entry.line || entry.line.test(line)
 }
@@ -39,15 +39,28 @@ function scanFile(root, file, words, exceptions, used, owner) {
   const name = relative(root, file).replaceAll('\\', '/')
   if (/\.(?:test|selftest)\./.test(name)) return [`${name}:1: forbidden test file`]
   const hits = []
-  for (const [index, line] of readFileSync(file, 'utf8').split(/\r?\n/).entries()) {
+  for (const [index, line] of publicText(root, file, exceptions, used, owner).split(/\r?\n/).entries()) {
     const normalized = line.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     for (const [word] of normalized.matchAll(words)) {
-      const allowed = exceptions.find((entry) => exempt(entry, name, line, word, owner))
+      const allowed = exceptions.find((entry) => exempt(entry, name, line, word))
       if (allowed) used.add(allowed)
       else hits.push(`${name}:${index + 1}: forbidden ${word}`)
     }
   }
   return hits
+}
+
+function publicText(root, file, exceptions, used, owner) {
+  const text = readFileSync(file, 'utf8')
+  const name = relative(root, file).replaceAll('\\', '/')
+  const exception = exceptions.find((entry) => entry.authorOnly && entry.file.test(name))
+  if (!exception) return text
+  const manifest = JSON.parse(text)
+  if (manifest.author?.name === owner) {
+    manifest.author.name = ''
+    used.add(exception)
+  }
+  return JSON.stringify(manifest, null, 2)
 }
 
 export function auditPublicSurface(root, exceptions = PUBLIC_SURFACE_EXCEPTIONS) {

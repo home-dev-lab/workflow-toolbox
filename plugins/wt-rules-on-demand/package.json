@@ -1,1 +1,1 @@
-{ "name": "wt-rules-on-demand", "version": "0.1.0", "private": true, "type": "module", "scripts": { "test": "node ../../toolkit/test-support/plugin-test-runner.mjs wt-rules-on-demand --test" } }
+{ "name": "wt-rules-on-demand", "version": "0.1.0", "private": true, "type": "module" }

@@ -34,7 +34,7 @@
   "userConfig": {
     "chatToolPrefix": {
       "title": "Chat MCP tool prefix", "type": "string", "required": false, "default": "",
-      "description": "Exact MCP prefix including its trailing double underscore. Enables the literal text-body adapter for speak and token warnings for speak, amend_held_message and edit_message. Empty disables chat-specific adapters."
+      "description": "Comma-separated MCP prefixes including their trailing double underscores. Enables the literal text-body adapter for speak and token warnings for speak, amend_held_message and edit_message. Empty disables chat-specific adapters."
     },
     "ownerChannelRedaction": {
       "title": "Redact configured chat message bodies instead of refusing them",

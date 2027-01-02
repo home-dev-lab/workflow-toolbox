@@ -16,6 +16,9 @@ const files = [
   'bin/lib/signature-exception.mjs', 'bin/lib/remote-signature-policy.mjs',
   'bin/lib/host/signature-exception-io.mjs', 'bin/lib/host/push-signatures.mjs',
   'bin/wt-signature-exception.mjs', 'bin/lib/host/signature-exception-cli.mjs',
+  'bin/lib/optional-tools.mjs', 'bin/lib/plugin-options.mjs',
+  'bin/lib/lane-consent-check-core.mjs', 'bin/lib/executor-defaults.mjs',
+  'bin/lib/host/admission-options.mjs', 'bin/lib/model-setting-value.mjs',
 ];
 const help = 'Usage: wt-push-guard-install.mjs (--install | --check) --repo <path> [--guard-remote <name>] [--guard-path <owner/repo>] [--owner-keys <file>] [--exception-state <dir>] [--replace-existing]';
 const locationFlags = { '--owner-keys': 'ownerKeysFile', '--exception-state': 'exceptionStateDir' };

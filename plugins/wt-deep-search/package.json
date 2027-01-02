@@ -1,8 +1,5 @@
 {
   "name": "deep-search-provider-layer",
   "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node ../../toolkit/test-support/plugin-test-runner.mjs wt-deep-search --test"
-  }
+  "type": "module"
 }
