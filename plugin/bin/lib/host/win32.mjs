@@ -49,13 +49,14 @@ export function readProcessSnapshot(invoke, options = {}) {
 }
 
 // The first attempt always gets the full read timeout. A timeout, and nothing else, is tried again while the
-// caller's shared budget lasts; the budget object is charged here so that several listings can draw from it.
+// caller's shared budget lasts. An extra attempt gets the remaining allowance: repeatedly capping it at
+// five seconds prevents a slow listing from ever finishing. Several listings share the charged object.
 function readSnapshotCommand(invoke, { retryBudget = { remainingMs: 0 } } = {}) {
   const now = invoke.now ?? (() => performance.now())
   const attempt = (timeout) => invoke.run(processSnapshotOperation.command, processSnapshotOperation.args, { timeout })
   let result = attempt(PROCESS_READ_TIMEOUT_MS)
   while (result.error?.code === 'ETIMEDOUT' && retryBudget.remainingMs >= 1) {
-    const timeout = Math.floor(Math.min(PROCESS_READ_TIMEOUT_MS, retryBudget.remainingMs))
+    const timeout = Math.floor(retryBudget.remainingMs)
     const started = now()
     result = attempt(timeout)
     const elapsed = now() - started

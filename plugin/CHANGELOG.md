@@ -5,6 +5,9 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- Windows: let a timed-out process listing use the remaining cleanup retry allowance in one attempt, allowing slow PowerShell discovery to finish while retaining failed-read diagnostics.
+- Windows: canonicalize shared-repository keys with native realpaths and case folding so worktree sweep reads each shared registry and reachable-object set once.
+
 - Claude executor roles reject non-Claude profile remaps before launch, report effective models and their sources, and share harness aliases with cost attribution (including Fable).
 - Second opinions require the provider's terminal event and a non-empty answer; completed answers release lingering companion trees after two seconds of stdout silence.
 - The TypeScript language-server wrapper exits within one second after its backend settles even if the client stops reading output, with a named drain-timeout diagnostic.

@@ -34,12 +34,12 @@ function listing(attempts: Attempt[]) {
 it('retries a Windows timeout after its full first attempt', () => {
   const h = listing([timeout()])
   expect(h.host.readProcessSnapshot({ retryBudget: { remainingMs: 7_000 } })).toMatchObject({ supported: true, processes: [{ pid: 42 }] })
-  expect(timeoutsOf(h.run)).toEqual([5_000, 5_000])
+  expect(timeoutsOf(h.run)).toEqual([5_000, 7_000])
 })
 
 it.each([
-  { name: 'a clock that stands still', takesMs: 0, expected: [5_000, 5_000, 2_000] },
-  { name: 'attempts that overrun their timeout', takesMs: 6_500, expected: [5_000, 5_000, 500] },
+  { name: 'a clock that stands still', takesMs: 0, expected: [5_000, 7_000] },
+  { name: 'attempts that overrun their timeout', takesMs: 7_500, expected: [5_000, 7_000] },
 ])('clips extra attempts to what remains with $name', ({ takesMs, expected }) => {
   const h = listing(Array.from({ length: 6 }, () => timeout(takesMs)))
   expect(h.host.readProcessSnapshot({ retryBudget: { remainingMs: 7_000 } })).toEqual({ supported: false, processes: [], reason: TIMED_OUT })
@@ -76,7 +76,16 @@ it.each(['ENOENT', 'EACCES', 'ENOBUFS'])('never retries %s', (code) => {
 it('listProcessTable hands its options to the reader', () => {
   const h = listing([timeout()])
   expect(listProcessTable(h.host, cleanupProcessSnapshotOptions({})).supported).toBe(true)
-  expect(timeoutsOf(h.run)).toEqual([5_000, 5_000])
+  expect(timeoutsOf(h.run)).toEqual([5_000, 15_000])
+})
+
+it('lets a slow Windows cleanup listing finish using its existing fifteen-second allowance', () => {
+  const run = vi.fn((_command: string, _args: string[], { timeout }: RunOptions) => timeout < 6_000
+    ? { status: null, error: { code: 'ETIMEDOUT' } }
+    : { status: 0, stdout: BROKER_ROW })
+  const host = createHostAdapter({ platform: 'win32', invoke: { run, now: () => 0 } })
+  expect(host.readProcessSnapshot(cleanupProcessSnapshotOptions({}))).toMatchObject({ supported: true, processes: [{ pid: 42 }] })
+  expect(timeoutsOf(run)).toEqual([5_000, 15_000])
 })
 
 it.each([
@@ -122,15 +131,15 @@ it('broker cleanup completes when every one of its listings takes four seconds',
 })
 
 it('broker cleanup still completes after its first listing used every extra attempt', () => {
-  const h = cleanupHarness([timeout(), timeout(), { takesMs: 5_000 }, ...Array.from({ length: 12 }, () => ({ takesMs: 4_000 }))], '10000')
+  const h = cleanupHarness([timeout(), { takesMs: 10_000 }, ...Array.from({ length: 12 }, () => ({ takesMs: 4_000 }))], '10000')
   expect(h.ownership.stop()).toEqual(STOPPED)
   expect(h.killTree).toHaveBeenCalledTimes(1)
 })
 
 it('a later listing gets its one attempt once the extra time is spent, and kills nothing when it times out', () => {
-  const h = cleanupHarness([timeout(), timeout(), { takesMs: 5_000 }, timeout(), timeout()], '10000')
+  const h = cleanupHarness([timeout(), { takesMs: 10_000 }, timeout(), timeout()], '10000')
   expect(h.ownership.stop()).toEqual([`app-server cleanup unavailable for owned broker pid 42: ${TIMED_OUT}`])
-  expect(timeoutsOf(h.run)).toEqual([5_000, 5_000, 5_000, 5_000])
+  expect(timeoutsOf(h.run)).toEqual([5_000, 10_000, 5_000])
   expect(h.killTree).not.toHaveBeenCalled()
 })
 
@@ -143,7 +152,7 @@ it('a listing taken while the companion still runs is not retried', () => {
 it('broker cleanup names the cause of a listing that keeps timing out and kills nothing', () => {
   const h = cleanupHarness(Array.from({ length: 12 }, () => timeout()))
   expect(h.ownership.stop()).toEqual([`app-server cleanup unavailable: broker not captured; ${TIMED_OUT}`])
-  expect(timeoutsOf(h.run)).toEqual([5_000, 5_000, 5_000, 5_000])
+  expect(timeoutsOf(h.run)).toEqual([5_000, 15_000])
   expect(h.killTree).not.toHaveBeenCalled()
 })
 
