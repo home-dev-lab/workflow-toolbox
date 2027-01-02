@@ -3,9 +3,11 @@
 // resolution the definitions' abstract `requires` are matched against).
 //
 // Contract: `--args` JSON may carry an `observers` section — an array of observer
-// DEFINITIONS (inline, or a `definitionFile` reference the server resolves under its
-// registered workflows dir, the same resolution rule as scripts). A definition is
-// WORKFLOW-owned authoring data: what to observe (role/phase selectors matched against
+// DEFINITIONS (inline or `definitionFile`). Local files under workflow roots are loaded,
+// validated, and their `requires` resolved by the launcher; a file absent from every
+// local root passes through, while a path escaping a root or a present file that is
+// unreadable or invalid refuses the launch. A definition is WORKFLOW-owned authoring
+// data: what to observe (role/phase selectors matched against
 // wt-meta transcript heads), the brain mandate, the wt-comm types it may emit, its
 // permitted actions, and its ABSTRACT capability needs. No concrete tool and no
 // machine path may appear here — the machine-owned resolution travels separately in
@@ -68,9 +70,12 @@ export interface ObserverDefinition {
 }
 
 /** A launch's observers entry. `resolution` is the launcher-emitted wire contract
- *  (card I3): `wt-observe launch` resolves the definition's abstract `requires`
- *  against the machine registry and rides the concrete NeedResolution[] here for the
- *  companion server to store on the ObserverTarget and compose into the brain. It is
+ *  from `wt-observe launch`, which resolves abstract `requires` for inline definitions
+ *  and definitionFiles loaded and validated under local workflow roots against the machine
+ *  registry. A file absent from every local root passes through without launcher
+ *  resolution; an escaping path or an invalid present file refuses the launch. The concrete
+ *  NeedResolution[] rides here for the companion server to store on the ObserverTarget
+ *  and compose into the brain. It is
  *  ACCEPTED + shape-validated here (the trusted producer is the launcher, but a
  *  hand-crafted launch must still fail loud). Unlike a role capability, an unresolved
  *  observer need never fails the launch — the resolution rides through, unresolved
