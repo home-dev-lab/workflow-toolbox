@@ -10,7 +10,7 @@ function homeDirectory() {
   }
 }
 
-function sandboxed() {
+export function sandboxed() {
   if (process.platform !== 'linux') return false
   try { return !/^\s*0\s+0\s+4294967295\s*$/.test(readFileSync('/proc/self/uid_map', 'utf8').trim()) } catch { return true }
 }
@@ -123,11 +123,18 @@ function publishNoClobber(source, marker, fs) {
   } finally { fs.closeSync(fd) }
 }
 
-export function laneWritablePath(worktree, candidate) {
+export function laneWritablePath(worktree, candidate, { scanHostState = true } = {}) {
   let root
   try { root = realpathSync.native(worktree) } catch { root = path.resolve(worktree) }
   let probe = path.resolve(candidate)
   const lexical = probe === root || probe.startsWith(`${root}${path.sep}`)
+  probe = canonicalLaneCandidate(probe)
+  if (lexical || probe === root || probe.startsWith(`${root}${path.sep}`)) return true
+  if (!scanHostState) return false
+  return otherLaneWritable(candidate, probe)
+}
+
+function canonicalLaneCandidate(probe) {
   const remainder = []
   while (true) {
     try { probe = path.resolve(realpathSync.native(probe), ...remainder); break } catch {
@@ -137,7 +144,10 @@ export function laneWritablePath(worktree, candidate) {
       probe = parent
     }
   }
-  if (lexical || probe === root || probe.startsWith(`${root}${path.sep}`)) return true
+  return probe
+}
+
+function otherLaneWritable(candidate, probe) {
   let entries
   try { entries = readdirSync(laneHostStateRoot()) } catch { return false }
   for (const entry of entries) {
