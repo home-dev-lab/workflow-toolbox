@@ -1,6 +1,7 @@
 import { existsSync, spawnSync } from '../host/worktree-sweep-io.mjs'
 import { hardenedGitArgs } from '../host/hardened-git.mjs'
 import path from 'node:path'
+import { commonRepository } from './repository.mjs'
 
 const SAFE_CONFIG_ENV = new Set(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'])
 
@@ -97,6 +98,11 @@ export function gitIndexLock(file, options) {
   return gitFailed(dir) || !dir.stdout?.trim() ? null : path.join(dir.stdout.trim(), 'index.lock')
 }
 
+function verdictGitDirectory(file, options) {
+  return options.indexLock ? { status: 0, stdout: path.dirname(options.indexLock) }
+    : readGit(file, ['rev-parse', '--absolute-git-dir'], options)
+}
+
 export function gitVerdict(file, options) {
   // Status can execute clean/process filters, or recurse into independently
   // configured submodules. Preflight attributes/index using non-executing git
@@ -107,7 +113,7 @@ export function gitVerdict(file, options) {
   if (result.status !== 0 || result.error) return { reason: 'git-status-failed' }
   const branch = branchFor(file, options)
   if (result.stdout.length) return { reason: 'uncommitted', branch, changedFiles: changedCount(result.stdout) }
-  const dir = readGit(file, ['rev-parse', '--absolute-git-dir'], options)
+  const dir = verdictGitDirectory(file, options)
   if (dir.status !== 0 || !dir.stdout?.trim()) return { reason: 'git-status-failed', branch }
   const busy = ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG']
     .some(name => existsSync(path.join(dir.stdout.trim(), name)))
@@ -120,9 +126,12 @@ export function reachableObjects(repositories, options) {
   const objects = new Set()
   const seen = new Set()
   for (const dir of repositories) {
+    const known = commonRepository(dir)
+    if (known && seen.has(known)) continue
     const common = readGit(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'], options)
     if (common.status !== 0 || seen.has(common.stdout.trim())) continue
     seen.add(common.stdout.trim())
+    if (known) seen.add(known)
     const result = readGit(dir, ['rev-list', '--objects', '--all'], options)
     if (result.status !== 0) continue
     for (const line of result.stdout.split('\n')) if (/^[0-9a-f]{40,64}(?: |$)/.test(line)) objects.add(line.split(' ')[0])

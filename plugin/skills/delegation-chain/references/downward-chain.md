@@ -2,11 +2,16 @@ This reference belongs to the delegation-chain skill. Its text moved here verbat
 
 ## 1. The downward chain — how a delegate is spawned, and what each shape costs
 
+Leave `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` off (the default) for ordinary named assistants:
+they keep their observer and background wakeups without isolation. The naming restriction in
+the table applies only when experimental agent teams are on; the plugin-registration limit
+and worktree-cleaner risk apply independently.
+
 | Spawn shape | Named? | Observer attaches? | Worktree-cleaner risk | Good for |
 |---|---|---|---|---|
 | anonymous (no `name`) | no | yes | none (no dedicated worktree unless the delegate makes its own) | a delegate that hands its writes to an external executor lane |
 | `name` **+** `isolation` | yes | yes | none | any delegate that must be addressable by name AND does not delegate its writes elsewhere |
-| `name` alone (no `isolation`) | yes | **no — dropped silently** | n/a | avoid |
+| `name` alone (no `isolation`), teams on | yes | **no — dropped silently** | n/a | leave teams off |
 | installed via a PLUGIN (a namespaced type) | — | **no — pairing skipped silently, no warning** | n/a | never, if the observer matters — adopt an editable copy (project or user config dir) instead |
 
 **A user-level local copy of the same bare name silently WINS over a plugin registration**,
@@ -44,12 +49,12 @@ INVOCATION and leaves the tool intact.
 
 Two mechanisms explain the middle two rows, and both are read from the harness, not guessed:
 
-- **A named spawn with no `isolation`, once the session already has a team context, is routed
+- **With agent teams on, a named spawn with no `isolation`, once the session has a team context, is routed
   down an in-process-teammate path that REBUILDS the agent definition instead of using it**: the
   observer pairing is never read, and a permission-mode fence the definition declared can be
   overwritten too. The condition is invisible at the moment you spawn — the identical call keeps
-  everything intact in a headless run and silently drops it in an interactive one — so don't
-  reason about whether it currently holds; treat the row as true unconditionally. `isolation`
+  everything intact with teams off and silently drops it on the teammate path — so with teams
+  on, don't rely on whether a team context already exists. `isolation`
   keeps the spawn on the normal path, which is why pairing `name` with `isolation` is safe again.
 - **An isolated worktree is auto-cleaned when it is UNCHANGED at the moment the delegate goes
   idle.** A delegate that routes its implementation to an external executor lane has a
@@ -60,11 +65,9 @@ Two mechanisms explain the middle two rows, and both are read from the harness, 
   named shape: it needs its OWN hand-created worktree (outside harness-managed isolation)
   instead, passed to it as a path in its brief.
 
-**The consequence that follows from both rows together**: a delegate that delegates its own
-writes to an external lane is anonymous **by construction**, not by preference — every named
-alternative either drops its observer or gets its tree reaped mid-write. Do not read "spawn
-anonymously" as a stylistic default; read it as the only shape left once the lane-delegation
-requirement is factored in.
+**With teams off**, a delegate handing its writes to an external lane can be named without
+isolation. With teams on, use an anonymous delegate in a hand-created worktree: a named
+non-isolated teammate loses its observer, while harness isolation risks reaping the lane's tree.
 
 ### The identity problem this creates, and how it is resolved
 
@@ -107,7 +110,7 @@ forgotten on the rest.
   them either — not an error, just silence indistinguishable from "not deferred yet", which
   invites retrying a call that will never succeed. The two working routes are: the spawner
   relays task state in the prompt (no side effects, the one to prefer), or the agent is spawned
-  as an agent-team teammate — which keeps the task tools but is a named spawn, trading away
+  as an agent-team teammate with experimental teams enabled — which keeps the task tools, trading away
   observer pairing exactly as described above unless it is also isolated.
 
 ### What this section does NOT cover
@@ -117,4 +120,3 @@ forgotten on the rest.
   measurement that established the reaping trap only exercised a top-level isolated tree.
 - Whether the identity cascade's tier 1 survives a spawner that itself gets compacted between
   the spawn call returning and the follow-up message being sent — not exercised.
-

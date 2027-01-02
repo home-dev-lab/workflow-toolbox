@@ -97,7 +97,8 @@ function runHook(hookPath: string, payload: unknown, env?: NodeJS.ProcessEnv): R
   const res = spawnSync(process.execPath, [hookPath], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
-    env: sealedPluginCliEnv(root, { WT_GUARD_JOURNAL_DIR: mkRoot('guard-journal'), ...(env ?? {}) }),
+    env: sealedPluginCliEnv(root, { WT_GUARD_JOURNAL_DIR: mkRoot('guard-journal'),
+      CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1', ...(env ?? {}) }),
   })
   const stdout = (res.stdout ?? '').trim()
   const stderr = (res.stderr ?? '').trim()
@@ -119,6 +120,27 @@ function hookContext(r: Run): string | undefined {
   const hso = r.json?.['hookSpecificOutput'] as Record<string, unknown> | undefined
   return hso?.['additionalContext'] as string | undefined
 }
+
+describe('spawn-shape guard — experimental agent teams environment', () => {
+  const hook = join(REPO_ROOT, 'plugin/bin/wt-spawn-shape-guard-hook.mjs')
+  const payload = { tool_name: 'Agent', cwd: '/fixture/project',
+    tool_input: { name: 'campaign', subagent_type: 'general-purpose' } }
+  it.each([undefined, '', '0', 'false', 'no', 'off', ' FALSE ', 'OFF', 'unexpected'])
+  ('allows a named assistant when teams are off: %s', value => {
+    const result = runHook(hook, payload, { CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: value })
+    expect(result).toMatchObject({ code: 0, stdout: '', stderr: '' })
+  })
+  it.each(['1', 'true', 'yes', 'on', ' TRUE ', 'ON'])('keeps the refusal with teams enabled: %s', value => {
+    const result = runHook(hook, payload, { CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: value })
+    expect(permissionDecision(result)).toBe('deny')
+    expect(result.stdout).toContain('Drop name')
+  })
+  it('accepts a named isolated assistant with teams enabled', () => {
+    const result = runHook(hook, { ...payload, tool_input: { ...payload.tool_input, isolation: 'worktree' } },
+      { CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1' })
+    expect(result).toMatchObject({ code: 0, stdout: '', stderr: '' })
+  })
+})
 
 describe('wt-pilot-guard-hook — publish option forms', () => {
   const pilotBash = (command: string) => ({ tool_name: 'Bash', tool_input: { command }, agent_id: 'delegate' })

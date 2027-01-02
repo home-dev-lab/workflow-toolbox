@@ -54,7 +54,9 @@ try {
       }
       if ($recordOffset + $recordLength -lt $stream.Length) {
         $null = $stream.Seek($recordOffset + $recordLength, [IO.SeekOrigin]::Begin)
-        if ($stream.ReadByte() -ne 10) { exit 3 }
+        $ending = $stream.ReadByte()
+        if ($ending -eq 13) { $ending = $stream.ReadByte() }
+        if ($ending -ne 10) { exit 3 }
       }
       # Windows PowerShell 5.1 has no ConvertFrom-Json -Depth parameter; the default also works on PowerShell 7.
       try { $record = [Text.Encoding]::UTF8.GetString($recordBytes) | ConvertFrom-Json -ErrorAction Stop } catch { exit 3 }

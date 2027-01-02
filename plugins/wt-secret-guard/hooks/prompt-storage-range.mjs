@@ -24,6 +24,9 @@ function validModifiedRecord(record, recordOffset) {
   replacement.copy(modified, offset - recordOffset);
   try { JSON.parse(modified.toString('utf8')); return true; } catch { return false; }
 }
+function completeLineEnding(bytes, read) {
+  return !bytes.length || (read >= 1 && bytes[0] === 10) || (read === 2 && bytes[0] === 13 && bytes[1] === 10);
+}
 const handle = await open(path, mode === 'read' ? 'r' : 'r+');
 try {
   const stat = await handle.stat();
@@ -45,14 +48,14 @@ try {
     const record = Buffer.alloc(Number.isInteger(recordLength) && recordLength >= 0 ? recordLength : 0);
     const recordRead = record.length ? await handle.read(record, 0, record.length, recordOffset) : { bytesRead: 0 };
     const before = Buffer.alloc(recordOffset > 0 ? 1 : 0);
-    const after = Buffer.alloc(recordOffset + record.length < stat.size ? 1 : 0);
+    const after = Buffer.alloc(recordOffset + record.length < stat.size ? Math.min(2, stat.size - recordOffset - record.length) : 0);
     const beforeRead = before.length ? await handle.read(before, 0, 1, recordOffset - 1) : { bytesRead: 0 };
-    const afterRead = after.length ? await handle.read(after, 0, 1, recordOffset + record.length) : { bytesRead: 0 };
+    const afterRead = after.length ? await handle.read(after, 0, after.length, recordOffset + record.length) : { bytesRead: 0 };
     let parsed;
     try { parsed = JSON.parse(record.toString('utf8')); } catch { parsed = undefined; }
     const completeRecord = !recordRequired || (recordRead.bytesRead === record.length
       && (!before.length || (beforeRead.bytesRead === 1 && before[0] === 10))
-      && (!after.length || (afterRead.bytesRead === 1 && after[0] === 10)));
+      && completeLineEnding(after, afterRead.bytesRead));
     const targetMatches = !payload.toolUseId || carriesToolUseId(parsed, payload.toolUseId);
     if (prefixRead.bytesRead !== prefix.length || !currentPrefix.equals(prefix)
       || result.bytesRead !== length || !current.equals(expected) || !completeRecord || !targetMatches

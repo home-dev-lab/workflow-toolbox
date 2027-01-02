@@ -1061,7 +1061,7 @@ function observerDefinitionFileWarnings(observers, registryPresent, locallyResol
   for (const e of observers) {
     if (isRecord2(e) && typeof e["definitionFile"] === "string" && !locallyResolved.has(e["definitionFile"])) {
       out.push(
-        `observer requires: '${e["definitionFile"]}' is a definitionFile \u2014 its abstract requires are NOT resolved launcher-side (only inline observer definitions are; a definitionFile's requires are resolved by the server). An unresolved required need becomes a server-side not-attach, never a launch failure.`
+        `observer requires: '${e["definitionFile"]}' is absent from the local workflow roots \u2014 its abstract requires are NOT resolved launcher-side. The launcher resolves inline definitions and locally available definitionFiles; this non-local file passes through to the server. An unresolved required need becomes a server-side not-attach, never a launch failure.`
       );
     }
   }

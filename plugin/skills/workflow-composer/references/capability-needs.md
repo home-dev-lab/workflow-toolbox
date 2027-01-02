@@ -8,9 +8,9 @@ observers ride `args.observers`, capabilities ride `args.capabilities`, and both
 emitted by the composer as workflow-owned artifacts of ABSTRACT needs.
 
 The default for a delegated run is **nothing** — bare, and (by design) zero built-in
-skills at init. A role gets tools ONLY by declaring an abstract *need*; the machine
-resolves that need to a concrete provider at launch. The workflow artifact never names a
-provider.
+skills at init. In the sidecar, a role gets provider tools by declaring an abstract *need*;
+the machine resolves that need to a concrete provider at launch. Non-MCP built-in tools
+may also appear directly in its allowlist. The workflow artifact never names a provider.
 
 ## The three times (authoring → launch → run)
 
@@ -29,7 +29,8 @@ RUN                                   the role's agent runs with the exact resol
 
 You author the FIRST column only. The registry (per machine) and the resolution (per
 launch) are not your concern — that boundary is what keeps a published workflow runnable
-on a machine that has none of your tools (it degrades to a named fallback, never breaks).
+on a machine that has none of your tools (it degrades to a named fallback; a required
+need with no provider and no fallback refuses launch — declare it optional to run degraded).
 
 ## Step 1 — derive each role's needs (do this as an explicit, inspectable pass)
 
@@ -136,7 +137,8 @@ for `docs-lookup`. Name them as examples the user MAY install and register in th
 machine capability registry; whether any given tool is present is environment- and
 time-dependent, so never assume one is there and never bake a provider name into the
 shipped sidecar or a coded default. A workflow with an abstract need runs on a bare
-machine by degrading to the named fallback — that is the contract, and the companion note
+machine by degrading to the named fallback when one exists (or when the need is optional);
+a required need with no fallback refuses launch. That is the contract, and the companion note
 is only a "you'll get more if you also have X" hint.
 
 The registry itself — its file format, location, the `WT_CAPABILITY_REGISTRY` path

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { pathContains, platformCanonicalPath, sweepMounts } from '../host/sweep-evidence.mjs'
 import { sweepPathIdentity } from '../host/sweep-path-identity.mjs'
 import { readGit } from './git.mjs'
+import { commonRepository } from './repository.mjs'
 
 const readFailure = error => error.code ?? error.message
 const pathIdentity = options => options.identity ?? sweepPathIdentity(options)
@@ -71,11 +72,15 @@ function worktreeRegistry(project, boundary, options) {
   const records = new Map()
   const outside = new Set()
   let unknown = false
+  const seen = new Set()
   const repositories = [project, ...boundary.names.map(name => path.join(boundary.source, name))
     .filter(file => entryBoundary(file, boundary).allowed && existsSync(path.join(file, '.git')))]
   for (const repo of repositories) {
+    const common = commonRepository(repo)
+    if (common && seen.has(common)) continue
     try {
       for (const record of readRegistry(repo, options, boundary.identity)) addRegistryRecord(record, boundary, records, outside)
+      if (common) seen.add(common)
     } catch { unknown = true }
   }
   return { records, unknown, outside: [...outside] }

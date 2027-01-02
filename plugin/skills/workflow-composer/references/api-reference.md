@@ -44,12 +44,13 @@ spawned agent). [documented]
 > surface every workflow ultimately targets.
 >
 > **Toolkit-level tuning (not raw runtime) lives in `references/patterns-execution.md`:**
-> per-role `<role>Model`/`<role>Effort`/`<role>Type` knobs on every pattern (the
+> per-role `<role>Model`/`<role>Effort`/`<role>Type` knobs on agent-spawning patterns (the
 > `<role>Type` routes that role to a subagent type — the cross-family lever); the
 > `adversarialVerification` **`verifierType`** option for a cross-family (e.g.
 > `codex:codex-rescue` (GPT), or `workflow-toolbox:opencode-verifier` (any
-> `opencode` model, `openai/gpt-5.4` by default — pick a non-GPT provider via
-> `OPENCODE_MODEL` for genuine third-family decorrelation)) verifier; and the two
+> `opencode` model; the `opencode_verify_model` option defaults to `openai/gpt-6.1-sol`,
+> with `WT_OPENCODE_VERIFY_MODEL` as its environment override — pick a non-GPT provider via
+> the task's `OPENCODE_MODEL` directive for genuine third-family decorrelation)) verifier; and the two
 > launch-time config helpers, `withAgentDefaults(rt, defaults)` (wrap `rt` once →
 > all downstream agents inherit `model`/`effort`/`agentType`/…) and
 > `parseConfig(args)` → `WorkflowConfig`. The raw-runtime primitives those build on
@@ -202,10 +203,12 @@ Spawns one fresh-context subagent.
 
 > **"Fresh-context" means fresh of the CONVERSATION, not a blank slate.** A spawned
 > agent does NOT see the launching conversation or the script's variables — so you must
-> pass everything it needs *in the `prompt`*. It DOES still load the project's ambient
+> pass everything it needs *in the `prompt`*. The default subagent DOES still load the project's ambient
 > knowledge: `CLAUDE.md` (project + user instructions), the auto-memory, and skills. So
 > agents already follow project conventions (response language, style) — don't re-inject
-> those — but note each agent pays that context cost, so a large fan-out loads it N times.
+> those — but note each default agent pays that context cost, so a large fan-out loads it N times.
+> Fenced types can reduce that surface: the shipped `lean` and `leaf-readonly` definitions
+> set `omitClaudeMd: true` and restrict their tools.
 
 - Without `schema`, resolves to the agent's final text as a **string**.
 - With `schema`, resolves to the **validated object**.
@@ -218,7 +221,7 @@ Spawns one fresh-context subagent.
 | `schema` | [observed] | JSON Schema. Forces structured output; see below. |
 | `model` | [verified] | Per-agent model alias (`'haiku'`/`'sonnet'`/`'opus'`/`'fable'`/`'inherit'`) or a full model ID. Omit to inherit the session model. No validation — a typo is passed through and fails later. **Alias availability is environment- and time-dependent (plan, access windows) — an alias that is not callable where the run executes errors at runtime; verify before pinning a top-tier alias.** |
 | `effort` | [verified] | Per-agent reasoning effort: `'low'`/`'medium'`/`'high'`/`'xhigh'`/`'max'`. Omit to inherit the session effort. **Accepted** by the live sandbox — a 27-agent pr-review run (`wf_3263a880-80f`) passed `effort:'low'` on every call with no error; the *behavioral* effect on reasoning depth was not separately measured. `@workflow-toolbox/runtime` types it as `EffortAlias`; patterns expose per-role `<role>Effort` knobs. |
-| `label` | [verified] | Display name shown in `/workflows`. Not part of the resume cache key. |
+| `label` | [verified] | Display name shown in `/workflows`. Not part of the raw runtime's resume cache key as an option; toolkit prompt tagging embeds it in the prompt, so changing it invalidates that call's cache entry. |
 | `phase` | [verified] | Assign this call to a named progress group, overriding the current `phase()` for this call only — useful inside `pipeline()`/`parallel()` stages, where the global phase state would race. |
 | `agentType` | [verified] | Run as a registered subagent type (e.g. a specialist reviewer/TDD guide) instead of the default workflow subagent. The type must exist in the **consumer's session registry** — the runtime throws (listing the available types) on an unknown one, and the registry is session-specific, so validate *shape* only, never membership. Composes with `schema` (the forced StructuredOutput tool is injected regardless of the type's own tool allowlist). **Never hard-code a private type (e.g. `magic-claude:*`) as a workflow default** — it breaks other consumers; expose it as an opt-in input defaulting to omit. Specialization is *more thorough but noisier* — flexibility, not a proven quality win; pair a specialist producer with a verify stage that filters its false positives. |
 | `isolation: 'worktree'` | [verified] | Run the agent in a fresh git worktree. Expensive — use only when parallel agents mutate files that would otherwise collide. |
@@ -428,7 +431,8 @@ Lint a workflow file against the parser's hard rules **before** spending a run:
 node scripts/validate-workflow.mjs <path-to-workflow.js>
 ```
 
-It checks the 512 KB size limit, the `meta`-first / pure-literal rule (including
+It checks the 512 KB size limit and heuristically checks
+the `meta`-first / pure-literal rule (including
 reserved prototype-chain keys in `meta` — `__proto__`/`constructor`/`prototype`
 are errors), and the banned non-deterministic calls; it warns on host APIs that
 do not exist in the sandbox (`require(`, `import … from`, `process.*`) and on

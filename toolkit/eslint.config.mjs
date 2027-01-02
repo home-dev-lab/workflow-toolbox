@@ -256,6 +256,17 @@ export default tseslint.config(
     },
   },
   {
+    files: ['plugin/bin/lib/host/lane-host-prune.mjs', '../plugin/bin/lib/host/lane-host-prune.mjs',
+      'plugin/bin/lib/host/lane-host-prune-identity.mjs', '../plugin/bin/lib/host/lane-host-prune-identity.mjs',
+      'plugin/bin/lib/host/lane-host-prune-worktree.mjs', '../plugin/bin/lib/host/lane-host-prune-worktree.mjs',
+      'plugin/bin/wt-lane-prune.mjs', '../plugin/bin/wt-lane-prune.mjs'],
+    rules: {
+      complexity: ['error', 10],
+      'max-lines-per-function': ['error', { max: 40, skipBlankLines: true, skipComments: true }],
+      '@typescript-eslint/no-explicit-any': 'error',
+    },
+  },
+  {
     files: ['plugin/bin/lib/suite-lock-park.mjs', '../plugin/bin/lib/suite-lock-park.mjs',
       'plugin/bin/lib/host/suite-lock-park-files.mjs', '../plugin/bin/lib/host/suite-lock-park-files.mjs'],
     rules: {

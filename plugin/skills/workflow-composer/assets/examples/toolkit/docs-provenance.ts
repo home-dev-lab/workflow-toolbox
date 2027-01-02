@@ -196,6 +196,11 @@ export const PLUGIN_BIN_DOC_DECISIONS: readonly PluginBinDocDecision[] = [
     reason: 'The Unreleased changelog announces report-only sweeps; CLI --help describes invocation, but no operator guide documents the command yet.',
   },
   {
+    script: 'plugin/bin/wt-lane-prune.mjs',
+    status: 'missing-doc-surface',
+    reason: 'The changelog and CLI --help describe conservative host-state archiving; no operator guide covers this command yet.',
+  },
+  {
     script: 'plugin/bin/wt-worktree-sweep-hook.mjs',
     status: 'missing-doc-surface',
     reason: 'The Unreleased changelog announces report-only session hooks, but no operator guide documents the session summary and throttled background report yet.',
@@ -1149,6 +1154,39 @@ export const DOCS_PROVENANCE: readonly ProvenanceEntry[] = [
       'plugin/launch-agents/agents/opencode-verifier.md',
       'plugin/skills/workflow-composer/references/model-and-agent-routing.md',
     ],
+  },
+  {
+    // Routing facts the model-and-agent-routing reference quotes from these modules: the
+    // verifier bridge default model and admission snapshot, the verify-wrapper model
+    // precedence, the required probes of the bundled compositions, OPENCODE_WORKDIR
+    // auto-injection, the user opencode config location, the scaffold fence wiring, and
+    // the envelope agentType detection.
+    sources: [
+      'plugin/bin/wt-opencode-verify.mjs',
+      'plugin/bin/lib/executor-defaults.mjs',
+      'plugin/bin/lib/host/lane-sandbox.mjs',
+      'toolkit/packages/std/src/resolve-effort.ts',
+      'toolkit/packages/patterns/src/envelope-contract.ts',
+      'toolkit/packages/scaffold/src/scaffold.ts',
+      'toolkit/examples/opencode-routing.ts',
+      'toolkit/examples/pr-review.workflow.ts',
+      'toolkit/examples/docs-audit.workflow.ts',
+      'toolkit/examples/coverage-audit.workflow.ts',
+      'toolkit/examples/dev-ground.workflow.ts',
+    ],
+    docs: ['plugin/skills/workflow-composer/references/model-and-agent-routing.md'],
+  },
+  {
+    // api-reference quotes the verifier bridge default model and the fenced agent
+    // definitions that omit CLAUDE.md and restrict tools.
+    sources: ['plugin/bin/wt-opencode-verify.mjs', 'plugin/bin/lib/executor-defaults.mjs', 'plugin/agents/lean.md', 'plugin/agents/leaf-readonly.md'],
+    docs: ['plugin/skills/workflow-composer/references/api-reference.md'],
+  },
+  {
+    // observer-definitions describes how the launcher resolves an observer definitionFile
+    // under its local workflow roots.
+    sources: ['toolkit/packages/debugger/src/observe-cli.ts', 'toolkit/packages/debugger/src/launch-capabilities.ts'],
+    docs: ['plugin/skills/workflow-composer/references/observer-definitions.md'],
   },
   {
     // Knowledge-base/report verification helper CLIs used by fidelity checking.

@@ -27,6 +27,12 @@ const SHIPPED_PLUGIN_BIN_SCRIPTS = readdirSync(PLUGIN_BIN_DIR)
   .map((name) => `plugin/bin/${name}`)
   .sort()
 
+it('routes shared executor model defaults to the composer references that quote them', () => {
+  const docs = docsForChangedFiles(['plugin/bin/lib/executor-defaults.mjs'])
+  expect(docs).toContain('plugin/skills/workflow-composer/references/api-reference.md')
+  expect(docs).toContain('plugin/skills/workflow-composer/references/model-and-agent-routing.md')
+})
+
 describe('docs-provenance — manifest integrity against the real tree', () => {
   it('has entries', () => {
     expect(DOCS_PROVENANCE.length).toBeGreaterThan(0)
