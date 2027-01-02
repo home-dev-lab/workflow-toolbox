@@ -74,7 +74,7 @@ in-scope cards join the queue automatically.
 
 ## Step 3 — compose the spawn prompt (with model elevation)
 
-Before composing or making any spawn, open [references/compose-the-spawn-prompt.md](references/compose-the-spawn-prompt.md): it holds the observer-preserving spawn shape (a `name` without `isolation` costs the observer) and the model-resolution details.
+Before composing or making any spawn, open [references/compose-the-spawn-prompt.md](references/compose-the-spawn-prompt.md): it holds the model-resolution details and the teams-on spawn restriction (`name` without `isolation` costs the observer only with experimental agent teams on; leave them off).
 
 Before composing any pilot or orchestrator spawn, run the shipped model resolver CLI:
 

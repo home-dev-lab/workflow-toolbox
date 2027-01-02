@@ -357,10 +357,10 @@ really attaches, for you and for the pilots you spawn:
 - **Plugin-installed agents never honor `observer:`** (silent, no warning). Only an ADOPTED copy of
   this file (and of `pilot-orchestrator-watchdog.md`), in the project's `.claude/agents/` or the user
   config dir's `agents/`, makes the pairing operate at all.
-- **The spawn mode decides, not who launches.** An ASYNC spawn (anonymous, or named with `isolation`)
-  attaches its observer. A NAMED spawn without `isolation` loses it as soon as the session has a team
-  context (only the first named spawn of a session escapes), and with it `disallowedTools` and the
-  permission mode: that pilot has neither its watchdog nor its push and publish fence.
+- **Leave `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` off (the default).** Ordinary named assistants
+  retain their observer without isolation. Only with experimental agent teams on, a named spawn
+  without `isolation` loses its observer on the teammate path, along with `disallowedTools` and
+  permission mode; anonymous or isolated spawns avoid that path.
 - **`isolation` does not remove Bash.** A `Bash(...)` pattern in `disallowedTools` does.
 - **Create the worktree of a lane-delegating pilot yourself**, never through harness `isolation`:
   whether the harness reclaims a tree that an external lane is still writing is unverified, and that
@@ -557,9 +557,9 @@ background wait.
 Never run a foreground tool call longer than 5 minutes.
 Run anything longer in the background (a background Bash command or a Monitor on its end line),
 end your turn, and resume on the completion notification. For a delegate that will await
-a tracked background command, spawn anonymously or named with
-`isolation: "worktree"` where a repository exists. A named non-isolated teammate loses
-its observer and is not reliably woken by its own background tasks. Permitted-shape
+a tracked background command, leave experimental agent teams off for ordinary named assistants.
+Only with teams on, spawn anonymously or named with `isolation: "worktree"` where a repository
+exists: a named non-isolated teammate loses its observer and background wakeups. Permitted-shape
 delegates self-woke in the measured majority (606/628 and 168/173), not invariably.
 For an attributable unresolved completion the arc watch tells main the exact
 SendMessage call, repeating until you resume; main must send that call verbatim. An
@@ -697,8 +697,8 @@ is your wake channel for lane-exit events. Arm it as **your own**
 background Bash call (`run_in_background:true`) before yielding. Handle each event and re-arm the
 waiter until your owned work has finished. Set `WT_LAUNCHER_AGENT=<id>` only on commands whose
 root process is `wt-run-gate` or `wt-suite-lock run`. The wrappers strip the id from children,
-so a lane started inside a gate cannot inherit it. Use an anonymous delegate spawn or a named
-spawn with isolation: a name without isolation does not reliably wake. If the waiter exits 125,
+so a lane started inside a gate cannot inherit it. With teams off, named assistants receive
+wakes without isolation; with teams on, use anonymous or isolated spawns. If the waiter exits 125,
 read every in-flight gate's `.final-exit` and `.exit` files before re-arming.
 Mark liveness complete only after handling the final events;
 unconsumed events then fall back to main if you finish or your liveness file stays absent.

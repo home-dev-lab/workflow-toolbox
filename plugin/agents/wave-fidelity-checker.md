@@ -28,8 +28,8 @@ end your turn, and resume on the completion notification.
    run it: `node <repoRoot>/plugin/bin/wt-check-observer-pairing.mjs --subagents-dir <dir>
    [--agent-id <rawId>] [--name <name>]` via Bash — at least one of `--agent-id`/`--name` is
    required. Prefer `--agent-id` when both are known: it is unambiguous and, unlike `--name`,
-   also works for the anonymous spawns this project deliberately uses for any agent that
-   delegates to an executor lane. Inputs may come from the spawn prompt or from the report
+   also works for anonymous spawns used for lane delegators when experimental agent teams
+   are on. Leave teams off to allow ordinary named lane delegators. Inputs may come from the spawn prompt or from the report
    itself. Capture the JSON line and the exit code verbatim — the `matchedBy` field tells you
    whether the verdict rests on an id or a name. A `flag` is a finding; `pass` and `unknown`
    are not findings.

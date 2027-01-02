@@ -70,6 +70,8 @@ The reference files carry the deep material — read them when a step points you
 
 ## Does a workflow even fit?
 
+For non-development work, start with [One assistant, named assistants, or a workflow?](https://github.com/home-dev-lab/workflow-toolbox/blob/main/docs/public/assistants-and-workflows.md): marketing, recruitment, and monthly accounts examples with checked workflow sketches.
+
 Reach for a workflow only when the orchestration is genuinely **deterministic** — a
 predefined code path where the model's judgment is needed only at the leaves. Good
 fits:

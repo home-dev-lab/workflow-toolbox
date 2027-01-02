@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// wt-spawn-shape-guard-hook.mjs — a PreToolUse guard on the Agent tool: a `name` must travel
-// with an `isolation`, or the spawned agent silently loses its observer.
+// wt-spawn-shape-guard-hook.mjs — with experimental agent teams enabled, a `name` must
+// travel with `isolation`, or the spawned agent silently loses its observer. Leave teams
+// off (the default) to use ordinary named assistants without this restriction.
 //
-// WHY IT EXISTS. A named spawn, in a session that already has addressable teammates, is
+// WHY IT EXISTS. With teams on, a named spawn in a session with addressable teammates is
 // rerouted to the in-process-teammate path. That path rebuilds the agent definition and never
 // reads its `observer:`, so the watchdog is never attached. Passing `isolation` excludes the
 // spawn from that path (the harness's own condition is `… && !isolation && !cwd && !fork`) and
@@ -96,4 +97,11 @@ function main() {
   )
 }
 
-runFailOpenHook('wt-spawn-shape-guard-hook.mjs', main)
+function agentTeamsEnabled() {
+  const value = process.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS
+  return /^(1|true|yes|on)$/i.test((value || '').trim())
+}
+
+runFailOpenHook('wt-spawn-shape-guard-hook.mjs', () => {
+  if (agentTeamsEnabled()) main()
+})
