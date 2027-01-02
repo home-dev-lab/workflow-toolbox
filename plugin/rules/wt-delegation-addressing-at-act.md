@@ -40,9 +40,11 @@ Freshness watcher's natural guess, session conversation log, ≠ delegate transc
 stuck/gone; silence indistinguishable from healthy delegate. Every freshness check:
 `subagents/agent-<raw-id>.jsonl`; confirm exists BEFORE arming. Absent → never armed, not quiet.
 
-## The naming/observer trade-off — state it, don't pick a side
+## Naming and observers with experimental agent teams
 
-Paired read-only observer declared → spawn shape decides attachment, same undocumented surface:
+Leave `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` off (the default): named assistants keep their
+observer without isolation and can be addressed by name. Only with agent teams on does the
+spawn shape impose this trade-off:
 
 | Spawn shape | Observer attaches | Addressable by name | Addressable by raw id |
 |---|---|---|---|
@@ -50,10 +52,10 @@ Paired read-only observer declared → spawn shape decides attachment, same undo
 | `name` **+** an isolated worktree | yes | yes | yes |
 | `name` alone | **no** (drops silently) | yes | yes |
 
-Third-row drop conditional: existing addressable teammates, lazy team-context initialization;
-first named spawn may attach without isolation. Don't infer condition; choose safe either way.
+With teams on, the third-row drop depends on team-context initialization; don't rely on the
+first spawn escaping it.
 
-Three-way trade-off, never universal prescription: anonymous observer/no name (raw-id recovery);
+Teams-on trade-off: anonymous observer/no name (raw-id recovery);
 named unisolated risks silent observer loss; named isolated keeps both EXCEPT external-lane
 delegator: zero-diff-at-idle isolation reaped under live lane → unusable for that delegate.
 State coordinator shape/reason, never silent default.
@@ -63,7 +65,7 @@ State coordinator shape/reason, never silent default.
 `pilot-wave`/direct `pilot`/`pilot-orchestrator`: delegate cannot read own raw id; no env var.
 No handoff → liveness file (arc watcher's third correlation input; "Liveness file" in
 `pilot.md`/`pilot-orchestrator.md`) weakens to declared name, anonymous → `UNCORRELATABLE`.
-Anonymous not rare: ONLY safe external-lane-delegator shape, most likely to lose correlation.
+With teams on, anonymous external-lane delegators especially need explicit raw-id correlation.
 
 Raw id arrives only when `Agent` spawn RETURNS, after prompt; follow-up, never brief field.
 Immediately on return, BEFORE next action, `SendMessage` one line:

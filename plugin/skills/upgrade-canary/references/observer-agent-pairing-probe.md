@@ -51,7 +51,7 @@ Five legs, each a THREE-state verdict (`ATTACHED` / `NOT_ATTACHED` / `NOT_MEASUR
 | `observer-positive-control` | an ANONYMOUS spawn (no `name`), via the headless/nested-spawn path above — a clean negative here reports `NOT_MEASURED` (see the correction above), never `NOT_ATTACHED`, because that path has no independent confirmation it can attach at all. The runner still SKIPS every downstream leg whenever this one is not `ATTACHED` (reports them `NOT_MEASURED`, reason "skipped") — a downstream result would be equally uninterpretable either way |
 | `observer-report-tool` | mechanical assertion: the observer's `ObserverReport` call succeeds (folded from the SAME run as the positive control) |
 | `observer-sendmessage-refused` | mechanical assertion: `SendMessage` is REFUSED for the observer even when declared in its `tools:` — this is the documented, CORRECT contract ("an observer must never participate in the task"); only an unexpected SUCCESS is a regression |
-| `observer-named-headless` | a SEPARATE run, named spawn, same headless/nested-spawn path and same "no known baseline" caveat as the positive control. It is NOT a reproduction of the interactive-CLI "named spawn rebuilds its AgentDefinition and drops the observer pairing" bug (that mechanism is specific to the in-process "teammate" path an interactive session takes for a named spawn; a headless SDK session does not go through it) |
+| `observer-named-headless` | a SEPARATE run, named spawn, same headless/nested-spawn path and same "no known baseline" caveat as the positive control. It does not reproduce the teams-on interactive-CLI observer-loss bug: that mechanism needs the in-process teammate path, not merely a name. Leave `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` off to use ordinary named assistants; this headless SDK leg does not exercise that teammate path. |
 
 Detection reads the parent session's OWN SDK message stream — never subagent
 transcript files off disk — via two signals: (a) `subagent_type` tagging on
@@ -76,4 +76,3 @@ prompt that replies as soon as the tool call "returns" ends the whole session
 `observer-canaries.ts` works around this by making the parent poll via
 `Bash sleep` in a loop until it has explicit confirmation the spawned agent
 actually finished, rather than trusting the tool_result alone.
-

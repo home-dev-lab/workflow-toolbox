@@ -60,6 +60,7 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ### Fixed
 
+- Allow named assistants without isolation when experimental agent teams are off; clarify teams-on guidance and add marketing, recruitment, and accounts workflow examples.
 - On Windows, the suite lock no longer takes two different section folders for the same one when their file ids
   round to the same number. It compares the full ids, and an id of 0 never authorizes removing a folder.
 - The toolkit's development dependencies no longer include the vulnerable releases of `vite`, `cross-spawn`, `minimatch` and `hono`.

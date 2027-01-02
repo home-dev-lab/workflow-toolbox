@@ -637,8 +637,8 @@ for lane-exit events. Arm it as your own background Bash call
 (`run_in_background:true`) before yielding, then handle each event and re-arm until your owned
 work is finished. Set `WT_LAUNCHER_AGENT=<id>` only on commands rooted at `wt-run-gate` or
 `wt-suite-lock run`. These wrappers remove the id from child environments, including any lane
-launched inside the gate. To receive wakes reliably, the delegate must be spawned anonymously
-or named with isolation; a named spawn without isolation is unreliable. On waiter exit 125,
+launched inside the gate. With experimental agent teams on, use an anonymous or isolated
+delegate for wakes; with teams off, named non-isolated assistants also receive them. On waiter exit 125,
 read the `.final-exit` and `.exit` files for every in-flight gate before re-arming.
 Bound each background wait to 55 minutes or less and re-arm it on expiry; a foreground call
 never exceeds five minutes.
@@ -659,10 +659,11 @@ asleep mid-mission from finished cleanly, so update state changes immediately, n
   are the cheap mechanics.
   **Never run a foreground tool call longer than 5 minutes.**
   Run anything longer in the background (a background Bash command or a Monitor on its end line),
-  end your turn, and resume on the completion notification. A named spawn without
-  `isolation` becomes an in-process teammate: its observer is not attached and its own
-  background tasks do not reliably wake it. Spawn any delegate that will background work
-  anonymously (address it by its returned raw id), or named with `isolation: "worktree"`
+  end your turn, and resume on the completion notification. Leave
+  `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` off (the default) for ordinary named assistants
+  with observers and background wakeups. Only with experimental agent teams on, a named
+  non-isolated spawn becomes an in-process teammate and loses both. In that mode, spawn
+  anonymously (address the returned raw id), or named with `isolation: "worktree"`
   where a repository exists — except a delegate that hands its writes to an external lane and
   then idles on them: its auto-cleaned isolation tree looks unchanged at that moment and can be
   removed under the running external lane, so create that worktree yourself and pass its path in
@@ -777,8 +778,8 @@ asleep mid-mission from finished cleanly, so update state changes immediately, n
   sub-agent): confirm once that it started, arm one background Bash call on its completion file
   or status (`run_in_background: true`, `timeout: 3600000`, a loop bounded at 55 minutes), end
   your turn, and re-arm on expiry. Tell your arbiter once, for information, what you wait on and
-  which file you watch. Its end wakes you if you were spawned anonymously or
-  isolated. If you stop with nothing live while a sub-agent sleeps, its end
+  which file you watch. Its end wakes ordinary assistants, including named ones with teams
+  off; with teams on, use an anonymous or isolated spawn. If you stop with nothing live while a sub-agent sleeps, its end
   notice goes to main, so wait on the file it writes. Never take a turn to say you are still waiting:
   it re-reads your ENTIRE transcript to say nothing happened.
 

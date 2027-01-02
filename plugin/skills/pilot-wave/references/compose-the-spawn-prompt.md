@@ -19,17 +19,17 @@ wave. The prompt must name the same `model=<value> (source=<env|settings|default
 unresolved value inherit the session model. A refused value stops the spawn and names the
 opencode-runner follow-up rather than falling back.
 
-⚠ **A `name` on a typed spawn costs you the observer — unless you also pass `isolation`.**
+**Leave experimental agent teams off (the default) to use named assistants without isolation.**
 
-In a session that already has addressable teammates, a named spawn is routed down the
+Only when `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` is on, a named non-isolated spawn in a
+session that already has addressable teammates is routed down the
 in-process-teammate path, and that path **rebuilds** the agent definition instead of using it:
 the `observer:` pairing is never read, `permissionMode` is overwritten, and the definition's
 system prompt survives only as an appendix to a generic base prompt. Read from the harness
 source (CLI 2.1.220) and confirmed by measurement.
 
-The condition is narrow and invisible at the moment you spawn — the same call keeps everything
-in a headless run and loses the observer in an interactive one — so do not reason about
-whether it holds. **Two shapes are safe, and both were verified end to end:**
+With teams off, the same named call keeps its observer and background wakeups. With teams on,
+do not rely on whether the team context is already initialized. The teams-on shapes are:
 
 | Shape | Observer | Tools | Your name visible |
 |---|---|---|---|

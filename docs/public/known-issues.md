@@ -413,7 +413,7 @@ Warns, never blocks, when an Agent call issued by a subagent directly asks to ve
 
 ### `wt-spawn-shape-guard-hook.mjs` — observer-preserving spawn guard (PreToolUse)
 
-Refuses a named `Agent` spawn without `isolation` in **every** cwd, including nested spawns. That in-process-teammate shape loses its observer and may doze past its own background task's completion. Drop `name` and address the returned raw id in any cwd; inside a Git repository, `isolation: "worktree"` is another remedy. Internal errors fail open with one stderr trace.
+Only when `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` is on, refuses a named `Agent` spawn without `isolation` in every cwd, including nested spawns. That in-process-teammate shape loses its observer and may doze past its own background task's completion. Leave experimental agent teams off (the default) to use ordinary named assistants without isolation. If keeping teams on, drop `name` and address the returned raw id; inside a Git repository, `isolation: "worktree"` is another remedy. The hook reads its environment once: `1`, `true`, `yes`, and `on` enable it (case-insensitive, surrounding whitespace ignored); absent, empty, `0`, `false`, `no`, `off`, and unrecognized values leave it off. Only `1` is documented in this repository for Claude Code itself; the other on-values follow the repository's boolean convention, without a runtime compatibility measurement. Internal errors fail open with one stderr trace.
 
 ### `wt-actionable-gate-hook.mjs` — tracker-agnostic actionability Stop gate
 

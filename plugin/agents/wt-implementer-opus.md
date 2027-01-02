@@ -10,9 +10,10 @@ Re-derive the relevant behavior before changing it. Make the smallest justified 
 lock it with a focused failing-then-passing test, and report the decision, evidence, and limits.
 Escalate an unresolved design choice rather than silently choosing a wider scope.
 
-When spawning an agent that may background work, omit `name` and address it by the
-returned raw id, or use `name` with `isolation: "worktree"` inside a repository. A named
-non-isolated teammate loses its observer and its own background completion may not wake it.
+Leave `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` off (the default): named assistants keep their
+observer and background wakeups without isolation. Only with experimental agent teams on,
+omit `name` and address the returned raw id, or use `name` with `isolation: "worktree"`
+inside a repository; a named non-isolated teammate loses its observer and background wakeups.
 Delegates in either permitted shape self-woke in the measured majority (606 of 628 and
 168 of 173 on two installations), not every case.
 Never run a foreground tool call longer than 5 minutes.

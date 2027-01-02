@@ -181,7 +181,8 @@ afterEach(() => {
 
 function runHook(hookFile: string, payload: Record<string, unknown>, extraEnv: NodeJS.ProcessEnv = {}) {
   const env: NodeJS.ProcessEnv = { HOME: journalDir, CLAUDE_CONFIG_DIR: journalDir,
-    XDG_STATE_HOME: journalDir, WT_RULE_NARRATIVE_SPLIT: 'off', WT_GUARD_JOURNAL_DIR: journalDir, ...extraEnv }
+    XDG_STATE_HOME: journalDir, WT_RULE_NARRATIVE_SPLIT: 'off', WT_GUARD_JOURNAL_DIR: journalDir,
+    CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1', ...extraEnv }
   if (hookFile === 'wt-rule-convention-guard-hook.mjs') return runRule(payload, env)
   return runPlugin(join(BIN_DIR, hookFile), { input: JSON.stringify(payload), env, realFilesystem: true,
     fs: { ...fs, statSync: (file: fs.PathLike) => {
@@ -217,6 +218,16 @@ function initGitRepo(dir: string, branch = 'main') {
   expect(branch).toBe('main')
   mkdirSync(join(dir, '.git'))
 }
+
+describe('spawn-shape journal — teams-off named assistants are silent', () => {
+  it.each([undefined, '', '0', 'false', 'no', 'off'])('records no refusal when teams are %s', value => {
+    const result = runHook('wt-spawn-shape-guard-hook.mjs', {
+      tool_name: 'Agent', cwd: journalDir, tool_input: { name: 'campaign' },
+    }, { CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: value })
+    expect(result).toMatchObject({ status: 0, stdout: '', stderr: '' })
+    expect(journalEntries()).toEqual([])
+  })
+})
 
 it('observe hook journals a silent event that the shipped scan counts in-process', () => {
   const store = join(journalDir, 'plugins/store')
