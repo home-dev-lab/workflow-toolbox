@@ -40,6 +40,7 @@ test('fix3 default applying daily CLI reports restoration once and startup keeps
   await mkdir(join(s.config, 'rules'));
   await writeFile(join(s.config, 'rules/sample.md'), 'Keep this instruction available.\n');
   await migrateRule(s.config, 'sample.md', { triggers: [{ kind: 'tool', tool: '^Agent$', unconditional: true }], compliance: { kind: 'none', reason: 'Delivery-only fixture' } }, {}, { scope: 'user' });
+  await dateMigration(s.config, '2020-01-01T00:00:00.000Z');
   const daily = fileURLToPath(new URL('../scripts/daily-rollback.mjs', import.meta.url));
   const run = spawnSync(process.execPath, [daily, '--config-dir', s.config, '--project', s.project, '--apply', '--serve-window-hours', '0'], { encoding: 'utf8', env: cleanEnv({ CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: '0' }) });
   assert.equal(run.error, undefined);
@@ -50,6 +51,14 @@ test('fix3 default applying daily CLI reports restoration once and startup keeps
   assert.match(startup.stdout, /1 recorded revert notification\(s\); latest user sample.md/);
   assert.equal(startup.stdout.match(/sample\.md/g)?.length, 1, 'startup must show the restored rule only in its unchanged notification');
 });
+
+// The daily CLI runs in another process and compares its clock with the migration time: a clock that steps back
+// between the two would hide the rule (seen on a Windows laptop, 1.5 s). An old date leaves no such gap.
+async function dateMigration(config, time) {
+  const ledger = join(config, 'rules-on-demand-ledger.jsonl');
+  const migration = JSON.parse((await readFile(ledger, 'utf8')).trim());
+  await writeFile(ledger, JSON.stringify({ ...migration, time }) + '\n');
+}
 
 async function scope(t) {
   // Physical root: the engine stamps physical paths, and macOS and Windows temp paths are not their own real path.
