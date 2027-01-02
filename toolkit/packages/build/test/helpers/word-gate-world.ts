@@ -39,7 +39,8 @@ function git(root: string, ...args: string[]) {
 function programs(root: string) {
   const script = (name: string, body: string) => write(join(root, 'bin', name), `#!/bin/sh\n${body}\n`, 0o755)
   script('node', `echo start >> "$STARTS"\nexec '${process.execPath}' "$@"`)
-  script('ps', "echo '4242 1 vitest vitest run'")
+  // Above every system's highest process number: a real one can be the test worker's own, which the guard leaves out.
+  script('ps', "echo '99999999 1 vitest vitest run'")
   script('pgrep', `echo ${process.pid}`)
 }
 
