@@ -3,6 +3,7 @@ import { closeSync, openSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { isInvokedDirectly } from '../../plugin/bin/lib/host/entry-guard.mjs'
+import { requireSuiteLease } from './require-suite-lease.mjs'
 
 const HOLD_MS = 60 * 60 * 1000
 // Six Node processes can take over five seconds to start on the saturated Windows CI host.
@@ -73,6 +74,11 @@ async function main() {
   }
 }
 
+async function leasedMain() {
+  await requireSuiteLease('node ../plugin/bin/wt-suite-lock.mjs run -- node scripts/process-enumeration-load.mjs')
+  return main()
+}
+
 if (isInvokedDirectly(import.meta.url)) {
-  main().catch((error) => { process.stderr.write(`process-enumeration-load: ${error.message}\n`); process.exitCode = 1 })
+  leasedMain().catch((error) => { process.stderr.write(`process-enumeration-load: ${error.message}\n`); process.exitCode = 1 })
 }

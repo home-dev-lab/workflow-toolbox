@@ -17,6 +17,9 @@
 import { spawn } from 'node:child_process'
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import { requireSuiteLease } from './require-suite-lease.mjs'
+
+await requireSuiteLease('node ../plugin/bin/wt-suite-lock.mjs run -- node scripts/orphan-leak-e2e.mjs')
 
 const TOOLKIT = resolve(import.meta.dirname, '..')
 const CHECKOUT = resolve(TOOLKIT, '..')
