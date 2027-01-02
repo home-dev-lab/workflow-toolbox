@@ -146,6 +146,7 @@ it.each([
   ['inferred completion', 'answer\n', '[codex] Turn completion inferred after the main thread finished and subagent work drained.\n'],
   ['unterminated event', 'answer\n', '[codex] Turn completed.'],
   ['empty answer', '', '[codex] Turn completed.\n'],
+  ['blank answer', ' \n', '[codex] Turn completed.\n'],
   ['failed turn', 'quota used up\n', '[codex] Turn failed.\n[codex] Codex error: quota used up\n'],
 ])('does not complete on %s', async (_name, stdout, stderr) => {
   const f = companionHarness()
@@ -159,6 +160,30 @@ it.each([
   expect(text).toContain(stdout)
   expect(text).toContain(stderr)
   expect(text).toContain('\nINCOMPLETE: ')
+})
+
+it('ends at once on a terminal event that comes after the quiet period', async () => {
+  const f = companionHarness(), settled = vi.fn()
+  void f.running.then(settled)
+  f.emit('stdout', 'whole answer\n')
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(settled).not.toHaveBeenCalled()
+  f.emit('stderr', '[codex] Turn completed.\n')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(settled).toHaveBeenCalledWith(0)
+})
+
+it('restarts the quiet period on every complete line', async () => {
+  const f = companionHarness(), settled = vi.fn()
+  void f.running.then(settled)
+  f.emit('stderr', '[codex] Turn completed.\n')
+  f.emit('stdout', 'first\n')
+  await vi.advanceTimersByTimeAsync(1500)
+  f.emit('stdout', 'second\n')
+  await vi.advanceTimersByTimeAsync(1999)
+  expect(settled).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(settled).toHaveBeenCalledWith(0)
 })
 
 it('restarts the quiet period on stdout and waits for its final newline', async () => {
