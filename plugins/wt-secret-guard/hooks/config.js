@@ -6,9 +6,15 @@ const defaults = Object.freeze({
   maskIpAddresses: false,
   secretFileReadWarnings: true,
   ownerChannelRedaction: true,
+  chatToolPrefix: '',
 });
 
 let configured = defaults;
+
+function chatPrefix(value) {
+  if (typeof value !== 'string') return '';
+  return /^mcp__[\w-]+__$/.test(value.trim()) ? value.trim() : '';
+}
 
 export function configure(options = {}) {
   configured = Object.freeze({
@@ -18,6 +24,7 @@ export function configure(options = {}) {
     maskIpAddresses: options.maskIpAddresses === true || options.maskIpAddresses === 'true',
     secretFileReadWarnings: options.secretFileReadWarnings !== false && options.secretFileReadWarnings !== 'false',
     ownerChannelRedaction: options.ownerChannelRedaction !== false && options.ownerChannelRedaction !== 'false',
+    chatToolPrefix: chatPrefix(options.chatToolPrefix),
   });
   return configured;
 }

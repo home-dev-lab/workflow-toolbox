@@ -1,10 +1,12 @@
 // Pure detection; line-multiset subtraction intentionally ignores reordering and
 // fence/comment removal. Line numbers refer to the original replacement text,
 // concatenated in edit order for MultiEdit, not the filtered set of new lines.
+import { resolveWorkflowToolboxOption } from './plugin-options.mjs'
+
 const ALLOW_MARKER = '<!-- rule-lint: allow -->'
 const DMY = /\b(0[1-9]|[12]\d|3[01])\/(0[1-9]|1[0-2])(?:\/\d{2,4})?\b/g
 const ISO = /\b\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g
-const PEOPLE = ['Frederic', 'Frédéric']
+const people = () => resolveWorkflowToolboxOption('narrative_people').value.split(/[,\n]/).map((name) => name.trim()).filter(Boolean)
 const NARRATIVE = ['standing instruction from', 'stated by', 'his own preference',
   'that evening', 'one evening', 'the night of']
 const MONTHS_EN = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?'
@@ -102,7 +104,7 @@ function denyFindings(line, lineNumber, honorMarker) {
   if (honorMarker && line.includes(ALLOW_MARKER)) return violations
   pushRegexViolations(violations, 'DATE (DMY)', DMY, line, lineNumber)
   pushRegexViolations(violations, 'DATE (ISO)', ISO, line, lineNumber)
-  pushWordViolations(violations, 'PEOPLE', PEOPLE, line, lineNumber)
+  pushWordViolations(violations, 'PEOPLE', people(), line, lineNumber)
   pushPhraseViolations(violations, 'NARRATIVE', NARRATIVE, line, lineNumber)
   return violations.map((finding) => ({ ...finding, tier: 'deny' }))
 }

@@ -2040,12 +2040,12 @@ for (const processRecord of processes.values()) {
   let label = null; let target = null;
   const brokerScript = String(args[1] || '').replace(/\\/g, '/');
   const brokerRoot = brokerScript.endsWith('/bin/broker.js') ? path.dirname(path.dirname(args[1])) : null;
-  const atriumMarker = brokerRoot ? json(path.join(brokerRoot, 'package.json'))?.name === servicesLayout.brokerPackage : false;
+  const chatMarker = brokerRoot && servicesLayout.brokerPackage ? json(path.join(brokerRoot, 'package.json'))?.name === servicesLayout.brokerPackage : false;
   const helper = classifyIdleHelper({ argv: [executable, ...args.slice(1)], ageSeconds: processAge(processRecord.pid).seconds, relatedToTask: relatedToTask(processRecord.pid), thresholdSeconds: IDLE_HELPER_SAFE_TO_STOP_SECONDS });
   if (helper.helper) { label = 'Codex app-server'; target = helperItems; }
   else if (scriptIs(args[1], 'artifactServer') && args[2] === 'serve') { label = 'Artifact server'; target = serviceItems; }
   else if (typeof executables.pythonPattern === 'string' && new RegExp(executables.pythonPattern).test(executable) && args[1] === '-m' && args[2] === 'http.server') { label = 'HTTP server'; target = serviceItems; }
-  else if (executable === executables.bun && brokerScript.endsWith('/broker.js') && (servicesLayout.brokerPathPattern && new RegExp(servicesLayout.brokerPathPattern, 'i').test(brokerScript) || atriumMarker)) { label = servicesLayout.brokerLabel || 'Broker'; target = serviceItems; }
+  else if (executable === executables.bun && brokerScript.endsWith('/broker.js') && (servicesLayout.brokerPathPattern && new RegExp(servicesLayout.brokerPathPattern, 'i').test(brokerScript) || chatMarker)) { label = servicesLayout.brokerLabel || 'Broker'; target = serviceItems; }
   if (target) {
     const age = processAge(processRecord.pid);
     // Concurrent session registrations can spawn competing artifact servers. A loser may vanish

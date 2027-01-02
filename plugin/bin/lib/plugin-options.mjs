@@ -9,6 +9,10 @@ import { resolveModelSetting } from './model-setting-value.mjs'
 const PLUGIN_CONFIG_PREFIX = 'workflow-toolbox@'
 
 const DEFINITIONS = Object.freeze({
+  chat_tool_prefix: { envKey: 'WT_CHAT_TOOL_PREFIX', type: 'string', defaultValue: '' },
+  chat_broker_package: { envKey: null, type: 'string', defaultValue: '' },
+  narrative_people: { envKey: 'WT_NARRATIVE_PEOPLE', type: 'string', defaultValue: '' },
+  context_plugin_root: { envKey: 'WT_CONTEXT_PLUGIN_ROOT', type: 'string', defaultValue: '' },
   ...Object.fromEntries(Object.entries(AGENT_EFFORT_DEFAULTS).map(([name, defaultValue]) => [agentEffortOption(name), {
     envKey: `WT_${agentEffortOption(name).toUpperCase()}`, type: 'string', defaultValue,
   }])),

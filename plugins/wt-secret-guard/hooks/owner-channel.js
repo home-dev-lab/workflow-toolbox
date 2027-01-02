@@ -1,4 +1,4 @@
-// Fixed literal-message adapter. Atrium treats secret:<kind>#<id> as literal text;
+// Configured literal-message adapter. The channel must treat redaction tokens as literal text;
 // only this guard's Bash hook rehydrates tokens. Routing fields are never rewritten.
 // Scrubbing every occurrence and re-classifying the forwarded event preserves the
 // refusal classifier's local guarantee, including held-value base64 forms.
@@ -7,7 +7,7 @@ import { base64Utf8, classifyOutbound } from './outbound-tools.js';
 import { isIssuedToken, knownTokens, knownValueOccurrences } from './token-vault.js';
 import { scrubWithVaultOccurrences } from './scrub.js';
 
-export const OWNER_CHANNEL_ADAPTERS = new Set(['mcp__plugin_atrium_atrium__speak', 'mcp__atrium__speak']);
+export const OWNER_CHANNEL_ADAPTERS = { has: (tool) => Boolean(config().chatToolPrefix) && tool === `${config().chatToolPrefix}speak` };
 
 function encodedOccurrences(text) {
   const matches = knownValueOccurrences(text);

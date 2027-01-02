@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { detections, optionalDetections } from './detector.js';
-import { configure, register, testState, tokenize } from './hooks.js';
+import { configure as configurePlugin, register, testState, tokenize } from './hooks.js';
 import { sha256 } from './sha256.js';
 import { resolveReference } from './hooks.js';
 import { opReadArgv, opReferencesIn, opValueFrom } from './op-resolve.js';
@@ -16,6 +16,8 @@ import { verdictForBash, verdictForPath } from './secret-read-policy.js';
 import { classifyOutbound } from './outbound-tools.js';
 import { bulkFixtureCounts, runSelftestCase } from './selftest-isolation.mjs';
 
+const configure = (options = {}) => configurePlugin({ chatToolPrefix: 'mcp__atrium__', ...options });
+configure();
 const corpus = JSON.parse(readFileSync(new URL('./fixtures/secret-guard-corpus.json', import.meta.url), 'utf8'));
 
 const hooks = []; const logs = []; const calls = [];

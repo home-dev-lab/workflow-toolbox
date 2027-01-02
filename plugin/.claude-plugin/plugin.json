@@ -16,6 +16,22 @@
     "subagents"
   ],
   "userConfig": {
+    "chat_broker_package": {
+      "type": "string", "title": "Chat broker package", "default": "", "required": false,
+      "description": "Optional exact package name used to recognize a chat broker in the running-work pane. Empty disables chat-broker recognition."
+    },
+    "chat_tool_prefix": {
+      "type": "string", "title": "Chat MCP tool prefix", "default": "", "required": false,
+      "description": "Exact MCP prefix including its trailing double underscore, for authorization, owner lookup and chat sends. Empty disables chat-specific recognition. Environment fallback: WT_CHAT_TOOL_PREFIX."
+    },
+    "narrative_people": {
+      "type": "string", "title": "Names checked in rule narratives", "default": "", "required": false,
+      "description": "Comma- or newline-separated names to flag in rule narratives. Empty checks dates and narrative phrases only. Environment fallback: WT_NARRATIVE_PEOPLE."
+    },
+    "context_plugin_root": {
+      "type": "string", "title": "Optional context service plugin root", "default": "", "required": false,
+      "description": "Absolute installed context-service plugin directory for SDK roles. Empty loads no context-service plugin. Environment fallback: WT_CONTEXT_PLUGIN_ROOT."
+    },
     "second_opinion_model": {
       "type": "string",
       "title": "Second-opinion companion model",

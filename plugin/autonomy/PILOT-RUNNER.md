@@ -5,7 +5,7 @@
 `node plugin/bin/wt-pilot-runner.mjs --card <id> --dir <worktree> --card-file <card.md>` runs the pilot with `query()`,
 `permissionMode: 'default'`, and `settingSources: []`. The SDK routes every tool request through
 `canUseTool`, which applies real-path confinement to filesystem tools and denies tools outside the
-pilot role profile. Every role excludes and explicitly disallows context-mode tools outside its
+pilot role profile. Every role excludes and explicitly disallows optional context-service tools outside its
 declared subset, including `ctx_doctor`, `ctx_purge`, and the `ctx_execute` family. The invariant is:
 no role runs model-authored code or commands outside its declared, guarded path. Supplying the callback makes the SDK use its stdio permission-prompt transport,
 so the callback response resolves requests headlessly rather than opening an interactive prompt.
@@ -19,8 +19,8 @@ through the runner mailbox and owner-facing output only through the pilot report
 ## What an SDK session receives
 
 Every Claude SDK query uses the table in `plugin/bin/lib/sdk-role-profile.mjs`; GPT lanes and
-`lane_skills` are unchanged. `LSP` is absent from every SDK role. Context-mode is loaded from the active
-profile's `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` cache. Readers use `disallowedTools` so the plugin's
+`lane_skills` are unchanged. `LSP` is absent from every SDK role. The optional context-service plugin is loaded only from the
+configured `context_plugin_root`; empty loads no context service. Readers use `disallowedTools` so the plugin's
 other nine MCP tools do not enter their receipt.
 
 With `settingSources: []` still in force, the pilot's first prompt and each Claude executor lane prompt carry a "Repository
@@ -135,7 +135,7 @@ that server can select and fork a workspace `node_modules/typescript/lib/tsserve
 workspace content into host-executed code. The init log and `lifecycle.json` record this explicit
 disabled state, and an initialization receipt that exposes `LSP` is refused.
 
-Context-mode's fetch/index/search service processes are run by the plugin, not from model-authored
+The optional context service's fetch/index/search processes are run by the plugin, not from model-authored
 source. Their library-controlled persistent context storage outside the worktree is a known exception
 to worktree confinement.
 The writer's model-authored shell work gets done through `Bash`, where sandbox availability is
@@ -151,23 +151,23 @@ denial. Ordinary host hook callers retain the documented fail-open default. The 
 generated role plugin, and selected guard scripts are derived from the prepared role and supplied to
 both the authorization callback and sandbox `denyWrite`, so Write, Edit, and Bash cannot replace code
 the host will execute. The `pilot-guard` function plugin matches `Bash` only, so it never protects the
-pilot role, which has no Bash tool; process execution is instead absent from that role. Context-mode
+pilot role, which has no Bash tool; process execution is instead absent from that role. The configured context service
 supplies the read bound. Spawn guards are excluded because these sessions have no
 Agent tool; Stop and SessionStart workflow-toolbox hooks are excluded because lifecycle servers own
 transitions; Planka producers are excluded because executors do not write the board.
 
 Only selected skills are copied into generated `.lane/sdk-plugins/<role>/` directories; the full
 workflow-toolbox plugin, its workflows, monitors, statusline, and unrelated skills are never loaded.
-The initialization receipt must contain the confinement plugin, context-mode plugin, generated skill
+The initialization receipt must contain the confinement plugin, configured context-service plugin, generated skill
 plugin where applicable, every role tool, and every selected skill. Any receipt tool outside the role
 profile and the role's exact lifecycle tools refuses startup. Callback registration is not a
 receipt field, so startup proves every script exists and registers one callback per selected table
 entry; the refusal probe proves that callback execution works. A missing guard, skill, confinement
-plugin, or context-mode 1.0.177 path refuses startup and names the path.
+plugin, or configured context-service path refuses startup and names the path.
 
 Resolution uses Node's native path APIs and the active `CLAUDE_CONFIG_DIR`, including Windows paths
 such as a profile beneath `%APPDATA%`; generated files are copies, not symlinks. If that profile does
-not have context-mode 1.0.177, the session refuses to start rather than degrading to an unguarded run.
+not have the configured context service, the session refuses to start rather than degrading to an unguarded run.
 LSP PATH lookup uses `.cmd` and `.exe` shims on Windows. On macOS it searches the PATH actually
 provided to the runner, so `/usr/local/bin` and Homebrew locations are considered only when present
 there; no install prefix is guessed. Linux likewise uses the supplied PATH. On every platform an

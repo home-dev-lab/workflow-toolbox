@@ -1,4 +1,4 @@
-// REPORT ONLY: no store, quarantine, deletion, context-mode purge or project-local state.
+// REPORT ONLY: no store, quarantine, deletion, context-service purge or project-local state.
 import { existsSync, lstatSync, readdirSync, readFileSync, sweepPlatform } from '../host/worktree-sweep-io.mjs'
 import path from 'node:path'
 import { createProcfs } from '../host/procfs.mjs'

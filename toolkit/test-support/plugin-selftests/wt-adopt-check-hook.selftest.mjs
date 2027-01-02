@@ -1,8 +1,8 @@
-// node plugin/bin/wt-adopt-check-hook.selftest.mjs — known-answer cases for looksLikePush: the PostToolUse
+// Known-answer cases for looksLikePush: the PostToolUse
 // pre-filter must fire on a git push INVOCATION only, never on the words inside a heredoc body or a quoted
 // string (measured 2026-09-05: a card description written with `cat <<'EOF'` that mentioned the words fired
 // the drift notice three times in one afternoon while no push happened).
-import { looksLikePush } from './wt-adopt-check-hook.mjs'
+import { looksLikePush } from '../../../plugin/bin/wt-adopt-check-hook.mjs'
 
 const cases = [
   ['git push public main', true, 'plain push'],

@@ -18,7 +18,13 @@ const createRequire = fixture.sdkResolver
 const Array = class extends globalThis.Array {
   static [Symbol.hasInstance](value: unknown) { return globalThis.Array.isArray(value) }
 }
-const { resolveContextModeRoot, assertSdkRoleReceipt, composeSdkRoleQueryOptions, prepareSdkRole, skillIsUnlistedByInit } = fixture.load('sdk-role-profile.mjs') as typeof RoleModule
+const roleModule = fixture.load('sdk-role-profile.mjs') as typeof RoleModule
+const { resolveContextModeRoot, assertSdkRoleReceipt, composeSdkRoleQueryOptions, skillIsUnlistedByInit } = roleModule
+const prepareSdkRole = (role: string, options: Record<string, unknown>) => {
+  const env = options.env as Record<string, string> | undefined
+  if (!env || env.WT_CONTEXT_PLUGIN_ROOT) return roleModule.prepareSdkRole(role, options)
+  return roleModule.prepareSdkRole(role, { ...options, env: { ...env, WT_CONTEXT_PLUGIN_ROOT: resolveContextModeRoot(env) } })
+}
 const { lifecycleCanUseTool } = fixture.load('pilot-runner-core.mjs') as typeof PilotModule
 const { executorCanUseTool } = fixture.load('claude-executor-core.mjs') as typeof ExecutorModule
 afterAll(() => fixture.dispose())

@@ -19,7 +19,7 @@ it('secret-guard bulk fixture isolation restores state and clock on success and 
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-01-15T12:00:00Z'))
   try {
-    sandbox.load(join(root, 'plugins/wt-secret-guard/hooks/selftest-isolation.test.mjs'))
+    sandbox.load(join(root, 'toolkit/test-support/plugins/wt-secret-guard/hooks/selftest-isolation.test.mjs'))
     expect(cases).toHaveLength(8)
     for (const entry of cases) await entry.run()
   } finally { vi.useRealTimers() }

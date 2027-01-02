@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { producerCompletion } from './helpers/producer-completion.js'
 import { shippedHits } from './helpers/shipped-audit.js'
+// @ts-expect-error Plain ESM fixture runner.
+import { pluginTestFixture } from '../../../test-support/plugin-test-runner.mjs'
 // @ts-expect-error Plain ESM test-support script has no TypeScript declarations.
 import { reapHeld } from '../../../test-support/held-processes.mjs'
 
@@ -67,9 +69,10 @@ const SHARD_SUMMARY = /^SELFTEST SHARD (\d+)\/(\d+) CASES (\d+) SWEEPS (\d+) BUL
 const SELFTEST_BULK_FIXTURES = 6
 
 function runSelftestShard(plugin: string, shard: number) {
-  return producerCompletion(process.execPath, [join(REPO_ROOT, 'plugins', plugin, 'hooks', 'hooks.selftest.mjs')], {
+  const fixture = pluginTestFixture(plugin)
+  return producerCompletion(process.execPath, [join(fixture.directory, 'hooks', 'hooks.selftest.mjs')], {
     cwd: REPO_ROOT, env: integrationEnv({ WT_SELFTEST_SHARD: `${shard}/${SELFTEST_SHARDS}` }),
-  })
+  }).finally(fixture.dispose)
 }
 
 function runSelftest(plugin: string) {
@@ -322,10 +325,12 @@ describe('shipped private plugin binaries', () => {
   for (const plugin of PLUGINS) {
     // Reason: each plugin must ship independently executable node:test binaries.
     it(`${plugin} bin node tests pass`, () => {
-      const binDir = join(REPO_ROOT, 'plugins', plugin, 'bin')
+      const fixture = pluginTestFixture(plugin)
+      const binDir = join(fixture.directory, 'bin')
       const tests = readdirSync(binDir).filter((name) => name.endsWith('.test.mjs')).map((name) => join(binDir, name))
       expect(tests.length, `${plugin} ships no bin tests`).toBeGreaterThan(0)
       const run = spawnSync(process.execPath, ['--test', '--test-timeout=60000', ...tests], { cwd: REPO_ROOT, encoding: 'utf8', timeout: SELFTEST_BUDGET_MS, env: integrationEnv() })
+      fixture.dispose()
       expect(run.status, `${run.stdout}\n${run.stderr}`.slice(-12_000)).toBe(0)
     }, process.platform === 'win32' ? 90_000 : 45_000)
   }

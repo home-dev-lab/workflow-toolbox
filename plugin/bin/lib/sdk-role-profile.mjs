@@ -7,6 +7,7 @@ import { absentPluginPaths } from './plugin-receipt.mjs'
 import { hostAdapter } from './host/adapter.mjs'
 import { collectRepositoryInstructions, formatRepositoryInstructions } from './host/repo-instructions.mjs'
 import { parseFrontmatter } from './frontmatter.mjs'
+import { resolveWorkflowToolboxOption } from './plugin-options.mjs'
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_PLUGIN_ROOT = path.resolve(MODULE_DIR, '../..')
@@ -108,14 +109,14 @@ const PROFILES = Object.freeze({
   refutation: reader,
 })
 
-function roleProfile(role) {
+function roleProfile(role, contextEnabled = true) {
   const profile = PROFILES[role]
   if (!profile) throw new Error(`unknown SDK role: ${role}`)
   return {
-    tools: [...profile.tools],
+    tools: profile.tools.filter((tool) => contextEnabled || !tool.startsWith(CONTEXT_PREFIX)),
     guards: profile.guards.map((guard) => ({ ...guard })),
     skills: [...profile.skills],
-    mcpServers: [...profile.mcpServers],
+    mcpServers: contextEnabled ? [...profile.mcpServers] : [],
     readOnly: profile.readOnly,
   }
 }
@@ -129,7 +130,7 @@ function compareVersions(a, b) {
   return 0
 }
 
-// The INSTALLED context-mode is the authority: the harness records it in installed_plugins.json and a
+// The installed context service is the authority: the harness records it in installed_plugins.json and a
 // plugin update moves the cache to a new version directory, so a pinned version fails closed on the
 // first session after every update. Order: explicit override → the recorded install path (when it
 // still exists) → the highest version directory in the cache → the last known version (fail-closed
@@ -215,43 +216,57 @@ function guardHooks(profile, guardPaths, adapterOptions) {
 }
 
 export function prepareSdkRole(role, { worktree, env = process.env, pluginRoot = DEFAULT_PLUGIN_ROOT, exists = existsSync, adapterOptions, loadedCodePaths = [] } = {}) {
-  const profile = roleProfile(role)
-  const pilotGuard = path.join(pluginRoot, 'hooks-modules', 'pilot-guard')
-  const required = [path.join(pilotGuard, 'hooks', 'hooks.json'), path.join(pilotGuard, 'hooks', 'hooks.js')]
-  for (const file of required) if (!exists(file)) throw new Error(`SDK role ${role} refuses to start: required pilot guard path is absent: ${file}`)
+  const contextMode = resolveWorkflowToolboxOption('context_plugin_root', { env }).value.trim()
+  const profile = roleProfile(role, Boolean(contextMode))
+  const pilotGuard = checkRolePlugins(role, pluginRoot, contextMode, exists)
+  const guardPaths = checkRoleGuards(profile, role, pluginRoot, exists)
+  const { skillPlugin, unlistedSkills } = prepareRoleSkills(profile, worktree, role, pluginRoot, exists)
 
-  const contextMode = resolveContextModeRoot(env)
-  for (const file of [path.join(contextMode, '.claude-plugin', 'plugin.json'), path.join(contextMode, 'hooks', 'hooks.json')]) {
-    if (!exists(file)) throw new Error(`SDK role ${role} refuses to start: required context-mode path is absent: ${file}`)
-  }
-
-  const guardPaths = profile.guards.map((guard) => path.join(pluginRoot, 'bin', guard.script))
-  guardPaths.forEach((file) => { if (!exists(file)) throw new Error(`SDK role ${role} refuses to start: selected guard path is absent: ${file}`) })
-
-  let skillPlugin = null
-  const unlistedSkills = []
-  if (profile.skills.length > 0) {
-    skillPlugin = path.join(worktree, '.lane', 'sdk-plugins', role)
-    const skillsDir = path.join(skillPlugin, 'skills')
-    rmSync(skillPlugin, { recursive: true, force: true })
-    mkdirSync(path.join(skillPlugin, '.claude-plugin'), { recursive: true })
-    mkdirSync(skillsDir, { recursive: true })
-    for (const skill of profile.skills) {
-      const source = path.join(pluginRoot, 'skills', skill)
-      if (!exists(path.join(source, 'SKILL.md'))) throw new Error(`SDK role ${role} refuses to start: selected skill path is absent: ${source}`)
-      cpSync(source, path.join(skillsDir, skill), { recursive: true })
-      if (skillIsUnlistedByInit(readFileSync(path.join(source, 'SKILL.md'), 'utf8'))) unlistedSkills.push(skill)
-    }
-    const manifest = { name: `wt-sdk-${role}`, version: '0.0.0', ...(profile.skills.length > 0 ? { skills: './skills/' } : {}) }
-    writeFileSync(path.join(skillPlugin, '.claude-plugin', 'plugin.json'), JSON.stringify(manifest, null, 2) + '\n')
-  }
-
-  const pluginPaths = [pilotGuard, contextMode, ...(skillPlugin ? [skillPlugin] : [])]
+  const pluginPaths = [pilotGuard, ...optionalPluginPath(contextMode), ...optionalPluginPath(skillPlugin)]
   const protectedWritePaths = [...new Set([...pluginPaths, ...guardPaths, ...loadedCodePaths])]
   const log = adapterOptions?.log ?? ((line) => process.stderr.write(`${line}\n`))
   log(`SDK role ${role}: LSP absent: ${LSP_DISABLED.reason}`)
   if (unlistedSkills.length > 0) log(`SDK role ${role}: skills loaded through the role plugin but never listed by the initialization receipt (user-invocable: false): ${unlistedSkills.join(', ')}`)
   return { profile, worktree, pluginPaths, guardPaths, protectedWritePaths, skillPlugin, unlistedSkills, lsp: LSP_DISABLED, hooks: guardHooks(profile, guardPaths, { env, ...adapterOptions }) }
+}
+
+function optionalPluginPath(value) {
+  return value ? [value] : []
+}
+
+function checkRolePlugins(role, pluginRoot, contextMode, exists) {
+  const pilotGuard = path.join(pluginRoot, 'hooks-modules', 'pilot-guard')
+  const required = [path.join(pilotGuard, 'hooks', 'hooks.json'), path.join(pilotGuard, 'hooks', 'hooks.js')]
+  for (const file of required) if (!exists(file)) throw new Error(`SDK role ${role} refuses to start: required pilot guard path is absent: ${file}`)
+  for (const file of contextMode ? [path.join(contextMode, '.claude-plugin', 'plugin.json'), path.join(contextMode, 'hooks', 'hooks.json')] : []) {
+    if (!exists(file)) throw new Error(`SDK role ${role} refuses to start: required context service path is absent: ${file}`)
+  }
+  return pilotGuard
+}
+
+function checkRoleGuards(profile, role, pluginRoot, exists) {
+  const guardPaths = profile.guards.map((guard) => path.join(pluginRoot, 'bin', guard.script))
+  guardPaths.forEach((file) => { if (!exists(file)) throw new Error(`SDK role ${role} refuses to start: selected guard path is absent: ${file}`) })
+  return guardPaths
+}
+
+function prepareRoleSkills(profile, worktree, role, pluginRoot, exists) {
+  const unlistedSkills = []
+  if (!profile.skills.length) return { skillPlugin: null, unlistedSkills }
+  const skillPlugin = path.join(worktree, '.lane', 'sdk-plugins', role)
+  const skillsDir = path.join(skillPlugin, 'skills')
+  rmSync(skillPlugin, { recursive: true, force: true })
+  mkdirSync(path.join(skillPlugin, '.claude-plugin'), { recursive: true })
+  mkdirSync(skillsDir, { recursive: true })
+  for (const skill of profile.skills) {
+    const source = path.join(pluginRoot, 'skills', skill)
+    if (!exists(path.join(source, 'SKILL.md'))) throw new Error(`SDK role ${role} refuses to start: selected skill path is absent: ${source}`)
+    cpSync(source, path.join(skillsDir, skill), { recursive: true })
+    if (skillIsUnlistedByInit(readFileSync(path.join(source, 'SKILL.md'), 'utf8'))) unlistedSkills.push(skill)
+  }
+  const manifest = { name: `wt-sdk-${role}`, version: '0.0.0', ...(profile.skills.length > 0 ? { skills: './skills/' } : {}) }
+  writeFileSync(path.join(skillPlugin, '.claude-plugin', 'plugin.json'), JSON.stringify(manifest, null, 2) + '\n')
+  return { skillPlugin, unlistedSkills }
 }
 
 // Measured 2026-09-17 (probe `lsp-probe/probe3.mjs`, then the first real LITE run on a small card):

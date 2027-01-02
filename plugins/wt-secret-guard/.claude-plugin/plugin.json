@@ -9,7 +9,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|mcp__plugin_atrium_atrium__speak|mcp__plugin_atrium_atrium__amend_held_message|mcp__plugin_atrium_atrium__edit_message|mcp__atrium__speak",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|mcp__.*",
         "hooks": [
           {
             "type": "command",
@@ -32,9 +32,13 @@
     ]
   },
   "userConfig": {
+    "chatToolPrefix": {
+      "title": "Chat MCP tool prefix", "type": "string", "required": false, "default": "",
+      "description": "Exact MCP prefix including its trailing double underscore. Enables the literal text-body adapter for speak and token warnings for speak, amend_held_message and edit_message. Empty disables chat-specific adapters."
+    },
     "ownerChannelRedaction": {
-      "title": "Redact Atrium message bodies instead of refusing them",
-      "description": "Only the text field of the supported Atrium speak adapters is rewritten; routing fields stay unchanged or the call is refused. Disable to retain refusal for all raw MCP inputs.",
+      "title": "Redact configured chat message bodies instead of refusing them",
+      "description": "Only the text field of the configured chat speak adapter is rewritten; routing fields stay unchanged or the call is refused. Disable to retain refusal for all raw MCP inputs.",
       "type": "boolean",
       "required": false,
       "default": true

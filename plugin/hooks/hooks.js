@@ -49,7 +49,7 @@ export const WORKFLOW_TOOLBOX_LAYOUT = Object.freeze({
     suiteLock: ['wt-suite-lock.mjs', 'wt-suite-lock'],
   },
   executables: { opencode: 'opencode', codex: 'codex', bun: 'bun', pythonPattern: '^python(?:\\d+(?:\\.\\d+)*)?$' },
-  services: { brokerPackage: 'atrium', brokerPathPattern: '(?:^|/)atrium(?:/|$)', brokerLabel: 'Atrium broker' },
+  services: { brokerPackage: '', brokerPathPattern: '', brokerLabel: 'Chat broker' },
   baseBranches: ['main', 'develop'],
 });
 function unavailableSnapshot(reason) {
@@ -1133,7 +1133,7 @@ function renderCollapsedProcesses(ctx, key, label, items) {
       node(Box, { flexDirection: 'row', columnGap: 1 },
         items.length ? control({ key: buttonKey, plain: true, onPress: () => actions.toggle(key) }, `${isExpanded ? '▼' : '▶'} ${label}`, isExpanded ? COLORS.actionOpen : COLORS.action) : fixedText({}, label),
         node(Text, { dimColor: true, wrap: 'wrap' }, key === 'services'
-          ? '· long-lived servers (links, Atrium)'
+          ? '· long-lived servers (links, chat)'
           : '· Codex servers left after Astra calls, safe to stop'),
       ),
       isExpanded ? renderOpenDetail(ctx, buttonKey, label, () => actions.toggle(key), ...detailLines) : null,
@@ -1580,4 +1580,7 @@ export const registerWithLayout = (on, options, layout, clientButton) => {
 };
 
 /** @type {import('claude-code').Register} */
-export const register = (on, options) => registerWithLayout(on, options, WORKFLOW_TOOLBOX_LAYOUT);
+export const register = (on, options) => registerWithLayout(on, options, {
+  ...WORKFLOW_TOOLBOX_LAYOUT,
+  services: { ...WORKFLOW_TOOLBOX_LAYOUT.services, brokerPackage: options?.chat_broker_package || '' },
+});

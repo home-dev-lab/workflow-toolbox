@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-const planner = process.env.WT_KEY_REPAIR_PLANNER ?? new URL('./prompt-storage.js', import.meta.url).href;
+const planner = process.env.WT_KEY_REPAIR_PLANNER ?? new URL('../../../../../plugins/wt-secret-guard/hooks/prompt-storage.js', import.meta.url).href;
 const { locateReplacements } = await import(planner);
 const target = { kind: 'tool-use', toolUseId: 'k' };
 const record = (input) => JSON.stringify({ type: 'tool_use', id: 'k', input });

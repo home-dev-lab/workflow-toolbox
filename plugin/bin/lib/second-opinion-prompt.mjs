@@ -1,6 +1,6 @@
 import { withRepositoryGuide } from './sdk-role-profile.mjs'
 
-const TOOL_NOTE = 'Tool note: MCP tools (including context-mode) are NOT available in this read-only run; read files with your native shell (cat, sed -n, rg, ls). This overrides any routing rule that says to use context-mode.'
+const TOOL_NOTE = 'Tool note: MCP tools are NOT available in this read-only run; read files with your native shell (cat, sed -n, rg, ls). This overrides any routing rule that says to use an MCP context service.'
 
 export function originalSecondOpinionRepo(options) {
   return options.originalRepo ?? options.repo

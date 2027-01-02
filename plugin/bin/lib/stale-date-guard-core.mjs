@@ -26,7 +26,7 @@
 //   2. DEADLINE markers ("jusqu'au", "avant le", "prochain compte
 //      utilisable") — an open, still-pending cutoff. Compared to "today".
 //   3. PROVENANCE markers ("mesuré le", "corrigé le", a parenthetical
-//      citation "(Frederic, 31/07)") — a dated fact, never expires.
+//      citation "(author, 31/07)") — a dated fact, never expires.
 //
 // A date matching none of the three is UNKNOWN — reported separately, never
 // silently dropped and never silently treated as a deadline. This is the
@@ -79,7 +79,7 @@ const DEADLINE_MARKERS = [
 // is also used generically ("annoncer l'ÉCHÉANCE de la carte") to talk ABOUT
 // the concept of a deadline without stating one for the surrounding date.
 // Caught by real-world validation against this project's own rule files
-// (measured on the real corpus): "l'ÉCHÉANCE de la carte (Frederic, 27/07)"
+// (measured on the real corpus): "l'ÉCHÉANCE de la carte (author, 27/07)"
 // false-flagged the citation date as a deadline.
 // NOTE: "résilié" / "service arrêté" moved to tier 1 (acknowledged-past) —
 // both are past-participle constructions in this project's French/English
@@ -118,7 +118,7 @@ const PROVENANCE_MARKERS = [
   /\bappeared\b/i, // "on 31/07, a PKCS#8 private key appeared"
   /\bcame\s+from\b/i,
   /\blived\s+through\b/i, // "Lived through 3 times on the same evening of 31/07"
-  // A parenthetical citation shape — "(Frederic, 31/07)", "(28/07, testé)" —
+  // A parenthetical citation shape — "(author, 31/07)", "(28/07, testé)" —
   // is itself a strong provenance signal even with no keyword: it is how
   // this codebase attributes a dated observation. Matched by the caller via
   // isParentheticalCitation(), not this list (needs match position).
@@ -126,7 +126,7 @@ const PROVENANCE_MARKERS = [
 
 function isParentheticalCitation(text, matchIndex, matchLength) {
   // Look for an unmatched '(' before the date and the nearest ')' after it,
-  // within a short span — "(Frederic, 31/07)" / "(28/07, testé)" / "(31/07)".
+  // within a short span — "(author, 31/07)" / "(28/07, testé)" / "(31/07)".
   // Radius widened to 90 (2nd arbiter round): a real
   // multi-clause parenthetical aside ("(Formulation clarifiée le 27/07 : … et
   // un pilote avait abandonné sa review … pour une relecture plus faible le
