@@ -31,6 +31,7 @@ export async function runLoadScenario(options = {}, source = readFileSync(SOURCE
     exit: (code) => calls.push(['exit', code]),
     stdout: { write: (text) => { stdout += text } }, stderr: { write: (text) => { stderr += text } } })
   const context = { process, spawn: scenarioSpawn(options, calls),
+    requireSuiteLease: async () => { calls.push(['lease']) },
     setTimeout(callback, ms) {
       const timer = { callback, ms, unref() { calls.push(['unref', ms]) } }
       timers.push(timer)
@@ -43,7 +44,7 @@ export async function runLoadScenario(options = {}, source = readFileSync(SOURCE
   }
   // The direct-entry condition is executed unchanged; only ESM linking is replaced.
   const script = source.replace(/^import .*\n/gm, '').replaceAll('import.meta.url', '"file:///harness"')
-  const completion = runInNewContext(script.replace('main().catch', 'globalThis.completion = main().catch') + '\nglobalThis.completion', context)
+  const completion = runInNewContext(script.replace('leasedMain().catch', 'globalThis.completion = leasedMain().catch') + '\nglobalThis.completion', context)
   await completion
   if (options.interrupt) process.emit(options.interrupt)
   return { status: process.exitCode, stdout, stderr, calls, timers }

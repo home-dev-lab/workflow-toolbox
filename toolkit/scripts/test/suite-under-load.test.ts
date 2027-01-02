@@ -8,6 +8,7 @@ function cleanupModule(platform = 'darwin', fs = {}) {
     modules: {
       'node:os': {}, 'node:fs': fs, 'node:path': {}, 'node:child_process': {},
       '../../plugin/bin/lib/host/entry-guard.mjs': { isInvokedDirectly: () => false },
+      './require-suite-lease.mjs': { requireSuiteLease: async () => {} },
     },
     globals: { console: { error: report } },
   })

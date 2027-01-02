@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { isInvokedDirectly } from '../../plugin/bin/lib/host/entry-guard.mjs'
+import { requireSuiteLease } from './require-suite-lease.mjs'
 
 function numberOption(name, fallback) {
   const index = process.argv.indexOf(name)
@@ -70,4 +71,12 @@ export function main() {
   process.exitCode = failedRuns === 0 ? 0 : 1
 }
 
-if (isInvokedDirectly(import.meta.url)) main()
+async function leasedMain() {
+  await requireSuiteLease('node ../plugin/bin/wt-suite-lock.mjs run -- node scripts/suite-under-load.mjs')
+  main()
+}
+
+if (isInvokedDirectly(import.meta.url)) leasedMain().catch((error) => {
+  process.stderr.write(`suite-under-load: ${error.message}\n`)
+  process.exitCode = 1
+})
