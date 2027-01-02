@@ -5,6 +5,12 @@ file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- The TypeScript language-server wrapper exits within one second after its backend settles even if the client stops reading output, with a named drain-timeout diagnostic.
+- Artifact-server status distinguishes an unreachable health endpoint from a confirmed process exit, showing unverified recorded state under an explicit unknown verdict.
+- Linux resource sampling includes memory retained by surviving threads after a process's leading thread exits; incomplete status records remain unknown.
+- Legacy plugin state is published without replacing concurrent canonical files; conflicting or cross-device state is retained for reconciliation.
+- Lane launch checks dependency visibility in the actual sandbox namespace and names an offline install remedy for hidden linked installs.
+
 - A card pilot now reads the quota pace before each agent it starts: under "slow down" it finishes its card with only the
   agents the next step needs, and under "take more work" it starts independent steps together.
 - A lane you launch from your main session with `--launcher-agent main` now tells you as soon as it ends, instead of two

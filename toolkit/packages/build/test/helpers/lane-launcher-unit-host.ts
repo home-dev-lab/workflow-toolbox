@@ -59,6 +59,7 @@ function isolatedLauncher(host: ParserHost, launcherId: unknown) {
     './lib/lane-deadline-core.mjs': host.load('lib/lane-deadline-core.mjs'),
     './lib/suite-lock-priority.mjs': host.load('lib/suite-lock-priority.mjs'),
     './lib/host/lane-sandbox.mjs': { laneWritableForLaunch: () => () => false },
+    './lib/host/lane-install-readability.mjs': { nodeModulesReadRefusal: () => null },
     './lib/host/lane-host-dir.mjs': { laneWritablePath: () => false, laneHostStateRoot: () => '/host', laneHostDir: () => '/host/fixture' },
   }
   const dependencies = new Proxy(modules, {

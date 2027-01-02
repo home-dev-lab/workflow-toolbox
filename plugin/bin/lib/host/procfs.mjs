@@ -48,6 +48,8 @@ export function createProcfs({
     readCommandLine: (pid, ...args) => invoke(readFile, [String(pid), 'cmdline'], args),
     readProcessStat: (pid, ...args) => invoke(readFile, [String(pid), 'stat'], args),
     readProcessStatus: (pid, ...args) => invoke(readFile, [String(pid), 'status'], args),
+    listProcessThreads: (pid, ...args) => invoke(readdir, [String(pid), 'task'], args),
+    readThreadStatus: (pid, thread, ...args) => invoke(readFile, [String(pid), 'task', String(thread), 'status'], args),
     readEnvironment: (pid, ...args) => invoke(readFile, [String(pid), 'environ'], args),
     readWorkingDirectory: (pid, ...args) => invoke(readlink, [String(pid), 'cwd'], args),
     statWorkingDirectory: (pid, ...args) => invoke(stat, [String(pid), 'cwd'], args),

@@ -173,3 +173,42 @@ describe('host procfs roots and permissions', () => {
     expect(stat).toHaveBeenCalledExactlyOnceWith(posix.join(root, '42'))
   })
 })
+
+it('owns thread listings and per-thread status reads through the injected root', () => {
+  const { root, pid } = fixture()
+  const readdir = vi.fn(() => ['43']), readFile = vi.fn(() => 'Pid:\t43\n')
+  const procfs = host!.createProcfs({ root, platform: 'linux', readdir, readFile })
+  expect(procfs.listProcessThreads(pid)).toEqual(['43'])
+  expect(procfs.readThreadStatus(pid, 43, 'utf8')).toBe('Pid:\t43\n')
+  expect(readdir).toHaveBeenCalledExactlyOnceWith(posix.join(root, pid, 'task'))
+  expect(readFile).toHaveBeenCalledExactlyOnceWith(posix.join(root, pid, 'task', '43', 'status'), 'utf8')
+})
+
+async function residentMemory(status: string, thread = 'VmRSS:\t102400 kB\nVmHWM:\t204800 kB\n') {
+  const { createSuiteResourceReader } = await import(new URL('../../../../plugin/bin/lib/host/suite-lock-resources.mjs', import.meta.url).href)
+  const fields = ['Z', ...Array.from({ length: 21 }, () => '0')]
+  fields[19] = '100'
+  const reader = createSuiteResourceReader({ platform: 'linux', run: async () => '100',
+    list: async (directory: string) => directory.endsWith('/task') ? ['42', '43'] : ['42'],
+    read: async (file: string) => {
+      if (file.endsWith('/stat')) return `42 (worker) ${fields.join(' ')}`
+      return file.includes('/task/') ? thread : status
+    } })
+  return reader(42)
+}
+
+describe('procfs memory belongs to the surviving address space', () => {
+  it('reads memory from a live thread after the leading thread exits', async () => {
+    const result = await residentMemory('State:\tZ (zombie)\nThreads:\t2\n')
+    expect(result.unknown).toBeUndefined()
+    expect(result.processes[0].memMiB, 'memory held by a surviving thread belongs to the process').toBe(200)
+  })
+  it('keeps released address spaces zero without accepting truncated status', async () => {
+    const released = await residentMemory('State:\tR (running)\nThreads:\t1\n')
+    expect(released.unknown).toBeUndefined()
+    expect(released.processes[0].memMiB).toBe(0)
+    for (const status of ['State:\tR (running)\n', 'State:\nName:\tworker\nThreads:\t1\n', 'State:\tZ\nThreads:\tmany\n']) {
+      expect((await residentMemory(status)).unknown).toBe('source-unavailable')
+    }
+  })
+})

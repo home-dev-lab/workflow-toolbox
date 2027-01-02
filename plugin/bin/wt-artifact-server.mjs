@@ -828,13 +828,28 @@ async function controlWhileClaimed(command, force) {
   return { ok: false, message: `artifact server: restart failed on ${port}` }
 }
 
+function answeringPidNote(probe, state) {
+  if (probe.kind !== 'ours') return ''
+  const pid = probe.health?.pid
+  return `; answering pid ${Number.isSafeInteger(pid) && pid > 0 ? pid : '(invalid)'}, recorded pid ${state.pid}`
+}
+
+function unverifiedStatusLine(state, probe) {
+  const identity = state.processIdentity?.status === 'known' ? state.processIdentity : null
+  const evidence = artifactServerProcessStatus(state.pid, undefined, identity)
+  if (evidence.status === 'gone') return null
+  return `artifact server: unknown (health probe ${probe.kind}${answeringPidNote(probe, state)}; ${evidence.reason ?? 'process exit not confirmed'})\nrecorded state (not verified):`
+}
+
 async function statusCommand({ readDiscovery = readArtifactDiscovery, probe = probeArtifactServer } = {}) {
   const state = readDiscovery()
   if (!state) return 'artifact server: stopped'
   const result = await probe(state.port)
-  if (result.kind !== 'ours' || result.health.pid !== state.pid) return 'artifact server: stopped (stale state)'
+  const serving = result.kind === 'ours' && result.health.pid === state.pid
+  const status = serving ? 'artifact server: running' : unverifiedStatusLine(state, result)
+  if (status === null) return 'artifact server: stopped (stale state)'
   const roots = state.roots.map((root) => `${root.name}=${root.path}`).join(', ') || '(none)'
-  return `artifact server: running\nport: ${state.port}\nbaseUrl: ${state.baseUrl}\nremoteUrl: ${state.remoteUrl ?? 'null'}\n${formatTailnetStatus(state)}\nroots: ${roots}`
+  return `${status}\nport: ${state.port}\nbaseUrl: ${state.baseUrl}\nremoteUrl: ${state.remoteUrl ?? 'null'}\n${formatTailnetStatus(state)}\nroots: ${roots}`
 }
 
 if (isInvokedDirectly(import.meta.url)) await runArtifactServer()

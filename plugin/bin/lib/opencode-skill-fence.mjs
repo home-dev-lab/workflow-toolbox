@@ -10,6 +10,7 @@ import { resolvePluginDataDir } from './plugin-data-dir.mjs'
 import { readFrontmatterFile } from './frontmatter.mjs'
 import { announceDroppedBinds, announceUnsandboxedLane, resolveLaneSandbox } from './host/lane-sandbox.mjs'
 import { finishOpencodeUsage, recordOpencodeLaunch } from './host/opencode-session-store.mjs'
+import { resolveInstallSandbox } from './host/lane-install-readability.mjs'
 
 // The launcher reaches the suite-lock CLI through this module, so an adopted launcher (which
 // loads it from the installed plugin root) resolves the CLI of that same plugin.
@@ -48,6 +49,10 @@ export function opencodeChildEnv(env = process.env, extraNames = [], platform) {
     if (name.toUpperCase() === 'OPENCODE_CONFIG') delete childEnv[name]
   }
   return childEnv
+}
+
+export function resolveLaneInstallSandbox(cwd) {
+  return resolveInstallSandbox(cwd, opencodeChildEnv())
 }
 
 export function spawnCommand(spawnFn, bin, args, options, platform) {

@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { legacyCarryFilesystem as DEFAULT_FS } from './host/legacy-carry-filesystem.mjs'
+import { carryLegacyEntry } from './host/legacy-carry.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = join(HERE, '..', '..')
@@ -81,8 +82,10 @@ function moveLegacyDir(legacyDir, dir, stderr, fs) {
   // MERGE, not move-once: an OLDER installed plugin keeps writing the legacy dir until the owner
   // updates it, while a newer checkout already resolves canonical — measured 2026-09-06, the
   // split existed within an hour. So every canonical resolution carries over whatever the legacy
-  // dir holds that the canonical one lacks (name-wise, never overwriting), file by file, and
-  // removes the legacy dir non-recursively: the OS tests emptiness. Idempotent when nothing is there.
+  // dir holds that canonical lacks, with atomic no-replace file publication and recoverable claims.
+  // Open appenders keep their inode. Same-name entries stay for manual reconciliation: arbitrary
+  // state cannot safely be concatenated. Cross-device or unsupported hard links stay too; copying
+  // then deleting a live source loses writes. The OS only removes an empty legacy directory.
   let entries
   try {
     if (!fs.existsSync(legacyDir)) return
@@ -92,19 +95,9 @@ function moveLegacyDir(legacyDir, dir, stderr, fs) {
   }
   let moved = 0
   for (const name of entries) {
-    const from = join(legacyDir, name)
-    const to = join(dir, name)
-    if (fs.existsSync(to)) continue
     try {
       fs.mkdirSync(dir, { recursive: true })
-      try {
-        fs.renameSync(from, to)
-      } catch (error) {
-        if (error?.code !== 'EXDEV') continue
-        fs.cpSync(from, to, { recursive: true })
-        fs.rmSync(from, { recursive: true, force: true })
-      }
-      moved += 1
+      if (carryLegacyEntry(legacyDir, dir, name, fs)) moved += 1
     } catch {
       // leave it in place; the next resolution retries
     }

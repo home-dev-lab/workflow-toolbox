@@ -2,9 +2,10 @@
 import { spawnSync } from '../../../test-support/bounded-hook-spawn.mjs'
 import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { AMBIENT_PNPM_REFUSAL, installPnpmCommand, QUALITY_PNPM_SOURCE } from './fixtures/local-pnpm.js'
 // @ts-expect-error ESM runtime module
 import { laneHostDir } from '../../../../plugin/bin/lib/host/lane-host-dir.mjs'
 // @ts-expect-error executable gh fixture
@@ -14,7 +15,7 @@ const { integrateLane, parseIntegrateArgs } = await import(process.env.WT_INTEGR
 
 const roots: string[] = []
 const CLI = fileURLToPath(new URL('../../../../plugin/bin/wt-lane.mjs', import.meta.url))
-const HERMETIC = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+const HERMETIC = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
 // The two tests below that run a whole integration (several git processes each) took 17-20 s on the
 // windows-latest runner against the 20 s default and each went over it on a separate run (34.7 s
 // and at least 20.3 s, where the timeout cut it); on Linux and macOS they take 1-3 s. They share one budget:
@@ -29,8 +30,48 @@ afterEach(() => {
 })
 
 function command(program: string, args: string[], options: Record<string, unknown> = {}) {
-  return spawnSync(program, args, { encoding: 'utf8', env: HERMETIC, ...options })
+  return spawnSync(program, args, { encoding: 'utf8', env: { ...process.env, ...HERMETIC }, ...options })
 }
+
+it.each([0, 7])('local pnpm executes the quality script and preserves its exit status: %s', status => {
+  const f = fixture()
+  writeFileSync(join(f.into, 'package.json'), JSON.stringify({ scripts: { quality: `node -e "process.exit(${status})"` } }))
+  const result = command('pnpm', ['run', 'quality'], { cwd: f.into, shell: process.platform === 'win32' })
+  expect(result.status, result.stderr).toBe(status)
+})
+
+it('local pnpm refuses unsupported commands and missing quality scripts', () => {
+  const f = fixture(), options = { cwd: f.into, shell: process.platform === 'win32' }
+  const unsupported = command('pnpm', ['install'], options)
+  expect(unsupported.status).toBe(1)
+  expect(unsupported.stderr).toContain('local pnpm only supports run quality')
+  writeFileSync(join(f.into, 'package.json'), '{}')
+  const missing = command('pnpm', ['run', 'quality'], options)
+  expect(missing.status).toBe(1)
+  expect(missing.stderr).toContain('local pnpm requires scripts.quality')
+})
+
+it('the ambient fence refuses pnpm when the local runner is missing from PATH', () => {
+  const path = String(process.env.PATH).split(delimiter).filter(entry => entry !== join(packageManagerRoot, 'bin')).join(delimiter)
+  const result = command('pnpm', ['run', 'quality'], { cwd: packageManagerRoot, shell: process.platform === 'win32',
+    env: { ...process.env, ...HERMETIC, PATH: path } })
+  expect(result.status, result.stderr).toBe(91)
+  expect(result.stderr).toContain('unexpected ambient pnpm invocation')
+})
+
+let packageManagerRoot: string
+beforeAll(() => {
+  packageManagerRoot = realpathSync(mkdtempSync(join(tmpdir(), 'wt-local-pnpm-')))
+  const blocker = join(packageManagerRoot, 'ambient-blocker')
+  installPnpmCommand(blocker, AMBIENT_PNPM_REFUSAL)
+  const bin = join(packageManagerRoot, 'bin')
+  installPnpmCommand(bin, QUALITY_PNPM_SOURCE)
+  vi.stubEnv('PATH', `${bin}${delimiter}${blocker}${delimiter}${process.env.PATH ?? ''}`)
+})
+afterAll(() => {
+  vi.unstubAllEnvs()
+  rmSync(packageManagerRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+})
 function sealedCommand(program: string, args: string[], options: Record<string, unknown> = {}) {
   if (program === 'gh') throw new Error(`gh sealed in tests: ${args.join(' ')}`)
   return command(program, args, options)
