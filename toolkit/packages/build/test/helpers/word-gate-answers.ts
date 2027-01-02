@@ -7,7 +7,7 @@ export interface JudgedCall {
   payload?: Record<string, unknown>
   /** The hook only warns until it has fired this many times. */
   earlierFirings?: number
-  /** The answer needs a `ps` or `pgrep` script that Windows cannot start from node: there, only equality is asserted. */
+  /** The answer needs what Windows does not have (a `ps` or `pgrep` script node can start, a zsh in SHELL): there, only equality is asserted. */
   posixOnly?: true
 }
 
@@ -19,7 +19,7 @@ export const ANSWERS: Record<string, JudgedCall> = {
   'PreToolUse wt-lane-consent-gate-hook.mjs': { command: 'opencode run --model openai/any-model review < /dev/null', says: DENY },
   'PreToolUse wt-unquoted-tool-glob-guard-hook.mjs': { command: 'grep -rn foo --include=*.ts .', says: /glob/ },
   'PreToolUse wt-suite-lock-bypass-guard-hook.mjs': { command: 'WT_SUITE_LOCK=0 pnpm test', says: /suite/, payload: { agent_id: 'delegate-1' } },
-  'PreToolUse wt-zsh-word-split-guard-hook.mjs': { command: 'FILES=$(git diff --name-only); for f in $FILES; do wc -l "$f"; done', says: /zsh/ },
+  'PreToolUse wt-zsh-word-split-guard-hook.mjs': { command: 'FILES=$(git diff --name-only); for f in $FILES; do wc -l "$f"; done', says: /zsh/, posixOnly: true },
   'PreToolUse wt-pipestatus-bash-only-guard-hook.mjs': { command: 'cmd | tee log; echo "${PIPESTATUS[0]}"', says: /BASH-ONLY/ },
   'PreToolUse wt-find-newermt-format-guard-hook.mjs': { command: 'find . -newermt "5 minutes ago"', says: /newermt/ },
   'PreToolUse wt-git-commit-backtick-guard-hook.mjs': { command: 'git commit -m "the default `stretch` applied"', says: /backtick/i },

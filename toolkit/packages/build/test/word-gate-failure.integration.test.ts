@@ -63,11 +63,13 @@ describe('a gate file that cannot decide', () => {
 
   it('starts the hook when a program the gate needs cannot run', () => {
     const broken = (name: string) => writeFileSync(join(root, 'bin', name), '#!/bin/sh\nexit 3\n', { mode: 0o755 })
+    // Set inside the shell: the `sh` of Git for Windows puts its own programs before the PATH it is given.
+    const brokenRun = (input: string) => stubRun(`PATH="$(pwd)/../bin:$PATH"; export PATH; ${gatedCommand(WORDS)}`, input)
     try {
       broken('sed')
-      expect(stubRun(gatedCommand(WORDS), "echo 'x'")).toMatchObject({ ...STARTED, stdout: "echo 'x'" })
+      expect(brokenRun("echo 'x'")).toMatchObject({ ...STARTED, stdout: "echo 'x'" })
       broken('cat')
-      expect(stubRun(gatedCommand(WORDS), UNRELATED)).toMatchObject(STARTED)
+      expect(brokenRun(UNRELATED)).toMatchObject(STARTED)
     } finally {
       for (const name of ['sed', 'cat']) rmSync(join(root, 'bin', name), { force: true })
     }
