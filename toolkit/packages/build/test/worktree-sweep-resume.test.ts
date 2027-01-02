@@ -102,7 +102,9 @@ it('the manual command still reports when an earlier run left its claim behind',
   const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
   try {
     cli.sweepMain(['run', '--project', f.project], f.env)
-    expect(write.mock.calls.join('')).toContain('report only; 1 entries')
+    // Only Linux can read mount boundaries; elsewhere the same report says so instead of counting entries.
+    expect(write.mock.calls.join('')).toContain(process.platform === 'linux'
+      ? 'report only; 1 entries' : `report only; KEEP all (mount boundary unavailable on ${process.platform})`)
   } finally { write.mockRestore(); claim() }
 })
 
