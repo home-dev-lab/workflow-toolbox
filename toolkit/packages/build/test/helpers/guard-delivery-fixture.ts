@@ -16,7 +16,7 @@ export function replayGuardDelivery(mode: string, guard?: string, host = hookSan
   write('synthetic.jsonl', `${JSON.stringify({ type: 'user', uuid: 'human-1', message: { role: 'user', content: 'Prepare a claim.' } })}\n`)
   return (guard === undefined ? guards : guards.filter((name) => name === guard)).flatMap((guard) => [undefined, 'delegate'].map((agent_id) => {
     const journal = join(root, `${guard}-${agent_id || 'main'}`)
-    const env = { HOME: root, CLAUDE_CONFIG_DIR: join(root, 'config'), CLAUDE_PLUGIN_DATA: join(root, 'plugin-data'),
+    const env = { HOME: root, WT_CHAT_TOOL_PREFIX: 'mcp__plugin_atrium_atrium__', CLAUDE_CONFIG_DIR: join(root, 'config'), CLAUDE_PLUGIN_DATA: join(root, 'plugin-data'),
       XDG_STATE_HOME: join(root, 'state'), WT_GUARD_JOURNAL_DIR: journal, WT_GUARD_MODE: mode,
       WT_GUARD_JOURNAL_NOW: '2026-10-27T12:00:00.000Z', WT_GUARD_JOURNAL_TEST_ORIGIN: '1',
       WT_GROUNDING_DEFAULT_REGISTRY: join(root, 'registry.json'), WT_GROUNDING_STATE_DIR: join(root, 'grounding'),
